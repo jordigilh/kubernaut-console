@@ -38,6 +38,14 @@ on:
           - existing
           - pr-2621
         default: existing
+      llm_mode:
+        description: LLM mode - mock deploys the in-cluster mock-llm CI provider (OpenAI-compatible); real requires the trusted LIVE_E2E_LLM_* configuration
+        required: false
+        type: choice
+        options:
+          - mock
+          - real
+        default: mock
       gateway_type:
         description: Fleet gateway implementation
         required: false
@@ -120,6 +128,7 @@ jobs:
       REQUESTED_VERTEX_LOCATION: ${{ inputs.vertex_location }}
       TRUSTED_VERTEX_LOCATION: ${{ vars.LIVE_E2E_VERTEX_LOCATION }}
       REQUESTED_GATEWAY_TYPE: ${{ inputs.gateway_type }}
+      REQUESTED_LLM_MODE: ${{ inputs.llm_mode }}
     steps:
       - name: Validate and publish pins
         id: pins
@@ -206,6 +215,16 @@ jobs:
           if [[ -n "${REQUESTED_LLM_ENDPOINT}" && "${REQUESTED_LLM_ENDPOINT}" != "${TRUSTED_LLM_ENDPOINT}" ]]; then
             echo "::error::llm_endpoint must be omitted or exactly equal to LIVE_E2E_LLM_ENDPOINT; arbitrary endpoints cannot receive the live credential"
             exit 1
+          fi
+          # llm_mode=mock is the credential-free default: the in-cluster
+          # mock-llm provider is the CI LLM, so real-provider dispatch inputs
+          # are rejected rather than silently ignored.
+          if [[ "${REQUESTED_LLM_MODE:-mock}" == "mock" ]]; then
+            if [[ -n "${REQUESTED_LLM_ENDPOINT}" || -n "${REQUESTED_LLM_PROVIDER}" || -n "${REQUESTED_LLM_MODEL}" \
+              || -n "${REQUESTED_VERTEX_PROJECT}" || -n "${REQUESTED_VERTEX_LOCATION}" ]]; then
+              echo "::error::llm_provider/llm_model/llm_endpoint/vertex_* inputs require llm_mode=real"
+              exit 1
+            fi
           fi
           if [[ -n "${REQUESTED_LLM_PROVIDER}" && "${REQUESTED_LLM_PROVIDER}" != "${TRUSTED_LLM_PROVIDER}" ]]; then
             echo "::error::llm_provider must be omitted or exactly equal to LIVE_E2E_LLM_PROVIDER"
@@ -977,24 +996,42 @@ jobs:
         id: provision
         env:
           LLM_CREDENTIAL: ${{ secrets.LIVE_E2E_LLM_CREDENTIAL }}
+          LLM_MODE: ${{ inputs.llm_mode || 'mock' }}
         shell: bash
         working-directory: kubernaut
         run: |
           set -euo pipefail
-          [[ -n "${LLM_PROVIDER:-}" ]] || { echo "::error::Configure LIVE_E2E_LLM_PROVIDER or workflow_dispatch llm_provider"; exit 1; }
-          [[ -n "${LLM_MODEL:-}" ]] || { echo "::error::Configure LIVE_E2E_LLM_MODEL or workflow_dispatch llm_model"; exit 1; }
-          [[ -n "${LLM_CREDENTIAL:-}" ]] || { echo "::error::Configure the LIVE_E2E_LLM_CREDENTIAL secret"; exit 1; }
-          if [[ "${LLM_PROVIDER}" == "vertex_ai" ]]; then
-            [[ -n "${VERTEX_PROJECT:-}" ]] || { echo "::error::Vertex AI requires LIVE_E2E_VERTEX_PROJECT"; exit 1; }
-            [[ -n "${VERTEX_LOCATION:-}" ]] || { echo "::error::Vertex AI requires LIVE_E2E_VERTEX_LOCATION"; exit 1; }
-          else
-            [[ -n "${LLM_ENDPOINT:-}" ]] || { echo "::error::Configure LIVE_E2E_LLM_ENDPOINT or workflow_dispatch llm_endpoint"; exit 1; }
-          fi
-
           credential_file="${LIVE_E2E_ROOT}/llm-credentials"
-          umask 077
-          printf '%s' "${LLM_CREDENTIAL}" >"${credential_file}"
-          chmod 600 "${credential_file}"
+
+          if [[ "${LLM_MODE}" == "mock" ]]; then
+            # Credential-free CI mode: the stack is configured
+            # OpenAI-compatible against the in-cluster mock-llm service,
+            # exactly as upstream's fullpipeline/fleet E2E suites wire it.
+            # The service is deployed after catalog seeding (its scenario
+            # overrides need the registered workflow IDs) and before the
+            # Playwright suite; KA only calls the LLM at investigation time.
+            LLM_PROVIDER="openai_compatible"
+            LLM_MODEL="mock-model"
+            LLM_ENDPOINT="http://mock-llm.kubernaut-system.svc.cluster.local:8080"
+            # Dummy credential per the upstream fullpipeline precedent
+            # (fullpipeline_e2e.go writes key "mock-llm-e2e-key").
+            umask 077
+            printf '%s' "mock-llm-e2e-key" >"${credential_file}"
+            chmod 600 "${credential_file}"
+          else
+            [[ -n "${LLM_PROVIDER:-}" ]] || { echo "::error::llm_mode=real requires LIVE_E2E_LLM_PROVIDER or workflow_dispatch llm_provider"; exit 1; }
+            [[ -n "${LLM_MODEL:-}" ]] || { echo "::error::llm_mode=real requires LIVE_E2E_LLM_MODEL or workflow_dispatch llm_model"; exit 1; }
+            [[ -n "${LLM_CREDENTIAL:-}" ]] || { echo "::error::llm_mode=real requires the LIVE_E2E_LLM_CREDENTIAL secret"; exit 1; }
+            if [[ "${LLM_PROVIDER}" == "vertex_ai" ]]; then
+              [[ -n "${VERTEX_PROJECT:-}" ]] || { echo "::error::Vertex AI requires LIVE_E2E_VERTEX_PROJECT"; exit 1; }
+              [[ -n "${VERTEX_LOCATION:-}" ]] || { echo "::error::Vertex AI requires LIVE_E2E_VERTEX_LOCATION"; exit 1; }
+            else
+              [[ -n "${LLM_ENDPOINT:-}" ]] || { echo "::error::llm_mode=real requires LIVE_E2E_LLM_ENDPOINT or workflow_dispatch llm_endpoint"; exit 1; }
+            fi
+            umask 077
+            printf '%s' "${LLM_CREDENTIAL}" >"${credential_file}"
+            chmod 600 "${credential_file}"
+          fi
 
           args=(
             "-mode=${MODE}"
@@ -1068,6 +1105,22 @@ jobs:
             args+=(--spoke-kubeconfig "${SPOKE_KUBECONFIG}")
           fi
           e2e/live/scripts/kind-seed-prerequisites.sh "${args[@]}"
+
+      - name: Deploy mock-llm CI provider
+        id: mock_llm
+        if: inputs.llm_mode != 'real' && steps.provision.outcome == 'success' && steps.seed.outcome == 'success'
+        env:
+          ARTIFACT_TAG: ${{ needs.resolve-pins.outputs.artifact_tag }}
+        run: |
+          set -euo pipefail
+          image_archive="$(find "${LIVE_E2E_ARTIFACT_ROOT}" -type f -name mock-llm.tar -print -quit)"
+          [[ -n "${image_archive}" && -f "${image_archive}" ]] || { echo "::error::mock-llm.tar was not downloaded"; exit 1; }
+          e2e/live/scripts/deploy-mock-llm.sh \
+            --kubeconfig "${HUB_KUBECONFIG}" \
+            --cluster-name "${HUB_CLUSTER_NAME}" \
+            --image "localhost/mock-llm:${ARTIFACT_TAG}" \
+            --image-archive "${image_archive}" \
+            --namespace kubernaut-system
 
       - name: Preflight the running topology
         id: preflight

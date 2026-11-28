@@ -48,11 +48,21 @@ arbitrary endpoints never receive the LLM credential.
 
 ## LLM configuration
 
-Configure repository variables `LIVE_E2E_LLM_PROVIDER`,
-`LIVE_E2E_LLM_MODEL`, and `LIVE_E2E_LLM_ENDPOINT`, plus the
-`LIVE_E2E_LLM_CREDENTIAL` repository secret. For Vertex AI, configure
-`LIVE_E2E_VERTEX_PROJECT` and `LIVE_E2E_VERTEX_LOCATION` instead of an
-endpoint. Missing configuration fails before Kind provisioning.
+The lane defaults to `llm_mode=mock` — credential-free CI. The stack is
+configured OpenAI-compatible against an in-cluster `mock-llm` service
+(mirroring upstream's fullpipeline/fleet E2E wiring): the provision step
+passes `http://mock-llm.kubernaut-system.svc.cluster.local:8080` with a
+dummy credential, and a post-seeding step loads the built mock-llm image
+into Kind and deploys it with scenario overrides carrying the registered
+workflows' real IDs. No repository variables or secrets are required.
+
+`llm_mode=real` (manual dispatch only) requires repository variables
+`LIVE_E2E_LLM_PROVIDER`, `LIVE_E2E_LLM_MODEL`, and
+`LIVE_E2E_LLM_ENDPOINT`, plus the `LIVE_E2E_LLM_CREDENTIAL` repository
+secret. For Vertex AI, configure `LIVE_E2E_VERTEX_PROJECT` and
+`LIVE_E2E_VERTEX_LOCATION` instead of an endpoint. Missing configuration
+fails before Kind provisioning. Real-provider LLM dispatch inputs are
+rejected in mock mode.
 
 The secret is injected only into the trusted provisioning shell; no later
 step receives it as an environment variable. Setup writes it to a mode-private
