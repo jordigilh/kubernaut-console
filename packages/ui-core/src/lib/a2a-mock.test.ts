@@ -74,4 +74,20 @@ describe("mockStreamA2A (gitops-drift)", { timeout: 30000 }, () => {
     const lastPayload = JSON.parse(outputEvents[3].status.message!.parts[0].text);
     expect(lastPayload.completed).toBe(true);
   });
+
+  it("UT-CONSOLE-MOCK-006: an aborted signal stops the stream before any event", async () => {
+    const events: A2AEvent[] = [];
+    const controller = new AbortController();
+    controller.abort();
+    await mockStreamA2A("investigate the gitops drift", (e) => events.push(e), controller.signal);
+    expect(events).toHaveLength(0);
+  });
+
+  it("UT-CONSOLE-MOCK-007: a live (non-aborted) signal does not disturb the flow", async () => {
+    const events: A2AEvent[] = [];
+    const controller = new AbortController();
+    await mockStreamA2A("investigate the gitops drift", (e) => events.push(e), controller.signal);
+    expect(events.length).toBeGreaterThan(0);
+    expect(events[0].kind).toBe("status-update");
+  });
 });

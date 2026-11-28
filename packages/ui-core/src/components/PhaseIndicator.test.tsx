@@ -120,8 +120,58 @@ describe("PhaseIndicator", () => {
     expect(screen.getByTestId("phase-substatus")).toHaveTextContent("1m 30s");
   });
 
-  it("UT-PHASE-016: has aria-live polite for accessibility", () => {
-    render(<PhaseIndicator phase="investigation" />);
+  it("UT-PHASE-015a: EA phase without a deadline falls back to the elapsed timer", () => {
+    render(<PhaseIndicator phase="verifying" isActive={true} phaseMetadata={{ ea_phase: "Assessing" }} />);
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Assessing · 2s");
+  });
+
+  it("UT-PHASE-015b: unparseable deadline falls back to the elapsed timer", () => {
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{ ea_phase: "Stabilizing", stabilization_deadline: "not-a-date" }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Stabilizing · 2s");
+  });
+
+  it("UT-PHASE-015c: unparseable started_at falls back to the elapsed timer", () => {
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: "Stabilizing",
+          stabilization_deadline: new Date(Date.now() + 90000).toISOString(),
+          started_at: "not-a-date",
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Stabilizing · 2s");
+  });
+
+  it("UT-PHASE-015d: elapsed time is clamped to the stabilization window", () => {
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: "Stabilizing",
+          stabilization_deadline: new Date(Date.now() + 5000).toISOString(),
+          started_at: new Date(Date.now()).toISOString(),
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(30000); });
+    // 30s elapsed against a 5s window renders as the 5s total, not 30s.
+    expect(screen.getByTestId("phase-substatus")).toHaveTextContent("5s / 5s");
+  });
+
+  it("UT-PHASE-016: has aria-live polite for accessibility", () => {    render(<PhaseIndicator phase="investigation" />);
     const indicator = screen.getByTestId("phase-indicator");
     expect(indicator).toHaveAttribute("aria-live", "polite");
   });

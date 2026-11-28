@@ -63,4 +63,32 @@ describe("ApprovalsPage read failure boundaries", () => {
     expect(screen.queryByText(/stale list failed/i)).not.toBeInTheDocument();
     expect(screen.queryByText("approval requests is unavailable")).not.toBeInTheDocument();
   });
+
+  it("labels decided requests with their terminal status", async () => {
+    const base = createApprovalFixtureAdapter();
+    const current = await base.list();
+    if (current.status !== "ready") throw new Error("fixture list was not ready");
+    const statuses = ["approved", "rejected", "expired", "decided-elsewhere"] as const;
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      list: vi.fn().mockResolvedValue({
+        ...current,
+        data: statuses.map((status, index) => ({
+          ...current.data[index % current.data.length],
+          requestId: `rar-status-${index}`,
+          status,
+        })),
+      }),
+    };
+
+    renderApprovals(adapter);
+
+    const filter = await screen.findByRole("combobox");
+    fireEvent.change(filter, { target: { value: "all" } });
+
+    expect((await screen.findAllByText("Approved")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Rejected").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Expired").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Decided elsewhere").length).toBeGreaterThan(0);
+  });
 });

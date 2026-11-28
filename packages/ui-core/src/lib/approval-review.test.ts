@@ -204,6 +204,40 @@ describe("approval review fixture model", () => {
     expect(submitter.principal).toBe("operator-a");
     expect(review.reviewer).toBeNull();
   });
+
+  it("returns stale when the reviewed content version no longer matches the fixture", async () => {
+    const adapter = createApprovalFixtureAdapter();
+    const result = await adapter.decide({
+      requestId: "rar-demo-02",
+      requestUid: "rar-demo-02-uid",
+      decision: "Approved",
+      reason: "The reviewed proposal is acceptable.",
+      reviewedContentVersion: "rar-demo-02/review-v2",
+      reviewer: FIXTURE_REVIEWER,
+    });
+
+    expect(result).toEqual({
+      status: "stale",
+      message: "The reviewed fixture content is stale. Re-read before deciding.",
+    });
+  });
+
+  it("returns unknown when the decision reason is blank", async () => {
+    const adapter = createApprovalFixtureAdapter();
+    const result = await adapter.decide({
+      requestId: "rar-demo-02",
+      requestUid: "rar-demo-02-uid",
+      decision: "Approved",
+      reason: "   ",
+      reviewedContentVersion: "rar-demo-02/review-v1",
+      reviewer: FIXTURE_REVIEWER,
+    });
+
+    expect(result).toEqual({
+      status: "unknown",
+      message: "A decision reason is required.",
+    });
+  });
 });
 
 // #180 / kubernaut #2586: RCA confidence and workflow-selection confidence

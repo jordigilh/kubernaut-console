@@ -68,4 +68,51 @@ describe("useUser", () => {
     const callArgs = fetchSpy.mock.calls[0];
     expect(callArgs[1]?.signal).toBeInstanceOf(AbortSignal);
   });
+
+  // getInitials branch coverage (SI-10: identity display must degrade
+  // gracefully for every provider payload shape).
+  it("UT-CONSOLE-USER-005: single-part names use the first two characters", async () => {
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ preferredUsername: "admin", email: "admin@example.com" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const { result } = renderHook(() => useUser());
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.initials).toBe("AD");
+  });
+
+  it("UT-CONSOLE-USER-006: name equal to email falls back to the email local part", async () => {
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ preferredUsername: "ops@example.com", email: "ops@example.com" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const { result } = renderHook(() => useUser());
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.initials).toBe("OP");
+  });
+
+  it("UT-CONSOLE-USER-007: missing identity fields render the placeholder initials", async () => {
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const { result } = renderHook(() => useUser());
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.name).toBe("");
+    expect(result.current.email).toBe("");
+    expect(result.current.initials).toBe("??");
+  });
+
+  it("UT-CONSOLE-USER-008: non-auth failure statuses surface as an error", async () => {
+    fetchSpy.mockResolvedValue(new Response(null, { status: 503 }));
+    const { result } = renderHook(() => useUser());
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.error).toBe("HTTP 503");
+  });
 });

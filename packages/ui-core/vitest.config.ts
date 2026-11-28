@@ -14,7 +14,12 @@ export default defineConfig({
       include: ["src/**/*.{ts,tsx}"],
       exclude: [
         "src/**/*.test.{ts,tsx}",
-        "src/**/*.stories.{tsx}",
+        // Storybook designer demos — validated by the visual-regression lane,
+        // not unit tests (itemized in the 2026-11-27 production-readiness
+        // audit's exclusion list). NOTE: must be a plain glob; the previous
+        // "src/**/*.stories.{tsx}" single-element brace group is treated
+        // literally by picomatch and silently matched nothing.
+        "src/**/*.stories.tsx",
         "src/test/**",
         "src/spikes/**",
       ],

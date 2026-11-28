@@ -176,8 +176,26 @@ else
     && pass "Console enabled in Kubernaut CR" || fail "Console is not enabled in Kubernaut CR"
   jq -e '.items[0].spec.apiFrontend.enabled == true' <<<"$cr_json" >/dev/null 2>&1 \
     && pass "API Frontend enabled in Kubernaut CR" || fail "API Frontend is not enabled in Kubernaut CR"
-  jq -e '.items[0].spec.gateway.enabled == false' <<<"$cr_json" >/dev/null 2>&1 \
-    && pass "Gateway disabled for console-driven lane" || fail "Gateway must be disabled for this console-driven lane"
+  # Operator-default CR posture (locked decision: full stack everywhere).
+  # The lane builds and loads the gateway image and runs the operator-default
+  # Kubernaut CR, so gateway must be enabled and its controller Ready — the
+  # old "gateway must be disabled" assertion contradicted the full-stack
+  # decision and would fail every run once setup-demo-infra stops overriding
+  # the CR.
+  jq -e '.items[0].spec.gateway.enabled == true' <<<"$cr_json" >/dev/null 2>&1 \
+    && pass "Gateway enabled in Kubernaut CR (operator default)" || fail "Gateway must be enabled in Kubernaut CR (operator-default full stack)"
+  # Detect the deployed gateway flavor (local mode's runtime manifest does
+  # not carry a gateway type; the workflow deploys the dispatched type in
+  # both modes).
+  detected_gateway_type="eaigw"
+  if hub get deployment mcp-gateway-controller -n "$EXPECTED_GATEWAY_NAMESPACE" >/dev/null 2>&1; then
+    detected_gateway_type="kuadrant"
+  fi
+  if [[ "$detected_gateway_type" == "kuadrant" ]]; then
+    check_deployment "Gateway" "$HUB_KUBECONFIG" "$EXPECTED_GATEWAY_NAMESPACE" mcp-gateway-controller
+  else
+    check_deployment "Gateway" "$HUB_KUBECONFIG" envoy-gateway-system envoy-gateway
+  fi
   if [[ "$MODE" == "fleet" ]]; then
     jq -e '.items[0].spec.fleet.enabled == true' <<<"$cr_json" >/dev/null 2>&1 \
       && pass "Fleet enabled in Kubernaut CR" || fail "Fleet is not enabled in Kubernaut CR"

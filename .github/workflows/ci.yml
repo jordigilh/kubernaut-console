@@ -23,6 +23,13 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Audit production dependencies (SI-2 / ASVS V1.7)
+        # High-severity advisory gate on production dependencies — the set
+        # shipped in the container image. Dev-tool advisories (e.g. wait-on's
+        # joi chain) do not ship and are handled by the grouped Dependabot
+        # updates instead.
+        run: pnpm audit --audit-level=high --prod
+
       - name: Lint
         run: pnpm lint
 

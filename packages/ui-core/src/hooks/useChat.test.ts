@@ -947,6 +947,102 @@ describe("useChat", () => {
         expect(result.current.connectionStatus).toBe("lost");
       });
     });
+
+    it("UT-CONSOLE-CHAT-014a: onConnectionLost after a terminal event stays connected", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      mockedStream.mockImplementation(async (_req, opts) => {
+        opts.onEvent({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          status: { state: "completed", message: { role: "agent", parts: [{ kind: "text", text: "done" }] } },
+          final: true,
+        });
+        opts.onComplete?.();
+        opts.onConnectionLost?.();
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.isStreaming).toBe(false);
+      });
+      // The turn already ended; a post-terminal transport drop must not
+      // flip the UI back to a "lost" connection.
+      expect(result.current.connectionStatus).not.toBe("lost");
+    });
+
+    it("UT-CONSOLE-CHAT-013a: onReconnecting after a terminal event stays connected", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      mockedStream.mockImplementation(async (_req, opts) => {
+        opts.onEvent({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          status: { state: "input-required", message: { role: "agent", parts: [{ kind: "text", text: "decision" }] } },
+          final: true,
+        });
+        opts.onComplete?.();
+        opts.onReconnecting?.(1);
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.isStreaming).toBe(false);
+      });
+      expect(result.current.connectionStatus).not.toBe("reconnecting");
+    });
+
+    it("UT-CONSOLE-CHAT-014b: onStreamInterrupted surfaces the interruption message", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      mockedStream.mockImplementation(async (_req, opts) => {
+        opts.onStreamInterrupted?.();
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.connectionStatus).toBe("interrupted");
+      });
+      expect(result.current.error).toBeTruthy();
+      expect(result.current.isStreaming).toBe(false);
+    });
+
+    // friendlyError maps raw transport failures to operator-readable text;
+    // every classification branch must produce its distinct message.
+    it.each([
+      ["fetch failed", "Unable to reach the server. Check your connection and try again."],
+      ["HTTP 502 Bad Gateway", "The server encountered an error. Please try again in a moment."],
+      ["HTTP 401 Unauthorized", "Your session has expired. Please sign in again."],
+      ["HTTP 429 Too Many Requests", "Too many requests. Please wait a moment before trying again."],
+      ["request timeout after 30s", "The request timed out. Please try again."],
+      ["maximum retries exceeded", "Connection lost after multiple retries. Please check your network."],
+      ["something novel", "something novel"],
+    ])("UT-CONSOLE-CHAT-014c: classifies %j", async (raw, expected) => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      vi.mocked(streamFn).mockImplementation(async (_req, opts) => {
+        opts.onError(new Error(raw));
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => expect(result.current.error).toBe(expected));
+    });
   });
 
   // SC-5: Cancel stream control
