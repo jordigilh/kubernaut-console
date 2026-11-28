@@ -872,6 +872,23 @@ jobs:
           sudo apt-get install --yes --no-install-recommends podman jq shellcheck uidmap slirp4netns fuse-overlayfs
           podman info
 
+      - name: Raise inotify limits for the full-stack Kind node
+        # The full-stack lane runs 13 kubernaut services, each opening
+        # fsnotify watchers (CA/log-level/config/credential) plus the control
+        # plane's own watches. On the shared host kernel this exhausts the
+        # default fs.inotify.max_user_instances (128), killing whichever
+        # service initializes its watchers last with "couldn't initialize
+        # inotify: too many open files" (observed rotating across
+        # apifrontend, remediationorchestrator, and authwebhook in runs
+        # 46163423154-46169451831). Kind node containers inherit the host
+        # kernel limits, so raise them on the runner before provisioning.
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo sysctl -w fs.inotify.max_user_instances=512
+          sudo sysctl -w fs.inotify.max_user_watches=1048576
+          sysctl fs.inotify.max_user_instances fs.inotify.max_user_watches
+
       - name: Install pinned Kubernetes tooling
         shell: bash
         run: |
