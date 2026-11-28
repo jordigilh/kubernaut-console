@@ -154,6 +154,7 @@ emit_interactive_selector() {
   done
   cat <<YAML
       - name: "${sel_name}"
+        caller: "af"
         keywords: ["${ns}"]
         match_last_only: false
         tool_call:
@@ -193,6 +194,7 @@ emit_autonomous_selector() {
   local sel_name="$1" ns="$2" kind="$3" name="$4" api_version="$5" description="$6"
   cat <<YAML
       - name: "${sel_name}"
+        caller: "af"
         keywords: ["${ns}"]
         match_last_only: false
         tool_call:
@@ -213,10 +215,13 @@ YAML
 # emit_signal_selector <selector-name> <signal-pattern> <workflow-name>
 #   <ns> <kind> <name> <api-version>
 # Signal-based selectors carry the workflow_id for server-side autonomous
-# selection (AIAnalysis's LLM turn keys off the RR's signal name and has no
-# chat tools, so the selector's workflow_id drives the proposal). The
-# tool_call is required by the override schema; it is inert on tool-less
-# text-mode requests.
+# selection (AIAnalysis's tool-less LLM turn keys off the RR signal; the
+# workflow_id drives its proposal in text mode). The tool_call is required
+# by the override schema; it uses a KA-valid three-step discovery tool name
+# so that, if KubernautAgent's own RCA loop matches this selector by
+# signal, the scripted call is executable in KA's toolset instead of
+# injecting a nonexistent AF-only tool (the hijack failure mode documented
+# in mock-llm's own ka_tool_call_e2e scenario test).
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" ns="$4" kind="$5" name="$6" api_version="$7"
   local uuid
@@ -227,7 +232,7 @@ emit_signal_selector() {
         match_last_only: false
         workflow_id: "${uuid}"
         tool_call:
-          name: "kubernaut_remediate"
+          name: "list_available_actions"
           arguments:
             namespace: "${ns}"
             kind: "${kind}"

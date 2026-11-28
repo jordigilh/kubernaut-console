@@ -78,6 +78,7 @@ for k in kws:
 # Interactive chain shape (ADR-009 §13).
 i = by["console_e2e_approval"]
 assert i["match_last_only"] is False
+assert i["caller"] == "af", "chat selectors must be scoped to the AF agent (KA's loop must not be hijacked)"
 assert [i["tool_call"]["name"],
         i["next_tool_call"]["name"],
         i["next_tool_call"]["next_tool_call"]["name"]] == [
@@ -111,6 +112,7 @@ assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remedia
 # Signal-based selectors carry registered workflow IDs.
 sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
+assert sig["tool_call"]["name"] == "list_available_actions", "signal selectors must use a KA-valid tool name"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
 assert sorted(cfg["scenarios"]) == ["crashloop", "oomkilled"], "scenario overrides"
