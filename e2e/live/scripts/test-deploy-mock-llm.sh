@@ -32,6 +32,8 @@ for a in "\$@"; do
   [[ "\$a" == increase-memory-limits-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000001"; exit 0; }
   [[ "\$a" == crashloop-rollback-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000002"; exit 0; }
   [[ "\$a" == fix-statefulset-pvc-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000003"; exit 0; }
+  [[ "\$a" == rollback-deployment-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000004"; exit 0; }
+  [[ "\$a" == crashloop-rollback-risk-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000005"; exit 0; }
 done
 exit 0
 EOF
@@ -82,6 +84,12 @@ assert [i["tool_call"]["name"],
     "kubernaut_investigate", "kubernaut_discover_workflows", "kubernaut_present_decision"]
 assert i["next_tool_call"]["arguments"]["rr_id"] == "$from_tool:kubernaut_investigate:rr_id"
 pd = i["next_tool_call"]["next_tool_call"]["arguments"]
+assert pd["rr_id"] == "$from_tool:kubernaut_investigate:rr_id", "present_decision must carry rr_id for the execute path"
+c = by["console_e2e_lifecycle"]
+lc_opts = c["next_tool_call"]["next_tool_call"]["arguments"]["options"]
+assert [o["name"] for o in lc_opts] == ["crashloop-rollback-v1", "rollback-deployment-v1", "crashloop-rollback-risk-v1"], lc_opts
+assert lc_opts[0]["recommended"] is True and not lc_opts[1].get("recommended")
+
 assert pd["options"][0]["name"] == "fix-statefulset-pvc-v1"
 assert pd["options"][0]["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 assert pd["options"][0]["recommended"] is True

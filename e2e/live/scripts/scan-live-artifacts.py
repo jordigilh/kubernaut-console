@@ -111,6 +111,7 @@ def main() -> None:
 
     secret_values = read_secret_files(args.secret_file)
     violations: list[tuple[Path, str]] = []
+    violation_details: list[tuple[Path, str, int, str]] = []
     seen: set[Path] = set()
 
     for path in iter_files(args.paths):
@@ -136,11 +137,26 @@ def main() -> None:
                     continue
             if pattern.search(data):
                 violations.append((path, label))
+                # Diagnostic aid: report the line number and the matched KEY
+                # (never the value) so over-broad or novel patterns can be
+                # identified from the failure output alone.
+                key_extractor = re.compile(
+                    rb"(?i)\b(password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credentials?|access[_-]?token|refresh[_-]?token|id[_-]?token)\b"
+                )
+                for match in pattern.finditer(data):
+                    line = data.count(b"\n", 0, match.start()) + 1
+                    span = data[match.start():match.end()]
+                    key = key_extractor.search(span)
+                    key_name = key.group(1).decode(errors="replace") if key else "<pattern>"
+                    violation_details.append((path, label, line, key_name))
+                break
 
     if violations:
         print("Live-E2E artifact security scan failed:")
         for path, rule in sorted(set(violations), key=lambda item: (str(item[0]), item[1])):
             print(f" - {path}: {rule}")
+        for path, rule, line, key in sorted(set(violation_details), key=lambda item: (str(item[0]), item[1], item[2])):
+            print(f"   detail (value never shown): {path.name}:{line} matched key {key!r}")
         raise SystemExit(1)
 
     print(f"Live-E2E artifact security scan passed: {len(seen)} file(s)")

@@ -125,7 +125,7 @@ fi
 workflow_count="$(jq -r '.items | length' <<<"$workflow_json")"
 action_count="$(jq -r '.items | length' <<<"$action_json")"
 
-for workflow in crashloop-rollback-v1 fix-statefulset-pvc-v1 increase-memory-limits-v1; do
+for workflow in crashloop-rollback-v1 fix-statefulset-pvc-v1 increase-memory-limits-v1 rollback-deployment-v1 crashloop-rollback-risk-v1; do
   kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" get remediationworkflow "$workflow" -n "$PLATFORM_NS" >/dev/null
 done
 

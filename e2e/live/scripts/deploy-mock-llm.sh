@@ -128,14 +128,30 @@ cluster_id_arg_yaml() {
 }
 
 # emit_interactive_selector <selector-name> <ns> <kind> <name> <api-version>
-#   <workflow-name> <severity> <summary>
+#   <workflow-name> <severity> <summary> [alternative-workflow ...]
 # Renders one investigate -> discover -> present_decision chain. Workflow
-# options carry the real catalog UUID and name the specs assert.
+# options carry the real catalog UUID and name the specs assert; the
+# present_decision payload carries rr_id (resolved from the investigate
+# result) because the Console's execute path reads it from the decision
+# artifact to drive kubernaut_select_workflow.
 emit_interactive_selector() {
   local sel_name="$1" ns="$2" kind="$3" name="$4" api_version="$5" \
     workflow_name="$6" severity="$7" summary="$8"
-  local uuid
+  shift 8
+  local uuid option_yaml="" alt_name alt_uuid
   uuid="$(workflow_uuid "$workflow_name")" || exit 1
+  option_yaml="                - workflow_id: \"${uuid}\"
+                  name: \"${workflow_name}\"
+                  description: \"Recommended remediation for this fixture\"
+                  risk: \"low\"
+                  recommended: true"
+  for alt_name in "$@"; do
+    alt_uuid="$(workflow_uuid "$alt_name")" || exit 1
+    option_yaml+=$'\n'"                - workflow_id: \"${alt_uuid}\"
+                  name: \"${alt_name}\"
+                  description: \"Valid lower-confidence alternative\"
+                  risk: \"medium\""
+  done
   cat <<YAML
       - name: "${sel_name}"
         keywords: ["${ns}"]
@@ -155,6 +171,7 @@ emit_interactive_selector() {
             name: "kubernaut_present_decision"
             arguments:
               session_id: "console-e2e"
+              rr_id: "\$from_tool:kubernaut_investigate:rr_id"
               summary: "${summary}"
               rca:
                 severity: "${severity}"
@@ -166,11 +183,7 @@ emit_interactive_selector() {
                 tool_calls_count: 3
                 llm_turns: 3
               options:
-                - workflow_id: "${uuid}"
-                  name: "${workflow_name}"
-                  description: "Recommended remediation for this fixture"
-                  risk: "low"
-                  recommended: true
+${option_yaml}
 YAML
 }
 
@@ -252,15 +265,18 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_rr \
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_summary \
   "$(fixture_ns console-e2e-contract-3)" Deployment worker apps/v1 \
   crashloop-rollback-v1 high \
-  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
+  "The worker Deployment is in CrashLoopBackOff after a bad release." \
+  rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_full_remediation \
   "$(fixture_ns console-e2e-full-remediation-3)" Deployment worker apps/v1 \
   crashloop-rollback-v1 high \
-  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
+  "The worker Deployment is in CrashLoopBackOff after a bad release." \
+  rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle \
   "$(fixture_ns console-e2e-lifecycle-3)" Deployment worker apps/v1 \
   crashloop-rollback-v1 high \
-  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
+  "The worker Deployment is in CrashLoopBackOff after a bad release." \
+  rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle_oom \
   "$(fixture_ns console-e2e-lifecycle-2)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 critical \
