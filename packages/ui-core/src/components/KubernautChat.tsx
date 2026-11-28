@@ -5,7 +5,8 @@ import { checkConsoleAccess } from "../lib/access-check";
 import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
 import { clearConsoleSessionState } from "../lib/session-state";
-import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider, type ChatOwnerScopeProp } from "./ChatContainer";
+import { deriveChatHistoryKeys, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
@@ -46,8 +47,13 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
   const sourceRef = useRef<{ provider: KubernautAuthProvider; backendUrl: string } | null>(null);
   const cleanupPendingRef = useRef(false);
   const principalKeyRef = useRef<string | undefined>(undefined);
+  const activeAuthSessionRef = useRef<string | undefined>(undefined);
 
   const backendIncarnationRef = useRef<string | undefined>(undefined);
+  // #167: outgoing-scope capture for the D9 sweep, stashed before the refs
+  // are cleared/overwritten; consumed by the source-change cleanup branch.
+  const pendingSweepRef = useRef<{ source: string; principal: string; keys: ChatHistoryKeys | undefined } | undefined>(undefined);
+  const activeHistoryKeysRef = useRef<ChatHistoryKeys | undefined>(undefined);
   const isGenerationCurrent = useCallback((generation: number) => (
     lifecycleActiveRef.current &&
     generationRef.current === generation &&
@@ -58,6 +64,8 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     if (generation === undefined || !isGenerationCurrent(generation)) return;
     lifecycleActiveRef.current = false;
     backendIncarnationRef.current = undefined;
+    // #167: capture the outgoing principal before clearing (D9).
+    const outgoingPrincipal = principalKeyRef.current;
     principalKeyRef.current = undefined;
     setLifecycle(null);
     setUser(null);
@@ -66,6 +74,20 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     try {
       clearConsoleSessionState();
       cleanupPendingRef.current = false;
+      // #167 (D9): identity-loss-only sweep. Transient/retryable failures
+      // (authentication-unavailable, backend-incarnation-*) never destroy
+      // history — auth loading during reload is not explicit logout.
+      if (isIdentityLossSweepReason(reason)) {
+        if (reason === "principal-replaced") {
+          // Restricted to the outgoing principal's partitions; a newer
+          // owner's data is never erased.
+          const principalHash = activeHistoryKeysRef.current?.tombstone;
+          if (outgoingPrincipal && principalHash) sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash });
+        } else {
+          sweepScopedChatHistory(localStorage, { mode: "all" });
+        }
+      }
+      activeHistoryKeysRef.current = undefined;
     } catch {
       cleanupPendingRef.current = true;
       setAuthError("Unable to clear console session storage. Reload to retry.");
@@ -128,6 +150,13 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     const generation = ++generationRef.current;
     activeGenerationRef.current = generation;
     lifecycleActiveRef.current = false;
+    // #167: stash the outgoing scope before the refs are overwritten — the
+    // passive effect's cleanup branch consumes it for the D9 restricted sweep.
+    pendingSweepRef.current = {
+      source: previous.backendUrl,
+      principal: principalKeyRef.current ?? "",
+      keys: activeHistoryKeysRef.current,
+    };
     backendIncarnationRef.current = undefined;
     principalKeyRef.current = undefined;
     cleanupPendingRef.current = true;
@@ -159,6 +188,15 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
       setVerifiedSource(null);
       try {
         clearConsoleSessionState();
+        // #167 (D9): source-change sweep — restricted to the outgoing
+        // {source, principal} partitions; idempotent under this effect's
+        // StrictMode/authRetry re-runs (pendingSweepRef is consumed once).
+        const pending = pendingSweepRef.current;
+        pendingSweepRef.current = undefined;
+        if (pending?.principal && pending.keys) {
+          sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: pending.keys.tombstone });
+        }
+        activeHistoryKeysRef.current = undefined;
         cleanupPendingRef.current = false;
       } catch {
         // This effect is the boundary that can prove storage cleanup failed;
@@ -226,7 +264,14 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
 
       if (!isCurrent()) return;
       principalKeyRef.current = resolvedUser.principalKey;
+      activeAuthSessionRef.current = resolvedUser.authSession;
       setUser(resolvedUser);
+      // #167: pre-derive the history keys for the verified scope so the D9
+      // restricted sweep can run synchronously at invalidation time.
+      if (resolvedUser.authSession) {
+        void deriveChatHistoryKeys({ source: config.backendUrl, principal: resolvedUser.principalKey, session: resolvedUser.authSession })
+          .then((keys) => { if (isCurrent()) activeHistoryKeysRef.current = keys ?? undefined; });
+      }
 
       if (USE_MOCK) {
         setVerifiedSource({ provider: authProvider, backendUrl: config.backendUrl });
@@ -304,12 +349,15 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
         }
 
         if (revalidationRequested) return;
+        // #167 (D11): a same-principal authSession change is a session
+        // replacement and routes through invalidation (never a silent
+        // provider remount); a different principal is a scope replacement.
         if (verifiedUser.principalKey !== principalKeyRef.current) {
-          // A revalidation result with a different verified principal must
-          // never replace the user in a still-mounted page owner. Invalidate
-          // first so the old owner unmounts, aborts in-flight work, and drops
-          // its page-memory context before a successor lifecycle starts.
           invalidateForGeneration("principal-replaced");
+          return;
+        }
+        if (verifiedUser.authSession !== activeAuthSessionRef.current) {
+          invalidateForGeneration("auth-session-replaced");
           return;
         }
         setUser(verifiedUser);
@@ -339,8 +387,9 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
         // A sign-out notification is sent before navigation can complete. Do
         // not leave the old tab's private transcript visible while the server
         // invalidates the cookie; fence and clear first, then authenticate a
-        // fresh blank lifecycle.
-        invalidateForGeneration();
+        // fresh blank lifecycle. #167 (D9): the named reason triggers the
+        // identity-loss history sweep in every receiving tab.
+        invalidateForGeneration("signout-started");
         return;
       }
       void revalidate();
@@ -409,9 +458,18 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
   return (
     <ConfigContext.Provider value={config}>
       <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
-        <PageLifetimeChatOwnerProvider key={user!.principalKey}>
-          <ChatPresenter />
-        </PageLifetimeChatOwnerProvider>
+        {user!.authSession ? (
+          <ScopedChatOwnerProvider
+            key={`${user!.principalKey}\u0000${user!.authSession}`}
+            scope={{ source: config.backendUrl, principal: user!.principalKey, session: user!.authSession }}
+          >
+            <ChatPresenter />
+          </ScopedChatOwnerProvider>
+        ) : (
+          <PageLifetimeChatOwnerProvider key={user!.principalKey}>
+            <ChatPresenter />
+          </PageLifetimeChatOwnerProvider>
+        )}
       </AuthContext.Provider>
     </ConfigContext.Provider>
   );
