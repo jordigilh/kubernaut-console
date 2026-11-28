@@ -95,7 +95,13 @@ concurrency:
 env:
   ARTIFACT_TAG: console-live-${{ github.run_id }}
   INIT_UBI_MINIMAL_IMAGE: quay.io/kubernaut-ai/kubernaut-console@sha256:68cf5aebbca09c079fccda92b4c86f4a019a8f6878cf30e5b6724f4e2e48657b
-  OAUTH2_PROXY_IMAGE: quay.io/oauth2-proxy/oauth2-proxy@sha256:37c1570c0427e02fc7c947ef2c04e8995b8347b7abc9fcf1dbb4e376a4b221a7
+  # Must track the operator's oauth2-proxy default
+  # (charts/kubernaut-operator/values.yaml OAUTH2_PROXY): the operator's
+  # rendered alpha config (injectRequestHeaders.values[].claimSource)
+  # requires a newer oauth2-proxy than the v7.15.3 digest this lane
+  # previously pinned — the console sidecar crashlooped on
+  # `unknown field "claimSource"` (run 46171919683).
+  OAUTH2_PROXY_IMAGE: quay.io/oauth2-proxy/oauth2-proxy@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916
 
 jobs:
   resolve-pins:
@@ -587,7 +593,7 @@ jobs:
           - name: init-ubi-minimal
             reference: quay.io/kubernaut-ai/kubernaut-console@sha256:68cf5aebbca09c079fccda92b4c86f4a019a8f6878cf30e5b6724f4e2e48657b
           - name: oauth2-proxy
-            reference: quay.io/oauth2-proxy/oauth2-proxy@sha256:37c1570c0427e02fc7c947ef2c04e8995b8347b7abc9fcf1dbb4e376a4b221a7
+            reference: quay.io/oauth2-proxy/oauth2-proxy@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916
     steps:
       - name: Pull pinned auxiliary image
         shell: bash
