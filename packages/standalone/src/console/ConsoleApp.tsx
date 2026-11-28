@@ -91,19 +91,37 @@ export function ConsoleApp({
       productionLinks
       onNavigate={navigate}
       headerActions={
-        <button
-          type="button"
-          className="kn-console-theme-toggle"
-          aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-          onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-        >
-          {theme === "light" ? "Dark theme" : "Light theme"}
-        </button>
+        <>
+          {/* Host-level affordance: the accepted navigation has no chat
+              destination (#170 owns the workspace route), so the shell header
+              keeps a visible return path to the mounted chat at "/". */}
+          <a
+            href="/"
+            aria-label="Chat"
+            onClick={(event) => {
+              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+                event.preventDefault();
+                navigate("/");
+              }
+            }}
+          >
+            Chat
+          </a>
+          <button
+            type="button"
+            className="kn-console-theme-toggle"
+            aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+          >
+            {theme === "light" ? "Dark theme" : "Light theme"}
+          </button>
+        </>
       }
     >
       <div
         ref={routeContent}
         tabIndex={-1}
+        role="group"
         aria-label={routeLabel}
         className="kn-console-route"
       >

@@ -16,8 +16,14 @@ import { screenHeadings, screenReadinessReasons } from "./screen-content";
 import type { ConsoleRoute } from "./routes";
 
 function requestedReferences(route: ConsoleRoute): string[] {
-  const references = Object.entries({ ...route.params, ...route.query }).filter(([, value]) => value !== "");
-  return references.map(([key, value]) => `${key}: ${value}`);
+  // Path references and query filters are rendered separately: a colliding
+  // query key must never replace the record reference identified by the path.
+  const pathReferences = Object.entries(route.params).filter(([, value]) => value !== "");
+  const queryFilters = Object.entries(route.query).filter(([, value]) => value !== "");
+  return [
+    ...pathReferences.map(([key, value]) => `${key}: ${value}`),
+    ...queryFilters.map(([key, value]) => `filter ${key}: ${value}`),
+  ];
 }
 
 /**

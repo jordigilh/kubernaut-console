@@ -41,6 +41,12 @@ describe("UT-CONSOLE-169-001: every screen purpose has a stable production route
     expect(parseConsoleRoute("/approvals/")?.screenId).toBe("approvals.inbox");
     expect(parseConsoleRoute("/settings/console/")?.screenId).toBe("settings.console");
   });
+
+  it("rejects internal empty path segments instead of normalizing them", () => {
+    expect(parseConsoleRoute("/approvals//review/rar-1")).toBeNull();
+    expect(parseConsoleRoute("//approvals")).toBeNull();
+    expect(parseConsoleRoute("/clusters//spoke-a")).toBeNull();
+  });
 });
 
 describe("UT-CONSOLE-169-002: unknown or malformed addresses fail closed", () => {

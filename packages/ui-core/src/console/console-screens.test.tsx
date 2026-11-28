@@ -39,6 +39,16 @@ describe("UT-CONSOLE-169-020: not-live-ready screens are honest about readiness"
     render(<NotLiveReadyScreen route={route("workflows.executions", {}, { workflow: "wf-demo-01" })} />);
     expect(screen.getByText(/workflow: wf-demo-01/)).toBeVisible();
   });
+
+  it("keeps the path reference when a query key collides with it", () => {
+    render(
+      <NotLiveReadyScreen
+        route={route("clusters.detail", { clusterId: "spoke-a" }, { clusterId: "spoke-b" })}
+      />,
+    );
+    expect(screen.getByText(/clusterId: spoke-a/)).toBeVisible();
+    expect(screen.getByText(/filter clusterId: spoke-b/)).toBeVisible();
+  });
 });
 
 describe("UT-CONSOLE-169-021: unknown production routes fail closed", () => {

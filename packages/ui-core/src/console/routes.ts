@@ -85,13 +85,24 @@ function parseQuery(search: string): Record<string, string> {
   return query;
 }
 
+function splitPathname(pathname: string): string[] | null {
+  let path = pathname;
+  // Tolerate exactly one trailing slash; anything else with an internal empty
+  // segment (e.g. `/approvals//review/x`) is not an exact match and must fail
+  // closed rather than silently normalizing to a valid route.
+  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  if (path.includes("//")) return null;
+  return path.split("/").filter((segment) => segment !== "");
+}
+
 /**
  * Resolve a pathname (and optional search string) to a console route.
  * Returns null for any unknown route; an absent or malformed reference never
  * falls back to another screen or record.
  */
 export function parseConsoleRoute(pathname: string, search?: string): ConsoleRoute | null {
-  const segments = pathname.split("/").filter((segment) => segment !== "");
+  const segments = splitPathname(pathname);
+  if (segments === null) return null;
   for (const pattern of orderedPatterns) {
     if (pattern.segments.length !== segments.length) continue;
     const params: Record<string, string> = {};

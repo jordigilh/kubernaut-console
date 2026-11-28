@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { ConsoleApp } from "./ConsoleApp";
@@ -57,7 +57,8 @@ describe("UT-CONSOLE-169-050: shared shell renders the accepted navigation", () 
 
   it("fails closed when no section is granted", () => {
     renderApp({ access: [] });
-    expect(screen.queryByRole("link")).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "Console navigation" });
+    expect(within(nav).queryByRole("link")).toBeNull();
   });
 });
 
@@ -78,7 +79,23 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     await clickNav("Workflows");
     expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
     expect(screen.getByText(/Not live-ready/i)).toBeVisible();
-    expect(document.activeElement).toHaveAttribute("aria-label", "Workflows");
+    const focused = document.activeElement as HTMLElement | null;
+    expect(focused).not.toBeNull();
+    expect(focused).toHaveAttribute("role", "group");
+    expect(focused).toHaveAccessibleName("Workflows");
+  });
+
+  it("keeps a visible return path to the chat from console screens", async () => {
+    chatMounts = 0;
+    renderApp();
+    await clickNav("Workflows");
+    const chatLink = screen.getByRole("link", { name: "Chat" });
+    expect(chatLink).toHaveAttribute("href", "/");
+    await act(async () => {
+      chatLink.click();
+    });
+    await waitFor(() => expect(screen.getByTestId(CHAT_LABEL)).toBeVisible());
+    expect(chatMounts).toBe(1);
   });
 
   it("keeps the chat mounted but hidden on other routes (view change is not cancellation)", async () => {

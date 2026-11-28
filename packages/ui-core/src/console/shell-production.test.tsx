@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ConsoleShell } from "./foundation";
 import { navigationFor } from "./registry";
@@ -72,5 +72,61 @@ describe("UT-CONSOLE-169-031: shell SPA navigation", () => {
       </ConsoleShell>,
     );
     expect(screen.getByRole("button", { name: "toggle" })).toBeVisible();
+  });
+
+  it("keeps focus on More when a same-route secondary link closes the narrow menu", async () => {
+    vi.stubGlobal("matchMedia", vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 699px)",
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })));
+    try {
+      const onNavigate = vi.fn();
+      render(
+        <ConsoleShell
+          access={ALL}
+          topology="fleet"
+          current="workflows"
+          hrefs={HREFS}
+          productionLinks
+          onNavigate={onNavigate}
+        >
+          <p>content</p>
+        </ConsoleShell>,
+      );
+      const more = screen.getByRole("button", { name: /More/ });
+      fireEvent.click(more);
+      // Same-route secondary activation: the route hook no-ops, so nothing
+      // else takes focus after the menu hides the focused link.
+      fireEvent.click(screen.getByRole("link", { name: "Workflows" }));
+      expect(onNavigate).toHaveBeenCalledWith("/workflows");
+      await waitFor(() => expect(more).toHaveFocus());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not move focus when the wide layout keeps secondary links visible", () => {
+    const onNavigate = vi.fn();
+    render(
+      <ConsoleShell
+        access={ALL}
+        topology="fleet"
+        current="workflows"
+        hrefs={HREFS}
+        productionLinks
+        onNavigate={onNavigate}
+      >
+        <p tabIndex={-1}>content</p>
+      </ConsoleShell>,
+    );
+    const outside = screen.getByText("content");
+    outside.focus();
+    fireEvent.click(screen.getByRole("link", { name: "Workflows" }));
+    expect(document.activeElement).toBe(outside);
   });
 });

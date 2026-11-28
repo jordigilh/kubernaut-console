@@ -87,7 +87,24 @@ export function ConsoleShell({ access, topology, current, hrefs, theme = "light"
   const currentSecondary = secondary.find((item) => item.id === current);
   function renderItem(item: NavigationItem) {
     const href = item.availability === "available" || (fixtureNavigation && item.availability === "deferred") ? hrefs[item.id] : undefined;
-    return href ? <a key={item.id} href={href} aria-current={current === item.id ? "page" : undefined} onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { setOpen(false); if (onNavigate) { event.preventDefault(); onNavigate(href); } } }}>{item.label}</a> : <span key={item.id} className="kn-foundation-deferred">{item.label}<small>{item.availability === "topology-unknown" ? "Topology unavailable" : "Deferred"}</small></span>;
+    return href ? <a key={item.id} href={href} aria-current={current === item.id ? "page" : undefined} onClick={(event) => {
+      if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+        const anchor = event.currentTarget;
+        const wasOpen = open;
+        const inSecondary = anchor.closest(".kn-foundation-secondary") !== null;
+        setOpen(false);
+        if (onNavigate) { event.preventDefault(); onNavigate(href); }
+        // Same-route activation in the narrow menu hides the focused link
+        // without a route change (the route hook no-ops for the current URL),
+        // which would drop focus to the document body. Keep focus inside the
+        // console on the More control; wide layouts never hide the link.
+        if (wasOpen && inSecondary && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 699px)").matches) {
+          window.requestAnimationFrame(() => {
+            if (document.activeElement === document.body) more.current?.focus();
+          });
+        }
+      }
+    }}>{item.label}</a> : <span key={item.id} className="kn-foundation-deferred">{item.label}<small>{item.availability === "topology-unknown" ? "Topology unavailable" : "Deferred"}</small></span>;
   }
   return <div className="kn-foundation" data-theme={theme}>
     <header className="kn-foundation-header"><img src={consoleLogo} alt="Kubernaut" /><strong>Kubernaut</strong>{headerActions && <div className="kn-foundation-header-actions">{headerActions}</div>}</header>
