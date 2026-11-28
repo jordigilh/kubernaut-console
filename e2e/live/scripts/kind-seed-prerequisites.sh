@@ -54,11 +54,22 @@ if [[ "$MODE" == "fleet" ]]; then
   export FLEET_EXECUTION_CLUSTER_ID="hub"
 fi
 
+# The workflow job env exports HUB/SPOKE kubeconfig paths unconditionally
+# (the spoke path names a cluster that only exists in fleet mode). The
+# demo-scenarios seed scripts switch to fleet semantics when either
+# variable is set — and a blanked-but-still-exported SPOKE_KUBECONFIG trips
+# their "fleet seeding requires both" validation — so scrub both from the
+# local-mode seed invocations only (run 46177349332).
+seed_env=()
+if [[ "$MODE" != "fleet" ]]; then
+  seed_env=(env -u HUB_KUBECONFIG -u SPOKE_KUBECONFIG)
+fi
+
 echo "==> Seeding ActionType catalog"
-run_bounded 180 bash "$SCENARIOS_DIR/scripts/seed-action-types.sh" --timeout 120
+run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-action-types.sh" --timeout 120
 
 echo "==> Seeding RemediationWorkflow catalog"
-run_bounded 180 bash "$SCENARIOS_DIR/scripts/seed-workflows.sh"
+run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-workflows.sh"
 
 echo "==> Waiting for required catalog resources to become registered and Active"
 catalog_deadline=$((SECONDS + CATALOG_TIMEOUT_SECONDS))
@@ -132,9 +143,9 @@ canonical_aa="$SCENARIOS_DIR/deploy/defaults/approval-policy.rego"
 [[ -f "$canonical_sp" && -f "$canonical_aa" ]] || { echo "error: canonical policies are missing" >&2; exit 1; }
 
 kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" get configmap signalprocessing-policy -n "$PLATFORM_NS" -o json \
-  | jq -er '.data["policy.rego"]' > "$tmp_dir/signalprocessing-policy.rego"
+  | jq -jer '.data["policy.rego"]' > "$tmp_dir/signalprocessing-policy.rego"
 kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" get configmap aianalysis-policy -n "$PLATFORM_NS" -o json \
-  | jq -er '.data["approval.rego"]' > "$tmp_dir/approval-policy.rego"
+  | jq -jer '.data["approval.rego"]' > "$tmp_dir/approval-policy.rego"
 cmp -s "$canonical_sp" "$tmp_dir/signalprocessing-policy.rego" || {
   echo "error: signalprocessing-policy differs from the pinned scenario policy" >&2
   exit 1

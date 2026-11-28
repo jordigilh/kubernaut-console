@@ -38,9 +38,9 @@ chmod 700 "$OUTPUT"
 
 redact() {
   sed -E \
-    -e 's/((private[_-]?key|credentials?)[[:space:]]*[[:punct:]]?[[:space:]]*[:=][[:space:]]*)[[:punct:]]?[^[:space:],}]+/\1<REDACTED>/Ig' \
+    -e 's/(^|[^[:alnum:]_-])((private[_-]?key|credentials?)[[:space:]]*[[:punct:]]?[[:space:]]*[:=][[:space:]]*[[:punct:]]?)[^[:space:],}]+/\1\2<REDACTED>/Ig' \
     -e 's/(Bearer[[:space:]]+)[A-Za-z0-9._~+\/-]+/\1<REDACTED>/Ig' \
-    -e 's/((api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization|credential|access[_-]?token|refresh[_-]?token|id[_-]?token)[[:space:]]*[:=][[:space:]]*)[^,[:space:]}"'"'"']+/\1<REDACTED>/Ig' \
+    -e 's/(^|[^[:alnum:]_-])((api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization|credential|access[_-]?token|refresh[_-]?token|id[_-]?token)[[:space:]]*[:=][[:space:]]*)[^,[:space:]}"'"'"']+/\1\2<REDACTED>/Ig' \
     -e 's/("(api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization|credential|access[_-]?token|refresh[_-]?token|id[_-]?token)"[[:space:]]*:[[:space:]]*")[^"]*(")/\1<REDACTED>\3/Ig' \
     -e 's/[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}/<REDACTED>/g'
 }
