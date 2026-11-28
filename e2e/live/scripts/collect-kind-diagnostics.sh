@@ -195,6 +195,16 @@ redact_must_gather_output() {
       [[ "$(wc -c <"$file")" -gt 2097152 ]] && continue
       grep -Iq . "$file" 2>/dev/null || continue
       redact <"$file" >"${file}.redacted" 2>/dev/null && mv "${file}.redacted" "$file"
+      # Post-redaction audit aid: if a credential-assignment shape survives
+      # redaction, log the file, line, and KEY (never the value) so the
+      # failure is diagnosable from the step log even when the upload is
+      # blocked by the scan.
+      grep -inE "(^|[^[:alnum:]_-])(password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credentials?|access[_-]?token|refresh[_-]?token|id[_-]?token)[[:space:]]*[:=][[:space:]]*[^[:space:],}][^[:space:],}]*" "$file" 2>/dev/null \
+        | grep -viE "<REDACTED>|:[[:space:]]*(null|none|true|false)([[:space:],}]|$)" \
+        | while IFS= read -r match; do
+            printf 'post-redaction credential-shape survivor: %s (value masked)\n' \
+              "$(printf '%s' "$match" | sed -E 's/(:[[:space:]]*).+$/\1<VALUE-MASKED>/')" >&2
+          done
     done < <(find "$directory" -type f -print0)
   done
 }
