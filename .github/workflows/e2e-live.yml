@@ -1120,7 +1120,9 @@ jobs:
             --cluster-name "${HUB_CLUSTER_NAME}" \
             --image "localhost/mock-llm:${ARTIFACT_TAG}" \
             --image-archive "${image_archive}" \
-            --namespace kubernaut-system
+            --namespace kubernaut-system \
+            --ns-suffix "${LIVE_E2E_NS_SUFFIX}" \
+            --cluster-id "${LIVE_E2E_FLEET_CLUSTER_ID}"
 
       - name: Preflight the running topology
         id: preflight
