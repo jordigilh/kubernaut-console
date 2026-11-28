@@ -14,6 +14,7 @@ import {
   type ChatStorage,
 } from "../lib/session-state";
 import type { PageChatSession } from "../lib/page-chat-session";
+import type { ChatHistoryStore, RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
@@ -307,8 +308,22 @@ export function useChat() {
   return useChatWithSession();
 }
 
-/** Internal seam: callers of the public no-argument hook keep legacy behavior. */
-export function useChatWithSession(session?: PageChatSession) {
+/**
+ * Internal seam: callers of the public no-argument hook keep legacy behavior.
+ * `history` wires the #167 browser-owned scoped store: hydration happens at
+ * the state initializers (no post-mount flash), the guarded persist effect
+ * runs on message/phase change, `clearHistory` deletes the snapshot, and
+ * rrIds observed on the live stream are recorded for D10 provenance
+ * (restored rrIds never drive status/approval/reset effects).
+ */
+export interface ChatHistoryIntegration {
+  store: ChatHistoryStore;
+  restored: RestoredChatHistory | null;
+  /** Supplies the owner layer's current draft at save time. */
+  getDraft(): string;
+}
+
+export function useChatWithSession(session?: PageChatSession, history?: ChatHistoryIntegration) {
   const authCtx = useContext(AuthContext);
   const configCtx = useContext(ConfigContext);
   if (session !== undefined && (!session || !session.storage ||
@@ -317,9 +332,13 @@ export function useChatWithSession(session?: PageChatSession) {
     typeof session.clearConversation !== "function")) {
     throw new Error("Invalid page chat session");
   }
+  if (history !== undefined && (!history || !history.store || typeof history.getDraft !== "function")) {
+    throw new Error("Invalid chat history integration");
+  }
   const storage = session?.storage;
+  const restored = history?.restored ?? null;
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(storage));
+  const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? loadMessages(storage));
   const [isStreaming, setIsStreaming] = useState(false);
   const initialContext = loadContextId(storage);
   const contextIdRef = useRef<string | undefined>(initialContext);
@@ -343,13 +362,26 @@ export function useChatWithSession(session?: PageChatSession) {
     [],
   );
   const [investigationStartTime, setInvestigationStartTime] = useState<number | undefined>(undefined);
-  const [currentPhase, setCurrentPhase] = useState<ChatMessage["phase"]>(() => loadPersistedPhase(storage));
+  const [currentPhase, setCurrentPhase] = useState<ChatMessage["phase"]>(() => restored?.phase ?? loadPersistedPhase(storage));
+
+  // D10: rrIds observed on the live stream after restore. Restored rrIds
+  // start absent; only live events (or a new send's events) make an rrId
+  // eligible to drive useRRStatus, the approval fetch and the
+  // session-reset effect.
+  const liveRrIdsRef = useRef<Set<string>>(new Set());
+  const recordLiveRrId = useCallback((id: string | undefined) => {
+    if (id) liveRrIdsRef.current.add(id);
+  }, []);
+  const isLiveRrId = useCallback((id: string | undefined) => Boolean(id) && liveRrIdsRef.current.has(id!), []);
 
   useEffect(() => {
     if (!isStreaming) {
       saveMessages(messages, storage);
+      if (history && contextIdRef.current) {
+        history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase });
+      }
     }
-  }, [messages, isStreaming, storage]);
+  }, [messages, isStreaming, storage, history, currentPhase]);
 
   useEffect(() => {
     savePersistedPhase(currentPhase, storage);
@@ -502,6 +534,7 @@ export function useChatWithSession(session?: PageChatSession) {
           const metaRrId = event.artifact.metadata?.rr_id as string | undefined;
           if (metaRrId) {
             updates.rrId = metaRrId;
+            recordLiveRrId(metaRrId);
           }
 
           if (payload.rca) {
@@ -544,10 +577,12 @@ export function useChatWithSession(session?: PageChatSession) {
               namespace: parsedNamespace,
               clusterId: payload.cluster_id,
             };
+            recordLiveRrId(payload.rr_id);
           }
 
           if (payload.rr_id) {
             updates.rrId = payload.rr_id;
+            recordLiveRrId(payload.rr_id);
           }
           if (payload.signal_name) {
             updates.alertName = payload.signal_name;
@@ -615,6 +650,7 @@ export function useChatWithSession(session?: PageChatSession) {
 
           if (payload.rr_name) {
             updates.rrId = payload.rr_name;
+            recordLiveRrId(payload.rr_name);
           }
           if (payload.cluster_id) {
             updates.clusterId = payload.cluster_id;
@@ -665,6 +701,7 @@ export function useChatWithSession(session?: PageChatSession) {
           setInvestigationStartTime(undefined);
         }
         activeRrIdRef.current = incomingRrId;
+        recordLiveRrId(incomingRrId);
         setInvestigationStartTime((prev) => prev ?? Date.now());
         const rrUpdate: Partial<ChatMessage> = { rrId: event.metadata.rr_id };
         if (event.metadata.alert_name) rrUpdate.alertName = event.metadata.alert_name as string;
@@ -873,8 +910,10 @@ export function useChatWithSession(session?: PageChatSession) {
               namespace: parsedNamespace,
               rrId: parsed.rr_id,
             };
+            recordLiveRrId(parsed.rr_id);
             if (parsed.rr_id) {
               updates.rrId = parsed.rr_id;
+              recordLiveRrId(parsed.rr_id);
             }
             if (parsed.signal_name) {
               updates.alertName = parsed.signal_name;
@@ -1087,7 +1126,7 @@ export function useChatWithSession(session?: PageChatSession) {
       },
       signal: controller.signal,
     });
-  }, [authCtx, configCtx, session, storage, canSendMessage, isConversationCurrent]);
+  }, [authCtx, configCtx, session, storage, history, canSendMessage, isConversationCurrent, recordLiveRrId]);
 
   const cancelStream = useCallback(() => {
     abortRef.current?.abort();
@@ -1123,6 +1162,8 @@ export function useChatWithSession(session?: PageChatSession) {
     setInvestigationStartTime(undefined);
     activeRrIdRef.current = undefined;
     pendingContextRef.current = [];
+    // #167: "New conversation" abandons the persisted snapshot too.
+    history?.store.clearConversationSnapshot();
     if (session) {
       contextIdRef.current = session.clearConversation();
       if (!contextIdRef.current) {
@@ -1132,7 +1173,7 @@ export function useChatWithSession(session?: PageChatSession) {
       return true;
     }
     contextIdRef.current = clearConsoleSessionState();
-  }, [session]);
+  }, [session, history]);
 
   return {
     messages,
@@ -1152,5 +1193,15 @@ export function useChatWithSession(session?: PageChatSession) {
     canSendMessage,
     getConversationGeneration,
     isConversationCurrent,
+    /** #167: the current backend conversation/context id (snapshot carrier). */
+    getConversationId: () => contextIdRef.current,
+    /** D10: true only for rrIds observed on the live stream (or a new send). */
+    isLiveRrId,
+    /** D10: rrIds present in restored (not live-observed) content. */
+    restoredRrIds: restored?.restoredRrIds ?? new Set<string>(),
+    /** D7: restored snapshots render disconnected/read-only. */
+    restoredInterrupted: restored?.interruptedAtSave ?? false,
+    /** #167: true when a validated snapshot was hydrated for this owner. */
+    restoredFromHistory: restored !== null,
   };
 }
