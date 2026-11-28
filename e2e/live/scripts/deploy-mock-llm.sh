@@ -1,0 +1,372 @@
+#!/usr/bin/env bash
+# Deploy the mock-llm CI provider into a Kind cluster (llm_mode=mock).
+#
+# Mirrors upstream's DD-TESTING-011 pattern: the stack is already configured
+# OpenAI-compatible against http://mock-llm.<ns>.svc.cluster.local:8080 (the
+# provision step passes that endpoint to setup-demo-infra); this script makes
+# the service actually exist. It runs AFTER catalog seeding so the scenario
+# overrides can carry the registered workflows' real IDs, and BEFORE the
+# Playwright suite — KubernautAgent only calls the LLM at investigation time.
+#
+# The image ships with the full default scenario registry
+# (scenarios.DefaultRegistryFull); the ConfigMap only overrides the workflow
+# IDs of the default scenarios whose counterpart demo workflows are
+# registered, so text-mode submissions reference the trusted catalog
+# (upstream verifies submitted workflow IDs against catalog status).
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=kind-command-helpers.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/kind-command-helpers.sh"
+
+KUBECONFIG_PATH=""
+CLUSTER_NAME=""
+IMAGE=""
+IMAGE_ARCHIVE=""
+NAMESPACE="kubernaut-system"
+NS_SUFFIX=""
+CLUSTER_ID=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_PATH="${2:-}"; shift 2 ;;
+    --cluster-name) CLUSTER_NAME="${2:-}"; shift 2 ;;
+    --image) IMAGE="${2:-}"; shift 2 ;;
+    --image-archive) IMAGE_ARCHIVE="${2:-}"; shift 2 ;;
+    --namespace) NAMESPACE="${2:-}"; shift 2 ;;
+    --ns-suffix) NS_SUFFIX="${2:-}"; shift 2 ;;
+    --cluster-id) CLUSTER_ID="${2:-}"; shift 2 ;;
+    *) echo "error: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+
+[[ -n "$KUBECONFIG_PATH" ]] || { echo "error: --kubeconfig is required" >&2; exit 2; }
+[[ -n "$CLUSTER_NAME" ]] || { echo "error: --cluster-name is required" >&2; exit 2; }
+[[ -n "$IMAGE" ]] || { echo "error: --image is required" >&2; exit 2; }
+[[ -n "$IMAGE_ARCHIVE" && -f "$IMAGE_ARCHIVE" ]] || { echo "error: --image-archive must name an existing mock-llm tar" >&2; exit 2; }
+# The selector keywords are the fixture namespaces, and their no-collision
+# guarantee requires the run suffix: without it, "console-e2e-approval" is a
+# boundary-match for conversations about "console-e2e-approval-2" (both
+# fixtures coexist), and the first-registered selector wins ties.
+[[ -n "$NS_SUFFIX" ]] || { echo "error: --ns-suffix is required (the live lane always runs with r\${GITHUB_RUN_ID})" >&2; exit 2; }
+
+# Default mock-llm scenarios -> demo-scenarios catalog workflow names. Only
+# the workflow_id is overridable via the YAML config (config.ScenarioOverride);
+# the discovery-based tool protocol returns real catalog workflows regardless.
+declare -A SCENARIO_WORKFLOW_MAP=(
+  [oomkilled]="increase-memory-limits-v1"
+  [crashloop]="crashloop-rollback-v1"
+)
+
+# Resolve a registered workflow's catalog UUID. Fail closed: every mapped
+# workflow must be registered — a missing ID would silently leave a
+# deterministic default UUID that catalog verification rejects.
+workflow_uuid() {
+  local workflow_name="$1" workflow_id
+  workflow_id="$(kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" \
+    get remediationworkflow "$workflow_name" -n "$NAMESPACE" \
+    -o jsonpath='{.status.workflowId}' 2>/dev/null || true)"
+  [[ -n "$workflow_id" ]] || {
+    echo "error: workflow ${workflow_name} has no registered catalog ID in ${NAMESPACE}" >&2
+    exit 1
+  }
+  printf '%s\n' "$workflow_id"
+}
+
+echo "==> Loading ${IMAGE} into Kind cluster ${CLUSTER_NAME}"
+run_bounded "$KIND_RUNTIME_PROCESS_TIMEOUT_SECONDS" \
+  kind load image-archive --name "$CLUSTER_NAME" "$IMAGE_ARCHIVE"
+
+echo "==> Building scenario overrides from the registered catalog"
+overrides_yaml="scenarios:"
+for scenario in "${!SCENARIO_WORKFLOW_MAP[@]}"; do
+  # NOTE: workflow_uuid exits non-zero on a missing registration; the exit
+  # fires inside a command substitution, so its status must be propagated
+  # explicitly (set -e is deliberately absent from this script).
+  overrides_yaml+=$'\n'"  ${scenario}:"$'\n'"    workflow_id: $(workflow_uuid "${SCENARIO_WORKFLOW_MAP[$scenario]}")" || exit 1
+done
+
+# ---------------------------------------------------------------------------
+# Scenario selectors: the live specs' chat messages and the signals their
+# fixtures produce. The default registry has no scenario for the statefulset
+# PVC signal (KubeStatefulSetReplicasMismatch) or the memory-leak fixture's
+# predicted-exhaustion signal, and the specs assert exact workflow cards, so
+# the ConfigMap must carry console-owned selectors (config.ScenarioSelectorOverride,
+# same mechanism as upstream's afKeywordYAML and mock-llm.yaml fixtures).
+#
+# Interactive flows script the ADR-009 §13 3-deep chain
+# (kubernaut_investigate -> kubernaut_discover_workflows ->
+# kubernaut_present_decision) so the console renders a real RCA card and
+# real catalog workflow options; the autonomous flow scripts
+# kubernaut_remediate -> kubernaut_watch (prompt.txt's autonomous mode).
+# Keywords are the fixture namespaces: unique per target (the numeric
+# infixes prevent substring collisions between related namespaces) and
+# present in every spec chat message. match_last_only is false so the
+# chain keeps matching after tool results join the conversation.
+# ---------------------------------------------------------------------------
+
+fixture_ns() {
+  local base="$1"
+  if [[ -n "$NS_SUFFIX" ]]; then
+    printf '%s-%s\n' "$base" "$NS_SUFFIX"
+  else
+    printf '%s\n' "$base"
+  fi
+}
+
+cluster_id_arg_yaml() {
+  # Fleet journeys target the spoke; local journeys must omit cluster_id.
+  # Emits the cluster_id line plus the trailing description line together:
+  # command substitution strips trailing newlines, so emitting cluster_id
+  # alone on its own heredoc line would splice it onto the next line.
+  local description="$1"
+  if [[ -n "$CLUSTER_ID" ]]; then
+    printf '            cluster_id: "%s"\n' "$CLUSTER_ID"
+  fi
+  printf '            description: "%s"\n' "$description"
+}
+
+# emit_interactive_selector <selector-name> <ns> <kind> <name> <api-version>
+#   <workflow-name> <severity> <summary>
+# Renders one investigate -> discover -> present_decision chain. Workflow
+# options carry the real catalog UUID and name the specs assert.
+emit_interactive_selector() {
+  local sel_name="$1" ns="$2" kind="$3" name="$4" api_version="$5" \
+    workflow_name="$6" severity="$7" summary="$8"
+  local uuid
+  uuid="$(workflow_uuid "$workflow_name")" || exit 1
+  cat <<YAML
+      - name: "${sel_name}"
+        keywords: ["${ns}"]
+        match_last_only: false
+        tool_call:
+          name: "kubernaut_investigate"
+          arguments:
+            namespace: "${ns}"
+            kind: "${kind}"
+            name: "${name}"
+            api_version: "${api_version}"
+        next_tool_call:
+          name: "kubernaut_discover_workflows"
+          arguments:
+            rr_id: "\$from_tool:kubernaut_investigate:rr_id"
+          next_tool_call:
+            name: "kubernaut_present_decision"
+            arguments:
+              session_id: "console-e2e"
+              summary: "${summary}"
+              rca:
+                severity: "${severity}"
+                confidence: 0.95
+                causal_chain:
+                  - "Signal: ${kind}/${name} in ${ns} is degraded"
+                  - "Root cause: scripted console live-E2E fixture condition"
+                target: "${kind}/${name} in ${ns}"
+                tool_calls_count: 3
+                llm_turns: 3
+              options:
+                - workflow_id: "${uuid}"
+                  name: "${workflow_name}"
+                  description: "Recommended remediation for this fixture"
+                  risk: "low"
+                  recommended: true
+YAML
+}
+
+# emit_autonomous_selector <selector-name> <ns> <kind> <name> <api-version> <description>
+# Renders the remediate -> watch chain for the "just fix it" flows.
+emit_autonomous_selector() {
+  local sel_name="$1" ns="$2" kind="$3" name="$4" api_version="$5" description="$6"
+  cat <<YAML
+      - name: "${sel_name}"
+        keywords: ["${ns}"]
+        match_last_only: false
+        tool_call:
+          name: "kubernaut_remediate"
+          arguments:
+            namespace: "${ns}"
+            kind: "${kind}"
+            name: "${name}"
+            api_version: "${api_version}"
+$(cluster_id_arg_yaml "${description}")
+        next_tool_call:
+          name: "kubernaut_watch"
+          arguments:
+            name: "\$from_tool:kubernaut_remediate:rr_id"
+YAML
+}
+
+# emit_signal_selector <selector-name> <signal-pattern> <workflow-name>
+#   <ns> <kind> <name> <api-version>
+# Signal-based selectors carry the workflow_id for server-side autonomous
+# selection (AIAnalysis's LLM turn keys off the RR's signal name and has no
+# chat tools, so the selector's workflow_id drives the proposal). The
+# tool_call is required by the override schema; it is inert on tool-less
+# text-mode requests.
+emit_signal_selector() {
+  local sel_name="$1" signal="$2" workflow_name="$3" ns="$4" kind="$5" name="$6" api_version="$7"
+  local uuid
+  uuid="$(workflow_uuid "$workflow_name")" || exit 1
+  cat <<YAML
+      - name: "${sel_name}"
+        signal_patterns: ["${signal}"]
+        match_last_only: false
+        workflow_id: "${uuid}"
+        tool_call:
+          name: "kubernaut_remediate"
+          arguments:
+            namespace: "${ns}"
+            kind: "${kind}"
+            name: "${name}"
+            api_version: "${api_version}"
+            description: "Autonomous console live-E2E remediation for ${signal}"
+YAML
+}
+
+selectors_yaml="scenario_selectors:"
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval \
+  "$(fixture_ns console-e2e-approval)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_decline \
+  "$(fixture_ns console-e2e-approval-2)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_dismiss \
+  "$(fixture_ns console-e2e-approval-3)" Deployment memory-eater apps/v1 \
+  increase-memory-limits-v1 critical \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_cancel \
+  "$(fixture_ns console-e2e-cancel)" Deployment memory-eater apps/v1 \
+  increase-memory-limits-v1 critical \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_sse \
+  "$(fixture_ns console-e2e-contract)" Deployment memory-eater apps/v1 \
+  increase-memory-limits-v1 critical \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_rr \
+  "$(fixture_ns console-e2e-contract-2)" Deployment memory-eater apps/v1 \
+  increase-memory-limits-v1 critical \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_summary \
+  "$(fixture_ns console-e2e-contract-3)" Deployment worker apps/v1 \
+  crashloop-rollback-v1 high \
+  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_full_remediation \
+  "$(fixture_ns console-e2e-full-remediation-3)" Deployment worker apps/v1 \
+  crashloop-rollback-v1 high \
+  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle \
+  "$(fixture_ns console-e2e-lifecycle-3)" Deployment worker apps/v1 \
+  crashloop-rollback-v1 high \
+  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle_oom \
+  "$(fixture_ns console-e2e-lifecycle-2)" Deployment memory-eater apps/v1 \
+  increase-memory-limits-v1 critical \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_consent_gate \
+  "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1 \
+  increase-memory-limits-v1 critical \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_autonomous_selector console_e2e_autonomous_fix \
+  "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1 \
+  "Autonomous console live-E2E fix for the kv-store PVC binding failure")" || exit 1
+selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_statefulset \
+  kubestatefulsetreplicasmismatch fix-statefulset-pvc-v1 \
+  "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1)" || exit 1
+selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
+  containermemoryexhaustionpredicted increase-memory-limits-v1 \
+  "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1)" || exit 1
+
+echo "==> Applying mock-llm ConfigMap, Deployment, and Service"
+manifest="$(mktemp)"
+trap 'rm -f "$manifest"' EXIT
+cat >"$manifest" <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mock-llm-scenarios
+  namespace: ${NAMESPACE}
+  labels:
+    app: mock-llm
+data:
+  scenarios.yaml: |
+$(printf '%s\n' "$overrides_yaml" | sed 's/^/    /')
+$(printf '%s\n' "$selectors_yaml" | sed 's/^/    /')
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-llm
+  namespace: ${NAMESPACE}
+  labels:
+    app: mock-llm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mock-llm
+  template:
+    metadata:
+      labels:
+        app: mock-llm
+    spec:
+      containers:
+        - name: mock-llm
+          image: ${IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: MOCK_LLM_MODE
+              value: full
+            - name: MOCK_LLM_CONFIG_PATH
+              value: /etc/mock-llm/scenarios.yaml
+          volumeMounts:
+            - name: scenarios
+              mountPath: /etc/mock-llm
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+      volumes:
+        - name: scenarios
+          configMap:
+            name: mock-llm-scenarios
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-llm
+  namespace: ${NAMESPACE}
+  labels:
+    app: mock-llm
+spec:
+  selector:
+    app: mock-llm
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+EOF
+kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" apply -f "$manifest" >/dev/null
+
+echo "==> Waiting for mock-llm readiness"
+if ! run_bounded "$KIND_KUBECTL_WAIT_PROCESS_TIMEOUT_SECONDS" \
+  kubectl --request-timeout="${KIND_KUBECTL_REQUEST_TIMEOUT}" --kubeconfig "$KUBECONFIG_PATH" \
+  wait --namespace "$NAMESPACE" deployment/mock-llm --for=condition=Available --timeout=180s; then
+  echo "error: mock-llm did not become Available within 180s; the Playwright suite cannot run against it" >&2
+  exit 1
+fi
+echo "mock-llm is ready at http://mock-llm.${NAMESPACE}.svc.cluster.local:8080"

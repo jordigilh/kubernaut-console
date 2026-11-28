@@ -5,7 +5,7 @@ import {
   oomkillTarget,
   openConsole,
   sendChatMessage,
-  waitForInvestigationSummaryOrKnownRace,
+  waitForInvestigationSummaryOrFailure,
 } from "./helpers";
 
 /**
@@ -19,7 +19,7 @@ test.describe("Interactive investigation cancellation", () => {
 
     await openConsole(page);
     await sendChatMessage(page, oomkillInvestigateMessage(target));
-    await waitForInvestigationSummaryOrKnownRace(page);
+    await waitForInvestigationSummaryOrFailure(page);
 
     const cancelButton = page.getByRole("button", { name: "Cancel investigation" });
     await expect(cancelButton).toBeVisible();

@@ -8,11 +8,23 @@ export const CONSOLE_MESSAGES_KEY = "kubernaut-console-messages"; // pre-commit:
 export const CONSOLE_CONTEXT_KEY = "kubernaut-console-context"; // pre-commit:allow-sensitive (storage key name)
 export const CONSOLE_PENDING_CONTEXT_KEY = "kubernaut-pending-context"; // pre-commit:allow-sensitive (storage key name)
 
+const VALID_PHASES = new Set<ChatMessage["phase"]>([
+  "investigation",
+  "decision",
+  "remediation",
+  "verifying",
+  "failed",
+  "timed_out",
+  "complete",
+]);
+
 export function loadPersistedPhase(storage?: ChatStorage): ChatMessage["phase"] | undefined {
   try {
     const raw = (storage ?? sessionStorage).getItem(PHASE_KEY);
     if (!raw) return undefined;
-    return raw as ChatMessage["phase"];
+    // sessionStorage is browser-tamperable: an invalid phase string would
+    // otherwise flow unvalidated into phase-gating logic (isPastDecisionPhase).
+    return VALID_PHASES.has(raw as ChatMessage["phase"]) ? (raw as ChatMessage["phase"]) : undefined;
   } catch {
     return undefined;
   }
@@ -34,8 +46,11 @@ export function loadWorkflowResolvedIds(storage?: ChatStorage): Set<string> {
   try {
     const raw = (storage ?? sessionStorage).getItem(WORKFLOW_RESOLVED_KEY);
     if (!raw) return new Set();
-    const ids = JSON.parse(raw) as string[];
-    return new Set(ids);
+    const ids = JSON.parse(raw) as unknown;
+    // sessionStorage is browser-tamperable: validate the parsed shape
+    // before treating it as a string list.
+    if (!Array.isArray(ids)) return new Set();
+    return new Set(ids.filter((id): id is string => typeof id === "string"));
   } catch {
     return new Set();
   }

@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { InvestigationContext } from "./InvestigationContext";
 
 // AU-2 (Audit Events) + SI-4 (Information System Monitoring):
@@ -135,5 +135,33 @@ describe("AU-2/SI-4: Investigation context bar provides audit correlation and si
     const banner = screen.getByTestId("investigation-context");
     expect(banner).toHaveTextContent("Pod/web-frontend");
     expect(banner).not.toHaveTextContent("in demo-web");
+  });
+
+  // Click-to-copy paths (SI-10 usability of the audit-correlation fields).
+  // jsdom has no clipboard implementation; substitute a controllable one.
+
+  function setupClipboard(impl: (text: string) => Promise<void>) {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: impl },
+      configurable: true,
+    });
+  }
+
+  it("UT-CONSOLE-CTX-013: click-to-copy shows 'Copied!' on success and hides the popover", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    setupClipboard(writeText);
+    render(<InvestigationContext rrId="rr-copy-ok" />);
+    fireEvent.click(screen.getByRole("button", { name: /rr-copy-ok — click to copy/i }));
+    expect(writeText).toHaveBeenCalledWith("rr-copy-ok");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Copied!");
+  });
+
+  it("UT-CONSOLE-CTX-014: click-to-copy degrades quietly when the clipboard rejects", async () => {
+    setupClipboard(vi.fn(() => Promise.reject(new Error("denied"))));
+    render(<InvestigationContext rrId="rr-copy-denied" />);
+    fireEvent.click(screen.getByRole("button", { name: /rr-copy-denied — click to copy/i }));
+    // The popover still appears (with the value, not "Copied!") and is
+    // dismissed by the same timeout — no unhandled rejection surfaces.
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("rr-copy-denied");
   });
 });

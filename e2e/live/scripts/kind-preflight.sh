@@ -6,6 +6,11 @@
 # shellcheck disable=SC2015
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=kind-command-helpers.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/kind-command-helpers.sh"
+
 MODE=""
 HUB_KUBECONFIG=""
 SPOKE_KUBECONFIG=""
@@ -45,8 +50,8 @@ FAIL=0
 pass() { echo "[PASS] $1"; PASS=$((PASS + 1)); }
 fail() { echo "[FAIL] $1" >&2; FAIL=$((FAIL + 1)); }
 
-hub() { kubectl --kubeconfig "$HUB_KUBECONFIG" "$@"; }
-spoke() { kubectl --kubeconfig "$SPOKE_KUBECONFIG" "$@"; }
+hub() { kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" "$@"; }
+spoke() { kubectl_with_timeout --kubeconfig "$SPOKE_KUBECONFIG" "$@"; }
 
 CONSOLE_URL="https://kubernaut-console.local:8843"
 API_FRONTEND_URL="https://127.0.0.1:18443"
@@ -79,9 +84,9 @@ fi
 check_kubeconfig_identity() {
   local label="$1" kubeconfig="$2" expected_name="$3"
   local context cluster server
-  context="$(kubectl --kubeconfig "$kubeconfig" config current-context 2>/dev/null || true)"
-  cluster="$(kubectl --kubeconfig "$kubeconfig" config view --minify -o jsonpath='{.contexts[0].context.cluster}' 2>/dev/null || true)"
-  server="$(kubectl --kubeconfig "$kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)"
+  context="$(kubectl_with_timeout --kubeconfig "$kubeconfig" config current-context 2>/dev/null || true)"
+  cluster="$(kubectl_with_timeout --kubeconfig "$kubeconfig" config view --minify -o jsonpath='{.contexts[0].context.cluster}' 2>/dev/null || true)"
+  server="$(kubectl_with_timeout --kubeconfig "$kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)"
   if [[ -n "$context" && -n "$cluster" && -n "$server" && ( -z "$expected_name" || "$cluster" == "kind-${expected_name}" ) ]]; then
     pass "$label kubeconfig targets ${cluster} (${context})"
   else
@@ -92,7 +97,7 @@ check_kubeconfig_identity() {
 check_pod_image() {
   local label="$1" kubeconfig="$2" expected="$3"
   local pods
-  pods="$(kubectl --kubeconfig "$kubeconfig" get pods --all-namespaces -o json 2>/dev/null || true)"
+  pods="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get pods --all-namespaces -o json 2>/dev/null || true)"
   if [[ -n "$pods" ]] && jq -e --arg expected "$expected" '
     [.items[]? | (.spec.containers[]?, .spec.initContainers[]?) | select(.image == $expected)] | length > 0
   ' <<<"$pods" >/dev/null 2>&1; then
@@ -104,7 +109,7 @@ check_pod_image() {
 
 check_cluster() {
   local label="$1" kubeconfig="$2"
-  if kubectl --kubeconfig "$kubeconfig" cluster-info >/dev/null 2>&1; then
+  if kubectl_with_timeout --kubeconfig "$kubeconfig" cluster-info >/dev/null 2>&1; then
     pass "$label Kubernetes API reachable"
   else
     fail "$label Kubernetes API is not reachable"
@@ -113,8 +118,8 @@ check_cluster() {
 
 check_deployment() {
   local label="$1" kubeconfig="$2" namespace="$3" name="$4"
-  if kubectl --kubeconfig "$kubeconfig" get deployment "$name" -n "$namespace" >/dev/null 2>&1 \
-    && kubectl --kubeconfig "$kubeconfig" rollout status "deployment/$name" -n "$namespace" --timeout=180s >/dev/null 2>&1; then
+  if kubectl_with_timeout --kubeconfig "$kubeconfig" get deployment "$name" -n "$namespace" >/dev/null 2>&1 \
+    && kubectl_with_wait_timeout --kubeconfig "$kubeconfig" rollout status "deployment/$name" -n "$namespace" --timeout=180s >/dev/null 2>&1; then
     pass "$label deployment/$name ready"
   else
     fail "$label deployment/$name is not ready"
@@ -124,8 +129,8 @@ check_deployment() {
 check_service_endpoints() {
   local label="$1" kubeconfig="$2" namespace="$3" name="$4"
   local service endpoints
-  service="$(kubectl --kubeconfig "$kubeconfig" get service "$name" -n "$namespace" -o json 2>/dev/null || true)"
-  endpoints="$(kubectl --kubeconfig "$kubeconfig" get endpoints "$name" -n "$namespace" -o json 2>/dev/null || true)"
+  service="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get service "$name" -n "$namespace" -o json 2>/dev/null || true)"
+  endpoints="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get endpoints "$name" -n "$namespace" -o json 2>/dev/null || true)"
   if [[ -n "$service" ]] && jq -e '.spec.ports | length > 0' <<<"$service" >/dev/null 2>&1 \
     && [[ -n "$endpoints" ]] \
     && jq -e '[.subsets[]?.addresses[]?] | length > 0' <<<"$endpoints" >/dev/null 2>&1; then
@@ -171,8 +176,26 @@ else
     && pass "Console enabled in Kubernaut CR" || fail "Console is not enabled in Kubernaut CR"
   jq -e '.items[0].spec.apiFrontend.enabled == true' <<<"$cr_json" >/dev/null 2>&1 \
     && pass "API Frontend enabled in Kubernaut CR" || fail "API Frontend is not enabled in Kubernaut CR"
-  jq -e '.items[0].spec.gateway.enabled == false' <<<"$cr_json" >/dev/null 2>&1 \
-    && pass "Gateway disabled for console-driven lane" || fail "Gateway must be disabled for this console-driven lane"
+  # Operator-default CR posture (locked decision: full stack everywhere).
+  # The lane builds and loads the gateway image and runs the operator-default
+  # Kubernaut CR, so gateway must be enabled and its controller Ready — the
+  # old "gateway must be disabled" assertion contradicted the full-stack
+  # decision and would fail every run once setup-demo-infra stops overriding
+  # the CR.
+  jq -e '.items[0].spec.gateway.enabled == true' <<<"$cr_json" >/dev/null 2>&1 \
+    && pass "Gateway enabled in Kubernaut CR (operator default)" || fail "Gateway must be enabled in Kubernaut CR (operator-default full stack)"
+  # Detect the deployed gateway flavor (local mode's runtime manifest does
+  # not carry a gateway type; the workflow deploys the dispatched type in
+  # both modes).
+  detected_gateway_type="eaigw"
+  if hub get deployment mcp-gateway-controller -n "$EXPECTED_GATEWAY_NAMESPACE" >/dev/null 2>&1; then
+    detected_gateway_type="kuadrant"
+  fi
+  if [[ "$detected_gateway_type" == "kuadrant" ]]; then
+    check_deployment "Gateway" "$HUB_KUBECONFIG" "$EXPECTED_GATEWAY_NAMESPACE" mcp-gateway-controller
+  else
+    check_deployment "Gateway" "$HUB_KUBECONFIG" envoy-gateway-system envoy-gateway
+  fi
   if [[ "$MODE" == "fleet" ]]; then
     jq -e '.items[0].spec.fleet.enabled == true' <<<"$cr_json" >/dev/null 2>&1 \
       && pass "Fleet enabled in Kubernaut CR" || fail "Fleet is not enabled in Kubernaut CR"

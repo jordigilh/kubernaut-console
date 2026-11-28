@@ -65,4 +65,22 @@ describe("session-state", () => {
     expect(isPastDecisionPhase("remediation")).toBe(true);
     expect(isPastDecisionPhase("verifying")).toBe(true);
   });
+
+  // SI-10 / ASVS V5.5: sessionStorage is browser-tamperable; persisted
+  // values must be validated before flowing into phase-gating logic.
+  it("rejects a tampered phase string instead of casting it through", () => {
+    sessionStorage.setItem("kubernaut-console-phase", "<script>alert(1)</script>");
+    expect(loadPersistedPhase()).toBeUndefined();
+  });
+
+  it("rejects a non-array workflow-resolved payload", () => {
+    sessionStorage.setItem("kubernaut-console-workflow-resolved", '{"rr":"not-a-list"}');
+    expect(isWorkflowResolved("rr")).toBe(false);
+  });
+
+  it("filters non-string entries from a tampered workflow-resolved payload", () => {
+    sessionStorage.setItem("kubernaut-console-workflow-resolved", JSON.stringify(["rr-ok", 42, null]));
+    expect(isWorkflowResolved("rr-ok")).toBe(true);
+    expect(isWorkflowResolved("42")).toBe(false);
+  });
 });

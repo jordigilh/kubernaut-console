@@ -27,10 +27,18 @@ export { ApprovalCard } from "./components/ApprovalCard";
 export { ApprovalConsole } from "./components/ApprovalConsole";
 export { ApprovalDecisionConfirmation } from "./components/ApprovalDecisionConfirmation";
 export { ApprovalReadStatePanel } from "./components/ApprovalReadState";
-export { ConsoleShell, FixtureApprovalWorkspace, ReadStatePanel } from "./console/foundation";
+export { ConsoleShell, ReadStatePanel } from "./console/foundation";
+export { FixtureApprovalWorkspace } from "./console/fixture-approval";
 export type { ConsoleShellProps, ConsoleReadState, ReadProvenance, ReadStatus } from "./console/foundation";
 export { navigationFor, screenIds } from "./console/registry";
 export type { NavigationId, NavigationItem, ScreenId, Topology } from "./console/registry";
+export { parseConsoleRoute, formatConsoleRoute, sectionForScreen, sectionScreens } from "./console/routes";
+export type { ConsoleRoute, ConsoleScreenId } from "./console/routes";
+export { useConsoleRoute } from "./console/use-console-route";
+export type { ConsoleLocation, UseConsoleRouteResult } from "./console/use-console-route";
+export { NotLiveReadyScreen, ConsoleRouteNotFound } from "./console/console-screens";
+export type { ChatSlot } from "./console/console-screens";
+export { screenHeadings, screenReadinessReasons } from "./console/screen-content";
 export { FixtureInvestigations } from "./console/fixture-investigations";
 export type { FixtureInvestigationsProps } from "./console/fixture-investigations";
 export { FixtureWorkflows } from "./console/fixture-workflows";
@@ -51,10 +59,13 @@ export { useUser } from "./hooks/useUser";
 export { clearConsoleSessionState } from "./lib/session-state";
 export { ApprovalsPage } from "./pages/ApprovalsPage";
 export { ApprovalReviewPage } from "./pages/ApprovalReviewPage";
+export { ApprovalConfidencePanel } from "./components/ApprovalConfidencePanel";
 export {
   FIXTURE_REVIEWER,
   createApprovalFixtureAdapter,
   formatApprovalTimestamp,
+  formatConfidenceLevel,
+  formatConfidenceScore,
   formatTarget,
   formatUnknown,
 } from "./lib/approval-review";
@@ -79,6 +90,7 @@ export { McpClient, isStaleMcpResult } from "./lib/mcp-client";
 export type { McpClientOptions, McpLifecycle } from "./lib/mcp-client";
 export type {
   ApprovalActor,
+  ApprovalConfidenceBreakdown,
   ApprovalDataState,
   ApprovalDecision,
   ApprovalDecisionInput,

@@ -4,17 +4,16 @@ import { join } from "node:path";
 import { type Page, expect } from "@playwright/test";
 
 /**
- * Real-cluster timing is not mocked-suite instant: KubernautAgent performs
- * real tool calls (kubectl reads, workflow discovery) through a real AF
- * before mock-llm's scripted response even starts streaming back.
+ * Real-cluster timing is not instantaneous: KubernautAgent performs
+ * real tool calls (kubectl reads, workflow discovery) through a real AF before
+ * the configured real LLM response starts streaming back.
  *
- * Overridable via LIVE_E2E_INVESTIGATION_TIMEOUT_MS: playwright.live-v15.config.ts
- * (real, unscripted claude-sonnet-5 against release/v1.5, no mock-llm) sets this
- * much higher — observed 5+ min for a single real investigation during the
- * 2026-08-03 preflight spike, vs. mock-llm's scripted sub-90s responses on the
- * Kind/fullpipeline suite this default was originally tuned for.
+ * Overridable via LIVE_E2E_INVESTIGATION_TIMEOUT_MS. The default is five
+ * minutes so a real provider has time to complete discovery and RCA; the
+ * timeout is intentionally shared by investigation waits and the
+ * full-remediation test budget.
  */
-export const REAL_INVESTIGATION_TIMEOUT_MS = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 90_000;
+export const REAL_INVESTIGATION_TIMEOUT_MS = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 300_000;
 export const REAL_EXECUTION_TIMEOUT_MS = 60_000;
 // 60s was too tight for a real cluster: the post-approve path is
 // kubernaut_approve -> WorkflowExecution (Executing, ~10s) -> Verifying
@@ -40,10 +39,10 @@ export const REAL_VERIFICATION_TIMEOUT_MS = 240_000;
  * after the chat turn already ended. Measured live (2026-08-10,
  * `console-e2e-autonomous-fix`, claude-sonnet-5): AIAnalysis went
  * Investigating -> Completed and RO created a real RAR in 3m6s
- * (11:46:13Z -> 11:49:19Z). 300s gives headroom above that single data point
- * without being unbounded.
+ * (11:46:13Z -> 11:49:19Z). The default adds 120s above that data point, and
+ * an explicit investigation-timeout override scales this budget with it.
  */
-export const REAL_AUTONOMOUS_DECISION_TIMEOUT_MS = 300_000;
+export const REAL_AUTONOMOUS_DECISION_TIMEOUT_MS = Math.max(300_000, REAL_INVESTIGATION_TIMEOUT_MS + 120_000);
 
 /**
  * Seeds a fresh, unique `contextId` into sessionStorage before any page
@@ -158,8 +157,8 @@ export async function sendChatMessage(page: Page, text: string): Promise<void> {
 
 /**
  * Waits for the real investigation_summary artifact to arrive (RCACard
- * rendered) — i.e. a real KubernautAgent finished real tool calls and
- * mock-llm's scripted RCA/workflow-options response streamed back.
+ * rendered) — i.e. a real KubernautAgent finished real tool calls and the
+ * configured real LLM returned RCA/workflow options.
  */
 export async function waitForInvestigationSummary(page: Page): Promise<void> {
   await expect(page.getByTestId("severity-accent")).toBeVisible({
@@ -426,12 +425,9 @@ export async function clickExecuteWorkflow(page: Page, expectedWorkflowName: str
  * upstream's `fullpipeline` setup or a console CI post-bootstrap step)
  * before this suite runs unattended in CI.
  *
- * mock-llm's `oomkilledScenario` keys off `ctx.SignalName`, which
- * KubernautAgent populates from the *real* K8s event reason its tool calls
- * discover, not from our chat text — so this suite's chat message describes
- * this real condition rather than a fabricated one, for both honesty and
- * the best chance of a deterministic scripted-scenario match once
- * kubernaut#1853 (below) no longer intervenes.
+ * KubernautAgent populates the signal from the *real* K8s event reason its
+ * tool calls discover, not from our chat text — so this suite's chat message
+ * describes the real condition rather than a fabricated one.
  */
 export function oomkillTarget(namespace: string) {
   return { kind: "Deployment", namespace, name: "memory-eater" } as const;
@@ -498,7 +494,7 @@ export function oomkillInvestigateMessage(target: { kind: string; namespace: str
 
 /**
  * Real-LLM-realistic alternative to `oomkillTarget` (kubernaut-console#54):
- * a real model (unlike mock-llm's scripted responses) can tell the
+ * a real model can tell the
  * difference between a genuine incident and a synthetic "grow memory
  * forever" fixture with no plausible root cause — and on `memory-eater`, a
  * real Sonnet 5/4.6 investigation sometimes concludes there's nothing
@@ -597,72 +593,19 @@ export const CRASHLOOP_WORKFLOW = "crashloop-rollback-v1";
 export const CRASHLOOP_ALTERNATIVE_WORKFLOWS = ["rollback-deployment-v1", "crashloop-rollback-risk-v1"] as const;
 
 /**
- * Same wait as `waitForInvestigationSummary`, but fails with a message
- * naming kubernaut#1853 instead of a bare "element not found" timeout when
- * it doesn't show up.
- *
- * History: originally attributed to kubernaut#1818 (orphaned RCA on an
- * autonomous/interactive session race). #1818 was fixed and merged
- * upstream (jordigilh/kubernaut#1844, 2026-08-02) — re-validated directly:
- * built arm64 images from the fix commit, ran
- * `test/e2e/fullpipeline/15_af_a2a_interactive_streaming_test.go`
- * (`--label-filter=issue-1189`) against a fresh cluster, 4/4 passed
- * including the exact #1818 regression case. This suite still failed
- * identically afterward, which traced to a **different, still-open**
- * defect: kubernaut#1853.
- *
- * #1853's mechanism: a single free-form investigate message — the
- * console's actual, only, and intended usage pattern (there is no console
- * UI concept of a scripted multi-turn "create/discover/select" text
- * protocol; approve/decline/dismiss/execute are direct MCP tool calls from
- * button clicks, never chat text — see ChatContainer.tsx's
- * handleApprove/handleExecuteWorkflow) — contains the keyword
- * "investigate" but not "remediation", so the `fullpipeline` E2E harness's
- * mock-llm fixture (`test/infrastructure/shared_e2e.go`'s afKeywordYAML)
- * matches its `af_investigate` scenario directly, skipping
- * `kubernaut_remediate` entirely. That scenario's `rr_id` argument is a
- * `$from_tool:kubernaut_remediate:rr_id` template with no prior
- * `kubernaut_remediate` response to resolve from, so AF calls
- * `kubernaut_investigate` with the literal, unresolved placeholder string,
- * which fails K8s name validation and falls back to a text-only reply
- * after 3 retries — the malformed TextPart this helper's timeout catches.
- * Confirmed via `kubectl logs deploy/apifrontend`: no `kubernaut_remediate`
- * tool call is ever attempted for this request. This is a **mock-llm
- * test-fixture scripting gap**, not an AF/KA production defect — a real
- * LLM would presumably sequence remediate-then-investigate on its own; the
- * scripted double can only replay its author's exact expected phrase
- * sequence.
- *
- * Update (2026-08-02): #1853's real fix landed upstream as
- * jordigilh/kubernaut#1859 (N-deep `NextToolCall` chaining +
- * `fallback_arguments` in mock-llm — `test/services/mock-llm/handlers/
- * chain.go`'s `flattenToolCallChain`/`nextChainCallByCount`, resolved
- * per-request via `ctx.CountToolResults()`, i.e. inherently stateless/
- * per-conversation, no cross-session state). This cluster's mock-llm was
- * rebuilt from kubernaut `main` @ `a8b9edd4` (which includes #1859) and the
- * hand-patched `mock-llm-scenarios` ConfigMap was rewritten to use a single
- * native 3-deep chain (`investigate -> discover_workflows ->
- * present_decision`) per target, replacing the old two-scenario workaround
- * (a capped-at-1 `next_tool_call` here plus a separate, broadly-keyword-
- * matched `af_present_decision_after_discovery` scenario relying on AF's
- * reinvocation-loop retry) — see ADR-009 §13 for the full investigation,
- * including a live `action_history.audit_events` query that points to that
- * old design as the likely source of an observed cross-session cross-talk
- * failure. Do not "fix" a recurrence of this by inventing a synthetic
- * multi-turn text protocol the console doesn't actually implement — the
- * real fix belongs in the mock-llm scenario config, not the test or the
- * product.
+ * Waits for a real investigation result and turns a generic locator timeout
+ * into an actionable backend/provider failure. The lane uses a configured
+ * real LLM; a missing summary must not be attributed to a scripted fixture.
  */
-export async function waitForInvestigationSummaryOrKnownRace(page: Page): Promise<void> {
+export async function waitForInvestigationSummaryOrFailure(page: Page): Promise<void> {
   try {
     await waitForInvestigationSummary(page);
   } catch (err) {
     throw new Error(
-      "investigation_summary never rendered (no severity-accent). This is most likely " +
-        "kubernaut#1853 (fullpipeline mock-llm fixture has no scenario for a single " +
-        "combined-intent message, so kubernaut_investigate gets called with an unresolved " +
-        "$from_tool template), not a console-side bug — see this function's doc comment for " +
-        "the full mechanism and e2e/live/README.md for current status.",
+      `real investigation_summary did not render within ${REAL_INVESTIGATION_TIMEOUT_MS}ms. ` +
+        "The configured LLM/backend did not produce a renderable RCA result; inspect the " +
+        "sanitized Kubernetes diagnostics and provider configuration before attributing this " +
+        "to the Console.",
       { cause: err },
     );
   }
@@ -685,14 +628,22 @@ export async function waitForInvestigationSummaryOrKnownRace(page: Page): Promis
 // that script directly rather than guessed. Kind runs select `kubectl`; an
 // OpenShift run can select `oc` with LIVE_E2E_KUBE_TOOL.
 const PLATFORM_NS = "kubernaut-system";
+// Keep the API request and the child process bounded independently. The
+// request deadline does not cover a wedged kubectl/oc client or exec plugin.
+const KUBE_REQUEST_TIMEOUT = "30s";
+const KUBE_PROCESS_TIMEOUT_MS = 45_000;
 
 function kubeArgs(args: string[], kubeconfig?: string): string[] {
-  return kubeconfig ? ["--kubeconfig", kubeconfig, ...args] : args;
+  return ["--request-timeout", KUBE_REQUEST_TIMEOUT, ...(kubeconfig ? ["--kubeconfig", kubeconfig] : []), ...args];
 }
 
 function execKube(args: string[]): string {
   const kubeconfig = process.env.LIVE_E2E_HUB_KUBECONFIG ?? process.env.HUB_KUBECONFIG;
-  return execFileSync(process.env.LIVE_E2E_KUBE_TOOL ?? "oc", kubeArgs(args, kubeconfig), { encoding: "utf-8" });
+  return execFileSync(process.env.LIVE_E2E_KUBE_TOOL ?? "oc", kubeArgs(args, kubeconfig), {
+    encoding: "utf-8",
+    timeout: KUBE_PROCESS_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
 }
 
 /**
@@ -703,7 +654,11 @@ function execKube(args: string[]): string {
  */
 function execTargetKube(args: string[]): string {
   const targetKubeconfig = process.env.LIVE_E2E_TARGET_KUBECONFIG;
-  return execFileSync(process.env.LIVE_E2E_KUBE_TOOL ?? "oc", kubeArgs(args, targetKubeconfig), { encoding: "utf-8" });
+  return execFileSync(process.env.LIVE_E2E_KUBE_TOOL ?? "oc", kubeArgs(args, targetKubeconfig), {
+    encoding: "utf-8",
+    timeout: KUBE_PROCESS_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
 }
 
 interface RemediationRequestSummary {

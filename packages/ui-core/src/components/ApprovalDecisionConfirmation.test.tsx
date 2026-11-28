@@ -52,6 +52,29 @@ describe("ApprovalDecisionConfirmation", () => {
     trigger.remove();
   });
 
+  it("wraps Tab focus to the first element when focus escaped the dialog", () => {
+    render(
+      <ApprovalDecisionConfirmation
+        decision="Approved"
+        snapshot={snapshot}
+        isSubmitting={false}
+        onCancel={vi.fn()}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    // Move focus outside the dialog (e.g. via devtools/assistive tech).
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("button", { name: "Confirm Approved" })).toHaveFocus();
+  });
+
   it("does not dismiss while a fixture decision is submitting", () => {
     const onCancel = vi.fn();
     render(

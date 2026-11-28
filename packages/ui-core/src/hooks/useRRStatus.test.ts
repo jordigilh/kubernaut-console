@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createElement, type ReactNode } from "react";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useRRStatus } from "./useRRStatus";
+import { AuthContext } from "../providers/auth";
 
 vi.mock("../lib/a2a-status-client", () => ({
   subscribeRRStatus: vi.fn(),
@@ -210,5 +212,130 @@ describe("useRRStatus — Integration Tests", () => {
     await waitFor(() => {
       expect(result.current.statusMetadata).toEqual({ stabilization_window: "120s", started_at: "2026-06-18T15:00:00Z" });
     });
+  });
+
+  it("IT-CONSOLE-STATUS-014: onNotFound after a delivered phase marks not_found and terminal", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {});
+      opts.onNotFound?.();
+    });
+
+    const { result } = renderHook(() => useRRStatus("rr-gone"));
+
+    await waitFor(() => {
+      expect(result.current.statusConnection).toBe("not_found");
+      expect(result.current.isTerminal).toBe(true);
+    });
+  });
+
+  it("IT-CONSOLE-STATUS-015: onNotFound before any phase still terminates without flashing not_found", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      opts.onNotFound?.();
+    });
+
+    const { result } = renderHook(() => useRRStatus("rr-immediate"));
+
+    await waitFor(() => {
+      expect(result.current.isTerminal).toBe(true);
+    });
+    // No phase was ever delivered, so statusConnection must not claim
+    // not_found (it stays idle — the RR simply never existed for the UI).
+    expect(result.current.statusConnection).toBe("idle");
+  });
+
+  it("IT-CONSOLE-STATUS-017: clearing rrId resets all status state to idle", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    const { result, rerender } = renderHook(({ rrId }) => useRRStatus(rrId), {
+      initialProps: { rrId: "rr-1" as string | undefined },
+    });
+    await waitFor(() => expect(result.current.statusPhase).toBe("Investigating"));
+
+    rerender({ rrId: undefined });
+    expect(result.current.statusPhase).toBeUndefined();
+    expect(result.current.statusMetadata).toBeUndefined();
+    expect(result.current.statusConnection).toBe("idle");
+    expect(result.current.isTerminal).toBe(false);
+  });
+
+  it("IT-CONSOLE-STATUS-018: a rejected subscription is contained without crashing", async () => {
+    mockSubscribe.mockRejectedValue(new Error("SSE refused"));
+
+    // Never delivered a phase, so the hook must not flash an error state
+    // (handleError only marks error after a prior connection).
+    const { result } = renderHook(() => useRRStatus("rr-broken"));
+
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1));
+    expect(result.current.statusConnection).toBe("idle");
+    expect(result.current.statusPhase).toBeUndefined();
+  });
+
+  it("IT-CONSOLE-STATUS-019: a fenced lifecycle gates the subscription and receives auth-required invalidation", async () => {
+    const invalidate = vi.fn();
+    const observeBackendIncarnation = vi.fn();
+    const lifecycle = {
+      generation: 3,
+      isCurrent: () => true,
+      invalidate,
+      observeBackendIncarnation,
+    };
+    let captured: Record<string, unknown> | undefined;
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      captured = opts;
+      opts.onPhaseChange("Investigating", {});
+      opts.onBackendIncarnation?.("af-abc123");
+      opts.onAuthenticationRequired?.();
+    });
+
+    const provider = { getToken: vi.fn(async () => "token") };
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(AuthContext.Provider, {
+        value: { provider, user: null, isLoading: false, error: null, lifecycle },
+      }, children);
+
+    const { result } = renderHook(() => useRRStatus("rr-fenced"), { wrapper });
+
+    await waitFor(() => expect(result.current.statusPhase).toBe("Investigating"));
+    expect(captured?.token).toBe("token");
+    expect(captured?.isCurrent).toBeInstanceOf(Function);
+    expect((captured?.isCurrent as () => boolean)()).toBe(true);
+    expect(observeBackendIncarnation).toHaveBeenCalledWith("af-abc123");
+    expect(invalidate).toHaveBeenCalledWith("authentication-required");
+  });
+
+  it("IT-CONSOLE-STATUS-020: a stale lifecycle never starts the subscription", async () => {
+    const lifecycle = { generation: 1, isCurrent: () => false, invalidate: vi.fn() };
+    const provider = { getToken: vi.fn(async () => "token") };
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(AuthContext.Provider, {
+        value: { provider, user: null, isLoading: false, error: null, lifecycle },
+      }, children);
+
+    const { result } = renderHook(() => useRRStatus("rr-stale"), { wrapper });
+
+    await waitFor(() => expect(provider.getToken).toHaveBeenCalled());
+    expect(mockSubscribe).not.toHaveBeenCalled();
+    expect(result.current.statusPhase).toBeUndefined();
+  });
+
+  it("IT-CONSOLE-STATUS-016: a failing auth token fetch does not block the subscription", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    const provider = { getToken: vi.fn(() => Promise.reject(new Error("token endpoint down"))) };
+    const authValue = { provider, user: null, isLoading: false, error: null };
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(AuthContext.Provider, { value: authValue }, children);
+
+    const { result } = renderHook(() => useRRStatus("rr-auth-fail"), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.statusPhase).toBe("Investigating");
+      expect(result.current.statusConnection).toBe("connected");
+    });
+    expect(mockSubscribe).toHaveBeenCalledWith("rr-auth-fail", expect.objectContaining({ token: undefined }));
   });
 });

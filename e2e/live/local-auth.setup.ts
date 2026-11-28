@@ -8,13 +8,16 @@ export const localAuthStatePath =
 
 export default async function globalSetup(config: FullConfig): Promise<void> {
   const baseURL = String(config.projects[0]?.use.baseURL ?? process.env.LIVE_E2E_CONSOLE_URL ?? "");
-  const username = process.env.LIVE_E2E_KEYCLOAK_USERNAME ?? process.env.LIVE_E2E_USERNAME;
-  const password = process.env.LIVE_E2E_KEYCLOAK_PASSWORD ?? process.env.LIVE_E2E_PASSWORD;
+  const username =
+    process.env.LIVE_E2E_DEX_USERNAME ?? process.env.LIVE_E2E_KEYCLOAK_USERNAME ?? process.env.LIVE_E2E_USERNAME;
+  const password =
+    process.env.LIVE_E2E_DEX_PASSWORD ?? process.env.LIVE_E2E_KEYCLOAK_PASSWORD ?? process.env.LIVE_E2E_PASSWORD;
 
   if (!baseURL || !username || !password) {
     throw new Error(
-      "Local live E2E auth requires LIVE_E2E_CONSOLE_URL, LIVE_E2E_KEYCLOAK_USERNAME, " +
-        "and LIVE_E2E_KEYCLOAK_PASSWORD.",
+      "Local live E2E auth requires LIVE_E2E_CONSOLE_URL and either " +
+        "LIVE_E2E_DEX_USERNAME/LIVE_E2E_DEX_PASSWORD or " +
+        "LIVE_E2E_KEYCLOAK_USERNAME/LIVE_E2E_KEYCLOAK_PASSWORD.",
     );
   }
 

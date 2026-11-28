@@ -208,7 +208,15 @@ function loadMessages(storage?: ChatStorage): ChatMessage[] {
   try {
     const raw = (storage ?? sessionStorage).getItem(CONSOLE_MESSAGES_KEY);
     if (!raw) return [];
-    return JSON.parse(raw);
+    // sessionStorage is browser-tamperable: validate the parsed shape
+    // before rendering persisted history (React escapes text, but a
+    // tampered structure must not reach chat state at all).
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (m): m is ChatMessage =>
+        typeof m === "object" && m !== null && typeof (m as ChatMessage).id === "string",
+    );
   } catch {
     return [];
   }
@@ -252,7 +260,11 @@ function loadPendingContext(storage?: ChatStorage): string[] {
   try {
     const raw = (storage ?? sessionStorage).getItem(CONSOLE_PENDING_CONTEXT_KEY);
     if (!raw) return [];
-    return JSON.parse(raw);
+    // sessionStorage is browser-tamperable: pending-context entries flow
+    // into request payloads, so validate the string-array shape.
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is string => typeof entry === "string");
   } catch {
     return [];
   }

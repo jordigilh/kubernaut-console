@@ -14,15 +14,25 @@ export default defineConfig({
       include: ["src/**/*.{ts,tsx}"],
       exclude: [
         "src/**/*.test.{ts,tsx}",
-        "src/**/*.stories.{tsx}",
+        // Storybook designer demos — validated by the visual-regression lane,
+        // not unit tests (itemized in the 2026-11-27 production-readiness
+        // audit's exclusion list). NOTE: must be a plain glob; the previous
+        // "src/**/*.stories.{tsx}" single-element brace group is treated
+        // literally by picomatch and silently matched nothing.
+        "src/**/*.stories.tsx",
         "src/test/**",
         "src/spikes/**",
       ],
       thresholds: {
-        lines: 80,
-        functions: 80,
-        branches: 75,
-        statements: 80,
+        // Documented business-logic coverage floors (production-readiness
+        // audit rounds 1-2, 2026-11-27): statements/lines/functions >= 90;
+        // branches at the adjudicated 88% floor (remaining gap is
+        // presentation-tier render permutations — see the tracked residual
+        // issue before raising).
+        statements: 90,
+        lines: 90,
+        functions: 90,
+        branches: 88,
       },
     },
     server: {

@@ -4,10 +4,16 @@
 # catalog is not a valid E2E environment.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=kind-command-helpers.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/kind-command-helpers.sh"
+
 MODE=""
 HUB_KUBECONFIG=""
 SPOKE_KUBECONFIG=""
 SCENARIOS_DIR=""
+CATALOG_TIMEOUT_SECONDS="${CATALOG_TIMEOUT_SECONDS:-300}"
 
 usage() {
   echo "usage: $0 --mode local|fleet --hub-kubeconfig PATH [--spoke-kubeconfig PATH] --scenarios-dir PATH" >&2
@@ -27,6 +33,7 @@ done
 [[ "$MODE" == "local" || "$MODE" == "fleet" ]] || usage
 [[ -s "$HUB_KUBECONFIG" ]] || { echo "error: hub kubeconfig is missing" >&2; exit 1; }
 [[ -d "$SCENARIOS_DIR/scripts" ]] || { echo "error: scenario scripts are missing" >&2; exit 1; }
+[[ "$CATALOG_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]] || { echo "error: CATALOG_TIMEOUT_SECONDS must be a positive integer" >&2; exit 1; }
 if [[ "$MODE" == "fleet" && ! -s "$SPOKE_KUBECONFIG" ]]; then
   echo "error: fleet mode requires a spoke kubeconfig" >&2
   exit 1
@@ -47,24 +54,84 @@ if [[ "$MODE" == "fleet" ]]; then
   export FLEET_EXECUTION_CLUSTER_ID="hub"
 fi
 
+# The workflow job env exports HUB/SPOKE kubeconfig paths unconditionally
+# (the spoke path names a cluster that only exists in fleet mode). The
+# demo-scenarios seed scripts switch to fleet semantics when either
+# variable is set — and a blanked-but-still-exported SPOKE_KUBECONFIG trips
+# their "fleet seeding requires both" validation — so scrub both from the
+# local-mode seed invocations only (run 46177349332).
+seed_env=()
+if [[ "$MODE" != "fleet" ]]; then
+  seed_env=(env -u HUB_KUBECONFIG -u SPOKE_KUBECONFIG)
+fi
+
 echo "==> Seeding ActionType catalog"
-bash "$SCENARIOS_DIR/scripts/seed-action-types.sh" --timeout 120
+run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-action-types.sh" --timeout 120
 
 echo "==> Seeding RemediationWorkflow catalog"
-bash "$SCENARIOS_DIR/scripts/seed-workflows.sh"
+run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-workflows.sh"
 
-workflow_count="$(kubectl --kubeconfig "$HUB_KUBECONFIG" get remediationworkflows -n "$PLATFORM_NS" --no-headers 2>/dev/null | awk 'NF {count++} END {print count+0}')"
-action_count="$(kubectl --kubeconfig "$HUB_KUBECONFIG" get actiontypes -n "$PLATFORM_NS" --no-headers 2>/dev/null | awk 'NF {count++} END {print count+0}')"
-[[ "$workflow_count" -gt 0 ]] || { echo "error: workflow catalog is empty" >&2; exit 1; }
-[[ "$action_count" -gt 0 ]] || { echo "error: ActionType catalog is empty" >&2; exit 1; }
+echo "==> Waiting for required catalog resources to become registered and Active"
+catalog_deadline=$((SECONDS + CATALOG_TIMEOUT_SECONDS))
+catalog_ready=false
+while (( SECONDS < catalog_deadline )); do
+  action_json="$(kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" get actiontypes -n "$PLATFORM_NS" -o json 2>/dev/null || true)"
+  workflow_json="$(kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" get remediationworkflows -n "$PLATFORM_NS" -o json 2>/dev/null || true)"
 
-for workflow in crashloop-rollback-v1 fix-statefulset-pvc-v1; do
-  kubectl --kubeconfig "$HUB_KUBECONFIG" get remediationworkflow "$workflow" -n "$PLATFORM_NS" >/dev/null
+  if [[ -n "$action_json" && -n "$workflow_json" ]] \
+    && jq -e '
+      any(.items[]?;
+        .metadata.name == "rollback-deployment"
+        and .spec.name == "RollbackDeployment"
+        and .status.registered == true
+        and .status.catalogStatus == "Active"
+      )
+      and any(.items[]?;
+        .metadata.name == "fix-stateful-set-pvc"
+        and .spec.name == "FixStatefulSetPVC"
+        and .status.registered == true
+        and .status.catalogStatus == "Active"
+      )
+    ' <<<"$action_json" >/dev/null 2>&1 \
+    && jq -e '
+      any(.items[]?;
+        .metadata.name == "crashloop-rollback-v1"
+        and .spec.actionType == "RollbackDeployment"
+        and .spec.execution.engine == "job"
+        and .spec.execution.serviceAccountName == "crashloop-rollback-v1-runner"
+        and ((.status.workflowId // "") != "")
+        and .status.catalogStatus == "Active"
+      )
+      and any(.items[]?;
+        .metadata.name == "fix-statefulset-pvc-v1"
+        and .spec.actionType == "FixStatefulSetPVC"
+        and .spec.execution.engine == "job"
+        and .spec.execution.serviceAccountName == "fix-statefulset-pvc-v1-runner"
+        and ((.status.workflowId // "") != "")
+        and .status.catalogStatus == "Active"
+      )
+    ' <<<"$workflow_json" >/dev/null 2>&1; then
+    catalog_ready=true
+    break
+  fi
+  sleep 5
+done
+
+if [[ "$catalog_ready" != true ]]; then
+  echo "error: required ActionTypes and RemediationWorkflows did not become registered and Active within ${CATALOG_TIMEOUT_SECONDS}s" >&2
+  exit 1
+fi
+
+workflow_count="$(jq -r '.items | length' <<<"$workflow_json")"
+action_count="$(jq -r '.items | length' <<<"$action_json")"
+
+for workflow in crashloop-rollback-v1 fix-statefulset-pvc-v1 increase-memory-limits-v1; do
+  kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" get remediationworkflow "$workflow" -n "$PLATFORM_NS" >/dev/null
 done
 
 if [[ "$MODE" == "fleet" ]]; then
   for service_account in crashloop-rollback-v1-runner fix-statefulset-pvc-v1-runner; do
-    kubectl --kubeconfig "$SPOKE_KUBECONFIG" get serviceaccount "$service_account" -n "$WE_NAMESPACE" >/dev/null
+    kubectl_with_timeout --kubeconfig "$SPOKE_KUBECONFIG" get serviceaccount "$service_account" -n "$WE_NAMESPACE" >/dev/null
   done
 fi
 
@@ -75,10 +142,10 @@ canonical_sp="$SCENARIOS_DIR/deploy/defaults/signalprocessing-policy.rego"
 canonical_aa="$SCENARIOS_DIR/deploy/defaults/approval-policy.rego"
 [[ -f "$canonical_sp" && -f "$canonical_aa" ]] || { echo "error: canonical policies are missing" >&2; exit 1; }
 
-kubectl --kubeconfig "$HUB_KUBECONFIG" get configmap signalprocessing-policy -n "$PLATFORM_NS" -o json \
-  | jq -er '.data["policy.rego"]' > "$tmp_dir/signalprocessing-policy.rego"
-kubectl --kubeconfig "$HUB_KUBECONFIG" get configmap aianalysis-policy -n "$PLATFORM_NS" -o json \
-  | jq -er '.data["approval.rego"]' > "$tmp_dir/approval-policy.rego"
+kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" get configmap signalprocessing-policy -n "$PLATFORM_NS" -o json \
+  | jq -jer '.data["policy.rego"]' > "$tmp_dir/signalprocessing-policy.rego"
+kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" get configmap aianalysis-policy -n "$PLATFORM_NS" -o json \
+  | jq -jer '.data["approval.rego"]' > "$tmp_dir/approval-policy.rego"
 cmp -s "$canonical_sp" "$tmp_dir/signalprocessing-policy.rego" || {
   echo "error: signalprocessing-policy differs from the pinned scenario policy" >&2
   exit 1

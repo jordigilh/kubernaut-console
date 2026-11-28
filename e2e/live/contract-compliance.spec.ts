@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import {
   openConsole,
   sendChatMessage,
-  waitForInvestigationSummaryOrKnownRace,
+  waitForInvestigationSummaryOrFailure,
   REAL_INVESTIGATION_TIMEOUT_MS,
   oomkillTarget,
   oomkillInvestigateMessage,
@@ -37,11 +37,9 @@ import {
  * `crashloopTarget`'s doc comment in helpers.ts for why this real,
  * `kubernaut-demo-scenarios`-derived scenario is deterministic instead.
  *
- * Historical note: this suite originally ran against `fullpipeline`'s
- * mock-llm (scripted `oomkilledScenario`, confidence pinned to exactly
- * 0.95) — since replaced by a real, unscripted LLM against `release/v1.5`
- * (playwright.live-v15.config.ts), so assertions below check shape/
- * real-catalog-membership rather than mock-llm's exact scripted values.
+ * The lane uses a configured real LLM, so assertions check the documented
+ * payload shape and real catalog membership rather than provider-specific
+ * confidence or wording.
  */
 // fixtureNamespace() appends LIVE_E2E_NS_SUFFIX (set by
 // scripts/setup-fixtures.sh) — see its doc comment in helpers.ts for why a
@@ -80,13 +78,13 @@ test.describe("Contract compliance — integration-guide.md checklist", () => {
     // presence is itself proof the contract's `type` field is populated.
     // Unlike the tests below, this only needs the stream to carry *some*
     // status content, not a well-formed investigation_summary — so it is
-    // not blocked by kubernaut#1853.
+    // This assertion only needs a status event, not a completed RCA artifact.
     await expect(page.getByTestId("thinking-body")).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
   });
 
   test("[checklist] RR context metadata on status events populates the investigation banner", async ({ page }) => {
     await sendChatMessage(page, oomkillInvestigateMessage(TARGETS.rrContext));
-    await waitForInvestigationSummaryOrKnownRace(page);
+    await waitForInvestigationSummaryOrFailure(page);
 
     const context = page.getByTestId("investigation-context");
     await expect(context).toBeVisible();
@@ -98,7 +96,7 @@ test.describe("Contract compliance — integration-guide.md checklist", () => {
 
   test("[checklist] investigation_summary artifact carries RCA + real workflow options", async ({ page }) => {
     await sendChatMessage(page, crashloopInvestigateMessage(TARGETS.summary));
-    await waitForInvestigationSummaryOrKnownRace(page);
+    await waitForInvestigationSummaryOrFailure(page);
 
     // A real LLM's exact confidence value is not pinned (observed 0.75-0.97
     // for this identical scenario across runs — see kubernaut#1935/#1939) —

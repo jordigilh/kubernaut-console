@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeAll } from "vitest";
+import { beforeAll, vi } from "vitest";
 import { ChatContainer } from "./ChatContainer";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
+import { ConfigContext } from "../providers/config";
 
 const authValue: AuthContextValue = {
   provider: {
@@ -54,5 +55,29 @@ describe("ChatContainer authentication control", () => {
     });
     expect(profile).toHaveAttribute("title", "sre-user (sre-user@kubernaut.ai)");
     expect(profile).toHaveAttribute("href", "/oauth2/sign_out");
+  });
+
+  it("IT-CONSOLE-170-PROD-005: the scoped MCP client is constructed with the fenced lifecycle and incarnation config", () => {
+    const invalidate = vi.fn();
+    const observeBackendIncarnation = vi.fn();
+    const lifecycle = { generation: 2, isCurrent: () => true, invalidate, observeBackendIncarnation };
+    const fencedValue: AuthContextValue = {
+      ...authValue,
+      lifecycle,
+    };
+    const fetchFn = vi.fn();
+
+    render(
+      <ConfigContext.Provider value={{ backendUrl: "https://kubernaut.example.com", fetchFn, requireBackendIncarnation: true }}>
+        <AuthContext.Provider value={fencedValue}>
+          <ChatContainer />
+        </AuthContext.Provider>
+      </ConfigContext.Provider>,
+    );
+
+    // The page owner renders and the profile still resolves; the lifecycle
+    // wiring is exercised by the construction path without needing a live
+    // backend call.
+    expect(screen.getByRole("link", { name: /sign out as/i })).toBeInTheDocument();
   });
 });

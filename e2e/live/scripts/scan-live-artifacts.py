@@ -34,9 +34,12 @@ RULES: tuple[tuple[str, re.Pattern[bytes]], ...] = (
     ),
     (
         "credential assignment",
+        # Same-line only: YAML schema dumps contain legitimate nested keys
+        # (e.g. "credentials:" followed by "description:" on the next line)
+        # that a newline-spanning \s* would misread as a secret assignment.
         re.compile(
             rb"(?i)\b(?:password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credential(?:s)?|access[_-]?token|refresh[_-]?token|id[_-]?token)\b"
-            rb"\s*[:=]\s*[\"']?(?!<REDACTED>|null|none|true|false|\[\]|\{\})[A-Za-z0-9._~+/=-]{8,}"
+            rb"[ \t]*[:=][ \t]*[\"']?(?!<REDACTED>|null|none|true|false|\[\]|\{\})[A-Za-z0-9._~+/=-]{8,}"
         ),
     ),
     (

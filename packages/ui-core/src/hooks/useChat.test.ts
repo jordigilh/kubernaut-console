@@ -52,6 +52,61 @@ describe("useChat", () => {
     expect(agents.at(-1)?.verificationSteps?.[0].step).toBe("alert_check");
   });
 
+  it("Console #168: verification steps update in place with retry/elapsed/detail fields", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "alert_check", step_status: "in_progress" },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: {
+          type: "verification_step", step: "alert_check", step_status: "retrying",
+          detail: "alert manager slow to respond", elapsed_s: 12, retry_count: 2,
+        },
+      });
+      // A step without a status is ignored, not recorded as a malformed entry.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "rollback" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useChat());
+    await act(async () => { await result.current.sendMessage("verify"); });
+    const lastAgent = result.current.messages.filter((m) => m.role === "agent").at(-1);
+    expect(lastAgent?.verificationSteps).toHaveLength(1);
+    expect(lastAgent?.verificationSteps?.[0]).toMatchObject({
+      step: "alert_check",
+      status: "retrying",
+      detail: "alert manager slow to respond",
+      elapsedSeconds: 12,
+      retryCount: 2,
+    });
+  });
+
+  it("Console #168: status phases map Skipped and Cancelled to the complete phase", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      for (const phase of ["SomethingUnknown", "Skipped", "Cancelled"]) {
+        options.onEvent({
+          kind: "status-update", taskId: "t1", contextId: "ctx",
+          status: { state: "working" },
+          metadata: { type: "keepalive", rr_id: `rr-${phase}`, phase },
+        });
+      }
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useChat());
+    await act(async () => { await result.current.sendMessage("verify"); });
+    // The last mapped phase wins; both terminal variants land on "complete".
+    expect(result.current.currentPhase).toBe("complete");
+  });
+
   // SC-5: Denial of Service Protection
   // Rate limiting prevents operator input from flooding the backend
   describe("SC-5: Rate limiting protects against input flooding", () => {
@@ -947,6 +1002,102 @@ describe("useChat", () => {
         expect(result.current.connectionStatus).toBe("lost");
       });
     });
+
+    it("UT-CONSOLE-CHAT-014a: onConnectionLost after a terminal event stays connected", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      mockedStream.mockImplementation(async (_req, opts) => {
+        opts.onEvent({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          status: { state: "completed", message: { role: "agent", parts: [{ kind: "text", text: "done" }] } },
+          final: true,
+        });
+        opts.onComplete?.();
+        opts.onConnectionLost?.();
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.isStreaming).toBe(false);
+      });
+      // The turn already ended; a post-terminal transport drop must not
+      // flip the UI back to a "lost" connection.
+      expect(result.current.connectionStatus).not.toBe("lost");
+    });
+
+    it("UT-CONSOLE-CHAT-013a: onReconnecting after a terminal event stays connected", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      mockedStream.mockImplementation(async (_req, opts) => {
+        opts.onEvent({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          status: { state: "input-required", message: { role: "agent", parts: [{ kind: "text", text: "decision" }] } },
+          final: true,
+        });
+        opts.onComplete?.();
+        opts.onReconnecting?.(1);
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.isStreaming).toBe(false);
+      });
+      expect(result.current.connectionStatus).not.toBe("reconnecting");
+    });
+
+    it("UT-CONSOLE-CHAT-014b: onStreamInterrupted surfaces the interruption message", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      mockedStream.mockImplementation(async (_req, opts) => {
+        opts.onStreamInterrupted?.();
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.connectionStatus).toBe("interrupted");
+      });
+      expect(result.current.error).toBeTruthy();
+      expect(result.current.isStreaming).toBe(false);
+    });
+
+    // friendlyError maps raw transport failures to operator-readable text;
+    // every classification branch must produce its distinct message.
+    it.each([
+      ["fetch failed", "Unable to reach the server. Check your connection and try again."],
+      ["HTTP 502 Bad Gateway", "The server encountered an error. Please try again in a moment."],
+      ["HTTP 401 Unauthorized", "Your session has expired. Please sign in again."],
+      ["HTTP 429 Too Many Requests", "Too many requests. Please wait a moment before trying again."],
+      ["request timeout after 30s", "The request timed out. Please try again."],
+      ["maximum retries exceeded", "Connection lost after multiple retries. Please check your network."],
+      ["something novel", "something novel"],
+    ])("UT-CONSOLE-CHAT-014c: classifies %j", async (raw, expected) => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      vi.mocked(streamFn).mockImplementation(async (_req, opts) => {
+        opts.onError(new Error(raw));
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => expect(result.current.error).toBe(expected));
+    });
   });
 
   // SC-5: Cancel stream control
@@ -1678,6 +1829,77 @@ describe("useChat", () => {
 
       const agentMsg = result.current.messages.find(m => m.role === "agent")!;
       expect(agentMsg.phase).toBe("verifying");
+    });
+
+    it.each([
+      ["seconds", "45s", 45],
+      ["minutes", "2m", 120],
+      ["hours", "1h", 3600],
+      ["a bare number", 90, 90],
+      ["a unitless string", "30", 30],
+    ])("UT-CONSOLE-CHAT-032a: parses stabilization_window given %s", async (_label, window, expected) => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      vi.mocked(streamFn).mockImplementation(async (_req, opts) => {
+        opts.onEvent({
+          kind: "artifact-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          artifact: {
+            artifactId: "progress-dur",
+            parts: [{
+              kind: "data",
+              data: { type: "execution_progress", schema_version: "1.0", rr_name: "rr-dur", current_phase: "Verifying" },
+              mediaType: "application/json",
+            }],
+            metadata: { type: "execution_progress", stabilization_window: window },
+          },
+          lastChunk: true,
+          append: false,
+        });
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        const agentMsg = result.current.messages.find(m => m.role === "agent");
+        expect(agentMsg?.stabilizationWindow).toBe(expected);
+      });
+    });
+
+    it("UT-CONSOLE-CHAT-032b: an unparseable stabilization_window is ignored rather than zeroed in", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      vi.mocked(streamFn).mockImplementation(async (_req, opts) => {
+        opts.onEvent({
+          kind: "artifact-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          artifact: {
+            artifactId: "progress-bad",
+            parts: [{
+              kind: "data",
+              data: { type: "execution_progress", schema_version: "1.0", rr_name: "rr-bad", current_phase: "Verifying" },
+              mediaType: "application/json",
+            }],
+            metadata: { type: "execution_progress", stabilization_window: "not-a-duration" },
+          },
+          lastChunk: true,
+          append: false,
+        });
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.messages.some(m => m.role === "agent")).toBe(true);
+      });
+      const agentMsg = result.current.messages.find(m => m.role === "agent")!;
+      expect(agentMsg.stabilizationWindow).toBeUndefined();
     });
 
     it("UT-CONSOLE-CHAT-033: marks terminal state and sets phase to complete on Completed", async () => {

@@ -8,6 +8,8 @@
 # Usage (note: source it, don't execute it, so the exports land in your
 # current shell):
 #   source e2e/live/scripts/fetch-creds.sh
+#
+# shellcheck disable=SC2317  # this file is sourced; `return` is reachable, `exit` covers direct execution
 #   npx playwright test --config=playwright.live-v15.config.ts
 #
 # Re-run any time to refresh the cache (e.g. after the Secret rotates):
