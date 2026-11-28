@@ -5,6 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -55,6 +58,21 @@ jobs:
 
       - name: Verify standalone output
         run: test -d packages/standalone/dist
+
+  live-lane-scripts:
+    # SA-11 / ASVS V1.7: the live lane's shell tooling (mock-llm selector
+    # generation, bounded wrappers, must-gather triage) must not silently
+    # regress between live runs — shellcheck plus a stubbed, cluster-free
+    # regression test of the generated mock-llm ConfigMap.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Shellcheck live-lane scripts
+        run: shellcheck e2e/live/scripts/*.sh
+
+      - name: Regression-test mock-llm selector generation
+        run: bash e2e/live/scripts/test-deploy-mock-llm.sh
 
   security-scan:
     runs-on: ubuntu-latest

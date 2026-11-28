@@ -45,6 +45,11 @@ done
 [[ -n "$CLUSTER_NAME" ]] || { echo "error: --cluster-name is required" >&2; exit 2; }
 [[ -n "$IMAGE" ]] || { echo "error: --image is required" >&2; exit 2; }
 [[ -n "$IMAGE_ARCHIVE" && -f "$IMAGE_ARCHIVE" ]] || { echo "error: --image-archive must name an existing mock-llm tar" >&2; exit 2; }
+# The selector keywords are the fixture namespaces, and their no-collision
+# guarantee requires the run suffix: without it, "console-e2e-approval" is a
+# boundary-match for conversations about "console-e2e-approval-2" (both
+# fixtures coexist), and the first-registered selector wins ties.
+[[ -n "$NS_SUFFIX" ]] || { echo "error: --ns-suffix is required (the live lane always runs with r\${GITHUB_RUN_ID})" >&2; exit 2; }
 
 # Default mock-llm scenarios -> demo-scenarios catalog workflow names. Only
 # the workflow_id is overridable via the YAML config (config.ScenarioOverride);
@@ -76,7 +81,10 @@ run_bounded "$KIND_RUNTIME_PROCESS_TIMEOUT_SECONDS" \
 echo "==> Building scenario overrides from the registered catalog"
 overrides_yaml="scenarios:"
 for scenario in "${!SCENARIO_WORKFLOW_MAP[@]}"; do
-  overrides_yaml+=$'\n'"  ${scenario}:"$'\n'"    workflow_id: $(workflow_uuid "${SCENARIO_WORKFLOW_MAP[$scenario]}")"
+  # NOTE: workflow_uuid exits non-zero on a missing registration; the exit
+  # fires inside a command substitution, so its status must be propagated
+  # explicitly (set -e is deliberately absent from this script).
+  overrides_yaml+=$'\n'"  ${scenario}:"$'\n'"    workflow_id: $(workflow_uuid "${SCENARIO_WORKFLOW_MAP[$scenario]}")" || exit 1
 done
 
 # ---------------------------------------------------------------------------
@@ -109,10 +117,14 @@ fixture_ns() {
 
 cluster_id_arg_yaml() {
   # Fleet journeys target the spoke; local journeys must omit cluster_id.
-  # Emitted at the tool-call arguments' indentation (12 spaces).
+  # Emits the cluster_id line plus the trailing description line together:
+  # command substitution strips trailing newlines, so emitting cluster_id
+  # alone on its own heredoc line would splice it onto the next line.
+  local description="$1"
   if [[ -n "$CLUSTER_ID" ]]; then
     printf '            cluster_id: "%s"\n' "$CLUSTER_ID"
   fi
+  printf '            description: "%s"\n' "$description"
 }
 
 # emit_interactive_selector <selector-name> <ns> <kind> <name> <api-version>
@@ -123,7 +135,7 @@ emit_interactive_selector() {
   local sel_name="$1" ns="$2" kind="$3" name="$4" api_version="$5" \
     workflow_name="$6" severity="$7" summary="$8"
   local uuid
-  uuid="$(workflow_uuid "$workflow_name")"
+  uuid="$(workflow_uuid "$workflow_name")" || exit 1
   cat <<YAML
       - name: "${sel_name}"
         keywords: ["${ns}"]
@@ -177,7 +189,7 @@ emit_autonomous_selector() {
             kind: "${kind}"
             name: "${name}"
             api_version: "${api_version}"
-$(cluster_id_arg_yaml)            description: "${description}"
+$(cluster_id_arg_yaml "${description}")
         next_tool_call:
           name: "kubernaut_watch"
           arguments:
@@ -195,7 +207,7 @@ YAML
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" ns="$4" kind="$5" name="$6" api_version="$7"
   local uuid
-  uuid="$(workflow_uuid "$workflow_name")"
+  uuid="$(workflow_uuid "$workflow_name")" || exit 1
   cat <<YAML
       - name: "${sel_name}"
         signal_patterns: ["${signal}"]
@@ -216,56 +228,56 @@ selectors_yaml="scenario_selectors:"
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval \
   "$(fixture_ns console-e2e-approval)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
-  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")"
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_decline \
   "$(fixture_ns console-e2e-approval-2)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
-  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")"
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_dismiss \
   "$(fixture_ns console-e2e-approval-3)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 critical \
-  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")"
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_cancel \
   "$(fixture_ns console-e2e-cancel)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 critical \
-  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")"
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_sse \
   "$(fixture_ns console-e2e-contract)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 critical \
-  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")"
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_rr \
   "$(fixture_ns console-e2e-contract-2)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 critical \
-  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")"
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_summary \
   "$(fixture_ns console-e2e-contract-3)" Deployment worker apps/v1 \
   crashloop-rollback-v1 high \
-  "The worker Deployment is in CrashLoopBackOff after a bad release.")"
+  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_full_remediation \
   "$(fixture_ns console-e2e-full-remediation-3)" Deployment worker apps/v1 \
   crashloop-rollback-v1 high \
-  "The worker Deployment is in CrashLoopBackOff after a bad release.")"
+  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle \
   "$(fixture_ns console-e2e-lifecycle-3)" Deployment worker apps/v1 \
   crashloop-rollback-v1 high \
-  "The worker Deployment is in CrashLoopBackOff after a bad release.")"
+  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle_oom \
   "$(fixture_ns console-e2e-lifecycle-2)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 critical \
-  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")"
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_consent_gate \
   "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 critical \
-  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")"
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_autonomous_selector console_e2e_autonomous_fix \
   "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1 \
-  "Autonomous console live-E2E fix for the kv-store PVC binding failure")"
+  "Autonomous console live-E2E fix for the kv-store PVC binding failure")" || exit 1
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_statefulset \
   kubestatefulsetreplicasmismatch fix-statefulset-pvc-v1 \
-  "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1)"
+  "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
   containermemoryexhaustionpredicted increase-memory-limits-v1 \
-  "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1)"
+  "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1)" || exit 1
 
 echo "==> Applying mock-llm ConfigMap, Deployment, and Service"
 manifest="$(mktemp)"

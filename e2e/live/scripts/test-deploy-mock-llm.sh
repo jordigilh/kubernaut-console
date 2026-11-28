@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Regression test for deploy-mock-llm.sh's generated mock-llm ConfigMap.
+#
+# Runs the deploy script against stubbed kubectl/kind (no cluster needed)
+# and asserts the generated scenario selectors are well-formed YAML with
+# unique, collision-free keywords, real workflow IDs, correct chain shapes,
+# fleet-only cluster_id, and fail-closed behavior on missing registrations.
+# Executed by ci.yml's live-lane-scripts job so the selector-generation
+# logic cannot silently regress between live runs.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+mkdir -p "${WORK}/bin"
+cat >"${WORK}/bin/kind" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat >"${WORK}/bin/kubectl" <<EOF
+#!/usr/bin/env bash
+# Capture the applied manifest, then answer workflow-ID lookups.
+prev=""
+for a in "\$@"; do
+  [[ "\$prev" == "-f" ]] && { cat "\$a" > "${WORK}/manifest.yaml"; }
+  prev="\$a"
+done
+for a in "\$@"; do
+  [[ "\$a" == increase-memory-limits-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000001"; exit 0; }
+  [[ "\$a" == crashloop-rollback-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000002"; exit 0; }
+  [[ "\$a" == fix-statefulset-pvc-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000003"; exit 0; }
+done
+exit 0
+EOF
+chmod +x "${WORK}/bin/kind" "${WORK}/bin/kubectl"
+echo fake >"${WORK}/mock-llm.tar"
+
+run_deploy() {
+  PATH="${WORK}/bin:$PATH" bash "${SCRIPT_DIR}/deploy-mock-llm.sh" \
+    --kubeconfig /dev/null \
+    --cluster-name test-cluster \
+    --image localhost/mock-llm:test \
+    --image-archive "${WORK}/mock-llm.tar" \
+    --ns-suffix r999 \
+    "$@" >/dev/null 2>&1
+}
+
+echo "==> fleet-mode generation"
+run_deploy --cluster-id remote-cluster || fail "fleet-mode run exited non-zero"
+[[ -s "${WORK}/manifest.yaml" ]] || fail "no manifest was applied"
+
+python3 - "${WORK}/manifest.yaml" <<'PY' || exit 1
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
+cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
+sels = cfg["scenario_selectors"]
+assert len(sels) == 14, f"expected 14 selectors, got {len(sels)}"
+
+by = {s["name"]: s for s in sels}
+assert len(by) == len(sels), "duplicate selector names"
+
+# Keyword uniqueness and no boundary-collision (upstream matches keywords
+# with letter/digit/underscore boundaries, so a keyword must not be a
+# substring of another).
+kws = [s["keywords"][0] for s in sels if s.get("keywords")]
+assert len(kws) == len(set(kws)), "duplicate keywords"
+for k in kws:
+    for k2 in kws:
+        assert k == k2 or k not in k2, f"keyword collision: {k} in {k2}"
+
+# Interactive chain shape (ADR-009 §13).
+i = by["console_e2e_approval"]
+assert i["match_last_only"] is False
+assert [i["tool_call"]["name"],
+        i["next_tool_call"]["name"],
+        i["next_tool_call"]["next_tool_call"]["name"]] == [
+    "kubernaut_investigate", "kubernaut_discover_workflows", "kubernaut_present_decision"]
+assert i["next_tool_call"]["arguments"]["rr_id"] == "$from_tool:kubernaut_investigate:rr_id"
+pd = i["next_tool_call"]["next_tool_call"]["arguments"]
+assert pd["options"][0]["name"] == "fix-statefulset-pvc-v1"
+assert pd["options"][0]["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
+assert pd["options"][0]["recommended"] is True
+assert sorted(pd["rca"]) == ["causal_chain", "confidence", "llm_turns", "severity", "target", "tool_calls_count"]
+
+# Autonomous chain with fleet cluster_id.
+a = by["console_e2e_autonomous_fix"]
+assert a["tool_call"]["name"] == "kubernaut_remediate"
+assert a["tool_call"]["arguments"]["cluster_id"] == "remote-cluster"
+assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remediate:rr_id"
+
+# Signal-based selectors carry registered workflow IDs.
+sig = by["console_e2e_signal_statefulset"]
+assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
+assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
+
+assert sorted(cfg["scenarios"]) == ["crashloop", "oomkilled"], "scenario overrides"
+print("fleet manifest OK")
+PY
+
+echo "==> local-mode generation omits cluster_id"
+run_deploy || fail "local-mode run exited non-zero"
+if grep -q "cluster_id" "${WORK}/manifest.yaml"; then
+  fail "local-mode manifest contains cluster_id"
+fi
+
+echo "==> fail-closed on unregistered workflow"
+cat >"${WORK}/bin/kubectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "${WORK}/bin/kubectl"
+if run_deploy; then
+  fail "missing workflow registration did not fail the run"
+fi
+if grep -q 'workflow_id: ""' "${WORK}/manifest.yaml" 2>/dev/null; then
+  fail "empty workflow_id leaked into the manifest"
+fi
+
+echo "==> --ns-suffix is required"
+if PATH="${WORK}/bin:$PATH" bash "${SCRIPT_DIR}/deploy-mock-llm.sh" \
+  --kubeconfig /dev/null --cluster-name c --image i \
+  --image-archive "${WORK}/mock-llm.tar" >/dev/null 2>&1; then
+  fail "missing --ns-suffix was accepted"
+fi
+
+echo "PASS: deploy-mock-llm.sh selector generation"
