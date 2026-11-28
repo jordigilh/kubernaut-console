@@ -3,6 +3,11 @@
 # runner's credential file. Every text stream is redacted before it is written.
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=kind-command-helpers.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/kind-command-helpers.sh"
+
 MODE=""
 HUB_KUBECONFIG=""
 SPOKE_KUBECONFIG=""
@@ -35,14 +40,15 @@ capture() {
   local output_file="$1"; shift
   local temp_file
   temp_file="$(mktemp)"
-  "$@" >"$temp_file" 2>&1 || echo "command exited non-zero: $*" >>"$temp_file"
+  run_bounded "$KIND_DIAGNOSTIC_PROCESS_TIMEOUT_SECONDS" "$@" >"$temp_file" 2>&1 \
+    || echo "command exited non-zero: $*" >>"$temp_file"
   redact <"$temp_file" >"$output_file"
   rm -f "$temp_file"
 }
 
 capture_kube() {
   local kubeconfig="$1" output_file="$2"; shift 2
-  capture "$output_file" kubectl --kubeconfig "$kubeconfig" "$@"
+  capture "$output_file" kubectl_with_timeout --kubeconfig "$kubeconfig" "$@"
 }
 
 collect_cluster() {
@@ -66,7 +72,7 @@ collect_cluster() {
   # Logs are useful for controller failures but are the highest-risk diagnostic
   # stream. Restrict collection to platform pods and redact before persistence.
   local pods pod
-  pods="$(kubectl --kubeconfig "$kubeconfig" get pods -n kubernaut-system -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+  pods="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get pods -n kubernaut-system -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
   while IFS= read -r pod; do
     [[ -z "$pod" || "$pod" =~ [^a-zA-Z0-9.-] ]] && continue
     capture_kube "$kubeconfig" "$directory/log-${pod}.txt" logs "$pod" --all-containers=true --tail=250 --timestamps=true

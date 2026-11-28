@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import {
   openConsole,
   sendChatMessage,
-  waitForInvestigationSummaryOrKnownRace,
+  waitForInvestigationSummaryOrFailure,
   clickExecuteWorkflow,
   assertApprovalGateReachable,
   REAL_EXECUTION_TIMEOUT_MS,
@@ -110,11 +110,9 @@ function investigateMessageForTest(title: string): string {
  * bug (jordigilh/kubernaut#1995, #2003 — KA's workflow-discovery result isn't
  * reliably delivered back to AF/the console).
  *
- * Current status (2026-08-02): kubernaut#1853 (mock-llm test-fixture gap —
- * see waitForInvestigationSummaryOrKnownRace's doc comment in helpers.ts) is
- * worked around on this cluster via a hand-patched mock-llm-scenarios
- * ConfigMap, so the beforeEach's investigate message reliably produces a
- * renderable investigation_summary again.
+  * The live lane uses a configured real LLM. A missing investigation summary
+  * is reported as a backend/provider failure with sanitized diagnostics rather
+  * than being attributed to a scripted fixture.
  */
 test.describe("Approval gate — real MCP calls", () => {
   // See startPeriodicScreenshots' doc comment (helpers.ts) — this suite's own
@@ -125,7 +123,7 @@ test.describe("Approval gate — real MCP calls", () => {
     stopScreenshots = startPeriodicScreenshots(page, testInfo.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase());
     await openConsole(page);
     await sendChatMessage(page, investigateMessageForTest(testInfo.title));
-    await waitForInvestigationSummaryOrKnownRace(page);
+    await waitForInvestigationSummaryOrFailure(page);
   });
   test.afterEach(() => {
     stopScreenshots();

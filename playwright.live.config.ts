@@ -1,5 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const investigationTimeoutMs = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 300_000;
+const perTestTimeoutMs = Math.max(
+  1_200_000,
+  investigationTimeoutMs * 2 + 60_000 + 240_000 + 120_000,
+);
+
 // ADR-009: separate project from playwright.config.ts's mocked suite.
 // Targets a real, preserved `fullpipeline` Kind cluster (kubernaut's own
 // `PRESERVE_E2E_CLUSTER=true make test-e2e-fullpipeline`) instead of a
@@ -15,9 +21,11 @@ export default defineConfig({
   testDir: "./e2e/live",
   fullyParallel: false, // shared cluster state (RRs, workflow catalog) — avoid cross-test interference
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 1 : 0,
+  // Real-cluster retries replay mutable fixtures and can create a second real
+  // investigation; diagnose the first attempt instead of masking it.
+  retries: 0,
   workers: 1,
-  timeout: 180_000, // real LLM tool-call investigation can take minutes, not milliseconds
+  timeout: perTestTimeoutMs, // real LLM investigation and verification can take minutes
   reporter: process.env.CI ? "github" : "html",
   use: {
     baseURL: process.env.LIVE_E2E_CONSOLE_URL ?? "http://localhost:5174",

@@ -2,13 +2,18 @@
 # Delete only the run-owned fixture namespaces and Kind clusters.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=kind-command-helpers.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/kind-command-helpers.sh"
+
 MODE=""
 HUB_KUBECONFIG=""
 SPOKE_KUBECONFIG=""
 HUB_CLUSTER_NAME=""
 SPOKE_CLUSTER_NAME=""
 STATE_FILE=""
-FIXTURES_LIST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures.list"
+FIXTURES_LIST="$SCRIPT_DIR/fixtures.list"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -41,7 +46,7 @@ if [[ -n "$suffix" && "$suffix" =~ ^[a-z0-9-]+$ ]]; then
       [[ -z "$base" || "$base" == \#* || "$type" == "none" ]] && continue
       namespace="${base}-${suffix}"
       if [[ "$namespace" =~ ^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$ ]]; then
-        kubectl --kubeconfig "$target_kubeconfig" delete namespace "$namespace" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+        kubectl_with_timeout --kubeconfig "$target_kubeconfig" delete namespace "$namespace" --ignore-not-found --wait=false >/dev/null 2>&1 || true
       fi
     done < "$FIXTURES_LIST"
   fi
@@ -49,9 +54,9 @@ fi
 
 if command -v kind >/dev/null 2>&1; then
   export KIND_EXPERIMENTAL_PROVIDER="${KIND_EXPERIMENTAL_PROVIDER:-podman}"
-  kind delete cluster --name "$HUB_CLUSTER_NAME" >/dev/null 2>&1 || true
+  run_bounded "$KIND_RUNTIME_PROCESS_TIMEOUT_SECONDS" kind delete cluster --name "$HUB_CLUSTER_NAME" >/dev/null 2>&1 || true
   if [[ "$MODE" == "fleet" ]]; then
-    kind delete cluster --name "$SPOKE_CLUSTER_NAME" >/dev/null 2>&1 || true
+    run_bounded "$KIND_RUNTIME_PROCESS_TIMEOUT_SECONDS" kind delete cluster --name "$SPOKE_CLUSTER_NAME" >/dev/null 2>&1 || true
   fi
 fi
 

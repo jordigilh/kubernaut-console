@@ -4,13 +4,18 @@
 # on the spoke so a later successful WorkflowExecution proves remote routing.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=kind-command-helpers.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/kind-command-helpers.sh"
+
 MODE=""
 HUB_KUBECONFIG=""
 SPOKE_KUBECONFIG=""
 SCENARIOS_DIR=""
 STATE_FILE=""
 SUFFIX=""
-FIXTURES_LIST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures.list"
+FIXTURES_LIST="$SCRIPT_DIR/fixtures.list"
 
 usage() {
   echo "usage: $0 --mode local|fleet --hub-kubeconfig PATH [--spoke-kubeconfig PATH] --scenarios-dir PATH --state-file PATH --suffix SUFFIX" >&2
@@ -52,7 +57,8 @@ else
   TARGET_KUBECONFIG="$HUB_KUBECONFIG"
 fi
 
-target_kubectl() { kubectl --kubeconfig "$TARGET_KUBECONFIG" "$@"; }
+target_kubectl() { kubectl_with_timeout --kubeconfig "$TARGET_KUBECONFIG" "$@"; }
+target_kubectl_wait() { kubectl_with_wait_timeout --kubeconfig "$TARGET_KUBECONFIG" "$@"; }
 
 create_namespace() {
   local namespace="$1"
@@ -68,7 +74,7 @@ apply_retargeted() {
 
 wait_deployment() {
   local namespace="$1" name="$2"
-  target_kubectl rollout status "deployment/${name}" -n "$namespace" --timeout=180s >/dev/null
+  target_kubectl_wait rollout status "deployment/${name}" -n "$namespace" --timeout=180s >/dev/null
 }
 
 setup_crashloop() {
@@ -112,12 +118,12 @@ setup_statefulset() {
   apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/namespace.yaml" "$source_namespace" "$namespace"
   apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/statefulset.yaml" "$source_namespace" "$namespace"
   apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/prometheus-rule.yaml" "$source_namespace" "$namespace"
-  target_kubectl rollout status statefulset/kv-store -n "$namespace" --timeout=180s >/dev/null
+  target_kubectl_wait rollout status statefulset/kv-store -n "$namespace" --timeout=180s >/dev/null
   storage_size="$(target_kubectl get pvc data-kv-store-2 -n "$namespace" -o jsonpath='{.spec.resources.requests.storage}')"
   [[ -n "$storage_size" ]] || { echo "error: statefulset fixture PVC has no storage request" >&2; exit 1; }
   target_kubectl scale statefulset kv-store -n "$namespace" --replicas=2 >/dev/null
-  target_kubectl rollout status statefulset/kv-store -n "$namespace" --timeout=90s >/dev/null
-  target_kubectl delete pvc data-kv-store-2 -n "$namespace" --wait=true --timeout=60s >/dev/null
+  target_kubectl_wait rollout status statefulset/kv-store -n "$namespace" --timeout=90s >/dev/null
+  target_kubectl_wait delete pvc data-kv-store-2 -n "$namespace" --wait=true --timeout=60s >/dev/null
   cat <<EOF | target_kubectl create -f - >/dev/null
 apiVersion: v1
 kind: PersistentVolumeClaim

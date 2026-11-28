@@ -5,6 +5,11 @@
 # metadata only. It never reads Secret data or the LLM credential file.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=kind-command-helpers.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/kind-command-helpers.sh"
+
 MODE=""
 HUB_KUBECONFIG=""
 SPOKE_KUBECONFIG=""
@@ -67,9 +72,9 @@ done
 cluster_identity() {
   local kubeconfig="$1" expected_name="$2" label="$3"
   local context cluster server
-  context="$(kubectl --kubeconfig "$kubeconfig" config current-context 2>/dev/null || true)"
-  cluster="$(kubectl --kubeconfig "$kubeconfig" config view --minify -o jsonpath='{.contexts[0].context.cluster}' 2>/dev/null || true)"
-  server="$(kubectl --kubeconfig "$kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)"
+  context="$(kubectl_with_timeout --kubeconfig "$kubeconfig" config current-context 2>/dev/null || true)"
+  cluster="$(kubectl_with_timeout --kubeconfig "$kubeconfig" config view --minify -o jsonpath='{.contexts[0].context.cluster}' 2>/dev/null || true)"
+  server="$(kubectl_with_timeout --kubeconfig "$kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)"
   [[ -n "$context" && -n "$cluster" && -n "$server" ]] || {
     echo "error: ${label} kubeconfig has no current context" >&2
     exit 1
@@ -94,7 +99,7 @@ if [[ "$MODE" == "fleet" ]]; then
   }
 fi
 
-hub() { kubectl --kubeconfig "$HUB_KUBECONFIG" "$@"; }
+hub() { kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" "$@"; }
 
 cr_json="$(hub get kubernaut kubernaut -n kubernaut-system -o json 2>/dev/null || true)"
 [[ -n "$cr_json" ]] || { echo "error: Kubernaut CR is missing" >&2; exit 1; }

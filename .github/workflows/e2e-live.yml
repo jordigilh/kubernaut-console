@@ -11,22 +11,22 @@ on:
   workflow_dispatch:
     inputs:
       console_ref:
-        description: Optional full Console commit SHA (defaults to the workflow SHA)
+        description: Optional Console SHA; must equal the workflow SHA from main
         required: false
         type: string
         default: ""
       kubernaut_ref:
-        description: Full Kubernaut commit SHA
+        description: Optional exact kubernaut ref/SHA; otherwise build from kubernaut main HEAD
         required: false
         type: string
-        default: 397fc2b70eabc8932176aa10729ced1e8a6c5b5d
+        default: ""
       operator_ref:
-        description: Full kubernaut-operator commit SHA
+        description: Optional exact kubernaut-operator ref/SHA; otherwise build from operator main HEAD
         required: false
         type: string
-        default: ad80481c3fb7cd1ea3c9d29c26b3d9a36a360906
+        default: ""
       demo_scenarios_ref:
-        description: Full kubernaut-demo-scenarios commit SHA
+        description: Approved full kubernaut-demo-scenarios commit SHA
         required: false
         type: string
         default: 0af47027d654bc5bf9ed055790c0311642b43be1
@@ -46,28 +46,33 @@ on:
           - eaigw
           - kuadrant
         default: eaigw
+      investigation_timeout_ms:
+        description: Real-LLM investigation timeout in milliseconds (60000-300000)
+        required: false
+        type: string
+        default: "300000"
       llm_provider:
-        description: LLM provider (defaults to LIVE_E2E_LLM_PROVIDER repository variable)
+        description: LLM provider; if supplied, must equal the repository variable
         required: false
         type: string
         default: ""
       llm_model:
-        description: LLM model (defaults to LIVE_E2E_LLM_MODEL repository variable)
+        description: LLM model; if supplied, must equal the repository variable
         required: false
         type: string
         default: ""
       llm_endpoint:
-        description: LLM endpoint (defaults to LIVE_E2E_LLM_ENDPOINT repository variable)
+        description: LLM endpoint; if supplied, must equal the repository variable
         required: false
         type: string
         default: ""
       vertex_project:
-        description: Vertex AI project when provider is vertex_ai
+        description: Vertex project; if supplied, must equal the repository variable
         required: false
         type: string
         default: ""
       vertex_location:
-        description: Vertex AI location when provider is vertex_ai
+        description: Vertex location; if supplied, must equal the repository variable
         required: false
         type: string
         default: ""
@@ -96,12 +101,25 @@ jobs:
       scenarios_sha: ${{ steps.pins.outputs.scenarios_sha }}
       lifecycle_contract: ${{ steps.pins.outputs.lifecycle_contract }}
       artifact_tag: ${{ steps.pins.outputs.artifact_tag }}
+      investigation_timeout_ms: ${{ steps.pins.outputs.investigation_timeout_ms }}
     env:
       REQUESTED_CONSOLE_REF: ${{ inputs.console_ref }}
       REQUESTED_KUBERNAUT_REF: ${{ inputs.kubernaut_ref }}
       REQUESTED_OPERATOR_REF: ${{ inputs.operator_ref }}
       REQUESTED_SCENARIOS_REF: ${{ inputs.demo_scenarios_ref }}
       REQUESTED_LIFECYCLE_CONTRACT: ${{ inputs.lifecycle_contract }}
+      REQUESTED_INVESTIGATION_TIMEOUT_MS: ${{ inputs.investigation_timeout_ms }}
+      REQUESTED_LLM_PROVIDER: ${{ inputs.llm_provider }}
+      TRUSTED_LLM_PROVIDER: ${{ vars.LIVE_E2E_LLM_PROVIDER }}
+      REQUESTED_LLM_MODEL: ${{ inputs.llm_model }}
+      TRUSTED_LLM_MODEL: ${{ vars.LIVE_E2E_LLM_MODEL }}
+      REQUESTED_LLM_ENDPOINT: ${{ inputs.llm_endpoint }}
+      TRUSTED_LLM_ENDPOINT: ${{ vars.LIVE_E2E_LLM_ENDPOINT }}
+      REQUESTED_VERTEX_PROJECT: ${{ inputs.vertex_project }}
+      TRUSTED_VERTEX_PROJECT: ${{ vars.LIVE_E2E_VERTEX_PROJECT }}
+      REQUESTED_VERTEX_LOCATION: ${{ inputs.vertex_location }}
+      TRUSTED_VERTEX_LOCATION: ${{ vars.LIVE_E2E_VERTEX_LOCATION }}
+      REQUESTED_GATEWAY_TYPE: ${{ inputs.gateway_type }}
     steps:
       - name: Validate and publish pins
         id: pins
@@ -109,11 +127,48 @@ jobs:
         run: |
           set -euo pipefail
 
+          [[ "${GITHUB_REF}" == "refs/heads/main" ]] || {
+            echo "::error::live E2E may only run from refs/heads/main"
+            exit 1
+          }
+
           console_sha="${REQUESTED_CONSOLE_REF:-${GITHUB_SHA}}"
-          kubernaut_sha="${REQUESTED_KUBERNAUT_REF:-397fc2b70eabc8932176aa10729ced1e8a6c5b5d}"
-          operator_sha="${REQUESTED_OPERATOR_REF:-ad80481c3fb7cd1ea3c9d29c26b3d9a36a360906}"
+
+          # Mirror upstream kubernaut ci-pipeline.yml's resolve-operator job:
+          # resolve dependent repos to their default-branch HEAD at run time, so
+          # every console live-lane run validates the console against kubernaut
+          # and the operator as they currently are — not frozen pins that go
+          # stale between releases. An explicit REQUESTED_*_REF (branch, tag, or
+          # SHA) overrides. mock-llm, must-gather, and db-migrate are built from
+          # the resolved kubernaut SHA in the infra image matrix, so they track
+          # it automatically.
+          resolve_git_sha() {
+            local repo="$1" requested="$2" patterns sha
+            # Accept an uppercase-pasted SHA too: normalize before matching so
+            # it passes through as a SHA instead of failing branch/tag lookup.
+            requested="$(printf '%s' "${requested:-}" | tr '[:upper:]' '[:lower:]')"
+            if [[ "${requested:-}" =~ ^[0-9a-f]{40}$ ]]; then
+              printf '%s\n' "${requested}"
+              return 0
+            fi
+            if [[ -n "${requested:-}" ]]; then
+              patterns=("refs/heads/${requested}" "refs/tags/${requested}")
+            else
+              patterns=("refs/heads/main")
+            fi
+            sha="$(git ls-remote "https://github.com/${repo}.git" "${patterns[@]}" | awk '{print $1}' | head -n 1 || true)"
+            [[ -n "${sha}" ]] || {
+              echo "::error::could not resolve ${repo} ref '${requested:-main}' to a commit SHA"
+              exit 1
+            }
+            printf '%s\n' "${sha}"
+          }
+
+          kubernaut_sha="$(resolve_git_sha jordigilh/kubernaut "${REQUESTED_KUBERNAUT_REF:-}")"
+          operator_sha="$(resolve_git_sha jordigilh/kubernaut-operator "${REQUESTED_OPERATOR_REF:-}")"
           scenarios_sha="${REQUESTED_SCENARIOS_REF:-0af47027d654bc5bf9ed055790c0311642b43be1}"
           lifecycle_contract="${REQUESTED_LIFECYCLE_CONTRACT:-existing}"
+          investigation_timeout_ms="${REQUESTED_INVESTIGATION_TIMEOUT_MS:-300000}"
 
           for pair in \
             "console:${console_sha}" \
@@ -128,8 +183,71 @@ jobs:
             fi
           done
 
+          if [[ "${console_sha}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::console_ref must be empty or exactly GITHUB_SHA; arbitrary Console code is not trusted by the live lane"
+            exit 1
+          fi
+
+          # operator_ref has no frozen allowlist: by design the lane builds the
+          # operator from its current default-branch HEAD (or an explicit ref),
+          # mirroring upstream kubernaut's own FP/fleet lanes. The resolved SHA
+          # is still format-checked above and recorded in the provenance
+          # manifest, so every run is traceable to the exact operator commit.
+          [[ "${scenarios_sha}" == "0af47027d654bc5bf9ed055790c0311642b43be1" ]] || {
+            echo "::error::demo_scenarios_ref is not an approved live-E2E pin"
+            exit 1
+          }
+          # kubernaut_ref has no frozen allowlist either — same rationale as
+          # operator above: the lane builds kubernaut's current main, mirroring
+          # how upstream's own FP/fleet lanes consume the stack under test. The
+          # resolved SHA is format-checked and recorded in the provenance
+          # manifest, so every run is traceable to the exact kubernaut commit.
+
+          if [[ -n "${REQUESTED_LLM_ENDPOINT}" && "${REQUESTED_LLM_ENDPOINT}" != "${TRUSTED_LLM_ENDPOINT}" ]]; then
+            echo "::error::llm_endpoint must be omitted or exactly equal to LIVE_E2E_LLM_ENDPOINT; arbitrary endpoints cannot receive the live credential"
+            exit 1
+          fi
+          if [[ -n "${REQUESTED_LLM_PROVIDER}" && "${REQUESTED_LLM_PROVIDER}" != "${TRUSTED_LLM_PROVIDER}" ]]; then
+            echo "::error::llm_provider must be omitted or exactly equal to LIVE_E2E_LLM_PROVIDER"
+            exit 1
+          fi
+          if [[ -n "${REQUESTED_LLM_MODEL}" && "${REQUESTED_LLM_MODEL}" != "${TRUSTED_LLM_MODEL}" ]]; then
+            echo "::error::llm_model must be omitted or exactly equal to LIVE_E2E_LLM_MODEL"
+            exit 1
+          fi
+          if [[ -n "${REQUESTED_VERTEX_PROJECT}" && "${REQUESTED_VERTEX_PROJECT}" != "${TRUSTED_VERTEX_PROJECT}" ]]; then
+            echo "::error::vertex_project must be omitted or exactly equal to LIVE_E2E_VERTEX_PROJECT"
+            exit 1
+          fi
+          if [[ -n "${REQUESTED_VERTEX_LOCATION}" && "${REQUESTED_VERTEX_LOCATION}" != "${TRUSTED_VERTEX_LOCATION}" ]]; then
+            echo "::error::vertex_location must be omitted or exactly equal to LIVE_E2E_VERTEX_LOCATION"
+            exit 1
+          fi
+
+          case "${REQUESTED_GATEWAY_TYPE:-eaigw}" in
+            eaigw|kuadrant) ;;
+            *)
+              echo "::error::unsupported gateway_type"
+              exit 1
+              ;;
+          esac
+
+          # Force base-10: a leading-zero value like 060000 would otherwise
+          # parse as octal and abort the arithmetic evaluation.
+          if [[ ! "${investigation_timeout_ms}" =~ ^[0-9]+$ ]] || (( 10#${investigation_timeout_ms} < 60000 || 10#${investigation_timeout_ms} > 300000 )); then
+            echo "::error::investigation_timeout_ms must be an integer from 60000 through 300000"
+            exit 1
+          fi
+
           case "${lifecycle_contract}" in
-            existing) ;;
+            existing)
+              # Informational provenance label only. "existing" names the
+              # merged upstream lifecycle contract that main HEAD always
+              # contains; since kubernaut_sha now auto-resolves to main HEAD
+              # at run time, requiring a frozen SHA here would fail every
+              # default (scheduled and dispatch) run. The resolved SHA is
+              # recorded in the provenance manifest regardless.
+              ;;
             pr-2621)
               if [[ "${kubernaut_sha}" != "77c4da0c68f86f91cf5c3c84a1d2207c9f4df797" ]]; then
                 echo "::error::lifecycle_contract=pr-2621 requires Kubernaut PR #2621 head 77c4da0c68f86f91cf5c3c84a1d2207c9f4df797"
@@ -149,6 +267,7 @@ jobs:
             echo "scenarios_sha=${scenarios_sha}"
             echo "lifecycle_contract=${lifecycle_contract}"
             echo "artifact_tag=${ARTIFACT_TAG}"
+            echo "investigation_timeout_ms=${investigation_timeout_ms}"
           } >> "${GITHUB_OUTPUT}"
 
           echo "Console: ${console_sha}"
@@ -169,6 +288,7 @@ jobs:
         with:
           ref: ${{ needs.resolve-pins.outputs.console_sha }}
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Build Console image
         shell: bash
@@ -250,6 +370,7 @@ jobs:
           ref: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
           path: kubernaut
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Build service image
         shell: bash
@@ -316,6 +437,7 @@ jobs:
           ref: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
           path: kubernaut
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Build support image
         shell: bash
@@ -380,6 +502,7 @@ jobs:
           ref: ${{ needs.resolve-pins.outputs.operator_sha }}
           path: kubernaut-operator
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Validate and package operator artifacts
         shell: bash
@@ -493,6 +616,7 @@ jobs:
           ref: ${{ needs.resolve-pins.outputs.scenarios_sha }}
           path: kubernaut-demo-scenarios
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Package pinned scenario source
         shell: bash
@@ -666,20 +790,20 @@ jobs:
       - resolve-pins
       - publish-provenance
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
         mode: [local, fleet]
     env:
       MODE: ${{ matrix.mode }}
+      LIVE_E2E_INVESTIGATION_TIMEOUT_MS: ${{ needs.resolve-pins.outputs.investigation_timeout_ms }}
       LLM_PROVIDER: ${{ inputs.llm_provider || vars.LIVE_E2E_LLM_PROVIDER }}
       LLM_MODEL: ${{ inputs.llm_model || vars.LIVE_E2E_LLM_MODEL }}
       LLM_ENDPOINT: ${{ inputs.llm_endpoint || vars.LIVE_E2E_LLM_ENDPOINT }}
       GATEWAY_TYPE: ${{ inputs.gateway_type || 'eaigw' }}
       VERTEX_PROJECT: ${{ inputs.vertex_project || vars.LIVE_E2E_VERTEX_PROJECT }}
       VERTEX_LOCATION: ${{ inputs.vertex_location || vars.LIVE_E2E_VERTEX_LOCATION }}
-      LLM_CREDENTIAL: ${{ secrets.LIVE_E2E_LLM_CREDENTIAL }}
       LIVE_E2E_KEYCLOAK_USERNAME: sre-user
       LIVE_E2E_KEYCLOAK_PASSWORD: password
       KIND_EXPERIMENTAL_PROVIDER: podman
@@ -689,6 +813,7 @@ jobs:
         with:
           ref: ${{ needs.resolve-pins.outputs.console_sha }}
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Checkout Kubernaut at the pinned SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -697,6 +822,7 @@ jobs:
           ref: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
           path: kubernaut
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.0.0
@@ -847,8 +973,12 @@ jobs:
             echo "KUBERNAUT_CONSOLE_IMAGE=localhost/kubernaut-console:${ARTIFACT_TAG}"
           } >> "${GITHUB_ENV}"
 
-      - name: Provision the approved LLM credential file
+      - name: Provision Kind topology and operator application
+        id: provision
+        env:
+          LLM_CREDENTIAL: ${{ secrets.LIVE_E2E_LLM_CREDENTIAL }}
         shell: bash
+        working-directory: kubernaut
         run: |
           set -euo pipefail
           [[ -n "${LLM_PROVIDER:-}" ]] || { echo "::error::Configure LIVE_E2E_LLM_PROVIDER or workflow_dispatch llm_provider"; exit 1; }
@@ -860,18 +990,12 @@ jobs:
           else
             [[ -n "${LLM_ENDPOINT:-}" ]] || { echo "::error::Configure LIVE_E2E_LLM_ENDPOINT or workflow_dispatch llm_endpoint"; exit 1; }
           fi
+
           credential_file="${LIVE_E2E_ROOT}/llm-credentials"
           umask 077
           printf '%s' "${LLM_CREDENTIAL}" >"${credential_file}"
           chmod 600 "${credential_file}"
-          echo "LIVE_E2E_LLM_CREDENTIAL_FILE=${credential_file}" >> "${GITHUB_ENV}"
 
-      - name: Provision Kind topology and operator application
-        id: provision
-        shell: bash
-        working-directory: kubernaut
-        run: |
-          set -euo pipefail
           args=(
             "-mode=${MODE}"
             "-cluster-name=${HUB_CLUSTER_NAME}"
@@ -879,7 +1003,7 @@ jobs:
             "-kubeconfig=${HUB_KUBECONFIG}"
             "-llm-provider=${LLM_PROVIDER}"
             "-llm-model=${LLM_MODEL}"
-            "-llm-credentials-file=${LIVE_E2E_LLM_CREDENTIAL_FILE}"
+            "-llm-credentials-file=${credential_file}"
             "-gateway-type=${GATEWAY_TYPE}"
             "-image-repository=localhost"
             "-image-tag=${ARTIFACT_TAG}"
@@ -1050,6 +1174,16 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          # LIVE_E2E_ROOT is defined by the runtime-paths step; guard so an
+          # early failure (for example pnpm install) does not turn this
+          # always-run scan into an unbound-variable abort before it can
+          # no-op cleanly.
+          credential_file=""
+          [[ -n "${LIVE_E2E_ROOT:-}" ]] && credential_file="${LIVE_E2E_ROOT}/llm-credentials"
+          cleanup_credential() {
+            [[ -z "${credential_file}" ]] || rm -f -- "${credential_file}"
+          }
+          trap cleanup_credential EXIT
           scan_paths=()
           [[ -d "${LIVE_E2E_DIAGNOSTICS_ROOT}" ]] && scan_paths+=("${LIVE_E2E_DIAGNOSTICS_ROOT}")
           [[ -f "${LIVE_E2E_SETUP_MANIFEST}" ]] && scan_paths+=("${LIVE_E2E_SETUP_MANIFEST}")
@@ -1057,8 +1191,8 @@ jobs:
           [[ -d "test-results" ]] && scan_paths+=("test-results")
           [[ "${#scan_paths[@]}" -gt 0 ]] || { echo "error: no live-E2E output exists to scan" >&2; exit 1; }
           secret_args=()
-          if [[ -n "${LIVE_E2E_LLM_CREDENTIAL_FILE:-}" && -f "${LIVE_E2E_LLM_CREDENTIAL_FILE}" ]]; then
-            secret_args+=(--secret-file "${LIVE_E2E_LLM_CREDENTIAL_FILE}")
+          if [[ -s "${credential_file}" ]]; then
+            secret_args+=(--secret-file "${credential_file}")
           fi
           python3 e2e/live/scripts/scan-live-artifacts.py \
             "${secret_args[@]}" \
@@ -1080,6 +1214,7 @@ jobs:
         if: always()
         run: |
           set +e
+          rm -f -- "${LIVE_E2E_ROOT}/llm-credentials"
           args=(
             --mode "${MODE}"
             --hub-kubeconfig "${HUB_KUBECONFIG}"

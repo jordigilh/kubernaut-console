@@ -2,7 +2,8 @@ import { test, expect } from "@playwright/test";
 import {
   openConsole,
   sendChatMessage,
-  waitForInvestigationSummaryOrKnownRace,
+  waitForInvestigationSummaryOrFailure,
+  REAL_INVESTIGATION_TIMEOUT_MS,
   oomkillTarget,
   oomkillInvestigateMessage,
   fixtureNamespace,
@@ -121,16 +122,15 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
   });
 
   test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {
-    // Real investigation (up to REAL_INVESTIGATION_TIMEOUT_MS=5min) + dismiss
-    // + a second full NO_ESCALATION_WATCH_MS window comfortably exceeds the
-    // config's default 420s test timeout.
-    test.setTimeout(600_000);
+    // Real investigation + dismiss + a second full NO_ESCALATION_WATCH_MS
+    // window must scale with the configured provider budget.
+    test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS + NO_ESCALATION_WATCH_MS + 120_000);
 
     await openConsole(page);
 
     await test.step("establish a real, explicitly-requested driver session", async () => {
       await sendChatMessage(page, oomkillInvestigateMessage(TARGETS.firstInvestigation));
-      await waitForInvestigationSummaryOrKnownRace(page);
+      await waitForInvestigationSummaryOrFailure(page);
     });
 
     const initialRrId = await test.step("cleanly terminate it (kubernaut_complete_no_action)", async () => {

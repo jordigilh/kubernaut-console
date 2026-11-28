@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import {
   openConsole,
   sendChatMessage,
-  waitForInvestigationSummaryOrKnownRace,
+  waitForInvestigationSummaryOrFailure,
   waitForPhaseLabel,
   clickExecuteWorkflow,
   assertApprovalGateReachable,
@@ -24,8 +24,8 @@ import {
 const TARGETS = {
   // -3, not the original: -1/-2 both accumulated 3+ consecutive
   // IneffectiveChain hits (issue #214's routing safety net) from repeated
-  // manual re-runs against the same fixed starting spec during today's
-  // #1853 validation — RO's DataStorage-backed hash-chain check correctly
+  // manual re-runs against the same fixed starting spec — RO's
+  // DataStorage-backed hash-chain check correctly
   // blocked further automatic remediation on those targets. Confirmed via
   // direct action_history.audit_events query (2026-08-02): the same
   // pre_remediation_spec_hash recurred 3x for console-e2e-lifecycle. Not a
@@ -95,10 +95,9 @@ const TARGETS = {
  * deploy to shrink its footprint (ADR-009 §5) — this file's Given/When/Then
  * never touches Gateway, directly or indirectly.
  *
- * No Tekton: oomkill-increase-memory-v1's ExecutionEngine is "job"
- * (test/services/mock-llm/scenarios/scenario_oomkilled.go) — this
- * scenario is itself proof-by-construction of ADR-009 §5's "no Tekton"
- * decision, not just an assumption of it.
+ * No Tekton: the pinned demo catalog's remediation workflows use the Job
+ * execution engine, which is checked by the live preflight and backend
+ * assertions rather than inferred from a scripted test fixture.
  *
  * Target (revised 2026-08-05, kubernaut-console#54): the "full flow" test
  * drives against a dedicated `crashloopTarget` (a real `worker` Deployment
@@ -108,13 +107,9 @@ const TARGETS = {
  * to start. See helpers.ts's `oomkillTarget`/`crashloopTarget` doc comments
  * for why each test gets its own dedicated target.
  *
- * Current status (2026-08-02): kubernaut#1853's *real* upstream fix
- * (jordigilh/kubernaut#1859, N-deep NextToolCall chaining) is deployed on
- * this cluster (mock-llm rebuilt from kubernaut main @ a8b9edd4) and the
- * ConfigMap-based scenario workaround was rewritten to use the native
- * chain instead of the old two-scenario/repeat_tool_call hack — see
- * waitForInvestigationSummaryOrKnownRace's doc comment in helpers.ts and
- * ADR-009 §13.
+ * The lane uses the configured real LLM and waits for the same real
+ * investigation artifact that the Console renders in production. Provider
+ * latency is covered by REAL_INVESTIGATION_TIMEOUT_MS.
  */
 test.describe("Full remediation lifecycle — real cluster, real browser", () => {
   // See startPeriodicScreenshots' doc comment (helpers.ts) — this suite's own
@@ -134,7 +129,7 @@ test.describe("Full remediation lifecycle — real cluster, real browser", () =>
     await sendChatMessage(page, crashloopInvestigateMessage(TARGETS.fullLifecycle));
 
     await test.step("real KubernautAgent investigation completes", async () => {
-      await waitForInvestigationSummaryOrKnownRace(page);
+      await waitForInvestigationSummaryOrFailure(page);
       // Bug found 2026-08-08 (kubernaut-console#73 follow-up): this check is
       // explicitly optional — its failure is swallowed by `.catch()` below
       // because "the next step's phase assertion is the real gate either
@@ -142,7 +137,7 @@ test.describe("Full remediation lifecycle — real cluster, real browser", () =>
       // (300s) budget. A real investigation regularly takes 150-200s+ on its
       // own (confirmed by trace: 169s in one run), so
       // investigation-time + this check's own 300s ceiling routinely
-      // exceeded the outer 420s test timeout — killing the test *inside this
+      // exceeded the then-current outer test timeout — killing the test *inside this
       // swallowed check* before clickExecuteWorkflow ever got a chance to
       // run. That produced a misleading final symptom (workflow card visible
       // in the failure screenshot, test still timed out) that was previously
@@ -204,7 +199,7 @@ test.describe("Full remediation lifecycle — real cluster, real browser", () =>
 
     await openConsole(page);
     await sendChatMessage(page, oomkillInvestigateMessage(TARGETS.noConsoleErrors));
-    await waitForInvestigationSummaryOrKnownRace(page);
+    await waitForInvestigationSummaryOrFailure(page);
 
     const criticalErrors = errors.filter(
       (e) =>
