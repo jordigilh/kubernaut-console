@@ -21,18 +21,12 @@ interface RoutePattern {
   screenId: ConsoleScreenId;
   /** Path segments; segments starting with ":" are parameters. */
   segments: readonly string[];
-  /** Parameter segment names, in path order. */
-  params: readonly string[];
 }
 
-const P = (screenId: ConsoleScreenId, path: string): RoutePattern => {
-  const segments = path.split("/").filter((segment) => segment !== "");
-  return {
-    screenId,
-    segments,
-    params: segments.filter((segment) => segment.startsWith(":")).map((segment) => segment.slice(1)),
-  };
-};
+const P = (screenId: ConsoleScreenId, path: string): RoutePattern => ({
+  screenId,
+  segments: path.split("/").filter((segment) => segment !== ""),
+});
 
 // Order matters only for readability; matching below sorts by specificity
 // (more segments first, then more literal segments first) so `/approvals`

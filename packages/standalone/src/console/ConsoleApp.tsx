@@ -7,7 +7,7 @@
 // non-chat screen renders its honest not-live-ready state until the upstream
 // read contracts close; nothing here presents fixture data as live.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
