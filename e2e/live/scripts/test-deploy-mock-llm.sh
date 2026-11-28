@@ -113,6 +113,7 @@ assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remedia
 sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 assert sig["tool_call"]["name"] == "list_available_actions", "signal selectors must use a KA-valid tool name"
+assert sig["action_type"] == "FixStatefulSetPVC", "signal selectors must carry the workflow's real action type (the discovery planner queries list_workflows by it)"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
 assert sorted(cfg["scenarios"]) == ["crashloop", "oomkilled"], "scenario overrides"

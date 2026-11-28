@@ -223,7 +223,7 @@ YAML
 # injecting a nonexistent AF-only tool (the hijack failure mode documented
 # in mock-llm's own ka_tool_call_e2e scenario test).
 emit_signal_selector() {
-  local sel_name="$1" signal="$2" workflow_name="$3" ns="$4" kind="$5" name="$6" api_version="$7"
+  local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" ns="$5" kind="$6" name="$7" api_version="$8"
   local uuid
   uuid="$(workflow_uuid "$workflow_name")" || exit 1
   cat <<YAML
@@ -231,6 +231,7 @@ emit_signal_selector() {
         signal_patterns: ["${signal}"]
         match_last_only: false
         workflow_id: "${uuid}"
+        action_type: "${action_type}"
         tool_call:
           name: "list_available_actions"
           arguments:
@@ -294,10 +295,10 @@ selectors_yaml+=$'\n'"$(emit_autonomous_selector console_e2e_autonomous_fix \
   "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1 \
   "Autonomous console live-E2E fix for the kv-store PVC binding failure")" || exit 1
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_statefulset \
-  kubestatefulsetreplicasmismatch fix-statefulset-pvc-v1 \
+  kubestatefulsetreplicasmismatch fix-statefulset-pvc-v1 FixStatefulSetPVC \
   "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
-  containermemoryexhaustionpredicted increase-memory-limits-v1 \
+  containermemoryexhaustionpredicted increase-memory-limits-v1 IncreaseMemoryLimits \
   "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1)" || exit 1
 
 echo "==> Applying mock-llm ConfigMap, Deployment, and Service"
