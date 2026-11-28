@@ -186,13 +186,13 @@ describe("useChat — Session Awareness (ADR-008)", () => {
   describe("SI-10: tampered sessionStorage payloads are rejected, not cast", () => {
     const MESSAGES_KEY = "kubernaut-console-messages"; // pre-commit:allow-sensitive
 
-    it("UT-CONSOLE-SESSION-017: a non-array messages payload is discarded", () => {
+    it("UT-CONSOLE-SESSION-021: a non-array messages payload is discarded", () => {
       sessionStorage.setItem(MESSAGES_KEY, JSON.stringify({ not: "a list" }));
       const { result } = renderHook(() => useChat());
       expect(result.current.messages).toEqual([]);
     });
 
-    it("UT-CONSOLE-SESSION-018: non-message entries in the messages payload are filtered out", () => {
+    it("UT-CONSOLE-SESSION-022: non-message entries in the messages payload are filtered out", () => {
       sessionStorage.setItem(
         MESSAGES_KEY,
         JSON.stringify([
@@ -207,7 +207,7 @@ describe("useChat — Session Awareness (ADR-008)", () => {
       expect(result.current.messages[0].id).toBe("valid-message");
     });
 
-    it("UT-CONSOLE-SESSION-019: a non-array pending-context payload is discarded", () => {
+    it("UT-CONSOLE-SESSION-023: a non-array pending-context payload is discarded", () => {
       sessionStorage.setItem(PENDING_CONTEXT_KEY, JSON.stringify({ ctx: "object" }));
       const { result } = renderHook(() => useChat());
       act(() => { result.current.addPendingContext("valid entry"); });
@@ -216,7 +216,7 @@ describe("useChat — Session Awareness (ADR-008)", () => {
       expect(sessionStorage.getItem(PENDING_CONTEXT_KEY)).toBe(JSON.stringify(["valid entry"]));
     });
 
-    it("UT-CONSOLE-SESSION-020: non-string pending-context entries are filtered out", () => {
+    it("UT-CONSOLE-SESSION-024: non-string pending-context entries are filtered out", () => {
       sessionStorage.setItem(PENDING_CONTEXT_KEY, JSON.stringify(["keep-me", 42, null]));
       const { result } = renderHook(() => useChat());
       act(() => { result.current.addPendingContext("added"); });
@@ -224,7 +224,8 @@ describe("useChat — Session Awareness (ADR-008)", () => {
     });
   });
 
-  describe("AC-6: clearHistory also clears pending context", () => {    it("UT-CONSOLE-SESSION-018: clearHistory removes pending context from sessionStorage", () => {
+  describe("AC-6: clearHistory also clears pending context", () => {
+    it("UT-CONSOLE-SESSION-018: clearHistory removes pending context from sessionStorage", () => {
       const { result } = renderHook(() => useChat());
 
       act(() => {
