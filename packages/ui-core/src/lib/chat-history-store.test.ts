@@ -200,7 +200,7 @@ describe("createChatHistoryStore", () => {
   });
 
   it("refuses to load when a tombstone fences the scope (D8)", () => {
-    writeChatHistoryTombstone(storage, keys.tombstone, now);
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
     const store = createChatHistoryStore({ keys, storage, now: clock });
     expect(store.load()).toBeNull();
   });
@@ -213,7 +213,7 @@ describe("createChatHistoryStore", () => {
     expect(store.isClosed()).toBe(true);
     store.reopen(); // StrictMode remount
     expect(store.save(input)).toBe(true);
-    writeChatHistoryTombstone(storage, keys.tombstone, now);
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
     expect(store.save(input)).toBe(false);
     expect(store.isClosed()).toBe(true);
   });
@@ -258,15 +258,16 @@ describe("sweepScopedChatHistory", () => {
   const seed = (k: ChatHistoryKeys, savedAt = now) =>
     storage.setItem(k.snapshot, JSON.stringify({ version: 1, conversationId: id, savedAt, messages: [], draft: "", phase: null, interruptedAtSave: false }));
 
-  it("mode all: deletes every namespace key, keeps legacy keys, writes tombstones, verify-after-delete", () => {
+  it("mode all: deletes every namespace key, keeps legacy keys, tombstones deleted keys, verify-after-delete", () => {
     seed(keys);
     seed(otherKeys);
     storage.setItem("kubernaut-console-messages", "legacy");
-    sweepScopedChatHistory(storage, { mode: "all", tombstoneHashes: [keys.tombstone] });
+    sweepScopedChatHistory(storage, { mode: "all" });
     expect(storage.getItem(keys.snapshot)).toBeNull();
     expect(storage.getItem(otherKeys.snapshot)).toBeNull();
     expect(storage.getItem("kubernaut-console-messages")).toBe("legacy");
-    expect(hasChatHistoryTombstone(storage, keys.tombstone)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, otherKeys.snapshot)).toBe(true);
   });
 
   it("mode all: throws when verify-after-delete fails", () => {
@@ -276,16 +277,19 @@ describe("sweepScopedChatHistory", () => {
     storage.failRead = undefined;
   });
 
-  it("mode restricted: deletes the outgoing principal's partitions and expired keys, keeps a newer owner's data", () => {
+  it("mode restricted: deletes the outgoing principal's partitions and expired keys, keeps a newer owner's data, tombstones only what it deleted", () => {
     seed(keys);
     seed(otherKeys); // different principal, fresh
     const expiredKey = `${CHAT_HISTORY_PREFIX}aaaa:${"b".repeat(64)}`;
     storage.setItem(expiredKey, JSON.stringify({ version: 1, conversationId: id, savedAt: now - CHAT_HISTORY_TTL_MS - 1, messages: [], draft: "", phase: null, interruptedAtSave: false }));
-    sweepScopedChatHistory(storage, { mode: "restricted", principalHash: keys.tombstone, tombstoneHashes: [keys.tombstone], now });
+    sweepScopedChatHistory(storage, { mode: "restricted", principalHash: keys.tombstone, now });
     expect(storage.getItem(keys.snapshot)).toBeNull();
     expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
     expect(storage.getItem(expiredKey)).toBeNull();
-    expect(hasChatHistoryTombstone(storage, keys.tombstone)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, expiredKey)).toBe(true);
+    // A newer owner's data was neither deleted nor fenced.
+    expect(hasChatHistoryTombstone(storage, otherKeys.snapshot)).toBe(false);
   });
 });
 
@@ -311,7 +315,8 @@ describe("sweepExpiredChatHistory / sweepStalePartitions", () => {
     expect(storage.getItem(older)).toBeNull();
     expect(storage.getItem(keys.snapshot)).not.toBeNull();
     expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
-    expect(hasChatHistoryTombstone(storage, keys.tombstone)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, older)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(false);
   });
 });
 
@@ -383,6 +388,14 @@ describe("validation edge branches", () => {
   it("stale-partition sweep writes no tombstone when there is nothing to delete", () => {
     sweepStalePartitions(storage, keys, now);
     expect(storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY)).toBeNull();
+  });
+
+  it("stale-partition sweep tombstones only the deleted older-session keys, never the successor's own", () => {
+    const older = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:${"c".repeat(64)}`;
+    storage.setItem(older, JSON.stringify({ version: 1, conversationId: "33333333-3333-4333-8333-333333333333", savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+    sweepStalePartitions(storage, keys, now);
+    expect(hasChatHistoryTombstone(storage, older)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(false);
   });
 
   it("load degrades on a denied snapshot read; clearConversationSnapshot degrades on denied remove", () => {

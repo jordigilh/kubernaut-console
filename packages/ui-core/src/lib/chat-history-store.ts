@@ -158,8 +158,11 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
 }
 
 // ---------------------------------------------------------------------------
-// Tombstone (D8): logout-epoch markers keyed by the hashed {source,
-// principal}; capped; distinct from the snapshot namespace.
+// Tombstone (D8): logout-epoch markers keyed by the deleted snapshot keys
+// (already hashed — no raw principal data at rest); capped; distinct from
+// the snapshot namespace. Session-level granularity matters: a
+// stale-partition sweep must fence only the dead session's key, never the
+// successor's fresh key of the same principal.
 // ---------------------------------------------------------------------------
 
 interface TombstoneEntry { hash: string; at: number }
@@ -234,10 +237,10 @@ export interface SweepOptions {
    * per-browser oauth2-proxy cookie ends every console session).
    * "restricted": principal replacement — only the outgoing principal's
    * partitions plus expired keys; a newer owner's data is never erased.
+   * Deleted keys are tombstoned so un-notified stale tabs cannot resurrect
+   * them (D8).
    */
   mode: "all" | "restricted";
-  /** Tombstone hashes to write (pre-derived; never raw principals). */
-  tombstoneHashes?: string[];
   /** Restriction: the outgoing principal's hash segment. */
   principalHash?: string;
   now?: number;
@@ -279,7 +282,7 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
       throw new Error("chat history sweep failed");
     }
   }
-  for (const hash of options.tombstoneHashes ?? []) writeChatHistoryTombstone(storage, hash, now);
+  for (const key of doomed) writeChatHistoryTombstone(storage, key, now);
 }
 
 /** Mount-time sweep: every namespace key past the TTL, any principal (D9). */
@@ -296,9 +299,10 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
 
 /**
  * Stale-partition sweep for the same source+principal with an older
- * authSession (run by the successor owner at mount). Tombstones the deleted
- * partitions so an un-notified stale tab of the same principal cannot keep
- * refreshing them (D8/D9).
+ * authSession (run by the successor owner at mount). Tombstones each
+ * deleted partition's key — session-level granularity, so the successor's
+ * own fresh key is never fenced — blocking an un-notified stale tab of the
+ * same principal from refreshing a dead partition (D8/D9).
  */
 export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHistoryKeys, now: number = Date.now()): void {
   const ownSegment = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:`;
@@ -309,7 +313,7 @@ export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHist
     doomed.push(key);
   }
   for (const key of doomed) storage.removeItem(key);
-  if (doomed.length > 0) writeChatHistoryTombstone(storage, keys.tombstone, now);
+  for (const key of doomed) writeChatHistoryTombstone(storage, key, now);
 }
 
 // ---------------------------------------------------------------------------
@@ -390,7 +394,7 @@ export function createChatHistoryStore(options: {
       try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
       return null;
     }
-    if (hasChatHistoryTombstone(storage, keys.tombstone)) return null;
+    if (hasChatHistoryTombstone(storage, keys.snapshot)) return null;
     const restoredRrIds = new Set<string>();
     for (const message of snapshot.messages) {
       if (message.rrId) restoredRrIds.add(message.rrId);
@@ -408,7 +412,7 @@ export function createChatHistoryStore(options: {
 
   const save = (input: ChatHistorySaveInput): boolean => {
     if (closed) return false;
-    if (hasChatHistoryTombstone(storage, keys.tombstone)) {
+    if (hasChatHistoryTombstone(storage, keys.snapshot)) {
       closed = true;
       return false;
     }
