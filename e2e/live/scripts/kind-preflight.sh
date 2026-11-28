@@ -289,7 +289,10 @@ check_workflow fix-statefulset-pvc-v1 FixStatefulSetPVC fix-statefulset-pvc-v1-r
 
 if [[ "$MODE" == "fleet" ]]; then
   check_deployment "Fleet MCP" "$HUB_KUBECONFIG" "$EXPECTED_GATEWAY_NAMESPACE" kube-mcp-server
-  check_deployment "Fleet metadata cache" "$HUB_KUBECONFIG" "$EXPECTED_GATEWAY_NAMESPACE" fleetmetadatacache
+  # FMC is operator-managed (ADR-068): it deploys with the other components
+  # in the CR's namespace when Fleet is enabled — not in the gateway
+  # namespace with the fleet-core infra.
+  check_deployment "Fleet metadata cache" "$HUB_KUBECONFIG" "$PLATFORM_NS" fleetmetadatacache
   gateway_type="$EXPECTED_GATEWAY_TYPE"
   if [[ -z "$gateway_type" ]] && hub get deployment mcp-gateway -n "$EXPECTED_GATEWAY_NAMESPACE" >/dev/null 2>&1; then
     gateway_type="kuadrant"
