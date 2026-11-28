@@ -24,10 +24,15 @@ export default defineConfig({
         "src/spikes/**",
       ],
       thresholds: {
-        lines: 80,
-        functions: 80,
-        branches: 75,
-        statements: 80,
+        // Documented business-logic coverage floors (production-readiness
+        // audit rounds 1-2, 2026-11-27): statements/lines/functions >= 90;
+        // branches at the adjudicated 88% floor (remaining gap is
+        // presentation-tier render permutations — see the tracked residual
+        // issue before raising).
+        statements: 90,
+        lines: 90,
+        functions: 90,
+        branches: 88,
       },
     },
     server: {

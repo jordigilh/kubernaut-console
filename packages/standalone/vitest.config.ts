@@ -34,10 +34,12 @@ export default defineConfig({
         "src/vite-env.d.ts",
       ],
       thresholds: {
-        lines: 80,
-        functions: 80,
-        branches: 75,
-        statements: 80,
+        // Documented business-logic coverage floors (production-readiness
+        // audit rounds 1-2, 2026-11-27). Measured at 100% across metrics.
+        statements: 90,
+        lines: 90,
+        functions: 90,
+        branches: 90,
       },
     },
   },

@@ -52,7 +52,11 @@ Kubernaut Console implements the following security measures aligned with FedRAM
 - The console does not implement a client-side audit-emission path
   (no `navigator.sendBeacon` audit channel); the earlier documentation
   claiming one was incorrect and has been removed (2026-11-27
-  production-readiness audit, finding AU-2/ASVS V16.1).
+  production-readiness audit, finding AU-2/ASVS V16.1). Note: the
+  error boundary does post **crash telemetry** (renderer error
+  reports) to `/a2a/telemetry/error` via `navigator.sendBeacon` —
+  that is availability telemetry, not an audit channel, and is not a
+  record of operator decisions.
 
 ### System and Information Integrity (SI-4, SI-10)
 

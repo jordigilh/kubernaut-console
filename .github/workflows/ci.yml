@@ -39,6 +39,15 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: Enforce coverage floors (SA-11 / ASVS V1.7)
+        # The >90% business-logic coverage guarantee must be enforced at
+        # merge time, not just measured: vitest fails non-zero below the
+        # thresholds in each package's vitest.config.ts (statements/lines/
+        # functions >= 90; ui-core branches at the adjudicated 88% floor).
+        run: |
+          pnpm --filter @kubernaut/ui-core exec vitest run --coverage
+          pnpm --filter @kubernaut/standalone exec vitest run --coverage
+
       - name: Verify ui-core output
         run: |
           test -f packages/ui-core/dist/index.js
