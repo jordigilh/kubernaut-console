@@ -38,7 +38,7 @@ storybook-static
 test-results/
 playwright-report/
 e2e/visual.spec.ts-snapshots/
-coverage/
+coverage*/
 __pycache__/
 .openchamber/
 .zvec-grep/
