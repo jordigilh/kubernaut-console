@@ -40,8 +40,9 @@ redact() {
   sed -E \
     -e 's/((private[_-]?key|credentials?)[[:space:]]*[[:punct:]]?[[:space:]]*[:=][[:space:]]*)[[:punct:]]?[^[:space:],}]+/\1<REDACTED>/Ig' \
     -e 's/(Bearer[[:space:]]+)[A-Za-z0-9._~+\/-]+/\1<REDACTED>/Ig' \
-    -e 's/((api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization)[[:space:]]*[:=][[:space:]]*)[^,[:space:]}"'"'"']+/\1<REDACTED>/Ig' \
-    -e 's/("(api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization)"[[:space:]]*:[[:space:]]*")[^"]*(")/\1<REDACTED>\3/Ig'
+    -e 's/((api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization|credential|access[_-]?token|refresh[_-]?token|id[_-]?token)[[:space:]]*[:=][[:space:]]*)[^,[:space:]}"'"'"']+/\1<REDACTED>/Ig' \
+    -e 's/("(api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization|credential|access[_-]?token|refresh[_-]?token|id[_-]?token)"[[:space:]]*:[[:space:]]*")[^"]*(")/\1<REDACTED>\3/Ig' \
+    -e 's/[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}/<REDACTED>/g'
 }
 
 capture() {
@@ -176,6 +177,27 @@ collect_kind_logs() {
     || echo "kind export logs failed for ${cluster_name}" >&2
 }
 
+# must-gather runs its own sanitizer, but the lane's upload scan is
+# deliberately stricter: observed residuals are JWTs in service logs and
+# credential-shaped assignments in webhook/CRD config dumps, and the
+# sanitizer keeps *.pre-sanitize backups that hold the unredacted
+# originals. Delete the backups and apply the lane's redaction (which
+# mirrors scan-live-artifacts.py's rules) to every remaining text file
+# before the scan sees the output.
+redact_must_gather_output() {
+  local directory file
+  for directory in "$OUTPUT"/must-gather-hub "$OUTPUT"/must-gather-spoke; do
+    [[ -d "$directory" ]] || continue
+    find "$directory" -type f -name "*.pre-sanitize" -delete
+    while IFS= read -r -d '' file; do
+      # Skip binaries and oversized files; sed on them would corrupt or stall.
+      [[ "$(wc -c <"$file")" -gt 2097152 ]] && continue
+      grep -Iq . "$file" 2>/dev/null || continue
+      redact <"$file" >"${file}.redacted" 2>/dev/null && mv "${file}.redacted" "$file"
+    done < <(find "$directory" -type f -print0)
+  done
+}
+
 collect_cluster hub "$HUB_KUBECONFIG"
 if [[ "$MODE" == "fleet" && -s "$SPOKE_KUBECONFIG" ]]; then
   collect_cluster spoke "$SPOKE_KUBECONFIG"
@@ -186,6 +208,7 @@ if [[ -n "$MUST_GATHER_IMAGE" && -n "$HUB_CLUSTER_NAME" ]]; then
   if [[ "$MODE" == "fleet" && -n "$SPOKE_CLUSTER_NAME" ]]; then
     collect_must_gather "$SPOKE_CLUSTER_NAME" "$OUTPUT/must-gather-spoke"
   fi
+  redact_must_gather_output
 fi
 
 if command -v podman >/dev/null 2>&1; then

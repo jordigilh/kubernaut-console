@@ -991,6 +991,13 @@ jobs:
             echo "KUBERNAUT_OPERATOR_SHA=${OPERATOR_SHA}"
             echo "KUBERNAUT_CONSOLE_IMAGE=localhost/kubernaut-console:${ARTIFACT_TAG}"
           } >> "${GITHUB_ENV}"
+          # setup-demo-infra only kind-loads the console image when the tar
+          # path is provided (loadPreCRDemoImageArchivesToKind is driven by
+          # KUBERNAUT_CONSOLE_IMAGE_TAR); without it the console Deployment
+          # fails ErrImagePull even though the image is in the host store.
+          console_tar="$(find "${LIVE_E2E_ARTIFACT_ROOT}" -type f -name console-image.tar -print -quit)"
+          [[ -n "${console_tar}" && -f "${console_tar}" ]] || { echo "::error::console-image.tar was not downloaded"; exit 1; }
+          echo "KUBERNAUT_CONSOLE_IMAGE_TAR=${console_tar}" >> "${GITHUB_ENV}"
 
       - name: Provision Kind topology and operator application
         id: provision
