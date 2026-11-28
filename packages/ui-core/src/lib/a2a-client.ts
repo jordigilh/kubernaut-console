@@ -78,9 +78,9 @@ export function buildStreamRequest(
   };
 }
 
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+// NOTE: `sleep` (exponential-backoff helper) was removed with the dead
+// retry block in streamA2A below (maxRetries hard-locked to 0 per the
+// #2096 no-retry decision).
 
 export async function streamA2A(
   request: JsonRpcRequest,
@@ -93,14 +93,12 @@ export async function streamA2A(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (options.signal?.aborted || !(options.isCurrent?.() ?? true)) return;
 
-    if (attempt > 0) {
-      options.onReconnecting?.(attempt);
-      const backoff = attempt === 1
-        ? (options.preRetryDelayMs ?? 500)
-        : Math.min(1000 * Math.pow(2, attempt - 1), 8000);
-      await sleep(backoff);
-      if (options.signal?.aborted || !(options.isCurrent?.() ?? true)) return;
-    }
+    // NOTE: with maxRetries hard-locked to 0, the reconnect/backoff block
+    // that used to live here (attempt > 0: onReconnecting, exponential
+    // backoff, post-backoff staleness guard) is unreachable by design and
+    // was removed as dead code during the 2026-11-28 coverage restoration;
+    // the #2096 no-retry decision above is the authority. If retries are
+    // ever re-enabled, restore that block together with its tests.
 
     const result = await attemptStream(request, options);
 

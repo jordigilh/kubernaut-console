@@ -272,7 +272,56 @@ describe("useRRStatus — Integration Tests", () => {
     expect(result.current.statusPhase).toBeUndefined();
   });
 
-  it("IT-CONSOLE-STATUS-016: a failing auth token fetch does not block the subscription", async () => {    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+  it("IT-CONSOLE-STATUS-019: a fenced lifecycle gates the subscription and receives auth-required invalidation", async () => {
+    const invalidate = vi.fn();
+    const observeBackendIncarnation = vi.fn();
+    const lifecycle = {
+      generation: 3,
+      isCurrent: () => true,
+      invalidate,
+      observeBackendIncarnation,
+    };
+    let captured: Record<string, unknown> | undefined;
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      captured = opts;
+      opts.onPhaseChange("Investigating", {});
+      opts.onBackendIncarnation?.("af-abc123");
+      opts.onAuthenticationRequired?.();
+    });
+
+    const provider = { getToken: vi.fn(async () => "token") };
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(AuthContext.Provider, {
+        value: { provider, user: null, isLoading: false, error: null, lifecycle },
+      }, children);
+
+    const { result } = renderHook(() => useRRStatus("rr-fenced"), { wrapper });
+
+    await waitFor(() => expect(result.current.statusPhase).toBe("Investigating"));
+    expect(captured?.token).toBe("token");
+    expect(captured?.isCurrent).toBeInstanceOf(Function);
+    expect((captured?.isCurrent as () => boolean)()).toBe(true);
+    expect(observeBackendIncarnation).toHaveBeenCalledWith("af-abc123");
+    expect(invalidate).toHaveBeenCalledWith("authentication-required");
+  });
+
+  it("IT-CONSOLE-STATUS-020: a stale lifecycle never starts the subscription", async () => {
+    const lifecycle = { generation: 1, isCurrent: () => false, invalidate: vi.fn() };
+    const provider = { getToken: vi.fn(async () => "token") };
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(AuthContext.Provider, {
+        value: { provider, user: null, isLoading: false, error: null, lifecycle },
+      }, children);
+
+    const { result } = renderHook(() => useRRStatus("rr-stale"), { wrapper });
+
+    await waitFor(() => expect(provider.getToken).toHaveBeenCalled());
+    expect(mockSubscribe).not.toHaveBeenCalled();
+    expect(result.current.statusPhase).toBeUndefined();
+  });
+
+  it("IT-CONSOLE-STATUS-016: a failing auth token fetch does not block the subscription", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Investigating", {});
     });
 

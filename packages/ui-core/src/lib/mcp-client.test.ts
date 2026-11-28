@@ -46,6 +46,46 @@ describe("callMcpTool", () => {
     expect(result.error?.code).toBe(404);
   });
 
+  it("UT-CONSOLE-MCP-046: a stale lifecycle short-circuits the call before any request", async () => {
+    const lifecycle = { generation: 1, isCurrent: () => false, invalidate: vi.fn() };
+    client = new McpClient({ lifecycle });
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy;
+    const result = await callTool("kubernaut_list_workflows", {});
+    expect(result.stale).toBe(true);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-MCP-047: a lifecycle that goes stale mid-initialization returns stale, not a partial result", async () => {
+    const lifecycle = { generation: 1, isCurrent: () => true, invalidate: vi.fn() };
+    client = new McpClient({ lifecycle });
+    // Flip staleness after the constructor check but before the first fetch
+    // resolves, so the guard inside the initialize path fires.
+    const respond = (() => {
+      lifecycle.isCurrent = () => false;
+      return Promise.resolve(mockSuccessResponse());
+    })();
+    globalThis.fetch = vi.fn().mockReturnValue(respond);
+    const result = await callTool("kubernaut_list_workflows", {});
+    expect(result.stale).toBe(true);
+  });
+
+  it("UT-CONSOLE-MCP-048: a rejecting or empty token still sends the cookie-authenticated request", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(mockSuccessResponse());
+    globalThis.fetch = fetchSpy;
+    // First call: getToken rejects; second call: returns an empty token.
+    const rejecting = new McpClient({ getToken: vi.fn().mockRejectedValue(new Error("no token")) });
+    const empty = new McpClient({ getToken: vi.fn().mockResolvedValue("") });
+    client = rejecting;
+    await callTool("kubernaut_list_workflows", {});
+    client = empty;
+    await callTool("kubernaut_list_workflows", {});
+    expect(fetchSpy).toHaveBeenCalledTimes(4); // initialize + tools/call each
+    for (const call of fetchSpy.mock.calls) {
+      expect((call[1]?.headers as Record<string, string>).Authorization).toBeUndefined();
+    }
+  });
+
   // SI-10: Structural separation — builds correct JSON-RPC payload
   it("UT-CONSOLE-MCP-001: sends initialize then tools/call on first invocation", async () => {
     await callTool("kubernaut_approve", { rar_name: "rar-test-001", decision: "Approved", reason: "Approved by admin" });

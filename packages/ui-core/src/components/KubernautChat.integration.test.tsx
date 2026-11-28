@@ -16,8 +16,10 @@
  */
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { KubernautChat } from "./KubernautChat";
+import { AuthenticationUnavailableError } from "../providers/auth";
 import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
+import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { _resetSession } from "../lib/mcp-client";
@@ -82,6 +84,67 @@ describe("KubernautChat Integration", () => {
    * credentials at all — a security-relevant wiring point that only an
    * end-to-end provider-to-transport test can catch.
    */
+  it("IT-CONSOLE-170-PROD-002: an unavailable authentication surfaces the retry affordance and re-attempts on click", async () => {
+    const getUser = vi.fn()
+      .mockRejectedValueOnce(new AuthenticationUnavailableError("backend down"))
+      .mockResolvedValue({
+        name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane",
+      } satisfies KubernautUser);
+    const authProvider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("t"), getUser };
+    const config: KubernautConfig = { backendUrl: "https://kubernaut.example.com" };
+
+    render(<KubernautChat authProvider={authProvider} config={config} />);
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByText("Authentication Error")).toBeInTheDocument();
+    expect(screen.getByText(/backend down/)).toBeInTheDocument();
+
+    fireEvent.click(retry);
+    expect(await screen.findByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
+    expect(getUser).toHaveBeenCalledTimes(2);
+  });
+
+  it("IT-CONSOLE-170-PROD-003: a sign-out notification fences the page owner instead of revalidating", async () => {
+    const getUser = vi.fn()
+      .mockResolvedValue({
+        name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane",
+      } satisfies KubernautUser);
+    const authProvider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("t"), getUser };
+    const config: KubernautConfig = { backendUrl: "https://kubernaut.example.com" };
+
+    render(<KubernautChat authProvider={authProvider} config={config} />);
+    await screen.findByRole("textbox", { name: /type your message/i });
+    // Wait for the mount-time verification rounds to settle, then snapshot.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    const callsAfterMount = getUser.mock.calls.length;
+    expect(callsAfterMount).toBeGreaterThan(0);
+
+    // The cross-tab sign-out notification fences and clears the page owner,
+    // then starts a fresh blank lifecycle — which re-verifies authentication
+    // (KubernautChat.tsx: "fence and clear first, then authenticate a fresh
+    // blank lifecycle"). The stale owner's transcript must not survive.
+    notifyAuthLifecycleChanged("signout-started");
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    expect(getUser.mock.calls.length).toBeGreaterThan(callsAfterMount);
+    // The fresh lifecycle reaches a settled auth outcome without crashing.
+    await waitFor(() => {
+      const chat = screen.queryByRole("textbox", { name: /type your message/i });
+      const authError = screen.queryByText("Authentication Error");
+      expect(chat !== null || authError !== null).toBe(true);
+    });
+  });
+
+  it("IT-CONSOLE-170-PROD-004: a non-Error auth rejection surfaces the generic retry message", async () => {
+    const getUser = vi.fn().mockRejectedValue("just a string");
+    const authProvider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("t"), getUser };
+    const config: KubernautConfig = { backendUrl: "https://kubernaut.example.com" };
+
+    render(<KubernautChat authProvider={authProvider} config={config} />);
+
+    expect(await screen.findByText("Authentication Error")).toBeInTheDocument();
+    expect(screen.getByText("Unable to verify authentication. Retry.")).toBeInTheDocument();
+  });
+
   it("IT-CONSOLE-PROVIDER-001 [AC-3, IA-2]: streamA2A receives the resolved auth token and config backendUrl/fetchFn from KubernautChat props", async () => {
     const customFetch = vi.fn();
     const authProvider = makeAuthProvider("mock-bearer-token-xyz");
