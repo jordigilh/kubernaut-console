@@ -367,6 +367,20 @@ if ! run_bounded "$KIND_KUBECTL_WAIT_PROCESS_TIMEOUT_SECONDS" \
   kubectl --request-timeout="${KIND_KUBECTL_REQUEST_TIMEOUT}" --kubeconfig "$KUBECONFIG_PATH" \
   wait --namespace "$NAMESPACE" deployment/mock-llm --for=condition=Available --timeout=180s; then
   echo "error: mock-llm did not become Available within 180s; the Playwright suite cannot run against it" >&2
+  # Surface the pod state and recent events directly in the step log: the
+  # diagnostics artifact upload is gated on the credential scan and must
+  # not be the only evidence source.
+  kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" \
+    get pods -n "$NAMESPACE" -l app=mock-llm -o wide >&2 || true
+  kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" \
+    describe pod -n "$NAMESPACE" -l app=mock-llm >&2 || true
+  kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" \
+    get events -n "$NAMESPACE" --sort-by=.lastTimestamp 2>/dev/null | tail -20 >&2 || true
+  for logpod in $(kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" \
+    get pods -n "$NAMESPACE" -l app=mock-llm -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+    echo "--- logs for ${logpod}:" >&2
+    kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" logs "$logpod" -n "$NAMESPACE" --tail=30 >&2 || true
+  done
   exit 1
 fi
 echo "mock-llm is ready at http://mock-llm.${NAMESPACE}.svc.cluster.local:8080"

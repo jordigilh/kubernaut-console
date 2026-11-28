@@ -44,12 +44,27 @@ RULES: tuple[tuple[str, re.Pattern[bytes]], ...] = (
     ),
     (
         "kubeconfig credential field",
+        # Applied only to files that look like a kubeconfig (see
+        # KUBECONFIG_MARKERS below): a bare `token:`/`client-key-data:` line
+        # is a legitimate YAML key in must-gather dumps (ServiceAccount
+        # refs, event payloads) and must not fail arbitrary diagnostics.
         re.compile(rb"(?im)^\s*(?:token|client-key-data|client-certificate-data|certificate-authority-data)\s*:"),
     ),
     (
         "Kubernetes Secret object",
         re.compile(rb"(?im)^\s*kind\s*:\s*Secret\s*$"),
     ),
+)
+
+# Content markers that identify an actual kubeconfig document. The
+# kubeconfig-credential-field rule only fires in files containing one of
+# these, keeping it strong for real kubeconfig leakage without matching
+# unrelated YAML keys in sanitized diagnostics.
+KUBECONFIG_MARKERS: tuple[bytes, ...] = (
+    b"kind: Config",
+    b"kind:config",
+    b"current-context:",
+    b"client-certificate-data",
 )
 
 FORBIDDEN_NAME_PARTS = {
@@ -116,6 +131,9 @@ def main() -> None:
                 break
 
         for label, pattern in RULES:
+            if label == "kubeconfig credential field":
+                if not any(marker in data for marker in KUBECONFIG_MARKERS):
+                    continue
             if pattern.search(data):
                 violations.append((path, label))
 
