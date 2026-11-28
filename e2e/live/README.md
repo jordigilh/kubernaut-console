@@ -83,6 +83,15 @@ kubeconfig fields, Kubernetes Secrets, and credential-bearing paths before
 upload. Traces, videos, and screenshots are not retained in CI; local
 debugging can opt in with `LIVE_E2E_RETAIN_BROWSER_ARTIFACTS=1`.
 
+On failure the lane also runs the built must-gather image per cluster
+(hub always, spoke in fleet mode): a `podman run --network kind`
+container with a `kind get kubeconfig --internal` kubeconfig collecting
+`kubernaut-system` and `kubernaut-workflows` plus gateway-appropriate
+extra namespaces in fleet mode, mirroring upstream's invocation. When
+must-gather yields no collection, `kind export logs` is the fallback.
+Its self-sanitized output lands under the same scanned diagnostics
+directory and is uploaded with it.
+
 If `investigation_summary` does not render, treat it as a real
 LLM/backend/provider failure first. Inspect the sanitized API Frontend,
 KubernautAgent, catalog, and event diagnostics; do not attribute it to a

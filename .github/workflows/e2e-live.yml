@@ -1163,9 +1163,12 @@ jobs:
             --mode "${MODE}"
             --hub-kubeconfig "${HUB_KUBECONFIG}"
             --output "${LIVE_E2E_DIAGNOSTICS_ROOT}"
+            --hub-cluster-name "${HUB_CLUSTER_NAME}"
+            --must-gather-image "localhost/must-gather:${ARTIFACT_TAG}"
+            --gateway-type "${GATEWAY_TYPE}"
           )
           if [[ "${MODE}" == "fleet" ]]; then
-            args+=(--spoke-kubeconfig "${SPOKE_KUBECONFIG}")
+            args+=(--spoke-kubeconfig "${SPOKE_KUBECONFIG}" --spoke-cluster-name "${SPOKE_CLUSTER_NAME}")
           fi
           e2e/live/scripts/collect-kind-diagnostics.sh "${args[@]}"
 
