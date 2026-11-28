@@ -74,6 +74,22 @@ jobs:
       - name: Regression-test mock-llm selector generation
         run: bash e2e/live/scripts/test-deploy-mock-llm.sh
 
+      - name: Self-test the artifact credential scanner
+        # The scanner is an upload gate: verify it still catches real
+        # same-line credential assignments while ignoring YAML schema
+        # documentation (nested keys like "credentials:" + "description:").
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          printf 'credentials:\n  description: provider-neutral credential configuration\n' > "$fixture/crd.yaml"
+          python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/crd.yaml"
+          printf 'credentials: real-secret-value-123\n' > "$fixture/webhook.yaml"
+          if python3 e2e/live/scripts/scan-live-artifacts.py "$fixture" >/dev/null 2>&1; then
+            echo "::error::scanner failed to catch a real credential assignment" >&2
+            exit 1
+          fi
+          rm -rf "$fixture"
+
   security-scan:
     runs-on: ubuntu-latest
     permissions:
