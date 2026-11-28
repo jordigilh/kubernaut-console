@@ -87,6 +87,13 @@ assert pd["options"][0]["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 assert pd["options"][0]["recommended"] is True
 assert sorted(pd["rca"]) == ["causal_chain", "confidence", "llm_turns", "severity", "target", "tool_calls_count"]
 
+# Kubernetes service-link env injection must not become the listen port.
+d = docs[1]["spec"]["template"]["spec"]["containers"][0]
+env = {e["name"]: e["value"] for e in d["env"]}
+assert env["MOCK_LLM_HOST"] == "0.0.0.0" and env["MOCK_LLM_PORT"] == "8080", env
+assert env["MOCK_LLM_CONFIG_PATH"] == "/etc/mock-llm/scenarios.yaml"
+print("deployment env pinned")
+
 # Autonomous chain with fleet cluster_id.
 a = by["console_e2e_autonomous_fix"]
 assert a["tool_call"]["name"] == "kubernaut_remediate"

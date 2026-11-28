@@ -320,6 +320,15 @@ spec:
             - containerPort: 8080
               name: http
           env:
+            # Explicit host/port: Kubernetes injects legacy service-link env
+            # for the mock-llm Service (MOCK_LLM_PORT=tcp://<ClusterIP>:8080),
+            # which would otherwise become the listen port and crash the
+            # binary with "too many colons in address". Mirrors upstream's
+            # DeployMockLLMInNamespace manifest.
+            - name: MOCK_LLM_HOST
+              value: "0.0.0.0"
+            - name: MOCK_LLM_PORT
+              value: "8080"
             - name: MOCK_LLM_MODE
               value: full
             - name: MOCK_LLM_CONFIG_PATH
