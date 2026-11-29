@@ -233,6 +233,20 @@ function readTombstones(storage: ChatHistoryStorage): TombstoneEntry[] {
   }
 }
 
+/** Read that distinguishes a denied read from absent/malformed data. */
+function readTombstonesStrict(storage: ChatHistoryStorage): TombstoneEntry[] {
+  const raw = storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY); // throws on denial
+  if (!raw) return [];
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (e): e is TombstoneEntry =>
+      !!e && typeof e === "object" &&
+      typeof (e as TombstoneEntry).hash === "string" &&
+      typeof (e as TombstoneEntry).at === "number",
+  );
+}
+
 function writeTombstones(storage: ChatHistoryStorage, entries: TombstoneEntry[]): void {
   // Newest first, capped: bounded growth across distinct principals/logins.
   entries.sort((a, b) => b.at - a.at);
@@ -242,16 +256,26 @@ function writeTombstones(storage: ChatHistoryStorage, entries: TombstoneEntry[])
 /**
  * Fence-first variant used by sweeps: writes EVERY entry (no cap loss — the
  * sweep is rare and bounded by the partition count) and propagates storage
- * failures so a sweep never deletes snapshots it could not fence.
+ * failures so a sweep never deletes snapshots it could not fence. Reads are
+ * strict too: a denied read aborts the write rather than replacing the
+ * existing fence list with an empty one.
  */
 function writeTombstonesStrict(storage: ChatHistoryStorage, entries: TombstoneEntry[]): void {
-  const merged = readTombstones(storage);
+  const merged = readTombstonesStrict(storage);
   for (const entry of entries) {
     const existing = merged.find((e) => e.hash === entry.hash);
     if (existing) existing.at = Math.max(existing.at, entry.at);
     else merged.push({ ...entry });
   }
   storage.setItem(CHAT_HISTORY_TOMBSTONE_KEY, JSON.stringify(merged));
+}
+
+/**
+ * Adds a single fence entry without discarding existing fences (strict
+ * merge; used for the own-scope fence after a sweep).
+ */
+export function addChatHistoryFence(storage: ChatHistoryStorage, hash: string, now: number): void {
+  writeTombstonesStrict(storage, [{ hash, at: now }]);
 }
 
 export function writeChatHistoryTombstone(storage: ChatHistoryStorage, hash: string, now: number): void {
@@ -310,9 +334,21 @@ export interface SweepOptions {
   now?: number;
 }
 
-function readSavedAt(storage: ChatHistoryStorage, key: string): number | undefined {
+/**
+ * Reads a namespace key's savedAt. Returns undefined for malformed data
+ * (treated as expired), or null when the read itself failed — callers must
+ * NOT delete keys they could not read (a momentarily denied read of another
+ * principal's fresh snapshot must not be swept).
+ */
+function readSavedAt(storage: ChatHistoryStorage, key: string): number | undefined | null {
+  let raw: string | null;
   try {
-    const parsed: unknown = JSON.parse(String(storage.getItem(key)));
+    raw = storage.getItem(key);
+  } catch {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(String(raw));
     if (parsed && typeof parsed === "object" && typeof (parsed as StoredSnapshot).savedAt === "number") {
       return (parsed as StoredSnapshot).savedAt;
     }
@@ -332,6 +368,7 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
       const segment = principalSegmentOf(key);
       if (segment !== undefined && segment !== options.principalHash) {
         const savedAt = readSavedAt(storage, key);
+        if (savedAt === null) continue; // unreadable: never delete what we cannot read
         if (savedAt !== undefined && now - savedAt < CHAT_HISTORY_TTL_MS) continue; // newer owner's data
       }
     }
@@ -365,6 +402,7 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
     const key = storage.key(i);
     if (!key || !key.startsWith(CHAT_HISTORY_PREFIX)) continue;
     const savedAt = readSavedAt(storage, key);
+    if (savedAt === null) continue; // unreadable: never delete what we cannot read
     if (savedAt === undefined || now - savedAt >= CHAT_HISTORY_TTL_MS) doomed.push(key);
   }
   if (doomed.length === 0) return;
@@ -486,6 +524,15 @@ export function createChatHistoryStore(options: {
       return null;
     }
     if (hasChatHistoryTombstone(storage, keys.snapshot)) return null;
+    // D7 restore-side rejection runs BEFORE the retention trim: a
+    // decision-critical field hidden on an old message (outside the newest
+    // 200-message window) still rejects the whole snapshot.
+    for (const message of snapshot.messages) {
+      if (!projectRestoredMessage(message)) {
+        try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
+        return null;
+      }
+    }
     let restoredMessages = snapshot.messages;
     if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
       restoredMessages = restoredMessages.slice(-CHAT_HISTORY_MAX_MESSAGES);
@@ -546,8 +593,10 @@ export function createChatHistoryStore(options: {
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length === 1) {
         const TRUNCATION_MARKER = "\n\n[message truncated to fit browser storage limits]";
         let text = messages[0].text;
-        while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && text.length > TRUNCATION_MARKER.length + 100) {
-          text = text.slice(0, Math.max(100, Math.floor(text.length / 2))) + TRUNCATION_MARKER;
+        // Each step strictly shortens the message (halve the content minus
+        // the marker so the marker cannot stall the loop at a fixed point).
+        while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && text.length > TRUNCATION_MARKER.length) {
+          text = text.slice(0, Math.max(0, Math.floor((text.length - TRUNCATION_MARKER.length) / 2))) + TRUNCATION_MARKER;
           messages = [{ ...messages[0], text }];
           serialized = serialize();
         }
@@ -555,7 +604,7 @@ export function createChatHistoryStore(options: {
       // A huge draft with no (or short) messages is bounded the same way.
       const DRAFT_MARKER = "…[draft truncated]";
       while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && draft.length > DRAFT_MARKER.length) {
-        draft = draft.slice(0, Math.max(0, Math.floor(draft.length / 2))) + DRAFT_MARKER;
+        draft = draft.slice(0, Math.max(0, Math.floor((draft.length - DRAFT_MARKER.length) / 2))) + DRAFT_MARKER;
         serialized = serialize();
       }
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES) {
@@ -564,6 +613,15 @@ export function createChatHistoryStore(options: {
         return false;
       }
       storage.setItem(keys.snapshot, serialized);
+      // Post-write fence re-check (CodeRabbit review): a cross-tab sweep may
+      // have fenced this key between the pre-write check and the setItem.
+      // If so, remove the write and close so this store can never resurrect
+      // a swept scope.
+      if (hasChatHistoryTombstone(storage, keys.snapshot)) {
+        try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
+        closed = true;
+        return false;
+      }
       return true;
     } catch {
       degrade();

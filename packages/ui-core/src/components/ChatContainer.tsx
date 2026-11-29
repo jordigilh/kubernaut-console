@@ -6,6 +6,7 @@ import { isPastDecisionPhase, isWorkflowResolved, markWorkflowResolved } from ".
 import { DEFAULT_SHOW_RAW_THINKING, getShowRawThinking, setShowRawThinking } from "../lib/preferences";
 import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
 import {
+  addChatHistoryFence,
   clearChatHistoryTombstone,
   createChatHistoryStore,
   deriveChatHistoryKeys,
@@ -146,6 +147,11 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     const conversationId = getConversationId();
     if (conversationId) history.store.save({ conversationId, messages, phase: currentPhase, draft: draftRef.current });
   }, [history, getConversationId, messages, currentPhase]);
+  // The debounce timer must fire the LATEST persistSnapshot, not the one
+  // captured when the edit happened (a stream settling inside the debounce
+  // window must not be overwritten by the older transcript).
+  const persistSnapshotRef = useRef(persistSnapshot);
+  useEffect(() => { persistSnapshotRef.current = persistSnapshot; }, [persistSnapshot]);
   const setInput = useCallback((value: string | ((prev: string) => string)) => {
     setInputState((prev) => {
       const next = typeof value === "function" ? value(prev) : value;
@@ -154,9 +160,9 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     });
     if (history) {
       clearTimeout(draftTimerRef.current);
-      draftTimerRef.current = setTimeout(() => persistSnapshot(), 250);
+      draftTimerRef.current = setTimeout(() => persistSnapshotRef.current(), 250);
     }
-  }, [history, persistSnapshot]);
+  }, [history]);
   useEffect(() => () => clearTimeout(draftTimerRef.current), []);
   // pagehide/visibility flush: a typed draft must survive tab close.
   useEffect(() => {
@@ -333,10 +339,14 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
 
   const sessionResetRef = useRef<Set<string>>(new Set(restoredRrIds));
   // When a restored rrId is re-referenced on the live stream, re-enable its
-  // one-shot terminal reset (D10 round-5 amendment). The version counter
-  // makes the live-set change reactive even when `rrId` itself is unchanged.
+  // one-shot terminal reset (D10 round-5 amendment) — exactly once per id,
+  // so returning to a completed live RR does not re-arm its consumed reset.
+  const resetReArmedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (isLiveRrId(rrId)) sessionResetRef.current.delete(rrId);
+    if (isLiveRrId(rrId) && !resetReArmedRef.current.has(rrId)) {
+      resetReArmedRef.current.add(rrId);
+      sessionResetRef.current.delete(rrId);
+    }
   }, [rrId, isLiveRrId, liveRrIdVersion]);
   useEffect(() => {
     if (isTerminal && effectiveRrId && !sessionResetRef.current.has(effectiveRrId)) {
@@ -359,7 +369,11 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     setInvestigationCancelled(false);
     // #167 (D7): an explicit send ends the restored read-only state — the
     // live stream (not cached content) re-establishes status and actions.
-    setRestoredReadOnly(false);
+    // The restored phase is cached, not live: drop it with the flag.
+    if (restoredReadOnly) {
+      setRestoredReadOnly(false);
+      setCurrentPhase(undefined);
+    }
     setInput("");
     if (inputRef.current) inputRef.current.style.height = "auto";
     userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
@@ -391,6 +405,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       // #167 (D7): an explicit suggestion send is an explicit send — it ends
       // the restored read-only state like any other message.
       setRestoredReadOnly(false);
+      setCurrentPhase(undefined);
       sendMessage(text);
     },
     [sendMessage],
@@ -452,7 +467,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const handleExecuteWorkflow = useCallback(
     async (workflowId: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
-      if (!rrId) {
+      if (!effectiveRrId) {
         setError("Cannot select workflow: no active remediation request found.");
         return;
       }
@@ -462,7 +477,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       }
       const conversationGeneration = getConversationGeneration();
       const res = await callMcpTool("kubernaut_select_workflow", {
-        rr_id: rrId,
+        rr_id: effectiveRrId,
         workflow_id: workflowId,
       }, mcpOptions);
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
@@ -478,7 +493,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         setCurrentPhase((prev) => maxChatPhase(prev, mapped) ?? mapped);
       }
     },
-    [rrId, workflowActionTaken, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly],
+    [effectiveRrId, workflowActionTaken, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly],
   );
 
   const handleApprove = useCallback(
@@ -531,7 +546,9 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const handleDismiss = useCallback(
     async () => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
-      if (!rrId) {
+      // Use the live-observed rrId: a restored rrId must not drive an
+      // operational command even after the read-only flag lifts.
+      if (!effectiveRrId) {
         setError("Cannot dismiss: no active remediation request found.");
         return;
       }
@@ -541,7 +558,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       }
       const conversationGeneration = getConversationGeneration();
       const res = await callMcpTool("kubernaut_complete_no_action", {
-        rr_id: rrId,
+        rr_id: effectiveRrId,
         reason: "Dismissed by operator: no action needed",
       }, mcpOptions);
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
@@ -558,12 +575,14 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       }]);
       setCurrentPhase("complete");
     },
-    [rrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly],
+    [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly],
   );
 
   const handleEscalate = useCallback(async (reason: string) => {
     if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
-    if (!rrId) {
+    // Use the live-observed rrId: a restored rrId must not drive an
+    // operational command even after the read-only flag lifts.
+    if (!effectiveRrId) {
       setError("Cannot escalate: no active remediation request found.");
       return;
     }
@@ -573,7 +592,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     }
     const conversationGeneration = getConversationGeneration();
     const res = await callMcpTool("kubernaut_complete_no_action", {
-      rr_id: rrId,
+      rr_id: effectiveRrId,
       reason: "Escalated by operator",
       escalation_reason: reason,
     }, mcpOptions);
@@ -590,7 +609,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       timestamp: Date.now(),
     }]);
     setCurrentPhase("complete");
-  }, [rrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly]);
+  }, [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly]);
 
   const handleClearHistory = useCallback(() => {
     if (messages.length === 0) {
@@ -741,7 +760,10 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
           restored: prepared.restored,
           keys: prepared.keys,
           degraded,
-          sweepOnSignOut: () => sweepScopedChatHistory(localStorage, { mode: "all" }),
+          sweepOnSignOut: () => {
+            sweepScopedChatHistory(localStorage, { mode: "all" });
+            if (prepared?.keys) addChatHistoryFence(localStorage, prepared.keys.snapshot, Date.now());
+          },
         }
       : undefined),
     [prepared, degraded],

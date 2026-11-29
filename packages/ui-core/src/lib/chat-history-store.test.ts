@@ -525,7 +525,13 @@ describe("CodeRabbit review: fence-first sweeps and limits", () => {
 
   it("load rejects oversized payloads and trims over-count snapshots to the newest window", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    storage.setItem(keys.snapshot, "x".repeat(CHAT_HISTORY_MAX_BYTES + 1024));
+    // Valid JSON, but above the byte cap: the payload must be rejected by
+    // the size check (not incidentally by a JSON parse failure).
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: 1, conversationId: id, savedAt: now,
+      messages: [{ id: "x", role: "agent", text: "t", timestamp: 1 }],
+      draft: "d".repeat(CHAT_HISTORY_MAX_BYTES), phase: null, interruptedAtSave: false,
+    }));
     expect(store.load()).toBeNull();
     expect(storage.getItem(keys.snapshot)).toBeNull();
 

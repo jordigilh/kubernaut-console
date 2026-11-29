@@ -6,7 +6,7 @@ import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from 
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
 import { clearConsoleSessionState } from "../lib/session-state";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider, type ChatOwnerScopeProp } from "./ChatContainer";
-import { deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, writeChatHistoryTombstone, type ChatHistoryKeys } from "../lib/chat-history-store";
+import { addChatHistoryFence, deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
@@ -74,6 +74,25 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     setUser(null);
     setVerifiedSource(null);
 
+    // #167 (D9): register the pending history sweep BEFORE attempting the
+    // session-storage clear — if clearConsoleSessionState() throws, the
+    // retry gate must still repeat the sweep once storage recovers.
+    const ownSnapshotKey = activeHistoryKeysRef.current?.snapshot;
+    if (isIdentityLossSweepReason(reason)) {
+      pendingHistorySweepRetryRef.current = reason === "principal-replaced"
+        ? { mode: "restricted", principalHash: activeHistoryKeysRef.current?.tombstone }
+        : { mode: "all", ownSnapshotKey };
+    } else if (reason === "auth-session-replaced" && ownSnapshotKey) {
+      // A verified session becoming unscoped (successor has no authSession,
+      // so no mount-time stale-partition sweep will run) still cleans up the
+      // outgoing session's own snapshot: delete and fence it (best-effort;
+      // the TTL sweep remains the backstop).
+      try {
+        localStorage.removeItem(ownSnapshotKey);
+        addChatHistoryFence(localStorage, ownSnapshotKey, Date.now());
+      } catch { /* best-effort; TTL sweep covers */ }
+    }
+
     try {
       clearConsoleSessionState();
       cleanupPendingRef.current = false;
@@ -81,10 +100,6 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
       // (authentication-unavailable, backend-incarnation-*) never destroy
       // history — auth loading during reload is not explicit logout.
       if (isIdentityLossSweepReason(reason)) {
-        // Capture the own-scope fence target before the keys are cleared:
-        // a remote tab of the same session that has not saved yet must also
-        // be fenced, even though its snapshot key does not exist to sweep.
-        const ownSnapshotKey = activeHistoryKeysRef.current?.snapshot;
         const runSweep = () => {
           if (reason === "principal-replaced") {
             const principalHash = activeHistoryKeysRef.current?.tombstone;
@@ -114,21 +129,16 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
           } else {
             sweepScopedChatHistory(localStorage, { mode: "all" });
           }
-          if (ownSnapshotKey) writeChatHistoryTombstone(localStorage, ownSnapshotKey, Date.now());
+          // Own-scope fence via the strict merge helper: the capped
+          // writeChatHistoryTombstone would rewrite the list at 16 entries
+          // and discard fences the sweep just wrote for >16 keys.
+          if (ownSnapshotKey) addChatHistoryFence(localStorage, ownSnapshotKey, Date.now());
         };
-        // Record the sweep for the retry path first when it runs
-        // synchronously: if it throws, the cleanup gate's retry must repeat
-        // it (a failed sweep must not be forgotten just because
-        // clearConsoleSessionState succeeded). The deferred path records its
-        // own retry on async failure.
         const deferred = reason === "principal-replaced" && outgoingPrincipal && !activeHistoryKeysRef.current?.tombstone;
-        if (!deferred) {
-          pendingHistorySweepRetryRef.current = reason === "principal-replaced"
-            ? { mode: "restricted", principalHash: activeHistoryKeysRef.current?.tombstone }
-            : { mode: "all", ownSnapshotKey };
-        }
         // A throw propagates to the outer catch's retry gate; the pending
-        // retry ref stays set so the gate's retry repeats the sweep.
+        // retry ref (registered before the storage clear) stays set so the
+        // gate's retry repeats the sweep. The deferred path re-registers on
+        // async failure.
         runSweep();
         if (!deferred) pendingHistorySweepRetryRef.current = undefined;
       }
@@ -267,7 +277,7 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
             } else if (retrySweep.mode === "all") {
               sweepScopedChatHistory(localStorage, { mode: "all" });
             }
-            if (retrySweep.ownSnapshotKey) writeChatHistoryTombstone(localStorage, retrySweep.ownSnapshotKey, Date.now());
+            if (retrySweep.ownSnapshotKey) addChatHistoryFence(localStorage, retrySweep.ownSnapshotKey, Date.now());
           } catch {
             pendingHistorySweepRetryRef.current = retrySweep; // keep pending for the next retry
             throw new Error("chat history sweep failed");

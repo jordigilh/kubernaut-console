@@ -625,6 +625,9 @@ describe("KubernautChat #167 history lifecycle gating", () => {
 
   it("UT-CONSOLE-167-010: a same-principal session rotation routes through invalidation, not a silent remount (D11)", async () => {
     const staleKey = await seedScopedSnapshot("s1");
+    // Another principal's fresh partition must never be touched by the
+    // session-replacement cleanup.
+    const otherKey = await seedScopedSnapshotFor({ source: "https://kubernaut.test", principal: "test:john", session: "s9" });
     const getUser = vi.fn()
       .mockResolvedValueOnce(userWith("s1"))
       .mockResolvedValueOnce(userWith("s2"))
@@ -638,11 +641,25 @@ describe("KubernautChat #167 history lifecycle gating", () => {
     // The rotated session is re-verified and the scoped owner re-renders.
     await waitFor(() => expect(getUser).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
-    // auth-session-replaced does not sweep (D9): the successor mount's
-    // stale-partition sweep owns the old session's partition.
-    expect(localStorage.getItem(staleKey)).not.toBeNull();
+    // auth-session-replaced does not sweep other principals (D9): only the
+    // outgoing session's own snapshot is cleaned up (deleted + fenced), so
+    // an unscoped successor leaves no orphan behind.
+    expect(localStorage.getItem(staleKey)).toBeNull();
+    expect(localStorage.getItem(otherKey)).not.toBeNull();
   });
 });
+
+async function seedScopedSnapshotFor(scope: { source: string; principal: string; session: string }): Promise<string> {
+  const { deriveChatHistoryKeys } = await import("../lib/chat-history-store");
+  const keys = await deriveChatHistoryKeys(scope);
+  if (!keys) throw new Error("derivation unavailable");
+  localStorage.setItem(keys.snapshot, JSON.stringify({
+    version: 1, conversationId: "55555555-5555-4555-8555-555555555555", savedAt: Date.now(),
+    messages: [{ id: "m1", role: "user", text: "other", timestamp: 1 }],
+    draft: "", phase: null, interruptedAtSave: false,
+  }));
+  return keys.snapshot;
+}
 
 function KubernaitChatHarness({ provider }: { provider: KubernautAuthProvider }) {
   return <KubernautChat authProvider={provider} config={makeMockConfig()} />;
