@@ -347,8 +347,12 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_crashloop \
 if [[ -n "$GOLDEN_DIR" && -d "$GOLDEN_DIR" ]]; then
   golden_manifest="$(mktemp)"
   # Build the golden ConfigMap with python for correct YAML block embedding.
+  # The demo-scenarios transcripts use the newer kaResponse capture format
+  # (schema_version 1) without kaDialog/hapiDialog; the mock's replay loader
+  # only synthesizes the analysis text when hapiDialog is non-nil, so inject
+  # an empty hapiDialog to activate the synthesizeFromHAPI(t.Analysis) path.
   python3 - "$GOLDEN_DIR" "$NAMESPACE" > "$golden_manifest" <<'PY'
-import sys
+import json, sys
 from pathlib import Path
 golden_dir, namespace = sys.argv[1], sys.argv[2]
 signals = ["kubestatefulsetreplicasmismatch", "containermemoryexhaustionpredicted", "kubepodcrashlooping"]
@@ -365,7 +369,9 @@ for signal in signals:
     if not matches:
         raise SystemExit(f"error: no golden transcript for {signal} in {golden_dir}")
     path = matches[0]
-    text = path.read_text(encoding="utf-8")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc.setdefault("hapiDialog", {})
+    text = json.dumps(doc, indent=1)
     print(f"  {path.name}: |")
     for line in text.splitlines():
         print(f"    {line}")
