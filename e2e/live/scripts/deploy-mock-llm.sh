@@ -406,6 +406,13 @@ spec:
               value: "8080"
             - name: MOCK_LLM_MODE
               value: full
+            # Upstream's own manifest sets FORCE_TEXT=true: non-discovery
+            # turns (including the investigator's validation self-correction
+            # prompts, which expect text content) serve the analysis text
+            # instead of tool calls. Selector scenarios pin ForceText=false
+            # internally, so their discovery turns keep the tool protocol.
+            - name: MOCK_LLM_FORCE_TEXT
+              value: "true"
             - name: MOCK_LLM_CONFIG_PATH
               value: /etc/mock-llm/scenarios.yaml
           volumeMounts:
