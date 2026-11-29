@@ -476,3 +476,71 @@ describe("restore-side projection (D7)", () => {
     expect(persisted.messages[0].text).toContain("[message truncated");
   });
 });
+
+describe("CodeRabbit review: fence-first sweeps and limits", () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const seedKey = (key: string, savedAt = now) =>
+    storage.setItem(key, JSON.stringify({ version: 1, conversationId: id, savedAt, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+
+  it("sweep fences all doomed keys before deleting; a failed fence write deletes nothing", () => {
+    seedKey(keys.snapshot);
+    seedKey(otherKeys.snapshot);
+    // Deny the tombstone write: the sweep must fail before any deletion.
+    storage.failOn = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    expect(() => sweepScopedChatHistory(storage, { mode: "all", now })).toThrow(/sweep failed/);
+    storage.failOn = undefined;
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
+    // Retrying with storage healthy fences then deletes both.
+    sweepScopedChatHistory(storage, { mode: "all", now });
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, otherKeys.snapshot)).toBe(true);
+  });
+
+  it("a partial deletion failure keeps the full fence set (retry fences A too)", () => {
+    const keyA = keys.snapshot;
+    const keyB = otherKeys.snapshot;
+    seedKey(keyA);
+    seedKey(keyB);
+    storage.failOn = (key) => key === keyB; // removeItem(B) fails
+    expect(() => sweepScopedChatHistory(storage, { mode: "all", now })).toThrow(/sweep failed/);
+    storage.failOn = undefined;
+    // A was deleted but stays fenced by the pre-deletion fence write.
+    expect(storage.getItem(keyA)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keyA)).toBe(true);
+    // The retry deletes B; A is absent but its fence persists.
+    sweepScopedChatHistory(storage, { mode: "all", now });
+    expect(storage.getItem(keyB)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keyA)).toBe(true);
+  });
+
+  it("expired sweep fences the keys it deletes", () => {
+    seedKey(keys.snapshot, now - CHAT_HISTORY_TTL_MS - 1);
+    sweepExpiredChatHistory(storage, now);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+  });
+
+  it("load rejects oversized payloads and trims over-count snapshots to the newest window", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    storage.setItem(keys.snapshot, "x".repeat(CHAT_HISTORY_MAX_BYTES + 1024));
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+
+    const many = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({ id: `m${i}`, role: "user" as const, text: "t", timestamp: i }));
+    storage.setItem(keys.snapshot, JSON.stringify({ version: 1, conversationId: id, savedAt: now, messages: many, draft: "", phase: null, interruptedAtSave: false }));
+    const restored = store.load();
+    expect(restored!.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages[restored!.messages.length - 1].id).toBe(`m${CHAT_HISTORY_MAX_MESSAGES + 4}`);
+  });
+
+  it("save bounds an oversized draft with no messages", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({ conversationId: id, messages: [], draft: "d".repeat(CHAT_HISTORY_MAX_BYTES), phase: undefined })).toBe(true);
+    const raw = String(storage.getItem(keys.snapshot));
+    expect(new TextEncoder().encode(raw).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+    expect((JSON.parse(raw) as { draft: string }).draft).toContain("[draft truncated]");
+  });
+});

@@ -239,6 +239,21 @@ function writeTombstones(storage: ChatHistoryStorage, entries: TombstoneEntry[])
   storage.setItem(CHAT_HISTORY_TOMBSTONE_KEY, JSON.stringify(entries.slice(0, TOMBSTONE_MAX_ENTRIES)));
 }
 
+/**
+ * Fence-first variant used by sweeps: writes EVERY entry (no cap loss — the
+ * sweep is rare and bounded by the partition count) and propagates storage
+ * failures so a sweep never deletes snapshots it could not fence.
+ */
+function writeTombstonesStrict(storage: ChatHistoryStorage, entries: TombstoneEntry[]): void {
+  const merged = readTombstones(storage);
+  for (const entry of entries) {
+    const existing = merged.find((e) => e.hash === entry.hash);
+    if (existing) existing.at = Math.max(existing.at, entry.at);
+    else merged.push({ ...entry });
+  }
+  storage.setItem(CHAT_HISTORY_TOMBSTONE_KEY, JSON.stringify(merged));
+}
+
 export function writeChatHistoryTombstone(storage: ChatHistoryStorage, hash: string, now: number): void {
   try {
     const entries = readTombstones(storage).filter((e) => e.hash !== hash);
@@ -322,13 +337,18 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
     }
     doomed.push(key);
   }
-  const doomedKeys = doomed.map((key) => key);
+  if (doomed.length === 0) return;
+  try {
+    writeTombstonesStrict(storage, doomed.map((key) => ({ hash: key, at: now })));
+  } catch {
+    throw new Error("chat history sweep failed");
+  }
   try {
     for (const key of doomed) storage.removeItem(key);
   } catch {
     throw new Error("chat history sweep failed");
   }
-  for (const key of doomedKeys) {
+  for (const key of doomed) {
     try {
       if (storage.getItem(key) !== null) throw new Error("chat history sweep failed");
     } catch {
@@ -336,7 +356,6 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
       throw new Error("chat history sweep failed");
     }
   }
-  for (const key of doomedKeys) writeChatHistoryTombstone(storage, key, now);
 }
 
 /** Mount-time sweep: every namespace key past the TTL, any principal (D9). */
@@ -347,6 +366,14 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
     if (!key || !key.startsWith(CHAT_HISTORY_PREFIX)) continue;
     const savedAt = readSavedAt(storage, key);
     if (savedAt === undefined || now - savedAt >= CHAT_HISTORY_TTL_MS) doomed.push(key);
+  }
+  if (doomed.length === 0) return;
+  // Fence before delete: an expired old-session store that is still open
+  // must not be able to re-save its deleted key.
+  try {
+    writeTombstonesStrict(storage, doomed.map((key) => ({ hash: key, at: now })));
+  } catch {
+    return; // best-effort mount sweep; fencing failure leaves data to TTL
   }
   for (const key of doomed) storage.removeItem(key);
 }
@@ -366,8 +393,11 @@ export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHist
     if (!key || !key.startsWith(ownSegment) || key === keys.snapshot) continue;
     doomed.push(key);
   }
+  if (doomed.length === 0) return;
+  // Fence before delete (CodeRabbit review): the deleted partitions stay
+  // fenced even if a later deletion fails.
+  writeTombstonesStrict(storage, doomed.map((key) => ({ hash: key, at: now })));
   for (const key of doomed) storage.removeItem(key);
-  for (const key of doomed) writeChatHistoryTombstone(storage, key, now);
 }
 
 // ---------------------------------------------------------------------------
@@ -422,6 +452,13 @@ export function createChatHistoryStore(options: {
       return null;
     }
     if (raw === null) return null;
+    // Restore-side limits (CodeRabbit review): an oversized payload is
+    // rejected before parsing; a snapshot with more messages than the save
+    // cap is trimmed to the newest window.
+    if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) {
+      try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
+      return null;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -449,10 +486,14 @@ export function createChatHistoryStore(options: {
       return null;
     }
     if (hasChatHistoryTombstone(storage, keys.snapshot)) return null;
+    let restoredMessages = snapshot.messages;
+    if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
+      restoredMessages = restoredMessages.slice(-CHAT_HISTORY_MAX_MESSAGES);
+    }
     // D7 restore-side projection: drop unknown fields; reject (fail closed)
     // any message carrying decision-critical content.
     const projected: HistorySnapshotMessage[] = [];
-    for (const message of snapshot.messages) {
+    for (const message of restoredMessages) {
       const view = projectRestoredMessage(message);
       if (!view) {
         try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
@@ -483,12 +524,13 @@ export function createChatHistoryStore(options: {
     }
     const interruptedAtSave = input.messages.some((m) => m.isStreaming === true);
     let messages = input.messages.slice(-CHAT_HISTORY_MAX_MESSAGES).map(toSnapshotMessage);
+    let draft = input.draft;
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
       conversationId: input.conversationId,
       savedAt: now(),
       messages,
-      draft: input.draft,
+      draft,
       phase: input.phase ?? null,
       interruptedAtSave,
     } satisfies StoredSnapshot);
@@ -509,6 +551,17 @@ export function createChatHistoryStore(options: {
           messages = [{ ...messages[0], text }];
           serialized = serialize();
         }
+      }
+      // A huge draft with no (or short) messages is bounded the same way.
+      const DRAFT_MARKER = "…[draft truncated]";
+      while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && draft.length > DRAFT_MARKER.length) {
+        draft = draft.slice(0, Math.max(0, Math.floor(draft.length / 2))) + DRAFT_MARKER;
+        serialized = serialize();
+      }
+      if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES) {
+        // Still oversized after bounding: do not write an invalid snapshot.
+        degrade();
+        return false;
       }
       storage.setItem(keys.snapshot, serialized);
       return true;

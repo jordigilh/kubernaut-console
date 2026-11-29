@@ -118,7 +118,7 @@ it("IT-CONSOLE-167-003: restored rrIds stay presentation-only until a live event
 
   let stream: Parameters<typeof streamA2A>[1] | undefined;
   vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
-  vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => options);
+  vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { void options; return new Promise(() => {}); });
 
   submit("What is the status?");
   await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
@@ -139,10 +139,8 @@ it("IT-CONSOLE-167-004: the draft is persisted debounced and flushed on pagehide
     const input = screen.getByRole("textbox", { name: /type your message/i });
     fireEvent.change(input, { target: { value: "draft being typed" } });
     // Not yet persisted inside the debounce window.
-    expect(() => {
-      const raw = localStorage.getItem(keys.snapshot);
-      expect(raw && JSON.parse(raw).draft === "draft being typed").toBe(false);
-    }).toBeTruthy();
+    const beforeDebounce = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { draft: string };
+    expect(beforeDebounce.draft).not.toBe("draft being typed");
     await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot)));
     expect(persisted.draft).toBe("draft being typed");
@@ -257,4 +255,52 @@ it("IT-CONSOLE-167-010: an owner with no restored history is not read-only and s
   expect(screen.queryByText(/history storage unavailable/i)).not.toBeInTheDocument();
   submit("Send without restore");
   await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+});
+
+// CodeRabbit review: a suggestion send (handleSuggest) is an explicit send
+// and must also end the restored read-only state.
+it("IT-CONSOLE-167-011: a WelcomeState suggestion clears restored read-only mode", async () => {
+  await seedSnapshot(SCOPE_A, { messages: [], draft: "restored draft" });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("restored draft"));
+  const suggestion = screen.getByRole("button", { name: /list active alerts/i });
+  fireEvent.click(suggestion);
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  expect(screen.queryByText(/restored from this browser/i)).not.toBeInTheDocument();
+});
+
+// CodeRabbit review (liveRrIdVersion): a restored rrId that becomes
+// live-observed must have its one-shot terminal reset re-enabled even when
+// the message-list rrId does not change.
+it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the terminal reset exactly once", async () => {
+  await seedSnapshot(SCOPE_A);
+  let stream: Parameters<typeof streamA2A>[1] | undefined;
+  vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
+  let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
+  vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+
+  submit("Continue the investigation");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  // The live stream re-references the restored rrId.
+  act(() => stream!.onEvent({ kind: "status-update", taskId: "t", contextId: CONVERSATION,
+    status: { state: "working", message: { role: "agent", parts: [] } }, metadata: { rr_id: "fixture/rr-1", phase: "Investigating" } }));
+  await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("fixture/rr-1", expect.anything()));
+
+  // Terminal phase fires the one-shot reset (deferred context recorded +
+  // context rotated) — only possible because the restored id left the Set.
+  act(() => status!.onTerminal!("Completed"));
+  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
+  // The next explicit send reattaches with a rotated context id that
+  // differs from the restored conversation id (resetContext ran).
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); }); // send throttle
+  submit("Follow-up after terminal");
+  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(2));
+  const followUpContext = vi.mocked(buildStreamRequest).mock.calls[1][1];
+  expect(followUpContext).toBeTruthy();
+  expect(followUpContext).not.toBe(CONVERSATION);
+  // And the deferred context was prepended to the follow-up prompt.
+  const followUpText = vi.mocked(buildStreamRequest).mock.calls[1][0];
+  expect(followUpText).toContain("fixture/rr-1");
 });

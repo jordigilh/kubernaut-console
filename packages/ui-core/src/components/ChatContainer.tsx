@@ -56,7 +56,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     () => (history ? { store: history.store, restored: history.restored, getDraft } : undefined),
     [history, getDraft],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, isLiveRrId, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -209,6 +209,9 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const [approvalDenied, setApprovalDenied] = useState(false);
   const approvalFetchedRef = useRef<string | null>(null);
   const clearConversation = useCallback(() => {
+    // Cancel any pending debounced draft save before clearing: its callback
+    // would otherwise write the old transcript under the new conversation id.
+    clearTimeout(draftTimerRef.current);
     const result = clearHistory();
     if (result !== false) {
       approvalFetchedRef.current = null;
@@ -217,7 +220,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       setInvestigationCancelled(false);
     }
     return result;
-  }, [clearHistory]);
+  }, [clearHistory, persistSnapshot]);
 
   useEffect(() => {
     if (statusPhase !== "AwaitingApproval") {
@@ -330,10 +333,11 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
 
   const sessionResetRef = useRef<Set<string>>(new Set(restoredRrIds));
   // When a restored rrId is re-referenced on the live stream, re-enable its
-  // one-shot terminal reset (D10 round-5 amendment).
+  // one-shot terminal reset (D10 round-5 amendment). The version counter
+  // makes the live-set change reactive even when `rrId` itself is unchanged.
   useEffect(() => {
     if (isLiveRrId(rrId)) sessionResetRef.current.delete(rrId);
-  }, [rrId, isLiveRrId]);
+  }, [rrId, isLiveRrId, liveRrIdVersion]);
   useEffect(() => {
     if (isTerminal && effectiveRrId && !sessionResetRef.current.has(effectiveRrId)) {
       sessionResetRef.current.add(effectiveRrId);
@@ -384,6 +388,9 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
 
   const handleSuggest = useCallback(
     (text: string) => {
+      // #167 (D7): an explicit suggestion send is an explicit send — it ends
+      // the restored read-only state like any other message.
+      setRestoredReadOnly(false);
       sendMessage(text);
     },
     [sendMessage],

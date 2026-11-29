@@ -376,10 +376,15 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
   // D10: rrIds observed on the live stream after restore. Restored rrIds
   // start absent; only live events (or a new send's events) make an rrId
   // eligible to drive useRRStatus, the approval fetch and the
-  // session-reset effect.
+  // session-reset effect. The version counter makes set changes reactive so
+  // consumers re-evaluate when a restored rrId becomes live-observed.
   const liveRrIdsRef = useRef<Set<string>>(new Set());
+  const [liveRrIdVersion, setLiveRrIdVersion] = useState(0);
   const recordLiveRrId = useCallback((id: string | undefined) => {
-    if (id) liveRrIdsRef.current.add(id);
+    if (id && !liveRrIdsRef.current.has(id)) {
+      liveRrIdsRef.current.add(id);
+      setLiveRrIdVersion((version) => version + 1);
+    }
   }, []);
   const isLiveRrId = useCallback((id: string | undefined) => Boolean(id) && liveRrIdsRef.current.has(id!), []);
 
@@ -1206,6 +1211,8 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
     isConversationCurrent,
     /** #167: the current backend conversation/context id (snapshot carrier). */
     getConversationId: () => contextIdRef.current,
+    /** D10: increments whenever a new rrId becomes live-observed. */
+    liveRrIdVersion,
     /** D10: true only for rrIds observed on the live stream (or a new send). */
     isLiveRrId,
     /** D10: rrIds present in restored (not live-observed) content. */

@@ -51,8 +51,7 @@ export function ChatHistoryFixture({ show, scope }: { show: boolean; scope?: Cha
       }}>
         <Chat.ScopedChatOwnerProvider scope={scope}>
           {show ? <Chat.ChatPresenter /> : null}
-        </Chat.ScopedChatOwnerProvider>
-      </AuthContext.Provider>
+        </Chat.ScopedChatOwnerProvider>      </AuthContext.Provider>
     </ConfigContext.Provider>
   );
 }

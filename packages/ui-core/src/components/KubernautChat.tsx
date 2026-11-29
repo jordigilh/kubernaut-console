@@ -6,7 +6,7 @@ import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from 
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
 import { clearConsoleSessionState } from "../lib/session-state";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider, type ChatOwnerScopeProp } from "./ChatContainer";
-import { deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
+import { deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, writeChatHistoryTombstone, type ChatHistoryKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
@@ -54,6 +54,9 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
   // are cleared/overwritten; consumed by the source-change cleanup branch.
   const pendingSweepRef = useRef<{ source: string; principal: string; keys: ChatHistoryKeys | undefined } | undefined>(undefined);
   const activeHistoryKeysRef = useRef<ChatHistoryKeys | undefined>(undefined);
+  // #167 (D9 retry): a failed identity-loss sweep is retried from the
+  // cleanup branch after the auth-error retry gate succeeds.
+  const pendingHistorySweepRetryRef = useRef<{ mode: "all" | "restricted"; principalHash?: string; ownSnapshotKey?: string } | undefined>(undefined);
   const isGenerationCurrent = useCallback((generation: number) => (
     lifecycleActiveRef.current &&
     generationRef.current === generation &&
@@ -78,27 +81,56 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
       // (authentication-unavailable, backend-incarnation-*) never destroy
       // history — auth loading during reload is not explicit logout.
       if (isIdentityLossSweepReason(reason)) {
-        if (reason === "principal-replaced") {
-          // Restricted to the outgoing principal's partitions; a newer
-          // owner's data is never erased.
-          const principalHash = activeHistoryKeysRef.current?.tombstone;
-          if (outgoingPrincipal && principalHash) {
-            sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash });
-          } else if (outgoingPrincipal) {
-            // Derivation race (D9): the restricted sweep must not be
-            // silently skipped when the keys were not pre-derived before
-            // invalidation — derive the outgoing principal's hash and run
-            // the sweep asynchronously (the TTL sweep remains the backstop).
-            const outgoingSource = config.backendUrl;
-            void derivePrincipalHash(outgoingSource, outgoingPrincipal)
-              .then((hash) => {
-                if (hash) sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: hash });
-              })
-              .catch(() => { /* best-effort; TTL sweep covers */ });
+        // Capture the own-scope fence target before the keys are cleared:
+        // a remote tab of the same session that has not saved yet must also
+        // be fenced, even though its snapshot key does not exist to sweep.
+        const ownSnapshotKey = activeHistoryKeysRef.current?.snapshot;
+        const runSweep = () => {
+          if (reason === "principal-replaced") {
+            const principalHash = activeHistoryKeysRef.current?.tombstone;
+            if (outgoingPrincipal && principalHash) {
+              sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash });
+            } else if (outgoingPrincipal) {
+              // Derivation race (D9): derive the outgoing principal's hash
+              // and run the sweep asynchronously. Guarded against a
+              // successor: the deferred sweep only runs while no newer
+              // lifecycle generation has started (a same-principal
+              // re-login within the window must not be swept).
+              const capturedGeneration = generation;
+              const outgoingSource = config.backendUrl;
+              void derivePrincipalHash(outgoingSource, outgoingPrincipal)
+                .then((hash) => {
+                  if (!hash) return;
+                  if (generationRef.current !== capturedGeneration) return; // successor started
+                  try {
+                    sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: hash });
+                  } catch {
+                    pendingHistorySweepRetryRef.current = { mode: "restricted", principalHash: hash };
+                  }
+                })
+                .catch(() => { /* best-effort; TTL sweep covers */ });
+              return;
+            }
+          } else {
+            sweepScopedChatHistory(localStorage, { mode: "all" });
           }
-        } else {
-          sweepScopedChatHistory(localStorage, { mode: "all" });
+          if (ownSnapshotKey) writeChatHistoryTombstone(localStorage, ownSnapshotKey, Date.now());
+        };
+        // Record the sweep for the retry path first when it runs
+        // synchronously: if it throws, the cleanup gate's retry must repeat
+        // it (a failed sweep must not be forgotten just because
+        // clearConsoleSessionState succeeded). The deferred path records its
+        // own retry on async failure.
+        const deferred = reason === "principal-replaced" && outgoingPrincipal && !activeHistoryKeysRef.current?.tombstone;
+        if (!deferred) {
+          pendingHistorySweepRetryRef.current = reason === "principal-replaced"
+            ? { mode: "restricted", principalHash: activeHistoryKeysRef.current?.tombstone }
+            : { mode: "all", ownSnapshotKey };
         }
+        // A throw propagates to the outer catch's retry gate; the pending
+        // retry ref stays set so the gate's retry repeats the sweep.
+        runSweep();
+        if (!deferred) pendingHistorySweepRetryRef.current = undefined;
       }
       activeHistoryKeysRef.current = undefined;
     } catch {
@@ -210,12 +242,36 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
           sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: pending.keys.tombstone });
         } else if (pending?.principal) {
           // Derivation race (D9): derive the outgoing scope's hash and run
-          // the restricted sweep asynchronously.
+          // the restricted sweep asynchronously, guarded against successors.
+          const capturedGeneration = generationRef.current;
           void derivePrincipalHash(pending.source, pending.principal)
             .then((hash) => {
-              if (hash) sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: hash });
+              if (!hash) return;
+              if (generationRef.current !== capturedGeneration) return; // successor started
+              try {
+                sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: hash });
+              } catch {
+                pendingHistorySweepRetryRef.current = { mode: "restricted", principalHash: hash };
+              }
             })
             .catch(() => { /* best-effort; TTL sweep covers */ });
+        }
+        // #167 (D9 retry): repeat a failed identity-loss sweep after the
+        // retry gate cleared the console session state.
+        const retrySweep = pendingHistorySweepRetryRef.current;
+        pendingHistorySweepRetryRef.current = undefined;
+        if (retrySweep) {
+          try {
+            if (retrySweep.mode === "restricted" && retrySweep.principalHash) {
+              sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: retrySweep.principalHash });
+            } else if (retrySweep.mode === "all") {
+              sweepScopedChatHistory(localStorage, { mode: "all" });
+            }
+            if (retrySweep.ownSnapshotKey) writeChatHistoryTombstone(localStorage, retrySweep.ownSnapshotKey, Date.now());
+          } catch {
+            pendingHistorySweepRetryRef.current = retrySweep; // keep pending for the next retry
+            throw new Error("chat history sweep failed");
+          }
         }
         activeHistoryKeysRef.current = undefined;
         cleanupPendingRef.current = false;
