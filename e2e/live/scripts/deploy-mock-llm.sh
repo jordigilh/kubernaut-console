@@ -263,6 +263,10 @@ emit_signal_selector() {
             investigation_outcome: "actionable"
             actionable: true
             selected_action_type: "${action_type}"
+            selected_workflow:
+              workflow_id: "${uuid}"
+              confidence: 0.95
+              rationale: "Scripted console live-E2E fixture workflow"
 YAML
 }
 
