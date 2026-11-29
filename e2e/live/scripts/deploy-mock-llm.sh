@@ -220,15 +220,16 @@ YAML
 }
 
 # emit_signal_selector <selector-name> <signal-pattern> <workflow-name>
-#   <ns> <kind> <name> <api-version>
-# Signal-based selectors carry the workflow_id for server-side autonomous
-# selection (AIAnalysis's tool-less LLM turn keys off the RR signal; the
-# workflow_id drives its proposal in text mode). The tool_call is required
-# by the override schema; it uses a KA-valid three-step discovery tool name
-# so that, if KubernautAgent's own RCA loop matches this selector by
-# signal, the scripted call is executable in KA's toolset instead of
-# injecting a nonexistent AF-only tool (the hijack failure mode documented
-# in mock-llm's own ka_tool_call_e2e scenario test).
+#   <action-type> <ns> <kind> <name> <api-version>
+# Signal-based selectors steer KubernautAgent's internal investigator loop
+# for the fixture signals: cfg.WorkflowID/ActionType feed the discovery
+# planner's expected workflow and the RCA's action-type classification
+# (which the catalog query filters by). The tool_call is submit_result —
+# the RCA-phase tool the trusted phase policy expects first; proposing
+# list_available_actions out of phase order gets rejected and burns ~75s
+# in retry cycles (run 46220958580: "tool call rejected by trusted phase
+# policy"). The mock builds the submit arguments from the cfg's typed
+# fields (rcaOnlyJSON), so no explicit arguments are needed.
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" ns="$5" kind="$6" name="$7" api_version="$8"
   local uuid
@@ -240,13 +241,7 @@ emit_signal_selector() {
         workflow_id: "${uuid}"
         action_type: "${action_type}"
         tool_call:
-          name: "list_available_actions"
-          arguments:
-            namespace: "${ns}"
-            kind: "${kind}"
-            name: "${name}"
-            api_version: "${api_version}"
-            description: "Autonomous console live-E2E remediation for ${signal}"
+          name: "submit_result"
 YAML
 }
 

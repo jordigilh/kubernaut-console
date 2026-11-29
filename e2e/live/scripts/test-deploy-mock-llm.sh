@@ -113,7 +113,7 @@ assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remedia
 # Signal-based selectors carry registered workflow IDs.
 sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
-assert sig["tool_call"]["name"] == "list_available_actions", "signal selectors must use a KA-valid tool name"
+assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["action_type"] == "FixStatefulSetPVC", "signal selectors must carry the workflow's real action type (the discovery planner queries list_workflows by it)"
 cl = by["console_e2e_signal_crashloop"]
 assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
