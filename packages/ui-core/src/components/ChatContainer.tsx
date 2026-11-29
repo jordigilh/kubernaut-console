@@ -380,6 +380,21 @@ function useChatOwner(session?: PageChatSession) {
         return;
       }
       const conversationGeneration = getConversationGeneration();
+      // Ensure the RR's discovery is present before selecting: the model's
+      // kubernaut_discover_workflows turn can be skipped entirely when the
+      // session enters presentation recovery (the checkpoint tool filter
+      // strips every tool except kubernaut_present_decision), leaving
+      // driver.DiscoveryResult unset and the select failing with
+      // discovery_required. Refreshing discovery here is protocol-safe
+      // (idempotent catalog query by RR signal) and keeps the card's
+      // options honest at execute time.
+      const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: rrId }, mcpOptions);
+      if (isStaleMcpResult(discovery) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      if (discovery.error) {
+        setError(discovery.error.message);
+        setWorkflowResetToken((token) => token + 1);
+        return;
+      }
       const res = await callMcpTool("kubernaut_select_workflow", {
         rr_id: rrId,
         workflow_id: workflowId,
