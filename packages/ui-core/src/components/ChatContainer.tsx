@@ -139,7 +139,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   // #167: the draft is owner-layer state seeded from a validated restore.
   // The ref is the pagehide-flush source of truth (never a stale closure).
   const [input, setInputState] = useState(() => history?.restored?.draft ?? "");
-  const [restoredReadOnly, setRestoredReadOnly] = useState(() => history?.restored !== null);
+  const [restoredReadOnly, setRestoredReadOnly] = useState(() => Boolean(history?.restored));
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const persistSnapshot = useCallback(() => {
     if (!history) return;

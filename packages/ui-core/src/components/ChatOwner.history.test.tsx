@@ -245,3 +245,17 @@ it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionabl
   expect(screen.queryByText("looks fine")).not.toBeInTheDocument();
   expect(localStorage.getItem(derived.snapshot)).toBeNull();
 });
+
+// Round-2 review finding: owners without history (page-memory, degraded
+// storage, hosts without authSession) must never show restored notices or
+// block actions — read-only applies only to actually-restored conversations.
+it("IT-CONSOLE-167-010: an owner with no restored history is not read-only and shows no draft notice", async () => {
+  render(<Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>);
+  const input = screen.getByRole("textbox", { name: /type your message/i });
+  fireEvent.change(input, { target: { value: "just typing" } });
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText(/restored from this browser/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/history storage unavailable/i)).not.toBeInTheDocument();
+  submit("Send without restore");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+});

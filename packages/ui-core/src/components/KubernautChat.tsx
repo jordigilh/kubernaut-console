@@ -131,7 +131,7 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     setAuthError(null);
     setPhase("loading");
     setAuthRetry((value) => value + 1);
-  }, [isGenerationCurrent]);
+  }, [isGenerationCurrent, config.backendUrl]);
 
   const observeBackendIncarnation = useCallback((incarnation: string | null, generation: number) => {
     if (!isGenerationCurrent(generation)) return;
