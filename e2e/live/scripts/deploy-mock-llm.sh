@@ -220,18 +220,19 @@ YAML
 }
 
 # emit_signal_selector <selector-name> <signal-pattern> <workflow-name>
-#   <action-type> <ns> <kind> <name> <api-version>
+#   <action-type> <severity> <ns> <kind> <name> <api-version>
 # Signal-based selectors steer KubernautAgent's internal investigator loop
-# for the fixture signals: cfg.WorkflowID/ActionType feed the discovery
-# planner's expected workflow and the RCA's action-type classification
-# (which the catalog query filters by). The tool_call is submit_result —
-# the RCA-phase tool the trusted phase policy expects first; proposing
-# list_available_actions out of phase order gets rejected and burns ~75s
-# in retry cycles (run 46220958580: "tool call rejected by trusted phase
-# policy"). The mock builds the submit arguments from the cfg's typed
-# fields (rcaOnlyJSON), so no explicit arguments are needed.
+# for the fixture signals. The tool_call is submit_result — the RCA-phase
+# tool the trusted phase policy expects first (proposing anything else
+# burns ~75s in phase-policy rejection retries) — and its arguments carry
+# a complete root_cause_analysis payload (modeled on upstream's
+# structuredDecisionGrounding3Config): an empty RCA fails KA's parse,
+# leaves no grounded RCA, and AF's grounding guard then strips the
+# present_decision artifact the console needs. cfg.WorkflowID/ActionType
+# feed the discovery planner's expected workflow and the catalog query's
+# action-type filter.
 emit_signal_selector() {
-  local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" ns="$5" kind="$6" name="$7" api_version="$8"
+  local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" severity="$5" ns="$6" kind="$7" name="$8" api_version="$9"
   local uuid
   uuid="$(workflow_uuid "$workflow_name")" || exit 1
   cat <<YAML
@@ -242,6 +243,28 @@ emit_signal_selector() {
         action_type: "${action_type}"
         tool_call:
           name: "submit_result"
+          arguments:
+            root_cause_analysis:
+              summary: "Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
+              severity: "${severity}"
+              signal_name: "${signal}"
+              contributing_factors:
+                - "Fixture condition intentionally induced for the live lane"
+                - "Signal ${signal} fired from the fixture's Prometheus rule"
+              causal_chain:
+                - "Signal: ${kind}/${name} in ${ns} is degraded (${signal})"
+                - "Investigation correlated the fixture condition to the alert"
+                - "Root cause: scripted console live-E2E fixture condition"
+              remediation_target:
+                kind: "${kind}"
+                name: "${name}"
+                namespace: "${ns}"
+                api_version: "${api_version}"
+            severity: "${severity}"
+            confidence: 0.95
+            investigation_outcome: "actionable"
+            actionable: true
+            selected_action_type: "${action_type}"
 YAML
 }
 
@@ -297,10 +320,10 @@ selectors_yaml+=$'\n'"$(emit_autonomous_selector console_e2e_autonomous_fix \
   "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1 \
   "Autonomous console live-E2E fix for the kv-store PVC binding failure")" || exit 1
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_statefulset \
-  kubestatefulsetreplicasmismatch fix-statefulset-pvc-v1 FixStatefulSetPVC \
+  kubestatefulsetreplicasmismatch fix-statefulset-pvc-v1 FixStatefulSetPVC critical \
   "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
-  containermemoryexhaustionpredicted increase-memory-limits-v1 IncreaseMemoryLimits \
+  containermemoryexhaustionpredicted increase-memory-limits-v1 IncreaseMemoryLimits critical \
   "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1)" || exit 1
 # The default registry's crashloop scenario carries crashloop-config-fix /
 # RestartDeployment (upstream test fixtures), which no demo-scenarios
@@ -309,7 +332,7 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
 # invalid_workflow. This selector aligns the investigator loop's
 # classification with the catalog workflow the console presents.
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_crashloop \
-  kubepodcrashlooping crashloop-rollback-v1 RollbackDeployment \
+  kubepodcrashlooping crashloop-rollback-v1 RollbackDeployment high \
   "$(fixture_ns console-e2e-lifecycle-3)" Deployment worker apps/v1)" || exit 1
 
 echo "==> Applying mock-llm ConfigMap, Deployment, and Service"
