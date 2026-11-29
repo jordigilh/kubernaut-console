@@ -712,7 +712,6 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
       if (cancelled) return;
       const store = createChatHistoryStore({ keys, onDegrade: () => { setDegraded(true); } });
       const restored = store.load();
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPrepared({ store, restored, keys });
     })();
     return () => { cancelled = true; };

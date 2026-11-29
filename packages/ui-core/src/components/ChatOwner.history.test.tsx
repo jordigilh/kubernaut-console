@@ -118,8 +118,7 @@ it("IT-CONSOLE-167-003: restored rrIds stay presentation-only until a live event
 
   let stream: Parameters<typeof streamA2A>[1] | undefined;
   vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
-  let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
-  vi.mocked(subscribeRRStatus).mockImplementation((rr, options) => { status = options; return new Promise(() => {}); });
+  vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => options);
 
   submit("What is the status?");
   await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
