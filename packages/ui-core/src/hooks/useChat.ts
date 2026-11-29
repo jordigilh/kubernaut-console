@@ -377,7 +377,9 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
   useEffect(() => {
     if (!isStreaming) {
       saveMessages(messages, storage);
-      if (history && contextIdRef.current) {
+      // #167 (SC-28 minimization): an empty conversation with no draft is
+      // not persisted — nothing to restore.
+      if (history && contextIdRef.current && (messages.length > 0 || history.getDraft() !== "")) {
         history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase });
       }
     }

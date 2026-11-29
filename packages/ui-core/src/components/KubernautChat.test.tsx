@@ -25,10 +25,15 @@ vi.mock("./ChatContainer", () => {
     return React.createElement(React.Fragment, null, children);
   }
 
+  function MockScopedChatOwnerProvider({ children }: { children: React.ReactNode }) {
+    return React.createElement(React.Fragment, null, children);
+  }
+
   return {
     ChatContainer: MockChatPresenter,
     ChatPresenter: MockChatPresenter,
     PageLifetimeChatOwnerProvider: MockPageLifetimeChatOwnerProvider,
+    ScopedChatOwnerProvider: MockScopedChatOwnerProvider,
   };
 });
 
@@ -558,3 +563,87 @@ describe("KubernautChat", () => {
     });
   });
 });
+
+describe("KubernautChat #167 history lifecycle gating", () => {
+  const SCOPE = { source: "https://kubernaut.test", principal: "test:jane", session: "s1" };
+  const CONVERSATION = "44444444-4444-4444-8444-444444444444";
+
+  async function seedScopedSnapshot(session: string): Promise<string> {
+    const { deriveChatHistoryKeys } = await import("../lib/chat-history-store");
+    const keys = await deriveChatHistoryKeys({ ...SCOPE, session });
+    if (!keys) throw new Error("derivation unavailable");
+    localStorage.setItem(keys.snapshot, JSON.stringify({
+      version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
+      messages: [{ id: "m1", role: "user", text: "persisted", timestamp: 1 }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    return keys.snapshot;
+  }
+
+  function userWith(session: string | undefined): KubernautUser {
+    return { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", ...(session ? { authSession: session } : {}) };
+  }
+
+  const originalFetch = globalThis.fetch;
+  beforeEach(() => {
+    localStorage.clear();
+    vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  });
+  afterEach(() => {
+    localStorage.clear();
+    globalThis.fetch = originalFetch;
+    TestBroadcastChannel.instances = [];
+    vi.unstubAllGlobals();
+  });
+
+  it("UT-CONSOLE-167-008: a transient authentication failure never destroys persisted history (D9)", async () => {
+    const snapshotKey = await seedScopedSnapshot("s1");
+    const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userWith("s1")) });
+    render(<KubernaitChatHarness provider={provider} />);
+    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+
+    const channel = await activeAuthChannel();
+    vi.mocked(provider.getUser).mockRejectedValueOnce(new Error("HTTP 503"));
+    act(() => channel.emit({ type: "kubernaut-console-auth-changed" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    // Retryable failure: the snapshot survives (auth loading is not logout).
+    expect(localStorage.getItem(snapshotKey)).not.toBeNull();
+  });
+
+  it("UT-CONSOLE-167-009: authentication-required sweeps persisted history (D9 identity loss)", async () => {
+    const snapshotKey = await seedScopedSnapshot("s1");
+    const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userWith("s1")) });
+    render(<KubernaitChatHarness provider={provider} />);
+    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+
+    const channel = await activeAuthChannel();
+    vi.mocked(provider.getUser).mockRejectedValueOnce(new AuthenticationRequiredError());
+    act(() => channel.emit({ type: "kubernaut-console-auth-changed" }));
+    await waitFor(() => expect(localStorage.getItem(snapshotKey)).toBeNull());
+  });
+
+  it("UT-CONSOLE-167-010: a same-principal session rotation routes through invalidation, not a silent remount (D11)", async () => {
+    const staleKey = await seedScopedSnapshot("s1");
+    const getUser = vi.fn()
+      .mockResolvedValueOnce(userWith("s1"))
+      .mockResolvedValueOnce(userWith("s2"))
+      .mockResolvedValue(userWith("s2"));
+    const provider = makeMockAuthProvider({ getUser });
+    render(<KubernaitChatHarness provider={provider} />);
+    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+
+    const channel = await activeAuthChannel();
+    act(() => channel.emit({ type: "kubernaut-console-auth-changed" }));
+    // The rotated session is re-verified and the scoped owner re-renders.
+    await waitFor(() => expect(getUser).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    // auth-session-replaced does not sweep (D9): the successor mount's
+    // stale-partition sweep owns the old session's partition.
+    expect(localStorage.getItem(staleKey)).not.toBeNull();
+  });
+});
+
+function KubernaitChatHarness({ provider }: { provider: KubernautAuthProvider }) {
+  return <KubernautChat authProvider={provider} config={makeMockConfig()} />;
+}

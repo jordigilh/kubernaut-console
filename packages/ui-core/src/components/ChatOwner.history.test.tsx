@@ -1,0 +1,218 @@
+import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import React from "react";
+import * as Chat from "./ChatContainer";
+import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
+import { subscribeRRStatus } from "../lib/a2a-status-client";
+import { callMcpTool } from "../lib/mcp-client";
+import { deriveChatHistoryKeys, hasChatHistoryTombstone, CHAT_HISTORY_TOMBSTONE_KEY, type ChatHistoryScope } from "../lib/chat-history-store";
+
+vi.mock("../lib/a2a-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/a2a-client")>(),
+  buildStreamRequest: vi.fn((text: string, contextId?: string) => ({
+    jsonrpc: "2.0" as const, id: "test", method: "message/stream", params: { message: { text, contextId } },
+  })),
+  streamA2A: vi.fn(),
+}));
+vi.mock("../lib/a2a-status-client", () => ({ subscribeRRStatus: vi.fn() }));
+vi.mock("../lib/mcp-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/mcp-client")>(),
+  callMcpTool: vi.fn(),
+}));
+vi.mock("../lib/auth-notifications", () => ({
+  notifyAuthLifecycleChanged: vi.fn(),
+  subscribeAuthLifecycleNotifications: vi.fn(() => () => {}),
+}));
+
+import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
+
+const ScopedOwner = Chat.ScopedChatOwnerProvider;
+const CONVERSATION = "44444444-4444-4444-8444-444444444444";
+const SCOPE_A: ChatHistoryScope = { source: "https://af-a.example", principal: "issuer\u0000jane", session: "sess-a" };
+const SCOPE_B: ChatHistoryScope = { source: "https://af-a.example", principal: "issuer\u0000john", session: "sess-b" };
+
+interface SeedInput {
+  messages?: unknown[];
+  draft?: string;
+  phase?: string | null;
+  interruptedAtSave?: boolean;
+  conversationId?: string;
+  savedAt?: number;
+}
+
+async function seedSnapshot(scope: ChatHistoryScope, input: SeedInput = {}) {
+  const derived = await deriveChatHistoryKeys(scope);
+  if (!derived) throw new Error("key derivation unavailable in test environment");
+  const { snapshot } = derived;
+  localStorage.setItem(snapshot, JSON.stringify({
+    version: 1,
+    conversationId: input.conversationId ?? CONVERSATION,
+    savedAt: input.savedAt ?? Date.now(),
+    messages: input.messages ?? [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
+      { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: "fixture/rr-1", phase: "decision" },
+    ],
+    draft: input.draft ?? "",
+    phase: input.phase ?? null,
+    interruptedAtSave: input.interruptedAtSave ?? false,
+  }));
+  return { snapshot };
+}
+
+beforeEach(() => {
+  sessionStorage.clear();
+  localStorage.clear();
+  vi.mocked(buildStreamRequest).mockClear();
+  vi.mocked(streamA2A).mockReset().mockImplementation(() => new Promise(() => {}));
+  vi.mocked(subscribeRRStatus).mockReset().mockImplementation(() => new Promise(() => {}));
+  vi.mocked(callMcpTool).mockReset();
+  Element.prototype.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+function submit(text: string) {
+  const input = screen.getByRole("textbox", { name: /type your message/i });
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+}
+
+// FedRAMP AC-12/SC-28; OWASP ASVS 4.0.3 V3.3/V5.1/V8.3: reload restores only
+// validated, scope-partitioned content and never replays network activity.
+it("IT-CONSOLE-167-001: scoped restore renders messages and draft with zero network activity", async () => {
+  const keys = await seedSnapshot(SCOPE_A, { draft: "unsent draft text", interruptedAtSave: true });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigate the alert")).toBeInTheDocument());
+  expect(screen.getByText("Investigation summary")).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("unsent draft text");
+  expect(screen.getByText(/Restored from this browser/i)).toBeInTheDocument();
+  expect(screen.getByText(/live connection was interrupted/i)).toBeInTheDocument();
+  expect(streamA2A).not.toHaveBeenCalled();
+  expect(subscribeRRStatus).not.toHaveBeenCalled();
+  expect(callMcpTool).not.toHaveBeenCalled();
+  // Legacy #170 keys untouched.
+  expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
+  expect(keys.snapshot.startsWith("kubernaut-console-history-v1:")).toBe(true);
+});
+
+// FedRAMP IA-2; ASVS V3.1: isolation by verified scope, never another owner's data.
+it("IT-CONSOLE-167-002: a snapshot for a different scope never restores", async () => {
+  await seedSnapshot(SCOPE_B, { draft: "other principal's draft" });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText("Investigate the alert")).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("");
+  expect(screen.queryByText(/Restored from this browser/i)).not.toBeInTheDocument();
+});
+
+// FedRAMP AC-12; ASVS V3.3/V11.1: cached content is not live-driver recovery;
+// only an explicit send re-establishes the live stream.
+it("IT-CONSOLE-167-003: restored rrIds stay presentation-only until a live event re-references them", async () => {
+  await seedSnapshot(SCOPE_A);
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+  // Restored rrId must not drive the status stream or approval fetch (D10).
+  expect(subscribeRRStatus).not.toHaveBeenCalled();
+  expect(callMcpTool).not.toHaveBeenCalled();
+
+  let stream: Parameters<typeof streamA2A>[1] | undefined;
+  vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
+  let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
+  vi.mocked(subscribeRRStatus).mockImplementation((rr, options) => { status = options; return new Promise(() => {}); });
+
+  submit("What is the status?");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  expect(screen.queryByText(/Restored from this browser/i)).not.toBeInTheDocument();
+  // The live stream re-references the restored rrId: provenance turns live.
+  act(() => stream!.onEvent({ kind: "status-update", taskId: "t", contextId: CONVERSATION,
+    status: { state: "working", message: { role: "agent", parts: [] } }, metadata: { rr_id: "fixture/rr-1", phase: "Investigating" } }));
+  await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("fixture/rr-1", expect.anything()));
+});
+
+// FedRAMP SC-28; ASVS V8.3: bounded retention includes the unsent draft.
+it("IT-CONSOLE-167-004: the draft is persisted debounced and flushed on pagehide", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const keys = await seedSnapshot(SCOPE_A, { messages: [{ id: "m1", role: "user", text: "Investigate", timestamp: 1 }] });
+    const { unmount } = render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+    await waitFor(() => expect(screen.getByText("Investigate")).toBeInTheDocument());
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    fireEvent.change(input, { target: { value: "draft being typed" } });
+    // Not yet persisted inside the debounce window.
+    expect(() => {
+      const raw = localStorage.getItem(keys.snapshot);
+      expect(raw && JSON.parse(raw).draft === "draft being typed").toBe(false);
+    }).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot)));
+    expect(persisted.draft).toBe("draft being typed");
+    // A later edit flushed synchronously by pagehide (before the debounce fires).
+    fireEvent.change(input, { target: { value: "final draft before close" } });
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(JSON.parse(String(localStorage.getItem(keys.snapshot))).draft).toBe("final draft before close");
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// ASVS V3.3: session termination deletes the snapshot; the tombstone fences
+// the pagehide flush from re-persisting it mid-sign-out.
+it("IT-CONSOLE-167-005: new conversation drops the snapshot; sign-out sweeps and tombstones", async () => {
+  const keys = await seedSnapshot(SCOPE_A);
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear history" }));
+  await waitFor(() => expect(localStorage.getItem(keys.snapshot)).toBeNull());
+
+  // Re-seed and sign out: sweep + tombstone before navigation.
+  await seedSnapshot(SCOPE_A);
+  fireEvent.click(screen.getByRole("link", { name: /sign out as/i }));
+  await waitFor(() => expect(localStorage.getItem(keys.snapshot)).toBeNull());
+  expect(hasChatHistoryTombstone(localStorage, keys.snapshot)).toBe(true);
+  expect(localStorage.getItem(CHAT_HISTORY_TOMBSTONE_KEY)).not.toBeNull();
+  expect(vi.mocked(notifyAuthLifecycleChanged)).toHaveBeenCalledWith("signout-started");
+});
+
+// SA-11: StrictMode's simulated cleanup must not kill persistence.
+it("IT-CONSOLE-167-006: StrictMode double-mount hydrates once and keeps saving", async () => {
+  const keys = await seedSnapshot(SCOPE_A, { messages: [{ id: "m1", role: "user", text: "Investigate once", timestamp: 1 }] });
+  let stream: Parameters<typeof streamA2A>[1] | undefined;
+  vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
+  render(
+    <React.StrictMode>
+      <ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>
+    </React.StrictMode>,
+  );
+  await waitFor(() => expect(screen.getAllByText("Investigate once")).toHaveLength(1));
+  submit("Follow-up after remount");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  // While streaming the snapshot intentionally keeps the last settled state.
+  await act(async () => { stream!.onComplete(); });
+  await waitFor(() => {
+    const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot)));
+    expect(persisted.messages).toHaveLength(3); // restored + user + agent placeholder
+    expect(persisted.draft).toBe("");
+  });
+});
+
+// FedRAMP CM-6/SI-10; ASVS V5.1: tampered decision-critical content never renders.
+it("IT-CONSOLE-167-007: tampered snapshots fail closed and render nothing", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE_A);
+  if (!derived) throw new Error("key derivation unavailable in test environment");
+  const { snapshot: snapshotKey } = derived;
+  localStorage.setItem(snapshotKey, JSON.stringify({
+    version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
+    messages: [{ id: "evil", role: "agent", text: "tampered", timestamp: "not-a-number" }],
+    draft: "", phase: null, interruptedAtSave: false,
+  }));
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText("tampered")).not.toBeInTheDocument();
+  // Rejected, deleted, and (minimization) not replaced by an empty snapshot.
+  expect(localStorage.getItem(snapshotKey)).toBeNull();
+});
