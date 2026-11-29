@@ -351,7 +351,16 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
   const thinkingRef = useRef<ThinkingEntry[]>([]);
   const observedToolCallsRef = useRef(0);
   const artifactRef = useRef("");
-  const messageIdRef = useRef(0);
+  // #167: new message ids must never collide with restored ones — the
+  // per-page counter starts past the highest restored numeric suffix.
+  const messageIdRef = useRef((() => {
+    let highest = 0;
+    for (const message of restored?.messages ?? []) {
+      const match = /^msg-(\d+)$/.exec(message.id);
+      if (match) highest = Math.max(highest, Number(match[1]));
+    }
+    return highest;
+  })());
   const lastSendRef = useRef(0);
   const terminalReceivedRef = useRef(false);
   const pendingContextRef = useRef<string[]>(loadPendingContext(storage));
