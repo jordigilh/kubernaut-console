@@ -27,7 +27,6 @@ IMAGE_ARCHIVE=""
 NAMESPACE="kubernaut-system"
 NS_SUFFIX=""
 CLUSTER_ID=""
-GOLDEN_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -38,7 +37,6 @@ while [[ $# -gt 0 ]]; do
     --namespace) NAMESPACE="${2:-}"; shift 2 ;;
     --ns-suffix) NS_SUFFIX="${2:-}"; shift 2 ;;
     --cluster-id) CLUSTER_ID="${2:-}"; shift 2 ;;
-    --golden-dir) GOLDEN_DIR="${2:-}"; shift 2 ;;
     *) echo "error: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -335,61 +333,20 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_crashloop \
   kubepodcrashlooping crashloop-rollback-v1 RollbackDeployment high \
   "$(fixture_ns console-e2e-lifecycle-3)" Deployment worker apps/v1)" || exit 1
 
-# Golden transcripts (BR-TESTING-001): the demo-scenarios checkout ships
-# captured analyses for the exact fixture signals, with content-hash UUIDs
-# matching our seeded catalog. MOCK_LLM_GOLDEN_DIR makes the replay
-# scenarios (confidence 1.1) return the verbatim analysis on text
-# responses; combined with MOCK_LLM_FORCE_TEXT=true (upstream's own
-# manifest), the submit-only phase turns get the complete analysis text —
-# the selector schema cannot carry the typed RCA fields that the final
-# submit's analysisJSON rebuild requires, which left RCAs empty and
-# HumanReviewNeeded set.
-if [[ -n "$GOLDEN_DIR" && -d "$GOLDEN_DIR" ]]; then
-  golden_manifest="$(mktemp)"
-  # Build the golden ConfigMap with python for correct YAML block embedding.
-  # The demo-scenarios transcripts use the newer kaResponse capture format
-  # (schema_version 1) without kaDialog/hapiDialog; the mock's replay loader
-  # only synthesizes the analysis text when hapiDialog is non-nil, so inject
-  # an empty hapiDialog to activate the synthesizeFromHAPI(t.Analysis) path.
-  python3 - "$GOLDEN_DIR" "$NAMESPACE" > "$golden_manifest" <<'PY'
-import json, sys
-from pathlib import Path
-golden_dir, namespace = sys.argv[1], sys.argv[2]
-signals = ["kubestatefulsetreplicasmismatch", "containermemoryexhaustionpredicted", "kubepodcrashlooping"]
-print("apiVersion: v1")
-print("kind: ConfigMap")
-print("metadata:")
-print(f"  name: mock-llm-golden")
-print(f"  namespace: {namespace}")
-print("  labels:")
-print("    app: mock-llm")
-print("data:")
-for signal in signals:
-    matches = sorted(Path(golden_dir).glob(f"*{signal}*.json"))
-    if not matches:
-        raise SystemExit(f"error: no golden transcript for {signal} in {golden_dir}")
-    path = matches[0]
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    doc.setdefault("hapiDialog", {})
-    text = json.dumps(doc, indent=1)
-    print(f"  {path.name}: |")
-    for line in text.splitlines():
-        print(f"    {line}")
-PY
-  # Server-side apply: the client-side last-applied-configuration annotation
-  # is capped at 256KB, and the three transcripts (~254KB of data) exceed it
-  # once doubled into the annotation. Server-side apply stores no such
-  # annotation.
-  kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" apply --server-side --field-manager=console-live-e2e -f "$golden_manifest" >/dev/null
-  echo "golden transcripts mounted for: kubestatefulsetreplicasmismatch containermemoryexhaustionpredicted kubepodcrashlooping"
-else
-  echo "error: --golden-dir is required (the demo-scenarios golden transcripts drive the replay scenarios)" >&2
-  exit 1
-fi
+# Golden transcripts (BR-TESTING-001) were tried and deliberately NOT used:
+# the replay scenarios outrank the signal selectors at confidence 1.1 but
+# only set ExactAnalysisText (served on text responses); the submit-only
+# turn always serves a submit_result TOOL CALL built by rcaOnlyJSON from
+# the scenario's typed fields (openai.go:110-113), which the replay never
+# sets — so the replay hijacked every signal-matched submit turn with an
+# empty RCA. The signal selectors below carry their RCA in ToolCallArgs,
+# which buildToolArguments returns as-is; that path parses cleanly
+# (verified: run 46234907586's KA logs show no RCA parse failures with
+# the selector payloads).
 
 echo "==> Applying mock-llm ConfigMap, Deployment, and Service"
 manifest="$(mktemp)"
-trap 'rm -f "$manifest" "$golden_manifest" 2>/dev/null' EXIT
+trap 'rm -f "$manifest"' EXIT
 cat >"$manifest" <<EOF
 apiVersion: v1
 kind: ConfigMap
@@ -439,22 +396,11 @@ spec:
               value: "8080"
             - name: MOCK_LLM_MODE
               value: full
-            # Upstream's own manifest sets FORCE_TEXT=true: the submit-only
-            # phase turns serve the analysis text (golden transcripts /
-            # scenario typed fields) instead of tool calls, which KA's
-            # ResultParser handles directly.
-            - name: MOCK_LLM_FORCE_TEXT
-              value: "true"
             - name: MOCK_LLM_CONFIG_PATH
               value: /etc/mock-llm/scenarios.yaml
-            - name: MOCK_LLM_GOLDEN_DIR
-              value: /golden
           volumeMounts:
             - name: scenarios
               mountPath: /etc/mock-llm
-              readOnly: true
-            - name: golden
-              mountPath: /golden
               readOnly: true
           readinessProbe:
             httpGet:
@@ -472,9 +418,6 @@ spec:
         - name: scenarios
           configMap:
             name: mock-llm-scenarios
-        - name: golden
-          configMap:
-            name: mock-llm-golden
 ---
 apiVersion: v1
 kind: Service
