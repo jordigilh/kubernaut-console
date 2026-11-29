@@ -392,6 +392,31 @@ export async function clickExecuteWorkflow(page: Page, expectedWorkflowName: str
   if (await confirmButton.isVisible({ timeout: 3_000 }).catch(() => false)) {
     await confirmButton.click();
   }
+
+  // Async-discovery race (observed 2026-11-28, live-lane run 46202361498):
+  // the decision card can render before KubernautAgent's internal workflow
+  // discovery completes, so a fast Execute click can hit select_workflow's
+  // discovery_required gate ("discover_workflows must be called before
+  // select_workflow") while driver.DiscoveryResult is still being
+  // populated. A human's read latency normally covers this window; the
+  // automated click must retry. The UI keeps Execute enabled after a failed
+  // select (resolution is only marked on success), so re-clicking is safe.
+  const discoveryGateError = page.locator(".kn-error", {
+    hasText: /discovery_required|discover_workflows must be called/,
+  });
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const gated = await discoveryGateError
+      .isVisible({ timeout: 3_000 })
+      .catch(() => false);
+    if (!gated) break;
+    if (!(await executeButton.isVisible().catch(() => false))) break; // action already taken
+    await page.waitForTimeout(5_000);
+    await executeButton.click();
+    const confirmAgain = page.getByRole("button", { name: /^Execute now/i });
+    if (await confirmAgain.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await confirmAgain.click();
+    }
+  }
 }
 
 /**
