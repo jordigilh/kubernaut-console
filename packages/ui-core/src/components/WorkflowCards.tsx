@@ -15,6 +15,8 @@ interface Props {
   alignmentVerdict?: AlignmentVerdict;
   targetDivergence?: TargetDivergence;
   actionTaken?: boolean;
+  /** Bumped by the parent after a failed selection so the card re-enables its action buttons. */
+  resetToken?: number;
 }
 
 const COUNTDOWN_SECONDS = 10;
@@ -25,7 +27,7 @@ function targetsAreDifferent(d: TargetDivergence): boolean {
   return s.kind !== t.kind || s.name !== t.name || (s.namespace ?? "") !== (t.namespace ?? "");
 }
 
-export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recoverySignal, alignmentVerdict, targetDivergence, actionTaken = false }: Props) {
+export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recoverySignal, alignmentVerdict, targetDivergence, actionTaken = false, resetToken }: Props) {
   const recommended = options.find((o) => o.recommended);
   const ruledOut = options.filter((o) => !o.recommended);
   const showDivergence = targetDivergence && targetsAreDifferent(targetDivergence);
@@ -36,6 +38,18 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   const [ruledOutCountdown, setRuledOutCountdown] = useState<number | null>(null);
   const onExecuteRef = useRef(onExecute);
   useEffect(() => { onExecuteRef.current = onExecute; });
+
+  // A failed selection must not leave the card permanently latched: the
+  // parent bumps resetToken when kubernaut_select_workflow returns an error
+  // (e.g. the async-discovery race where the decision card renders before
+  // KubernautAgent's discovery completes), so the operator can retry.
+  const firstResetTokenRef = useRef(resetToken);
+  useEffect(() => {
+    if (resetToken === firstResetTokenRef.current) return;
+    firstResetTokenRef.current = resetToken;
+    setExecuted(actionTaken);
+    setCountdown(null);
+  }, [resetToken, actionTaken]);
 
   useEffect(() => {
     if (actionTaken) setExecuted(true);

@@ -378,4 +378,23 @@ describe("WorkflowCards", () => {
       expect(screen.getByRole("button", { name: /escalate to team/i })).toBeInTheDocument();
     });
   });
+
+  it("UT-CONSOLE-WF-021: a bumped resetToken re-enables the card after a failed selection", () => {
+    const onExecute = vi.fn();
+    const { rerender } = render(<WorkflowCards options={options} onExecute={onExecute} />);
+    fireEvent.click(screen.getByRole("button", { name: /execute/i }));
+    fireEvent.click(screen.getByRole("button", { name: /execute now/i }));
+    expect(onExecute).toHaveBeenCalledWith(options[0].workflowId);
+    // The confirm click latches the card while the selection is in flight.
+    expect(screen.getByRole("button", { name: /execute/i })).toBeDisabled();
+
+    // The parent bumps resetToken after kubernaut_select_workflow fails:
+    // the card must re-enable so the operator can retry.
+    rerender(<WorkflowCards options={options} onExecute={onExecute} resetToken={1} />);
+    expect(screen.getByRole("button", { name: /execute/i })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /execute/i }));
+    fireEvent.click(screen.getByRole("button", { name: /execute now/i }));
+    expect(onExecute).toHaveBeenCalledTimes(2);
+  });
 });
