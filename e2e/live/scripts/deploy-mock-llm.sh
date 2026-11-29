@@ -225,12 +225,15 @@ YAML
 # for the fixture signals. The tool_call is submit_result — the RCA-phase
 # tool the trusted phase policy expects first (proposing anything else
 # burns ~75s in phase-policy rejection retries) — and its arguments carry
-# a complete root_cause_analysis payload (modeled on upstream's
-# structuredDecisionGrounding3Config): an empty RCA fails KA's parse,
-# leaves no grounded RCA, and AF's grounding guard then strips the
-# present_decision artifact the console needs. cfg.WorkflowID/ActionType
-# feed the discovery planner's expected workflow and the catalog query's
-# action-type filter.
+# a root_cause_analysis payload (modeled on upstream's
+# structuredDecisionGrounding3Config). The payload deliberately OMITS
+# remediation_target: a signal serves RRs from several fixture
+# namespaces, and a hardcoded target fails the apiVersionValidationGate's
+# verification ("retry changed the remediation target" → HumanReviewNeeded
+# → select blocked); with no target the gate skips entirely and the
+# server-side RR target remains authoritative for discovery/execution.
+# cfg.WorkflowID/ActionType feed the discovery planner's expected workflow
+# and the catalog query's action-type filter.
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" severity="$5" ns="$6" kind="$7" name="$8" api_version="$9"
   local uuid
@@ -252,14 +255,9 @@ emit_signal_selector() {
                 - "Fixture condition intentionally induced for the live lane"
                 - "Signal ${signal} fired from the fixture's Prometheus rule"
               causal_chain:
-                - "Signal: ${kind}/${name} in ${ns} is degraded (${signal})"
+                - "Signal: ${kind}/${name} degraded (${signal})"
                 - "Investigation correlated the fixture condition to the alert"
                 - "Root cause: scripted console live-E2E fixture condition"
-              remediation_target:
-                kind: "${kind}"
-                name: "${name}"
-                namespace: "${ns}"
-                api_version: "${api_version}"
             severity: "${severity}"
             confidence: 0.95
             investigation_outcome: "actionable"
