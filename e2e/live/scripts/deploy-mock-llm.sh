@@ -307,6 +307,15 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_statefulset \
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
   containermemoryexhaustionpredicted increase-memory-limits-v1 IncreaseMemoryLimits \
   "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1)" || exit 1
+# The default registry's crashloop scenario carries crashloop-config-fix /
+# RestartDeployment (upstream test fixtures), which no demo-scenarios
+# catalog workflow matches — KA's discovery query would return
+# result_count=0 and every crashloop-fixture select would fail
+# invalid_workflow. This selector aligns the investigator loop's
+# classification with the catalog workflow the console presents.
+selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_crashloop \
+  kubepodcrashlooping crashloop-rollback-v1 RollbackDeployment \
+  "$(fixture_ns console-e2e-lifecycle-3)" Deployment worker apps/v1)" || exit 1
 
 echo "==> Applying mock-llm ConfigMap, Deployment, and Service"
 manifest="$(mktemp)"

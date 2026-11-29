@@ -396,13 +396,16 @@ export async function clickExecuteWorkflow(page: Page, expectedWorkflowName: str
   // Async-discovery race (observed 2026-11-28, live-lane run 46202361498):
   // the decision card can render before KubernautAgent's internal workflow
   // discovery completes, so a fast Execute click can hit select_workflow's
-  // discovery_required gate ("discover_workflows must be called before
-  // select_workflow") while driver.DiscoveryResult is still being
-  // populated. A human's read latency normally covers this window; the
-  // automated click must retry. The UI keeps Execute enabled after a failed
-  // select (resolution is only marked on success), so re-clicking is safe.
+  // gates while driver.DiscoveryResult is still being populated — either
+  // discovery_required ("discover_workflows must be called before
+  // select_workflow") or invalid_workflow ("workflow_id not found in
+  // discovery results; call discover_workflows to refresh") when the
+  // bridge-side discover returns the still-empty stored result. A human's
+  // read latency normally covers this window; the automated click must
+  // retry. The UI keeps Execute enabled after a failed select (resolution
+  // is only marked on success), so re-clicking is safe.
   const discoveryGateError = page.locator(".kn-error", {
-    hasText: /discovery_required|discover_workflows must be called/,
+    hasText: /discovery_required|discover_workflows must be called|invalid_workflow|not found in discovery results/,
   });
   for (let attempt = 0; attempt < 12; attempt++) {
     const gated = await discoveryGateError
