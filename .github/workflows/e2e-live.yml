@@ -1163,7 +1163,8 @@ jobs:
             --image-archive "${image_archive}" \
             --namespace kubernaut-system \
             --ns-suffix "${LIVE_E2E_NS_SUFFIX}" \
-            --cluster-id "${LIVE_E2E_FLEET_CLUSTER_ID}"
+            --cluster-id "${LIVE_E2E_FLEET_CLUSTER_ID}" \
+            --golden-dir "${LIVE_E2E_SCENARIOS_DIR}/golden-transcripts"
 
       - name: Preflight the running topology
         id: preflight

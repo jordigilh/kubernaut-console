@@ -39,6 +39,10 @@ exit 0
 EOF
 chmod +x "${WORK}/bin/kind" "${WORK}/bin/kubectl"
 echo fake >"${WORK}/mock-llm.tar"
+mkdir -p "${WORK}/golden"
+for sig in kubestatefulsetreplicasmismatch containermemoryexhaustionpredicted kubepodcrashlooping; do
+  printf '{"scenario":"fixture-%s","signalName":"%s","analysis":{}}\n' "$sig" "$sig" > "${WORK}/golden/transcript-${sig}.json"
+done
 
 run_deploy() {
   PATH="${WORK}/bin:$PATH" bash "${SCRIPT_DIR}/deploy-mock-llm.sh" \
@@ -47,6 +51,7 @@ run_deploy() {
     --image localhost/mock-llm:test \
     --image-archive "${WORK}/mock-llm.tar" \
     --ns-suffix r999 \
+    --golden-dir "${WORK}/golden" \
     "$@" >/dev/null 2>&1
 }
 

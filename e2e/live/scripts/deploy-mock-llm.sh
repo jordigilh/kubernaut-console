@@ -27,6 +27,7 @@ IMAGE_ARCHIVE=""
 NAMESPACE="kubernaut-system"
 NS_SUFFIX=""
 CLUSTER_ID=""
+GOLDEN_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -37,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --namespace) NAMESPACE="${2:-}"; shift 2 ;;
     --ns-suffix) NS_SUFFIX="${2:-}"; shift 2 ;;
     --cluster-id) CLUSTER_ID="${2:-}"; shift 2 ;;
+    --golden-dir) GOLDEN_DIR="${2:-}"; shift 2 ;;
     *) echo "error: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -333,9 +335,51 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_crashloop \
   kubepodcrashlooping crashloop-rollback-v1 RollbackDeployment high \
   "$(fixture_ns console-e2e-lifecycle-3)" Deployment worker apps/v1)" || exit 1
 
+# Golden transcripts (BR-TESTING-001): the demo-scenarios checkout ships
+# captured analyses for the exact fixture signals, with content-hash UUIDs
+# matching our seeded catalog. MOCK_LLM_GOLDEN_DIR makes the replay
+# scenarios (confidence 1.1) return the verbatim analysis on text
+# responses; combined with MOCK_LLM_FORCE_TEXT=true (upstream's own
+# manifest), the submit-only phase turns get the complete analysis text —
+# the selector schema cannot carry the typed RCA fields that the final
+# submit's analysisJSON rebuild requires, which left RCAs empty and
+# HumanReviewNeeded set.
+if [[ -n "$GOLDEN_DIR" && -d "$GOLDEN_DIR" ]]; then
+  golden_manifest="$(mktemp)"
+  # Build the golden ConfigMap with python for correct YAML block embedding.
+  python3 - "$GOLDEN_DIR" "$NAMESPACE" > "$golden_manifest" <<'PY'
+import sys
+from pathlib import Path
+golden_dir, namespace = sys.argv[1], sys.argv[2]
+signals = ["kubestatefulsetreplicasmismatch", "containermemoryexhaustionpredicted", "kubepodcrashlooping"]
+print("apiVersion: v1")
+print("kind: ConfigMap")
+print("metadata:")
+print(f"  name: mock-llm-golden")
+print(f"  namespace: {namespace}")
+print("  labels:")
+print("    app: mock-llm")
+print("data:")
+for signal in signals:
+    matches = sorted(Path(golden_dir).glob(f"*{signal}*.json"))
+    if not matches:
+        raise SystemExit(f"error: no golden transcript for {signal} in {golden_dir}")
+    path = matches[0]
+    text = path.read_text(encoding="utf-8")
+    print(f"  {path.name}: |")
+    for line in text.splitlines():
+        print(f"    {line}")
+PY
+  kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" apply -f "$golden_manifest" >/dev/null
+  echo "golden transcripts mounted for: kubestatefulsetreplicasmismatch containermemoryexhaustionpredicted kubepodcrashlooping"
+else
+  echo "error: --golden-dir is required (the demo-scenarios golden transcripts drive the replay scenarios)" >&2
+  exit 1
+fi
+
 echo "==> Applying mock-llm ConfigMap, Deployment, and Service"
 manifest="$(mktemp)"
-trap 'rm -f "$manifest"' EXIT
+trap 'rm -f "$manifest" "$golden_manifest" 2>/dev/null' EXIT
 cat >"$manifest" <<EOF
 apiVersion: v1
 kind: ConfigMap
@@ -385,11 +429,22 @@ spec:
               value: "8080"
             - name: MOCK_LLM_MODE
               value: full
+            # Upstream's own manifest sets FORCE_TEXT=true: the submit-only
+            # phase turns serve the analysis text (golden transcripts /
+            # scenario typed fields) instead of tool calls, which KA's
+            # ResultParser handles directly.
+            - name: MOCK_LLM_FORCE_TEXT
+              value: "true"
             - name: MOCK_LLM_CONFIG_PATH
               value: /etc/mock-llm/scenarios.yaml
+            - name: MOCK_LLM_GOLDEN_DIR
+              value: /golden
           volumeMounts:
             - name: scenarios
               mountPath: /etc/mock-llm
+              readOnly: true
+            - name: golden
+              mountPath: /golden
               readOnly: true
           readinessProbe:
             httpGet:
@@ -407,6 +462,9 @@ spec:
         - name: scenarios
           configMap:
             name: mock-llm-scenarios
+        - name: golden
+          configMap:
+            name: mock-llm-golden
 ---
 apiVersion: v1
 kind: Service
