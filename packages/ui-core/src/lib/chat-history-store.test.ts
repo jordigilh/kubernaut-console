@@ -187,9 +187,12 @@ describe("createChatHistoryStore", () => {
     expect(store.load()).toBeNull();
 
     write({ version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now, messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, workflowOptions: [{ workflowId: "w", name: "n", description: "d" }] }], draft: "", phase: null, interruptedAtSave: false });
-    // workflowOptions is not part of the message shape validator, but the
-    // object still validates as a message; the restore allowlist simply
-    // never resurrects it. A truly invalid message rejects the snapshot:
+    // D7 restore-side rejection: a message carrying decision-critical
+    // content (e.g. a tampered workflowOptions payload) rejects the whole
+    // snapshot — it must never become actionable after restore.
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+
     write({ version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now, messages: [{ id: "x", role: "agent", text: "t", timestamp: "not-a-number" }], draft: "", phase: null, interruptedAtSave: false });
     expect(store.load()).toBeNull();
     expect(storage.getItem(keys.snapshot)).toBeNull();
@@ -431,5 +434,45 @@ describe("validation edge branches", () => {
     expect(restored!.messages[0]).toMatchObject({ alertName: "alert", namespace: "ns", resource: "res", clusterId: "cluster", rrId: "rr-2", recoverySignal: "problem_resolved" });
     expect(restored!.restoredRrIds).toEqual(new Set(["rr-2"]));
     expect(restored!.messages[0].rca).toBeDefined();
+  });
+});
+
+describe("restore-side projection (D7)", () => {
+  it("projects restored messages to the allowlist and drops unknown fields", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const id = "33333333-3333-4333-8333-333333333333";
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now,
+      messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, rrId: "rr-9", maliciousExtra: "drop me" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages[0]).toEqual({ id: "x", role: "agent", text: "t", timestamp: 1, rrId: "rr-9" });
+  });
+
+  it("rejects a snapshot whose messages carry decision-critical fields (tamper fail-closed)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const id = "33333333-3333-4333-8333-333333333333";
+    for (const field of ["workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "thinking", "thinkingLabel", "isStreaming", "verifyingStartedAt", "stabilizationWindow"]) {
+      storage.setItem(keys.snapshot, JSON.stringify({
+        version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now,
+        messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, [field]: {} }],
+        draft: "", phase: null, interruptedAtSave: false,
+      }));
+      expect(store.load()).toBeNull();
+      expect(storage.getItem(keys.snapshot)).toBeNull();
+    }
+  });
+
+  it("truncates a single oversized message instead of dropping the save", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const huge = message({ text: "y".repeat(CHAT_HISTORY_MAX_BYTES) });
+    expect(store.save({ conversationId: "33333333-3333-4333-8333-333333333333", messages: [huge], draft: "", phase: undefined })).toBe(true);
+    const raw = storage.getItem(keys.snapshot);
+    expect(raw).not.toBeNull();
+    expect(new TextEncoder().encode(String(raw)).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+    const persisted = JSON.parse(String(raw)) as { messages: { text: string }[] };
+    expect(persisted.messages[0].text).toContain("[message truncated");
   });
 });

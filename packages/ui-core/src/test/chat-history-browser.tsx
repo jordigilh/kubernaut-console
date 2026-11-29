@@ -40,7 +40,7 @@ window.chatHistoryFixture = {
   },
 };
 
-function ChatHistoryFixture({ show, scope }: { show: boolean; scope?: ChatOwnerScopeProp }) {
+export function ChatHistoryFixture({ show, scope }: { show: boolean; scope?: ChatOwnerScopeProp }) {
   return (
     <ConfigContext.Provider value={{ backendUrl: "", fetchFn }}>
       <AuthContext.Provider value={{

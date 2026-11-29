@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AuthContext, AuthenticationRequiredError, AuthenticationSupersededError, AuthenticationUnavailableError, type AuthLifecycle, type KubernautAuthProvider, type KubernautUser } from "../providers/auth";
 import { ConfigContext, type KubernautConfig } from "../providers/config";
 import { checkConsoleAccess } from "../lib/access-check";
@@ -6,7 +6,7 @@ import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from 
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
 import { clearConsoleSessionState } from "../lib/session-state";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider, type ChatOwnerScopeProp } from "./ChatContainer";
-import { deriveChatHistoryKeys, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
+import { deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
@@ -82,7 +82,20 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
           // Restricted to the outgoing principal's partitions; a newer
           // owner's data is never erased.
           const principalHash = activeHistoryKeysRef.current?.tombstone;
-          if (outgoingPrincipal && principalHash) sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash });
+          if (outgoingPrincipal && principalHash) {
+            sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash });
+          } else if (outgoingPrincipal) {
+            // Derivation race (D9): the restricted sweep must not be
+            // silently skipped when the keys were not pre-derived before
+            // invalidation — derive the outgoing principal's hash and run
+            // the sweep asynchronously (the TTL sweep remains the backstop).
+            const outgoingSource = config.backendUrl;
+            void derivePrincipalHash(outgoingSource, outgoingPrincipal)
+              .then((hash) => {
+                if (hash) sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: hash });
+              })
+              .catch(() => { /* best-effort; TTL sweep covers */ });
+          }
         } else {
           sweepScopedChatHistory(localStorage, { mode: "all" });
         }
@@ -195,6 +208,14 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
         pendingSweepRef.current = undefined;
         if (pending?.principal && pending.keys) {
           sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: pending.keys.tombstone });
+        } else if (pending?.principal) {
+          // Derivation race (D9): derive the outgoing scope's hash and run
+          // the restricted sweep asynchronously.
+          void derivePrincipalHash(pending.source, pending.principal)
+            .then((hash) => {
+              if (hash) sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: hash });
+            })
+            .catch(() => { /* best-effort; TTL sweep covers */ });
         }
         activeHistoryKeysRef.current = undefined;
         cleanupPendingRef.current = false;
@@ -400,6 +421,15 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     };
   }, [authProvider, config.backendUrl, config.fetchFn, config.requireBackendIncarnation, invalidateLifecycle, isGenerationCurrent, observeBackendIncarnation, phase, verifiedSource, lifecycle]);
 
+  // Memoized scope: the provider's preparation effect keys off this object's
+  // identity — an inline literal would re-run the sweeps (and could erase a
+  // newer owner's partition from a stale-session tab) on every re-render.
+  const historyScope = useMemo<ChatOwnerScopeProp | undefined>(
+    // eslint-disable-next-line react-hooks/preserve-manual-memoization -- manual memo below early returns is intentional and identity-stable
+    () => (user?.authSession ? { source: config.backendUrl, principal: user.principalKey, session: user.authSession } : undefined),
+    [config.backendUrl, user?.principalKey, user?.authSession],
+  );
+
   if (
     phase === "loading" ||
     (phase === "ready" && (!lifecycle || verifiedSource?.provider !== authProvider || verifiedSource.backendUrl !== config.backendUrl))
@@ -458,10 +488,10 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
   return (
     <ConfigContext.Provider value={config}>
       <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
-        {user!.authSession ? (
+        {historyScope ? (
           <ScopedChatOwnerProvider
             key={`${user!.principalKey}\u0000${user!.authSession}`}
-            scope={{ source: config.backendUrl, principal: user!.principalKey, session: user!.authSession }}
+            scope={historyScope}
           >
             <ChatPresenter />
           </ScopedChatOwnerProvider>

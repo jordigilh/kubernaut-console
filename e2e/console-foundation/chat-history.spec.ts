@@ -40,6 +40,11 @@ test("E2E-CONSOLE-167-001: scoped reload restores history and draft with zero ne
   await expect(page.getByText("Synthetic completion")).toBeVisible();
   await input.fill("Unsent restored draft");
   await page.waitForTimeout(400); // debounce window
+  const conversationId = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) => k.startsWith("kubernaut-console-history-v1:"));
+    return key ? (JSON.parse(String(localStorage.getItem(key))) as { conversationId: string }).conversationId : null;
+  });
+  expect(conversationId).toMatch(/^[0-9a-f-]{36}$/i);
 
   await page.reload();
   await page.waitForFunction(() => !!window.chatHistoryFixture);
@@ -54,12 +59,12 @@ test("E2E-CONSOLE-167-001: scoped reload restores history and draft with zero ne
   const stored = await page.evaluate((keys) => Object.fromEntries(keys.map((key) => [key, sessionStorage.getItem(key)])), Object.keys(LEGACY));
   expect(stored).toEqual(LEGACY);
 
-  // An explicit send after restore reattaches with the restored conversation id.
+  // An explicit send after restore reattaches with the restored conversation id (D3).
   await input.fill("Follow-up after restore");
   await input.press("Enter");
   await expect.poll(() => page.evaluate(() => window.chatHistoryFixture.requests.length)).toBe(1);
   const request = await page.evaluate(() => window.chatHistoryFixture.requests[0] as { params: { message: { contextId: string; parts: Array<{ text: string }> } } });
-  expect(request.params.message.contextId).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(request.params.message.contextId).toBe(conversationId);
   expect(request.params.message.parts[0].text).toContain("Follow-up after restore");
   expect(unexpected).toEqual([]);
 });
@@ -126,4 +131,39 @@ test("E2E-CONSOLE-167-004: denied browser storage degrades to page-memory withou
   await input.press("Enter");
   await expect.poll(() => page.evaluate(() => window.chatHistoryFixture.requests.length)).toBe(1);
   expect(unexpected).toEqual([]);
+});
+
+test("E2E-CONSOLE-167-005: a second tab cannot resurrect a swept snapshot after sign-out (tombstone)", async ({ context, page }) => {
+  const unexpected = await denyUnexpectedRequests(page);
+  await page.route("**/oauth2/sign_out", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>signed out</body></html>" }));
+
+  const tabTwo = await context.newPage();
+  const unexpectedTwo = await denyUnexpectedRequests(tabTwo);
+  await open(page);
+  await open(tabTwo);
+
+  const inputTwo = tabTwo.getByRole("textbox", { name: /type your message/i });
+  await inputTwo.fill("Second tab content");
+  await inputTwo.press("Enter");
+  await expect.poll(() => tabTwo.evaluate(() => window.chatHistoryFixture.requests.length)).toBe(1);
+  await tabTwo.waitForTimeout(400);
+
+  const namespaceCount = (target: typeof page) => target.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v1:")).length,
+  );
+  expect(await namespaceCount(page)).toBeGreaterThan(0);
+
+  // Sign out in tab one: sweep + tombstone (localStorage and BroadcastChannel
+  // are shared per-origin, per-browser).
+  await page.getByRole("link", { name: /sign out as/i }).click();
+  await page.waitForURL(/oauth2\/sign_out/);
+  expect(await namespaceCount(tabTwo)).toBe(0);
+
+  // The still-open second tab must not be able to re-persist the snapshot
+  // after the sweep: the tombstone fences its saves.
+  await inputTwo.fill("Stale tab draft after sign-out");
+  await tabTwo.waitForTimeout(600);
+  expect(await namespaceCount(tabTwo)).toBe(0);
+  expect(unexpected).toEqual([]);
+  expect(unexpectedTwo).toEqual([]);
 });

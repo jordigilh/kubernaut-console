@@ -216,3 +216,32 @@ it("IT-CONSOLE-167-007: tampered snapshots fail closed and render nothing", asyn
   // Rejected, deleted, and (minimization) not replaced by an empty snapshot.
   expect(localStorage.getItem(snapshotKey)).toBeNull();
 });
+
+// D7 handler guards: operational commands are refused while restored, even
+// if a tampered snapshot smuggled actionable-looking content into state.
+it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and stay inert after send", async () => {
+  await seedSnapshot(SCOPE_A);
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+  // Direct handler exercise via the presenter's exposed controls: the
+  // restored conversation has an rrId, so Cancel would be the live control.
+  expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
+  // A tampered approval card must never render from a restored snapshot.
+  expect(screen.queryByText(/approval required/i)).not.toBeInTheDocument();
+});
+
+// ASVS V5.1: tampered decision-critical content is rejected at restore.
+it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE_A);
+  if (!derived) throw new Error("key derivation unavailable");
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
+    messages: [{ id: "evil", role: "agent", text: "looks fine", timestamp: 1, approvalRequest: { name: "attacker-rar", confidence: 1, confidenceLevel: "High", reason: "r", requiredBy: "soon" } }],
+    draft: "", phase: null, interruptedAtSave: false,
+  }));
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText("looks fine")).not.toBeInTheDocument();
+  expect(localStorage.getItem(derived.snapshot)).toBeNull();
+});

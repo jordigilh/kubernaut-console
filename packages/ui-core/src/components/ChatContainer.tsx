@@ -41,6 +41,8 @@ interface ChatOwnerHistory {
   store: ReturnType<typeof createChatHistoryStore>;
   restored: RestoredChatHistory | null;
   keys: ChatHistoryKeys;
+  /** One-time notice: persistence degraded to page-memory (denial/quota). */
+  degraded: boolean;
   /** Sign-out sweep (identity loss in this tab; BroadcastChannel never delivers to self). */
   sweepOnSignOut(): void;
 }
@@ -398,7 +400,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       el.focus();
       el.setSelectionRange(text.length, text.length);
     });
-  }, []);
+  }, [setInput]);
 
   const canCancelInvestigation = Boolean(
     effectiveRrId &&
@@ -581,7 +583,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       timestamp: Date.now(),
     }]);
     setCurrentPhase("complete");
-  }, [rrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent]);
+  }, [rrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly]);
 
   const handleClearHistory = useCallback(() => {
     if (messages.length === 0) {
@@ -633,7 +635,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: history?.degraded ?? false,
   };
 }
 
@@ -677,6 +679,8 @@ interface PreparedHistory {
 export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwnerScopeProp; children: ReactNode }) {
   // undefined = derivation pending (scope present); null = page-memory owner.
   const [prepared, setPrepared] = useState<PreparedHistory | null | undefined>(scope ? undefined : null);
+  // #167: one-time non-blocking notice when persistence degrades.
+  const [degraded, setDegraded] = useState(false);
 
   useEffect(() => {
     if (!scope) {
@@ -689,6 +693,7 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
       if (cancelled) return;
       if (!keys) {
         // Non-secure context / digest failure: storage-denied degradation.
+        setDegraded(true);
         setPrepared(null);
         return;
       }
@@ -698,11 +703,14 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
         // Fresh verified owner activation clears this scope's own fence.
         clearChatHistoryTombstone(localStorage, keys.snapshot);
       } catch {
-        if (!cancelled) setPrepared(null);
+        if (!cancelled) {
+          setDegraded(true);
+          setPrepared(null);
+        }
         return;
       }
       if (cancelled) return;
-      const store = createChatHistoryStore({ keys });
+      const store = createChatHistoryStore({ keys, onDegrade: () => { setDegraded(true); } });
       const restored = store.load();
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setPrepared({ store, restored, keys });
@@ -718,16 +726,23 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
     return () => prepared.store.close();
   }, [prepared]);
 
+  // Stable identity: the owner's integration memoizes off this object, so a
+  // new literal per render would re-fire the persist effect every render.
+  const history = useMemo<ChatOwnerHistory | undefined>(
+    () => (prepared
+      ? {
+          store: prepared.store,
+          restored: prepared.restored,
+          keys: prepared.keys,
+          degraded,
+          sweepOnSignOut: () => sweepScopedChatHistory(localStorage, { mode: "all" }),
+        }
+      : undefined),
+    [prepared, degraded],
+  );
+
   if (prepared === undefined) return null;
 
-  const history: ChatOwnerHistory | undefined = prepared
-    ? {
-        store: prepared.store,
-        restored: prepared.restored,
-        keys: prepared.keys,
-        sweepOnSignOut: () => sweepScopedChatHistory(localStorage, { mode: "all" }),
-      }
-    : undefined;
   return <ScopedChatOwner history={history}>{children}</ScopedChatOwner>;
 }
 
@@ -751,7 +766,7 @@ export function ChatPresenter() {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
   useLayoutEffect(() => {
@@ -935,6 +950,22 @@ export function ChatPresenter() {
                 : "This conversation was restored from this browser. "}
               Cached content does not prove the investigation is still running. Send a message to reconnect — nothing is resent automatically.
             </p>
+          </div>
+        </div>
+      )}
+      {restoredReadOnly && messages.length === 0 && input.trim() !== "" && (
+        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+          <div className="kn-approval-denied-card">
+            <strong>Draft restored from this browser</strong>
+            <p>An unsent draft was restored. It is not sent automatically.</p>
+          </div>
+        </div>
+      )}
+      {historyDegraded && (
+        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+          <div className="kn-approval-denied-card">
+            <strong>History storage unavailable</strong>
+            <p>This browser is not persisting conversation history. It will not survive a reload.</p>
           </div>
         </div>
       )}

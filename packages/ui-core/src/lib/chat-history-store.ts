@@ -67,6 +67,21 @@ export async function deriveChatHistoryKeys(scope: ChatHistoryScope): Promise<Ch
   }
 }
 
+/**
+ * Derives only the principal hash segment (for the D9 restricted sweep when
+ * the full keys were not pre-derived before invalidation).
+ */
+export async function derivePrincipalHash(source: string, principal: string): Promise<string | null> {
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return null;
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([source, principal])));
+    return toHex(digest);
+  } catch {
+    return null;
+  }
+}
+
 /** A namespace key is `<prefix><principalHash>:<sessionHash>`. */
 function principalSegmentOf(key: string): string | undefined {
   if (!key.startsWith(CHAT_HISTORY_PREFIX)) return undefined;
@@ -100,6 +115,40 @@ function isRca(value: unknown): value is NonNullable<ChatMessage["rca"]> {
     typeof r.llmTurns === "number" &&
     typeof r.summary === "string"
   );
+}
+
+/** Fields stripped on save and REJECTED on restore (decision-critical or liveness-implying — D7). */
+const RESTORE_REJECTED_KEYS = [
+  "workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict",
+  "verificationSteps", "targetDivergence", "thinking", "thinkingLabel",
+  "isStreaming", "verifyingStartedAt", "stabilizationWindow",
+] as const;
+
+/**
+ * Restore-side projection (D7): returns the allowlisted presentation view
+ * of a validated message, or undefined when the object carries a
+ * decision-critical field — a tampered snapshot must never resurrect
+ * actionable content.
+ */
+export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySnapshotMessage | undefined {
+  for (const key of RESTORE_REJECTED_KEYS) {
+    if ((value as Record<string, unknown>)[key] !== undefined) return undefined;
+  }
+  const out: HistorySnapshotMessage = {
+    id: value.id,
+    role: value.role,
+    text: value.text,
+    timestamp: value.timestamp,
+  };
+  if (value.phase !== undefined) out.phase = value.phase;
+  if (value.alertName !== undefined) out.alertName = value.alertName;
+  if (value.namespace !== undefined) out.namespace = value.namespace;
+  if (value.resource !== undefined) out.resource = value.resource;
+  if (value.clusterId !== undefined) out.clusterId = value.clusterId;
+  if (value.rrId !== undefined) out.rrId = value.rrId;
+  if (value.recoverySignal !== undefined) out.recoverySignal = value.recoverySignal;
+  if (value.rca !== undefined) out.rca = value.rca;
+  return out;
 }
 
 export function isHistorySnapshotMessage(value: unknown): value is HistorySnapshotMessage {
@@ -273,8 +322,13 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
     }
     doomed.push(key);
   }
-  for (const key of doomed) storage.removeItem(key);
-  for (const key of doomed) {
+  const doomedKeys = doomed.map((key) => key);
+  try {
+    for (const key of doomed) storage.removeItem(key);
+  } catch {
+    throw new Error("chat history sweep failed");
+  }
+  for (const key of doomedKeys) {
     try {
       if (storage.getItem(key) !== null) throw new Error("chat history sweep failed");
     } catch {
@@ -282,7 +336,7 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
       throw new Error("chat history sweep failed");
     }
   }
-  for (const key of doomed) writeChatHistoryTombstone(storage, key, now);
+  for (const key of doomedKeys) writeChatHistoryTombstone(storage, key, now);
 }
 
 /** Mount-time sweep: every namespace key past the TTL, any principal (D9). */
@@ -395,14 +449,25 @@ export function createChatHistoryStore(options: {
       return null;
     }
     if (hasChatHistoryTombstone(storage, keys.snapshot)) return null;
-    const restoredRrIds = new Set<string>();
+    // D7 restore-side projection: drop unknown fields; reject (fail closed)
+    // any message carrying decision-critical content.
+    const projected: HistorySnapshotMessage[] = [];
     for (const message of snapshot.messages) {
+      const view = projectRestoredMessage(message);
+      if (!view) {
+        try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
+        return null;
+      }
+      projected.push(view);
+    }
+    const restoredRrIds = new Set<string>();
+    for (const message of projected) {
       if (message.rrId) restoredRrIds.add(message.rrId);
       if (message.rca?.rrId) restoredRrIds.add(message.rca.rrId);
     }
     return {
       conversationId: snapshot.conversationId,
-      messages: snapshot.messages,
+      messages: projected,
       draft: snapshot.draft,
       phase: snapshot.phase ?? undefined,
       interruptedAtSave: snapshot.interruptedAtSave,
@@ -418,7 +483,7 @@ export function createChatHistoryStore(options: {
     }
     const interruptedAtSave = input.messages.some((m) => m.isStreaming === true);
     let messages = input.messages.slice(-CHAT_HISTORY_MAX_MESSAGES).map(toSnapshotMessage);
-    let serialize = (): string => JSON.stringify({
+    const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
       conversationId: input.conversationId,
       savedAt: now(),
@@ -429,10 +494,21 @@ export function createChatHistoryStore(options: {
     } satisfies StoredSnapshot);
     try {
       let serialized = serialize();
-      // Size cap: trim oldest messages first until the snapshot fits.
+      // Size cap: trim oldest messages first until the snapshot fits. A
+      // single oversized message has its text truncated (with an explicit
+      // marker) rather than dropping persistence for the live save.
       while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length > 1) {
         messages = messages.slice(1);
         serialized = serialize();
+      }
+      if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length === 1) {
+        const TRUNCATION_MARKER = "\n\n[message truncated to fit browser storage limits]";
+        let text = messages[0].text;
+        while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && text.length > TRUNCATION_MARKER.length + 100) {
+          text = text.slice(0, Math.max(100, Math.floor(text.length / 2))) + TRUNCATION_MARKER;
+          messages = [{ ...messages[0], text }];
+          serialized = serialize();
+        }
       }
       storage.setItem(keys.snapshot, serialized);
       return true;

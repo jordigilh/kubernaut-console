@@ -1,6 +1,8 @@
 # Implementation Plan: Issue #167 — Restore scoped conversation history and drafts after page reload
 
-**Status:** ephemeral plan for review; not a claim of live-readiness.
+**Status:** implemented on `feat/167-history-drafts-restore`; see
+"Implementation amendments" at the end for the three disclosed, reviewed
+redesigns relative to this text.
 **Acceptance authority:** issue #167 and parent kubernaut#855.
 **Gate resolution (maintainer, 2026-11-27):** no private implementation-risk
 companion exists and none was planned; the public
@@ -329,3 +331,24 @@ proven feasible with harness mechanics recorded. Remaining uncertainty is
 discovery risk only (real React/browser interleavings, reviewer verdicts on
 the actual diff) — closable by implementation, the second adversarial loop
 and green CI, not by further planning.
+
+## Implementation amendments (disclosed redesigns, reviewed in the
+## implementation adversarial loop)
+
+1. **Tombstone granularity (D8 refinement):** entries record the deleted
+   *snapshot keys* (session-level) rather than a principal-level hash — a
+   principal-level fence would also fence the successor's own fresh-session
+   saves after a stale-partition sweep (same principal hash). Deleted keys
+   are already hashed; no raw principal data at rest.
+2. **Sweep location and signature:** `sweepScopedChatHistory()` and the
+   other sweeps live in `chat-history-store.ts` (not `session-state.ts`)
+   with an explicit `(storage, options)` seam, alongside the tombstone
+   helpers they share.
+3. **Two-segment snapshot key:** `kubernaut-console-history-v1:<principalHash>:<sessionHash>`
+   — the principal-hash segment makes the restricted principal-replacement
+   sweep and the stale-partition sweep expressible as key-prefix deletes
+   without a sidecar index.
+4. **D9 derivation race:** when the restricted sweep's keys were not
+   pre-derived before invalidation, the outgoing principal's hash is
+   derived asynchronously and the sweep runs as soon as it resolves (the
+   TTL sweep remains the backstop) — never silently skipped.
