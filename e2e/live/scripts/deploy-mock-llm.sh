@@ -370,7 +370,11 @@ for signal in signals:
     for line in text.splitlines():
         print(f"    {line}")
 PY
-  kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" apply -f "$golden_manifest" >/dev/null
+  # Server-side apply: the client-side last-applied-configuration annotation
+  # is capped at 256KB, and the three transcripts (~254KB of data) exceed it
+  # once doubled into the annotation. Server-side apply stores no such
+  # annotation.
+  kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" apply --server-side --field-manager=console-live-e2e -f "$golden_manifest" >/dev/null
   echo "golden transcripts mounted for: kubestatefulsetreplicasmismatch containermemoryexhaustionpredicted kubepodcrashlooping"
 else
   echo "error: --golden-dir is required (the demo-scenarios golden transcripts drive the replay scenarios)" >&2
