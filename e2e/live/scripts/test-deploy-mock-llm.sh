@@ -79,6 +79,7 @@ for k in kws:
 i = by["console_e2e_approval"]
 assert i["match_last_only"] is False
 assert i["caller"] == "af", "chat selectors must be scoped to the AF agent (KA's loop must not be hijacked)"
+assert i["tool_call"]["arguments"]["interaction_mode"] == "full_remediation", "investigate must declare full_remediation (prompt.txt Mode Detection) or discovery is consent-gated"
 assert [i["tool_call"]["name"],
         i["next_tool_call"]["name"],
         i["next_tool_call"]["next_tool_call"]["name"]] == [

@@ -164,6 +164,13 @@ emit_interactive_selector() {
             kind: "${kind}"
             name: "${name}"
             api_version: "${api_version}"
+            # AF's Mode Detection (prompt.txt): "investigate and present
+            # remediations for approval" must declare full_remediation so
+            # workflow discovery is available in the same conversation
+            # (phase-2 consent only gates the investigate-only default).
+            # Phase 3 still requires the user's Execute click — exactly the
+            # approval-gate flow the specs assert.
+            interaction_mode: "full_remediation"
         next_tool_call:
           name: "kubernaut_discover_workflows"
           arguments:
