@@ -81,10 +81,16 @@ run_bounded "$KIND_RUNTIME_PROCESS_TIMEOUT_SECONDS" \
 echo "==> Building scenario overrides from the registered catalog"
 overrides_yaml="scenarios:"
 for scenario in "${!SCENARIO_WORKFLOW_MAP[@]}"; do
-  # NOTE: workflow_uuid exits non-zero on a missing registration; the exit
-  # fires inside a command substitution, so its status must be propagated
-  # explicitly (set -e is deliberately absent from this script).
   overrides_yaml+=$'\n'"  ${scenario}:"$'\n'"    workflow_id: $(workflow_uuid "${SCENARIO_WORKFLOW_MAP[$scenario]}")" || exit 1
+done
+# respondWithSubmitToolCall rebuilds the final submit from typed cfg fields
+# (ToolCallArgs are nilled); the AA's human-review routing keys on
+# cfg.Confidence, which the scenarios: override map CAN set on
+# selector-registered scenarios (registry_default.go:181). Without this,
+# analysisJSON emits confidence 0 and the AA marks "Low confidence
+# workflow, requires human review".
+for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop; do
+  overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
 # ---------------------------------------------------------------------------

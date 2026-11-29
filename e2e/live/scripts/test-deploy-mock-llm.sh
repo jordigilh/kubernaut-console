@@ -123,7 +123,9 @@ assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
 assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is RestartDeployment (crashloop-config-fix) which no catalog workflow matches"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
-assert sorted(cfg["scenarios"]) == ["crashloop", "oomkilled"], "scenario overrides"
+assert sorted(cfg["scenarios"]) == ["crashloop", "console_e2e_signal_crashloop", "console_e2e_signal_memory", "console_e2e_signal_statefulset", "oomkilled"], "scenario overrides"
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop"):
+    assert cfg["scenarios"][sel]["confidence"] == 0.95, "signal selectors need the confidence override (respondWithSubmitToolCall rebuilds from typed fields)"
 print("fleet manifest OK")
 PY
 
