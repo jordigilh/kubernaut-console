@@ -114,9 +114,8 @@ assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remedia
 sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
-rca = sig["tool_call"]["arguments"]["root_cause_analysis"]
-assert rca["severity"] and rca["summary"] and rca["causal_chain"], "submit_result must carry a complete RCA or KA's parse fails and the grounding guard strips the console's decision artifact"
-assert "remediation_target" not in rca, "a hardcoded target fails the apiVersionValidationGate for RRs from other fixture namespaces (HumanReviewNeeded → select blocked)"
+assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
+assert sig["force_text"] is True, "force_text lets self-correction turns serve text instead of tool calls with empty Content"
 assert sig["action_type"] == "FixStatefulSetPVC", "signal selectors must carry the workflow's real action type (the discovery planner queries list_workflows by it)"
 cl = by["console_e2e_signal_crashloop"]
 assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
