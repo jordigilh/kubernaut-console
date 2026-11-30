@@ -204,6 +204,12 @@ collect_must_gather() {
   if [[ $status -ne 0 ]] && ! ls "${directory}"/kubernaut-must-gather-* >/dev/null 2>&1; then
     echo "must-gather produced no collection for ${cluster_name} (exit ${status}); falling back to kind logs" >&2
     collect_kind_logs "$cluster_name" "$directory"
+  else
+    # Always export node logs too: the kind nodes' /var/log/pods retains
+    # container output for pods the WorkflowExecution controller already
+    # deleted (failed WFE job pods, runs 46430292251-46443835595) — the
+    # only surviving copy of the remediation job's failure output.
+    collect_kind_logs "$cluster_name" "$directory"
   fi
 }
 
@@ -214,6 +220,13 @@ collect_kind_logs() {
     kind export logs --name "$cluster_name" "${directory}/kind-logs" \
     >"${directory}/kind-logs-export.log" 2>&1 \
     || echo "kind export logs failed for ${cluster_name}" >&2
+  # The must-gather already covers platform-namespace logs; keep only the
+  # kubernaut-workflows pod logs (the WFE jobs) from the node export so the
+  # artifact does not duplicate the must-gather's content.
+  if [[ -d "${directory}/kind-logs" ]]; then
+    find "${directory}"/kind-logs-*/pods -maxdepth 1 -mindepth 1 -type d \
+      ! -name 'kubernaut-workflows_*' -exec rm -rf {} + 2>/dev/null || true
+  fi
 }
 
 # must-gather runs its own sanitizer, but the lane's upload scan is
