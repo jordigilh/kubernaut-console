@@ -87,6 +87,16 @@ collect_cluster() {
     [[ -z "$pod" || "$pod" =~ [^a-zA-Z0-9.-] ]] && continue
     capture_kube "$kubeconfig" "$directory/log-${pod}.txt" logs "$pod" --all-containers=true --tail=250 --timestamps=true
   done <<<"$pods"
+
+  # WFE job pods (kubernaut-workflows) run the actual remediation Jobs; their
+  # container output is the only evidence for BackoffLimitExceeded failures
+  # (run 46430292251: the WorkflowExecution failed with no pod log captured).
+  # Terminated-pod logs remain retrievable while the Job object exists.
+  pods="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get pods -n kubernaut-workflows -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+  while IFS= read -r pod; do
+    [[ -z "$pod" || "$pod" =~ [^a-zA-Z0-9.-] ]] && continue
+    capture_kube "$kubeconfig" "$directory/wf-log-${pod}.txt" logs "$pod" --all-containers=true --tail=250 --timestamps=true
+  done <<<"$pods"
 }
 
 # Must-gather collection mirrors upstream's DD-TESTING-003 invocation

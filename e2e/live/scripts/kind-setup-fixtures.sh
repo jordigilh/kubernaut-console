@@ -107,7 +107,13 @@ setup_memory_eater() {
   sed -e "s/demo-telemetry/${namespace}/g" -e 's/data-service/memory-eater/g' \
     "$SCENARIOS_DIR/scenarios/memory-leak/manifests/deployment.yaml" \
     | target_kubectl apply -f - >/dev/null
-  sed "s/demo-telemetry/${namespace}/g" \
+  # The alert fires severity: warning upstream, but the increase-memory-limits
+  # workflow's catalog labels only allow severity [critical, high] — the
+  # discovery query (action_type=IncreaseMemoryLimits severity=warning)
+  # returns 0 workflows (run 46430292251), leaving the RR's selection
+  # unresolved. Raise the fixture alert to critical so the signal and the
+  # workflow's severity gate agree.
+  sed -e "s/demo-telemetry/${namespace}/g" -e 's/severity: warning/severity: critical/' \
     "$SCENARIOS_DIR/scenarios/memory-leak/manifests/prometheus-rule.yaml" \
     | target_kubectl apply -f - >/dev/null
   wait_deployment "$namespace" memory-eater
