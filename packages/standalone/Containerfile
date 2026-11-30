@@ -21,11 +21,11 @@ RUN pnpm --filter @kubernaut/ui-core build \
 FROM registry.access.redhat.com/ubi9/nginx-126:1-1777855212@sha256:dea385eb6a6712014fa41f11b2d5e590dbd8f2a7f89434013801f21d0e018f07
 # Keep security upgrades at build time so rebuilds consume current UBI
 # advisory fixes between vendor image refreshes; the running container
-# remains USER 1001 below. `--security` scopes the upgrade to packages with
-# published advisories (self-maintaining — no enumerated package treadmill)
-# and covers every CRITICAL/HIGH Trivy finding that has a vendor fix.
+# remains USER 1001 below. Plain full upgrade, not --security: UBI repos
+# ship no updateinfo metadata, so `dnf upgrade --security` sees nothing
+# even when newer fixed RPMs are available in the repos.
 USER 0
-RUN dnf -y upgrade --refresh --security \
+RUN dnf -y upgrade --refresh \
     && rpm -q curl-minimal libcurl-minimal glibc openssl-libs sqlite-libs util-linux-core vim-minimal \
     && dnf clean all
 COPY --from=build /build/packages/standalone/dist /opt/app-root/src
