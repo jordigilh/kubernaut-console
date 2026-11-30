@@ -228,17 +228,22 @@ YAML
 # emit_signal_selector <selector-name> <signal-pattern> <workflow-name>
 #   <action-type> <severity> <ns> <kind> <name> <api-version>
 # Signal-based selectors steer KubernautAgent's internal investigator loop
-# for the fixture signals. Since kubernaut#2732 (PR #2733), the selector
-# schema carries the RCA through typed fields (root_cause/severity/
-# contributing_factors) that flow into analysisJSON — the final
-# submit_result_with_workflow payload is complete and the
-# "RCA requires human review" gate clears. force_text is deliberately
-# NOT set: run 46420471770 showed it breaks the discovery turns, which
-# need tool calls for the three-step protocol (the typed RCA fields
-# alone fixed the self-correction "empty JSON content" failures). The
-# tool_call is still required by the schema; its name keeps the
-# first-turn proposal phase-correct (submit_result is the RCA-phase
-# tool the trusted phase policy expects).
+# for the fixture signals. Two payload paths must BOTH be complete:
+#   - The typed fields (root_cause/severity/contributing_factors, kubernaut#2732
+#     / PR #2733) flow into analysisJSON for the split-submit turns
+#     (respondWithSubmitToolCall rebuilds those from typed cfg fields).
+#   - The scripted tool_call's ARGUMENTS are served verbatim by the DAG on the
+#     FIRST turn of every new conversation — including the validation
+#     self-correction restarts. Without arguments there, every session burns a
+#     parse-level retry and every correction turn fails "empty JSON content" →
+#     HumanReviewNeeded → select blocked with "RCA requires human review"
+#     (run 46469495396: 2 submit_result + 1 workflow submit per session, the
+#     first always parse-failing; selects failing on exactly that flag).
+# The arguments carry a complete target-less analysis (a remediation_target
+# would fail the apiVersionValidationGate across the fixtures sharing the
+# signal) with selected_workflow so correction-turn validation passes.
+# force_text is deliberately NOT set: run 46420471770 showed it breaks the
+# discovery turns, which need tool calls for the three-step protocol.
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" severity="$5" ns="$6" kind="$7" name="$8" api_version="$9"
   local uuid
@@ -256,6 +261,26 @@ emit_signal_selector() {
           - "Signal ${signal} fired from the fixture's Prometheus rule"
         tool_call:
           name: "submit_result"
+          arguments:
+            root_cause_analysis:
+              summary: "Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
+              severity: "${severity}"
+              signal_name: "${signal}"
+              contributing_factors:
+                - "Fixture condition intentionally induced for the live lane"
+                - "Signal ${signal} fired from the fixture's Prometheus rule"
+              causal_chain:
+                - "Signal: ${kind}/${name} degraded (${signal})"
+                - "Investigation correlated the fixture condition to the alert"
+                - "Root cause: scripted console live-E2E fixture condition"
+            severity: "${severity}"
+            confidence: 0.95
+            investigation_outcome: "actionable"
+            actionable: true
+            selected_workflow:
+              workflow_id: "${uuid}"
+              confidence: 0.95
+              rationale: "Scripted console live-E2E fixture workflow"
 YAML
 }
 
