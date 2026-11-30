@@ -116,7 +116,7 @@ capture_mockllm_verification() {
   # Capture the forward's own output for diagnosis (run 46455858181: still
   # unreachable with raw kubectl; the marker file now includes the reason).
   kubectl --kubeconfig "$kubeconfig" port-forward --address=127.0.0.1 \
-    "pod/${pod}" 18080:8080 >"$directory/mock-llm-portforward.log" 2>&1 &
+    -n kubernaut-system "pod/${pod}" 18080:8080 >"$directory/mock-llm-portforward.log" 2>&1 &
   pf_pid=$!
   for _ in $(seq 1 20); do
     if curl -sf --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>&1; then ready=true; break; fi
