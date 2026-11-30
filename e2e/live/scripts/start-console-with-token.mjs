@@ -14,7 +14,13 @@ const dexUrl = process.env.LIVE_E2E_DEX_URL ?? DEX_DEFAULTS.dexUrl;
 const afUrl = process.env.LIVE_E2E_AF_URL ?? "https://localhost:30443";
 const port = process.env.LIVE_E2E_CONSOLE_PORT ?? "5174";
 
-const token = await fetchDexToken({ dexUrl });
+const token = await fetchDexToken({
+  dexUrl,
+  ...(process.env.LIVE_E2E_DEX_CLIENT_ID ? { clientId: process.env.LIVE_E2E_DEX_CLIENT_ID } : {}),
+  ...(process.env.LIVE_E2E_DEX_CLIENT_SECRET ? { clientSecret: process.env.LIVE_E2E_DEX_CLIENT_SECRET } : {}),
+  ...(process.env.LIVE_E2E_DEX_USERNAME ? { username: process.env.LIVE_E2E_DEX_USERNAME } : {}),
+  ...(process.env.LIVE_E2E_DEX_PASSWORD ? { password: process.env.LIVE_E2E_DEX_PASSWORD } : {}),
+});
 console.log(`[live-e2e] fetched Dex token from ${dexUrl} (${token.length} chars)`);
 
 const vite = spawn(

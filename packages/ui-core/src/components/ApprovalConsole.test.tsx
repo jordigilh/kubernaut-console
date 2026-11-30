@@ -214,4 +214,24 @@ describe("ApprovalConsole fixture journey", () => {
     expect(more).toHaveAttribute("aria-expanded", "false");
     expect(more).toHaveFocus();
   });
+
+  it("closes the More menu when focus leaves the navigation", async () => {
+    render(<ApprovalConsole adapter={createApprovalFixtureAdapter()} />);
+    const more = screen.getByRole("button", { name: "More" });
+    fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.focusIn(document.body);
+    expect(more).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes the More menu on an outside pointer press", async () => {
+    render(<ApprovalConsole adapter={createApprovalFixtureAdapter()} />);
+    const more = screen.getByRole("button", { name: "More" });
+    fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.pointerDown(document.body);
+    expect(more).toHaveAttribute("aria-expanded", "false");
+  });
 });

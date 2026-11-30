@@ -45,15 +45,18 @@ Kubernaut Console implements the following security measures aligned with FedRAM
 
 ### Audit and Accountability (AU-2, AU-3)
 
-- Client-side audit events emitted for all security-relevant actions:
-  - `approve` — User approves a remediation approval request
-  - `decline` — User declines a remediation approval request
-  - `escalate` — User escalates to team with reason
-  - `dismiss` — User dismisses investigation (no action needed)
-  - `execute_workflow` — User triggers workflow execution
-  - `clear_history` — User clears chat session
-- Events include: action, timestamp, user identity, RR ID, and detail payload
-- Delivery via `navigator.sendBeacon` (fire-and-forget, survives page unload)
+- Audit events for security-relevant console actions (`approve`, `decline`,
+  `escalate`, `dismiss`, `execute_workflow`) are recorded **server-side** by
+  the API Frontend / Kubernaut backend when the corresponding MCP tool calls
+  are executed — the console SPA never acts as its own audit authority.
+- The console does not implement a client-side audit-emission path
+  (no `navigator.sendBeacon` audit channel); the earlier documentation
+  claiming one was incorrect and has been removed (2026-11-27
+  production-readiness audit, finding AU-2/ASVS V16.1). Note: the
+  error boundary does post **crash telemetry** (renderer error
+  reports) to `/a2a/telemetry/error` via `navigator.sendBeacon` —
+  that is availability telemetry, not an audit channel, and is not a
+  record of operator decisions.
 
 ### System and Information Integrity (SI-4, SI-10)
 
@@ -129,11 +132,20 @@ Both commands require the caller to already be authenticated to `quay.io`
 (e.g., `cosign login quay.io` or `docker login quay.io`) if the image isn't
 publicly pullable.
 
+The release workflow also pushes a mutable `:latest` tag for convenience.
+`latest` cannot be attestation-verified by tag (it moves with every
+release): consumers pinning deployments must reference an exact
+`:<version>` tag or, preferably, the immutable digest
+(`quay.io/kubernaut-ai/kubernaut-console@sha256:...`) obtained from the
+release's attestation/provenance manifest.
+
 ## Dependency Security
 
-- `npm audit` runs in CI on every PR
-- Trivy container scanning for CRITICAL vulnerabilities
-- Automated Dependabot alerts enabled
+- `pnpm audit --audit-level=high --prod` runs in CI on every PR (production
+  dependency gate; dev-tool advisories are handled by grouped Dependabot
+  updates and do not ship in the image)
+- Trivy filesystem and container scanning (CRITICAL gate) in CI
+- Automated Dependabot updates (grouped, see `.github/dependabot.yml`)
 - Only production dependencies shipped in container image
 
 ## Nginx Hardening

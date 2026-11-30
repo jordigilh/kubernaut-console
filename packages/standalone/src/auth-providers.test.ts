@@ -106,6 +106,40 @@ describe("ProxyAuthProvider", () => {
     await expect(first).rejects.toThrow("Authentication verification superseded");
   });
 
+  it("UT-CONSOLE-168-039: a superseded request whose fetch rejects reports supersession, not unavailability", async () => {
+    let rejectFirst!: (reason: unknown) => void;
+    let resolveSecond!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((_, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveSecond = resolve; })));
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    const provider = new ProxyAuthProvider();
+    const first = provider.getUser();
+    const second = provider.getUser();
+
+    resolveSecond(new Response(JSON.stringify({ user: "new", additionalClaims: { iss: "issuer", sub: "subject", sid: "new" } })));
+    await expect(second).resolves.toMatchObject({ name: "new" });
+    rejectFirst(new Error("network died"));
+    await expect(first).rejects.toThrow("Authentication verification superseded");
+  });
+
+  it("UT-CONSOLE-168-040: a superseded request whose userinfo body is unparseable reports supersession, not a required re-auth", async () => {
+    let resolveFirst!: (response: Response) => void;
+    let resolveSecond!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveSecond = resolve; })));
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    const provider = new ProxyAuthProvider();
+    const first = provider.getUser();
+    const second = provider.getUser();
+
+    resolveSecond(new Response(JSON.stringify({ user: "new", additionalClaims: { iss: "issuer", sub: "subject", sid: "new" } })));
+    await expect(second).resolves.toMatchObject({ name: "new" });
+    resolveFirst(new Response("not json at all", { headers: { "Content-Type": "application/json" } }));
+    await expect(first).rejects.toThrow("Authentication verification superseded");
+  });
+
   it.each([
     [
       "preferredUsername with a full name",

@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Regression test for deploy-mock-llm.sh's generated mock-llm ConfigMap.
+#
+# Runs the deploy script against stubbed kubectl/kind (no cluster needed)
+# and asserts the generated scenario selectors are well-formed YAML with
+# unique, collision-free keywords, real workflow IDs, correct chain shapes,
+# fleet-only cluster_id, and fail-closed behavior on missing registrations.
+# Executed by ci.yml's live-lane-scripts job so the selector-generation
+# logic cannot silently regress between live runs.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+mkdir -p "${WORK}/bin"
+cat >"${WORK}/bin/kind" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat >"${WORK}/bin/kubectl" <<EOF
+#!/usr/bin/env bash
+# Capture the applied manifest, then answer workflow-ID lookups.
+prev=""
+for a in "\$@"; do
+  [[ "\$prev" == "-f" ]] && { cat "\$a" > "${WORK}/manifest.yaml"; }
+  prev="\$a"
+done
+for a in "\$@"; do
+  [[ "\$a" == increase-memory-limits-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000001"; exit 0; }
+  [[ "\$a" == crashloop-rollback-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000002"; exit 0; }
+  [[ "\$a" == fix-statefulset-pvc-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000003"; exit 0; }
+  [[ "\$a" == rollback-deployment-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000004"; exit 0; }
+  [[ "\$a" == crashloop-rollback-risk-v1 ]] && { echo "aaaaaaaa-0000-0000-0000-000000000005"; exit 0; }
+done
+exit 0
+EOF
+chmod +x "${WORK}/bin/kind" "${WORK}/bin/kubectl"
+echo fake >"${WORK}/mock-llm.tar"
+
+run_deploy() {
+  PATH="${WORK}/bin:$PATH" bash "${SCRIPT_DIR}/deploy-mock-llm.sh" \
+    --kubeconfig /dev/null \
+    --cluster-name test-cluster \
+    --image localhost/mock-llm:test \
+    --image-archive "${WORK}/mock-llm.tar" \
+    --ns-suffix r999 \
+    "$@" >/dev/null 2>&1
+}
+
+echo "==> fleet-mode generation"
+run_deploy --cluster-id remote-cluster || fail "fleet-mode run exited non-zero"
+[[ -s "${WORK}/manifest.yaml" ]] || fail "no manifest was applied"
+
+python3 - "${WORK}/manifest.yaml" <<'PY' || exit 1
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
+cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
+sels = cfg["scenario_selectors"]
+assert len(sels) == 15, f"expected 15 selectors, got {len(sels)}"
+
+by = {s["name"]: s for s in sels}
+assert len(by) == len(sels), "duplicate selector names"
+
+# Keyword uniqueness and no boundary-collision (upstream matches keywords
+# with letter/digit/underscore boundaries, so a keyword must not be a
+# substring of another).
+kws = [s["keywords"][0] for s in sels if s.get("keywords")]
+assert len(kws) == len(set(kws)), "duplicate keywords"
+for k in kws:
+    for k2 in kws:
+        assert k == k2 or k not in k2, f"keyword collision: {k} in {k2}"
+
+# Interactive chain shape (ADR-009 §13).
+i = by["console_e2e_approval"]
+assert i["match_last_only"] is False
+assert i["caller"] == "af", "chat selectors must be scoped to the AF agent (KA's loop must not be hijacked)"
+assert i["tool_call"]["arguments"]["interaction_mode"] == "full_remediation", "investigate must declare full_remediation (prompt.txt Mode Detection) or discovery is consent-gated"
+assert [i["tool_call"]["name"],
+        i["next_tool_call"]["name"],
+        i["next_tool_call"]["next_tool_call"]["name"]] == [
+    "kubernaut_investigate", "kubernaut_discover_workflows", "kubernaut_present_decision"]
+assert i["next_tool_call"]["arguments"]["rr_id"] == "$from_tool:kubernaut_investigate:rr_id"
+pd = i["next_tool_call"]["next_tool_call"]["arguments"]
+assert pd["rr_id"] == "$from_tool:kubernaut_investigate:rr_id", "present_decision must carry rr_id for the execute path"
+c = by["console_e2e_lifecycle"]
+lc_opts = c["next_tool_call"]["next_tool_call"]["arguments"]["options"]
+assert [o["name"] for o in lc_opts] == ["crashloop-rollback-v1", "rollback-deployment-v1", "crashloop-rollback-risk-v1"], lc_opts
+assert lc_opts[0]["recommended"] is True and not lc_opts[1].get("recommended")
+
+assert pd["options"][0]["name"] == "fix-statefulset-pvc-v1"
+assert pd["options"][0]["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
+assert pd["options"][0]["recommended"] is True
+assert sorted(pd["rca"]) == ["causal_chain", "confidence", "llm_turns", "severity", "target", "tool_calls_count"]
+
+# Kubernetes service-link env injection must not become the listen port.
+d = docs[1]["spec"]["template"]["spec"]["containers"][0]
+env = {e["name"]: e["value"] for e in d["env"]}
+assert env["MOCK_LLM_HOST"] == "0.0.0.0" and env["MOCK_LLM_PORT"] == "8080", env
+assert env["MOCK_LLM_CONFIG_PATH"] == "/etc/mock-llm/scenarios.yaml"
+print("deployment env pinned")
+
+# Autonomous chain with fleet cluster_id.
+a = by["console_e2e_autonomous_fix"]
+assert a["tool_call"]["name"] == "kubernaut_remediate"
+assert a["tool_call"]["arguments"]["cluster_id"] == "remote-cluster"
+assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remediate:rr_id"
+
+# Signal-based selectors carry registered workflow IDs.
+sig = by["console_e2e_signal_statefulset"]
+assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
+assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
+rca = sig["tool_call"]["arguments"]["root_cause_analysis"]
+assert rca["severity"] and rca["summary"] and rca["causal_chain"], "submit_result must carry a complete RCA or KA's parse fails and the grounding guard strips the console's decision artifact"
+assert "remediation_target" not in rca, "a hardcoded target fails the apiVersionValidationGate for RRs from other fixture namespaces (HumanReviewNeeded → select blocked)"
+assert sig["action_type"] == "FixStatefulSetPVC", "signal selectors must carry the workflow's real action type (the discovery planner queries list_workflows by it)"
+cl = by["console_e2e_signal_crashloop"]
+assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
+assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is RestartDeployment (crashloop-config-fix) which no catalog workflow matches"
+assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
+
+assert sorted(cfg["scenarios"]) == ["crashloop", "console_e2e_signal_crashloop", "console_e2e_signal_memory", "console_e2e_signal_statefulset", "oomkilled"], "scenario overrides"
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop"):
+    assert cfg["scenarios"][sel]["confidence"] == 0.95, "signal selectors need the confidence override (respondWithSubmitToolCall rebuilds from typed fields)"
+print("fleet manifest OK")
+PY
+
+echo "==> local-mode generation omits cluster_id"
+run_deploy || fail "local-mode run exited non-zero"
+if grep -q "cluster_id" "${WORK}/manifest.yaml"; then
+  fail "local-mode manifest contains cluster_id"
+fi
+
+echo "==> fail-closed on unregistered workflow"
+cat >"${WORK}/bin/kubectl" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "${WORK}/bin/kubectl"
+if run_deploy; then
+  fail "missing workflow registration did not fail the run"
+fi
+if grep -q 'workflow_id: ""' "${WORK}/manifest.yaml" 2>/dev/null; then
+  fail "empty workflow_id leaked into the manifest"
+fi
+
+echo "==> --ns-suffix is required"
+if PATH="${WORK}/bin:$PATH" bash "${SCRIPT_DIR}/deploy-mock-llm.sh" \
+  --kubeconfig /dev/null --cluster-name c --image i \
+  --image-archive "${WORK}/mock-llm.tar" >/dev/null 2>&1; then
+  fail "missing --ns-suffix was accepted"
+fi
+
+echo "PASS: deploy-mock-llm.sh selector generation"

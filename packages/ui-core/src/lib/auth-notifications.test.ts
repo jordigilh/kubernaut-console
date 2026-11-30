@@ -88,4 +88,56 @@ describe("cross-tab authentication notifications", () => {
     });
     unsubscribe();
   });
+
+  it("UT-CONSOLE-168-042: a failing BroadcastChannel post falls back to the storage transport", () => {
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+    FakeBroadcastChannel.throwOnPost = true;
+    const setItem = vi.spyOn(globalThis.localStorage, "setItem");
+
+    notifyAuthLifecycleChanged("signout-started");
+
+    // Same-tab storage writes do not fire the storage event locally, so the
+    // fallback is asserted on the write itself: the opaque payload must have
+    // gone out through the storage transport.
+    expect(setItem).toHaveBeenCalledWith(
+      "kubernaut-console-auth-notification",
+      expect.stringContaining('"action":"signout-started"'),
+    );
+    setItem.mockRestore();
+  });
+
+  it("UT-CONSOLE-168-043: a subscription whose BroadcastChannel constructor throws degrades to storage events", () => {
+    vi.stubGlobal("BroadcastChannel", class {
+      constructor() { throw new Error("no channel"); }
+    });
+    const received = vi.fn();
+    const unsubscribe = subscribeAuthLifecycleNotifications(received);
+
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed" }),
+    }));
+    expect(received).toHaveBeenCalledWith({ type: "kubernaut-console-auth-changed" });
+
+    // A storage event for a different key is ignored.
+    received.mockClear();
+    window.dispatchEvent(new StorageEvent("storage", { key: "unrelated", newValue: "{}" }));
+    expect(received).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("UT-CONSOLE-168-044: an undecodable storage payload still prompts an opaque revalidation", () => {
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+    const received = vi.fn();
+    const unsubscribe = subscribeAuthLifecycleNotifications(received);
+
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: "not-json",
+    }));
+    // The undecodable payload degrades to an argument-less (opaque) prompt.
+    expect(received).toHaveBeenCalledTimes(1);
+    expect(received.mock.calls[0]).toHaveLength(0);
+    unsubscribe();
+  });
 });

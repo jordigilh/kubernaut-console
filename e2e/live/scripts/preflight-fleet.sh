@@ -11,6 +11,9 @@
 # caught it immediately instead of an hour of live debugging starting from
 # the wrong assumption (token expiry).
 #
+# shellcheck disable=SC2015  # pass/fail helpers: A && pass || fail is the file's deliberate non-fatal reporting pattern
+# shellcheck disable=SC1091  # fetch-creds.sh is sourced, not an input file
+#
 # Usage:
 #   export KUBECONFIG=/path/to/hub-kubeconfig
 #   e2e/live/scripts/preflight-fleet.sh
@@ -89,6 +92,7 @@ done
 # silently wedged and has stopped logging anything at all. Staleness in its
 # log stream is the cheapest reliable signal something's wrong, well before
 # a real test run hits it and fails mysteriously.
+# shellcheck disable=SC2043  # single-deployment loop kept for symmetry with the multi-deployment loops below
 for dep in kube-mcp-server; do
   last_log_epoch=$(oc logs -n mcp-system "deploy/$dep" --tail=1 --timestamps 2>/dev/null | head -1 | cut -d' ' -f1)
   if [[ -z "$last_log_epoch" ]]; then

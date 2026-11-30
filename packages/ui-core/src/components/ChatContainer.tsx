@@ -187,6 +187,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [cancellingInvestigation, setCancellingInvestigation] = useState(false);
   const [investigationCancelled, setInvestigationCancelled] = useState(false);
+  const [workflowResetToken, setWorkflowResetToken] = useState(0);
   // configCtx.enableRawThinking undefined => enabled (backward-compatible
   // default for every host that doesn't set it -- see KubernautConfig's doc
   // comment). Only an explicit `false` turns the feature off.
@@ -476,6 +477,21 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         return;
       }
       const conversationGeneration = getConversationGeneration();
+      // Ensure the RR's discovery is present before selecting: the model's
+      // kubernaut_discover_workflows turn can be skipped entirely when the
+      // session enters presentation recovery (the checkpoint tool filter
+      // strips every tool except kubernaut_present_decision), leaving
+      // driver.DiscoveryResult unset and the select failing with
+      // discovery_required. Refreshing discovery here is protocol-safe
+      // (idempotent catalog query by RR signal) and keeps the card's
+      // options honest at execute time.
+      const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: rrId }, mcpOptions);
+      if (isStaleMcpResult(discovery) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      if (discovery.error) {
+        setError(discovery.error.message);
+        setWorkflowResetToken((token) => token + 1);
+        return;
+      }
       const res = await callMcpTool("kubernaut_select_workflow", {
         rr_id: effectiveRrId,
         workflow_id: workflowId,
@@ -483,6 +499,12 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
       if (res.error) {
         setError(res.error.message);
+        // A failed selection must not leave the decision card permanently
+        // latched (WorkflowCards disables its buttons on the confirm click):
+        // bump the reset token so the operator can retry — e.g. when a fast
+        // Execute hits select_workflow's discovery_required gate while
+        // KubernautAgent's async discovery is still completing.
+        setWorkflowResetToken((token) => token + 1);
         return;
       }
       markWorkflowResolved(rrId, session?.storage);
@@ -660,7 +682,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     showRawThinkingToggle, showRawThinking, handleToggleRawThinking, approvalDenied,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
-    handleDismiss, handleEscalate, workflowActionTaken, handleClearHistory, confirmClear,
+    handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: history?.degraded ?? false,
   };
 }
@@ -793,7 +815,7 @@ export function ChatPresenter() {
     showRawThinkingToggle, showRawThinking, handleToggleRawThinking, approvalDenied,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
-    handleDismiss, handleEscalate, workflowActionTaken, handleClearHistory, confirmClear,
+    handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
@@ -941,6 +963,7 @@ export function ChatPresenter() {
                 showRawThinking={showRawThinking}
                 rcaAnchorRef={msg.id === lastRcaMessageId ? rcaAnchorRef : undefined}
                 workflowActionTaken={workflowActionTaken || restoredReadOnly}
+                workflowResetToken={workflowResetToken}
               />
             ),
           )

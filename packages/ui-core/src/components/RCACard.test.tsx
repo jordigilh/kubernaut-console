@@ -132,4 +132,48 @@ describe("RCACard", () => {
     render(<RCACard rca={{ ...rca, tokenMetricsAvailable: false, completionTokens: 0, totalTokens: 0 }} />);
     expect(screen.getByTestId("rca-metadata")).not.toHaveTextContent(/tokens/);
   });
+
+  // The following cover the parseSummary fallback used when an RCA artifact
+  // carries no explicit causal_chain (older/alternative provider shape).
+
+  it("UT-CONSOLE-RCA-018: derives a causal chain from a numbered summary", () => {
+    render(
+      <RCACard
+        rca={{
+          ...rca,
+          causalChain: [],
+          summary: "Initial diagnosis. 1. Container exceeded its memory limit. 2. The limit was never raised after a traffic increase. The deployment should be resized.",
+        }}
+      />
+    );
+    expect(screen.getByText("Causal chain:")).toBeInTheDocument();
+    expect(screen.getByText(/Container exceeded its memory limit/)).toBeInTheDocument();
+    expect(screen.getByText(/The limit was never raised/)).toBeInTheDocument();
+    // Trailing prose after the last step becomes the bolded conclusion.
+    expect(screen.getByText("The deployment should be resized.")).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-RCA-019: summary without numbered steps renders as intro only", () => {
+    render(<RCACard rca={{ ...rca, causalChain: [], summary: "A plain narrative summary with no steps." }} />);
+    expect(screen.getByText("A plain narrative summary with no steps.")).toBeInTheDocument();
+    expect(screen.queryByTestId("causal-chain")).not.toBeInTheDocument();
+    expect(screen.queryByText("Causal chain:")).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-RCA-020: splits a trailing sentence out of the last derived step", () => {
+    render(
+      <RCACard
+        rca={{ ...rca, causalChain: [], summary: "Intro. 1. First cause. 2. A second cause whose label prefix is long: detail. This concludes the analysis." }}
+      />
+    );
+    const chain = screen.getByTestId("causal-chain");
+    expect(chain).toHaveTextContent("First cause.");
+    expect(chain).toHaveTextContent("A second cause whose label prefix is long: detail.");
+    expect(screen.getByText("This concludes the analysis.")).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-RCA-021: renders unknown severity with the neutral grey label", () => {
+    render(<RCACard rca={{ ...rca, severity: "unheard-of" }} />);
+    expect(screen.getByText("unheard-of")).toBeInTheDocument();
+  });
 });

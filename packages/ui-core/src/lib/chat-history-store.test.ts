@@ -138,7 +138,7 @@ describe("createChatHistoryStore", () => {
           workflowOptions: [{ workflowId: "wf", name: "n", description: "d", parameters: { evil: "1" } }],
           approvalRequest: { name: "rar", confidence: 1, confidenceLevel: "High", reason: "r", requiredBy: "x" },
           approvalResolution: { name: "rar", decision: "Approved" },
-          alignmentVerdict: { result: "r", summary: "s", findings: [], flagged: 0, total: 0 },
+          alignmentVerdict: { result: "r", summary: "s", findings: [], flagged: 0, total: 0, circuit_breaker_activated: false },
           verificationSteps: [{ step: "alert_check", status: "completed", updatedAt: 1 }],
           targetDivergence: {} as never,
           verifyingStartedAt: 99,

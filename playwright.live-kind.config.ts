@@ -9,14 +9,25 @@ if (process.env.CI && !baseURL) {
 
 const jsonReportPath = process.env.LIVE_E2E_JSON_REPORT ?? "test-results/live-e2e-kind.json";
 const retainBrowserArtifacts = process.env.LIVE_E2E_RETAIN_BROWSER_ARTIFACTS === "1";
+const investigationTimeoutMs = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 300_000;
+const perTestTimeoutMs = Math.max(
+  1_200_000,
+  investigationTimeoutMs * 2 + 60_000 + 240_000 + 120_000,
+);
 
 export default defineConfig({
   testDir: "./e2e/live",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 1 : 0,
+  // A retry would replay the full real-LLM suite against the same mutable
+  // fixtures and could exceed the aggregate job budget. The disposable job
+  // already starts from a fresh topology and reports diagnostics on failure.
+  retries: 0,
   workers: 1,
-  timeout: 900_000,
+  // A real provider can spend the configured investigation budget both before
+  // and during workflow discovery. Keep the per-test ceiling above that
+  // worst-case sequence plus execution, verification, and cleanup headroom.
+  timeout: perTestTimeoutMs,
   reporter: process.env.CI
     ? [["github"], ["json", { outputFile: jsonReportPath }]]
     : "html",

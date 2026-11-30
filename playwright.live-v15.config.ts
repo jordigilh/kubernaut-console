@@ -1,6 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { defineConfig, devices } from "@playwright/test";
 
+// Keep the outer Playwright budget aligned with helpers.ts when a preserved
+// v1.5 run receives an explicit real-provider investigation budget.
+process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS ??= "300000";
+const investigationTimeoutMs = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 300_000;
+const perTestTimeoutMs = Math.max(
+  1_200_000,
+  investigationTimeoutMs * 2 + 60_000 + 240_000 + 120_000,
+);
+
 // ADR-009 §14: validates kubernaut-console `main` against a real,
 // already-deployed `release/v1.5` stack on a shared OpenShift dev cluster —
 // distinct from playwright.live.config.ts's local Kind/fullpipeline/Dex
@@ -28,39 +37,24 @@ const token = execFileSync("node", ["e2e/live/scripts/keycloak-token.mjs"], {
   encoding: "utf-8",
 }).trim();
 
-// Real, unscripted claude-sonnet-5 investigations (real kubectl/Prometheus
-// tool calls, no mock-llm) take noticeably longer than helpers.ts's default
-// 90s (tuned for the Kind/fullpipeline mock-llm suite's scripted responses)
-// — observed 5+ min during the 2026-08-03 preflight spike. Set before any
+// Real, unscripted provider investigations (real kubectl/Prometheus tool
+// calls, no mock-llm) can take several minutes. Set the default before any
 // worker process is forked so it propagates via inherited env.
-process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS ??= "300000";
-
 export default defineConfig({
   testDir: "./e2e/live",
   fullyParallel: false, // shared cluster state (RRs, workflow catalog) — avoid cross-test interference
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 1 : 0,
+  // Do not replay a real investigation against shared fixtures after a
+  // failure; the failed attempt is the evidence that should be diagnosed.
+  retries: 0,
   workers: 1,
-  // Real sonnet-5 investigations (real kubectl/Prometheus tool calls, no
-  // scripted mock-llm) run noticeably slower than the mocked or Kind/Dex
-  // live suites — observed 5+ min for a single investigation against a
-  // non-trivial fixture during the 2026-08-03 preflight spike.
+  // Real provider investigations (real kubectl/Prometheus tool calls, no
+  // scripted mock-llm) run slower than the mocked or Kind/Dex live suites.
   //
-  // Bumped 420_000 -> 900_000 (kubernaut-console#73 follow-up, 2026-08-08):
-  // 420s was never reconciled against the sum of this suite's own
-  // per-step budgets after REAL_VERIFICATION_TIMEOUT_MS was separately
-  // bumped 60s -> 240s (helpers.ts) — full-remediation-lifecycle.spec.ts's
-  // worst case alone is investigation (up to 300s) + clickExecuteWorkflow's
-  // wait (up to 300s) + approval gate (~32s) + Verifying (60s) + Complete
-  // (240s) ≈ 930s, and even the *typical* case (169s investigation observed
-  // via trace + ~150s completion observed on 2026-08-08) was already
-  // brushing 420s before adding any margin. A too-tight outer timeout kills
-  // the test mid-step with a misleading final symptom (the real state, e.g.
-  // a rendered workflow card, is often already correct by the time the
-  // outer timeout fires — see full-remediation-lifecycle.spec.ts's
-  // "real KubernautAgent investigation completes" step comment) rather than
-  // surfacing the real per-step slowness.
-  timeout: 900_000,
+  // Derived from the real investigation budget plus workflow execution,
+  // verification, and cleanup headroom. A too-tight outer timeout can kill a
+  // test after the backend has already reached the correct state.
+  timeout: perTestTimeoutMs,
   reporter: process.env.CI ? "github" : "html",
   use: {
     baseURL:

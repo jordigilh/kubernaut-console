@@ -34,19 +34,42 @@ RULES: tuple[tuple[str, re.Pattern[bytes]], ...] = (
     ),
     (
         "credential assignment",
+        # Same-line only: YAML schema dumps contain legitimate nested keys
+        # (e.g. "credentials:" followed by "description:" on the next line)
+        # that a newline-spanning \s* would misread as a secret assignment.
+        # The negative lookbehind requires a standalone key token: hyphenated
+        # NON-credential keys like cert-manager's inject-ca-from-secret
+        # annotation (a Secret source reference, not a credential value)
+        # must not match, while real hyphenated credential keys stay covered
+        # by their own alternatives (client-secret, private-key, ...).
         re.compile(
-            rb"(?i)\b(?:password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credential(?:s)?|access[_-]?token|refresh[_-]?token|id[_-]?token)\b"
-            rb"\s*[:=]\s*[\"']?(?!<REDACTED>|null|none|true|false|\[\]|\{\})[A-Za-z0-9._~+/=-]{8,}"
+            rb"(?i)(?<![\w-])(?:password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credential(?:s)?|access[_-]?token|refresh[_-]?token|id[_-]?token)\b"
+            rb"[ \t]*[:=][ \t]*[\"']?(?!<REDACTED>|null|none|true|false|\[\]|\{\})[A-Za-z0-9._~+/=-]{8,}"
         ),
     ),
     (
         "kubeconfig credential field",
+        # Applied only to files that look like a kubeconfig (see
+        # KUBECONFIG_MARKERS below): a bare `token:`/`client-key-data:` line
+        # is a legitimate YAML key in must-gather dumps (ServiceAccount
+        # refs, event payloads) and must not fail arbitrary diagnostics.
         re.compile(rb"(?im)^\s*(?:token|client-key-data|client-certificate-data|certificate-authority-data)\s*:"),
     ),
     (
         "Kubernetes Secret object",
         re.compile(rb"(?im)^\s*kind\s*:\s*Secret\s*$"),
     ),
+)
+
+# Content markers that identify an actual kubeconfig document. The
+# kubeconfig-credential-field rule only fires in files containing one of
+# these, keeping it strong for real kubeconfig leakage without matching
+# unrelated YAML keys in sanitized diagnostics.
+KUBECONFIG_MARKERS: tuple[bytes, ...] = (
+    b"kind: Config",
+    b"kind:config",
+    b"current-context:",
+    b"client-certificate-data",
 )
 
 FORBIDDEN_NAME_PARTS = {
@@ -93,6 +116,7 @@ def main() -> None:
 
     secret_values = read_secret_files(args.secret_file)
     violations: list[tuple[Path, str]] = []
+    violation_details: list[tuple[Path, str, int, str]] = []
     seen: set[Path] = set()
 
     for path in iter_files(args.paths):
@@ -113,13 +137,31 @@ def main() -> None:
                 break
 
         for label, pattern in RULES:
+            if label == "kubeconfig credential field":
+                if not any(marker in data for marker in KUBECONFIG_MARKERS):
+                    continue
             if pattern.search(data):
                 violations.append((path, label))
+                # Diagnostic aid: report the line number and the matched KEY
+                # (never the value) so over-broad or novel patterns can be
+                # identified from the failure output alone.
+                key_extractor = re.compile(
+                    rb"(?i)\b(password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credentials?|access[_-]?token|refresh[_-]?token|id[_-]?token)\b"
+                )
+                for match in pattern.finditer(data):
+                    line = data.count(b"\n", 0, match.start()) + 1
+                    span = data[match.start():match.end()]
+                    key = key_extractor.search(span)
+                    key_name = key.group(1).decode(errors="replace") if key else "<pattern>"
+                    violation_details.append((path, label, line, key_name))
+                break
 
     if violations:
         print("Live-E2E artifact security scan failed:")
         for path, rule in sorted(set(violations), key=lambda item: (str(item[0]), item[1])):
             print(f" - {path}: {rule}")
+        for path, rule, line, key in sorted(set(violation_details), key=lambda item: (str(item[0]), item[1], item[2])):
+            print(f"   detail (value never shown): {path.name}:{line} matched key {key!r}")
         raise SystemExit(1)
 
     print(f"Live-E2E artifact security scan passed: {len(seen)} file(s)")

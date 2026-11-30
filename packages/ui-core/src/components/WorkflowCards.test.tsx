@@ -69,6 +69,28 @@ describe("WorkflowCards", () => {
     expect(screen.getByText(/Executing in \d+s/)).toBeInTheDocument();
   });
 
+  it("UT-CONSOLE-WF-006a: Execute-now click during the countdown executes immediately", () => {
+    const onExecute = vi.fn();
+    render(<WorkflowCards options={options} onExecute={onExecute} />);
+    fireEvent.click(screen.getByRole("button", { name: /execute/i }));
+    const executeNow = screen.getByRole("button", { name: /execute now \(\d+s remaining\)/i });
+    fireEvent.click(executeNow);
+    expect(onExecute).toHaveBeenCalledWith(options[0].workflowId);
+    // Countdown banner is gone; buttons are disabled post-execution.
+    expect(screen.queryByText(/Executing in/)).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-WF-006b: copying a ruled-out workflow ID does not open the confirmation", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    render(<WorkflowCards options={options} />);
+    fireEvent.click(screen.getByRole("button", { name: "ID: patch-co" }));
+    expect(writeText).toHaveBeenCalledWith("patch-configuration-v1");
+    // stopPropagation: the card's confirm flow must not have opened.
+    expect(screen.queryByText(/Are you sure you want to proceed\?/)).not.toBeInTheDocument();
+  });
+
   it("UT-CONSOLE-WF-007: shows cancel button alongside countdown after Execute click", () => {
     render(<WorkflowCards options={options} />);
     fireEvent.click(screen.getByRole("button", { name: /execute/i }));
@@ -182,6 +204,58 @@ describe("WorkflowCards", () => {
     fireEvent.change(input, { target: { value: "DBA team needed" } });
     fireEvent.click(screen.getByRole("button", { name: /submit escalation/i }));
     expect(onEscalate).toHaveBeenCalledWith("DBA team needed");
+  });
+
+  it("UT-CONSOLE-WF-020a: AC-6 — Enter key submits the escalation reason", () => {
+    const onEscalate = vi.fn();
+    render(<WorkflowCards options={options} onEscalate={onEscalate} />);
+    fireEvent.click(screen.getByRole("button", { name: /escalate to team/i }));
+    const input = screen.getByRole("textbox", { name: /escalation reason/i });
+    fireEvent.change(input, { target: { value: "Needs DBA" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onEscalate).toHaveBeenCalledWith("Needs DBA");
+    // Submitting closes the inline form and disables further actions.
+    expect(screen.queryByRole("textbox", { name: /escalation reason/i })).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-WF-020b: AC-6 — Enter with a blank reason does not submit", () => {
+    const onEscalate = vi.fn();
+    render(<WorkflowCards options={options} onEscalate={onEscalate} />);
+    fireEvent.click(screen.getByRole("button", { name: /escalate to team/i }));
+    const input = screen.getByRole("textbox", { name: /escalation reason/i });
+    fireEvent.change(input, { target: { value: "   " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onEscalate).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-WF-020c: AC-6 — Escape cancels escalation without submitting", () => {
+    const onEscalate = vi.fn();
+    render(<WorkflowCards options={options} onEscalate={onEscalate} />);
+    fireEvent.click(screen.getByRole("button", { name: /escalate to team/i }));
+    const input = screen.getByRole("textbox", { name: /escalation reason/i });
+    fireEvent.change(input, { target: { value: "draft reason" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onEscalate).not.toHaveBeenCalled();
+    // The form closes and the escalate button is offered again.
+    expect(screen.getByRole("button", { name: /escalate to team/i })).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-WF-020d: AC-6 — Cancel button aborts escalation without submitting", () => {
+    const onEscalate = vi.fn();
+    render(<WorkflowCards options={options} onEscalate={onEscalate} />);
+    fireEvent.click(screen.getByRole("button", { name: /escalate to team/i }));
+    fireEvent.change(screen.getByRole("textbox", { name: /escalation reason/i }), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: /cancel escalation/i }));
+    expect(onEscalate).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /escalate to team/i })).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-WF-020e: AC-6 — Send stays disabled until a reason is entered", () => {
+    render(<WorkflowCards options={options} onEscalate={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /escalate to team/i }));
+    expect(screen.getByRole("button", { name: /submit escalation/i })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: /escalation reason/i }), { target: { value: "x" } });
+    expect(screen.getByRole("button", { name: /submit escalation/i })).toBeEnabled();
   });
 
   // --- Reactive banner (IR-5: recovery/alignment signals surface to operator) ---
@@ -303,5 +377,24 @@ describe("WorkflowCards", () => {
       expect(screen.getByRole("button", { name: /no action needed/i })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /escalate to team/i })).toBeInTheDocument();
     });
+  });
+
+  it("UT-CONSOLE-WF-021: a bumped resetToken re-enables the card after a failed selection", () => {
+    const onExecute = vi.fn();
+    const { rerender } = render(<WorkflowCards options={options} onExecute={onExecute} />);
+    fireEvent.click(screen.getByRole("button", { name: /execute/i }));
+    fireEvent.click(screen.getByRole("button", { name: /execute now/i }));
+    expect(onExecute).toHaveBeenCalledWith(options[0].workflowId);
+    // The confirm click latches the card while the selection is in flight.
+    expect(screen.getByRole("button", { name: /execute/i })).toBeDisabled();
+
+    // The parent bumps resetToken after kubernaut_select_workflow fails:
+    // the card must re-enable so the operator can retry.
+    rerender(<WorkflowCards options={options} onExecute={onExecute} resetToken={1} />);
+    expect(screen.getByRole("button", { name: /execute/i })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /execute/i }));
+    fireEvent.click(screen.getByRole("button", { name: /execute now/i }));
+    expect(onExecute).toHaveBeenCalledTimes(2);
   });
 });

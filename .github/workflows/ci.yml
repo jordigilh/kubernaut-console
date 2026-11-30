@@ -5,6 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -23,6 +26,13 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Audit production dependencies (SI-2 / ASVS V1.7)
+        # High-severity advisory gate on production dependencies — the set
+        # shipped in the container image. Dev-tool advisories (e.g. wait-on's
+        # joi chain) do not ship and are handled by the grouped Dependabot
+        # updates instead.
+        run: pnpm audit --audit-level=high --prod
+
       - name: Lint
         run: pnpm lint
 
@@ -32,6 +42,15 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: Enforce coverage floors (SA-11 / ASVS V1.7)
+        # The >90% business-logic coverage guarantee must be enforced at
+        # merge time, not just measured: vitest fails non-zero below the
+        # thresholds in each package's vitest.config.ts (statements/lines/
+        # functions >= 90; ui-core branches at the adjudicated 88% floor).
+        run: |
+          pnpm --filter @kubernaut/ui-core exec vitest run --coverage
+          pnpm --filter @kubernaut/standalone exec vitest run --coverage
+
       - name: Verify ui-core output
         run: |
           test -f packages/ui-core/dist/index.js
@@ -39,6 +58,37 @@ jobs:
 
       - name: Verify standalone output
         run: test -d packages/standalone/dist
+
+  live-lane-scripts:
+    # SA-11 / ASVS V1.7: the live lane's shell tooling (mock-llm selector
+    # generation, bounded wrappers, must-gather triage) must not silently
+    # regress between live runs — shellcheck plus a stubbed, cluster-free
+    # regression test of the generated mock-llm ConfigMap.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Shellcheck live-lane scripts
+        run: shellcheck e2e/live/scripts/*.sh
+
+      - name: Regression-test mock-llm selector generation
+        run: bash e2e/live/scripts/test-deploy-mock-llm.sh
+
+      - name: Self-test the artifact credential scanner
+        # The scanner is an upload gate: verify it still catches real
+        # same-line credential assignments while ignoring YAML schema
+        # documentation (nested keys like "credentials:" + "description:").
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          printf 'credentials:\n  description: provider-neutral credential configuration\n' > "$fixture/crd.yaml"
+          python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/crd.yaml"
+          printf 'credentials: real-secret-value-123\n' > "$fixture/webhook.yaml"
+          if python3 e2e/live/scripts/scan-live-artifacts.py "$fixture" >/dev/null 2>&1; then
+            echo "::error::scanner failed to catch a real credential assignment" >&2
+            exit 1
+          fi
+          rm -rf "$fixture"
 
   security-scan:
     runs-on: ubuntu-latest

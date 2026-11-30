@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import {
   openConsole,
   sendChatMessage,
-  waitForInvestigationSummaryOrKnownRace,
+  waitForInvestigationSummaryOrFailure,
   crashloopTarget,
   crashloopInvestigateMessage,
   CRASHLOOP_WORKFLOW,
@@ -114,7 +114,7 @@ test.describe("Full-remediation default — workflow auto-discovery regressions"
 
     await test.step("send a plain investigate request (no 'and fix'/'remediate' wording)", async () => {
       await sendChatMessage(page, crashloopInvestigateMessage(TARGET));
-      await waitForInvestigationSummaryOrKnownRace(page);
+      await waitForInvestigationSummaryOrFailure(page);
     });
 
     await test.step("assert workflow options were auto-discovered and presented without a separate 'fix it' follow-up", async () => {
@@ -155,6 +155,6 @@ test.describe("Full-remediation default — workflow auto-discovery regressions"
 // via LIVE_E2E_INVESTIGATION_TIMEOUT_MS) plus a comfortable margin for the
 // post-RCA discovery round-trip and assertions.
 function REAL_INVESTIGATION_TIMEOUT_MS_BUFFER(): number {
-  const base = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 90_000;
+  const base = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 300_000;
   return base + 120_000;
 }

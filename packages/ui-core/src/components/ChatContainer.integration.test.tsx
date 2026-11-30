@@ -2145,4 +2145,66 @@ describe("ChatContainer Integration", () => {
       });
     });
   });
+
+  // AU-2/IR-4: the Execute path must refresh discovery before selecting.
+  // The model's kubernaut_discover_workflows turn can be skipped entirely
+  // (presentation recovery strips every tool but present_decision), which
+  // leaves the RR without a DiscoveryResult and fails select_workflow with
+  // discovery_required — the console therefore drives the bridge's
+  // discover tool itself, immediately before the selection.
+  it("IT-CONSOLE-EXEC-002: Execute refreshes kubernaut_discover_workflows before kubernaut_select_workflow", async () => {
+    vi.useRealTimers();
+    // Factory per call: a single Response body can only be read once.
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "{}" }] } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    setupFullJourneyStream();
+    render(<ChatContainer />);
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Investigate this alert" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-card-git-revert-v2")).toBeInTheDocument();
+    });
+
+    const executeButton = screen.getByRole("button", { name: /^Execute /i });
+    await act(async () => {
+      fireEvent.click(executeButton);
+    });
+    const confirmButton = screen.getByRole("button", { name: /^Execute now/i });
+    await act(async () => {
+      fireEvent.click(confirmButton);
+    });
+
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls
+          .filter((c) => c[0] === "/mcp")
+          .map((c) => JSON.parse((c[1] as RequestInit).body as string))
+          .filter((b) => b.method === "tools/call").length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    const toolCalls = fetchSpy.mock.calls
+      .filter((c) => c[0] === "/mcp")
+      .map((c) => JSON.parse((c[1] as RequestInit).body as string))
+      .filter((b) => b.method === "tools/call");
+    const names = toolCalls.map((b) => b.params.name);
+    expect(names).toEqual(["kubernaut_discover_workflows", "kubernaut_select_workflow"]);
+    const discoverArgs = toolCalls[0].params.arguments as Record<string, string>;
+    const selectArgs = toolCalls[1].params.arguments as Record<string, string>;
+    expect(discoverArgs.rr_id).toBe("rr-demo-webui-001");
+    expect(selectArgs.workflow_id).toBe("git-revert-v2");
+
+    fetchSpy.mockRestore();
+  });
 });

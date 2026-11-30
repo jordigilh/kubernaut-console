@@ -74,4 +74,53 @@ describe("mockStreamA2A (gitops-drift)", { timeout: 30000 }, () => {
     const lastPayload = JSON.parse(outputEvents[3].status.message!.parts[0].text);
     expect(lastPayload.completed).toBe(true);
   });
+
+  it("UT-CONSOLE-MOCK-006: an aborted signal stops the stream before any event", async () => {
+    const events: A2AEvent[] = [];
+    const controller = new AbortController();
+    controller.abort();
+    await mockStreamA2A("investigate the gitops drift", (e) => events.push(e), controller.signal);
+    expect(events).toHaveLength(0);
+  });
+
+  it("UT-CONSOLE-MOCK-007: a live (non-aborted) signal does not disturb the flow", async () => {
+    const events: A2AEvent[] = [];
+    const controller = new AbortController();
+    await mockStreamA2A("investigate the gitops drift", (e) => events.push(e), controller.signal);
+    expect(events.length).toBeGreaterThan(0);
+    expect(events[0].kind).toBe("status-update");
+  });
+
+  it("UT-CONSOLE-MOCK-008: aborting mid-remediation stops further execution steps", async () => {
+    const events: A2AEvent[] = [];
+    const controller = new AbortController();
+    const streaming = mockStreamA2A("Use git-revert-v2", (e) => {
+      events.push(e);
+      // Abort once the first scripted execution step has been observed.
+      if ((e as StatusUpdateEvent).metadata?.type === "output") controller.abort();
+    }, controller.signal);
+    await streaming;
+    const outputEvents = events.filter((e): e is StatusUpdateEvent => e.kind === "status-update")
+      .filter((e) => e.metadata?.type === "output");
+    expect(outputEvents.length).toBe(1);
+    // No artifact may follow an aborted remediation stream.
+    expect(events.some((e) => e.kind === "artifact-update")).toBe(false);
+  });
+
+  it("UT-CONSOLE-MOCK-009: aborting mid-investigation stops further status events", async () => {
+    const events: A2AEvent[] = [];
+    const controller = new AbortController();
+    const streaming = mockStreamA2A("investigate the gitops drift", (e) => {
+      events.push(e);
+      // Abort after the first reasoning step of the investigation flow.
+      if ((e as StatusUpdateEvent).metadata?.type === "reasoning") controller.abort();
+    }, controller.signal);
+    await streaming;
+    const statuses = events.filter((e): e is StatusUpdateEvent => e.kind === "status-update");
+    // The abort lands during the investigation loop; the stream resolves
+    // without the summary artifact and without the full step set (an
+    // unaborted investigation always ends with an artifact-update).
+    expect(statuses.length).toBeGreaterThan(0);
+    expect(events.some((e) => e.kind === "artifact-update")).toBe(false);
+  });
 });

@@ -3,10 +3,19 @@
 # runner's credential file. Every text stream is redacted before it is written.
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=kind-command-helpers.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/kind-command-helpers.sh"
+
 MODE=""
 HUB_KUBECONFIG=""
 SPOKE_KUBECONFIG=""
 OUTPUT=""
+HUB_CLUSTER_NAME=""
+SPOKE_CLUSTER_NAME=""
+MUST_GATHER_IMAGE=""
+GATEWAY_TYPE="eaigw"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -14,6 +23,10 @@ while [[ $# -gt 0 ]]; do
     --hub-kubeconfig) HUB_KUBECONFIG="${2:-}"; shift 2 ;;
     --spoke-kubeconfig) SPOKE_KUBECONFIG="${2:-}"; shift 2 ;;
     --output) OUTPUT="${2:-}"; shift 2 ;;
+    --hub-cluster-name) HUB_CLUSTER_NAME="${2:-}"; shift 2 ;;
+    --spoke-cluster-name) SPOKE_CLUSTER_NAME="${2:-}"; shift 2 ;;
+    --must-gather-image) MUST_GATHER_IMAGE="${2:-}"; shift 2 ;;
+    --gateway-type) GATEWAY_TYPE="${2:-}"; shift 2 ;;
     *) echo "error: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -25,24 +38,27 @@ chmod 700 "$OUTPUT"
 
 redact() {
   sed -E \
-    -e 's/((private[_-]?key|credentials?)[[:space:]]*[[:punct:]]?[[:space:]]*[:=][[:space:]]*)[[:punct:]]?[^[:space:],}]+/\1<REDACTED>/Ig' \
     -e 's/(Bearer[[:space:]]+)[A-Za-z0-9._~+\/-]+/\1<REDACTED>/Ig' \
-    -e 's/((api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization)[[:space:]]*[:=][[:space:]]*)[^,[:space:]}"'"'"']+/\1<REDACTED>/Ig' \
-    -e 's/("(api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization)"[[:space:]]*:[[:space:]]*")[^"]*(")/\1<REDACTED>\3/Ig'
+    -e 's/(^|[^[:alnum:]_-])((private[_-]?key|credentials?)[[:space:]]*[:=][[:space:]]*)[^[:space:],}"]+/\1\2<REDACTED>/Ig' \
+    -e 's/(^|[^[:alnum:]_-])((api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization|credentials?|access[_-]?token|refresh[_-]?token|id[_-]?token)[[:space:]]*[:=][[:space:]]*)[^,[:space:]"'"'"']+/\1\2<REDACTED>/Ig' \
+    -e 's/(^|[^[:alnum:]_-])((api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization|credentials?|access[_-]?token|refresh[_-]?token|id[_-]?token)[[:space:]]*[:=][[:space:]]*)"[^"]{8,}"/\1\2"<REDACTED>"/Ig' \
+    -e 's/("(api[_-]?key|password|passwd|secret|token|client[_-]?secret|authorization|credentials?|access[_-]?token|refresh[_-]?token|id[_-]?token)"[[:space:]]*:[[:space:]]*")[^"]*(")/\1<REDACTED>\3/Ig' \
+    -e 's/[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}/<REDACTED>/g'
 }
 
 capture() {
   local output_file="$1"; shift
   local temp_file
   temp_file="$(mktemp)"
-  "$@" >"$temp_file" 2>&1 || echo "command exited non-zero: $*" >>"$temp_file"
+  run_bounded "$KIND_DIAGNOSTIC_PROCESS_TIMEOUT_SECONDS" "$@" >"$temp_file" 2>&1 \
+    || echo "command exited non-zero: $*" >>"$temp_file"
   redact <"$temp_file" >"$output_file"
   rm -f "$temp_file"
 }
 
 capture_kube() {
   local kubeconfig="$1" output_file="$2"; shift 2
-  capture "$output_file" kubectl --kubeconfig "$kubeconfig" "$@"
+  capture "$output_file" kubectl_with_timeout --kubeconfig "$kubeconfig" "$@"
 }
 
 collect_cluster() {
@@ -66,16 +82,144 @@ collect_cluster() {
   # Logs are useful for controller failures but are the highest-risk diagnostic
   # stream. Restrict collection to platform pods and redact before persistence.
   local pods pod
-  pods="$(kubectl --kubeconfig "$kubeconfig" get pods -n kubernaut-system -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+  pods="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get pods -n kubernaut-system -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
   while IFS= read -r pod; do
     [[ -z "$pod" || "$pod" =~ [^a-zA-Z0-9.-] ]] && continue
     capture_kube "$kubeconfig" "$directory/log-${pod}.txt" logs "$pod" --all-containers=true --tail=250 --timestamps=true
   done <<<"$pods"
 }
 
+# Must-gather collection mirrors upstream's DD-TESTING-003 invocation
+# (kubernaut test/infrastructure/must_gather_image.go): the image runs as a
+# local podman container joined to the cluster's own "kind" network with an
+# internal ("kind get kubeconfig --internal") kubeconfig — the run kubeconfig
+# targets 127.0.0.1:<mapped-port>, which is unreachable from a container on
+# the kind network. The image sanitizes its own output; the lane's credential
+# scan still covers it because it lands under $OUTPUT.
+KIND_MUST_GATHER_TIMEOUT_SECONDS=600
+KIND_LOGS_TIMEOUT_SECONDS=180
+
+# kind may print provider banner lines ("using podman due to
+# KIND_EXPERIMENTAL_PROVIDER") ahead of the kubeconfig YAML on the same
+# stream; drop everything before the first apiVersion: line (mirrors
+# upstream's stripKindProviderBanner) so kubectl inside must-gather can
+# parse the file.
+write_internal_kubeconfig() {
+  local cluster_name="$1" dest="$2"
+  run_bounded "$KIND_KUBECTL_PROCESS_TIMEOUT_SECONDS" \
+    kind get kubeconfig --name "$cluster_name" --internal \
+    | awk 'found {print} /^apiVersion:/ {print; found=1}' >"$dest"
+  [[ -s "$dest" ]] || return 1
+  chmod 600 "$dest"
+}
+
+gateway_extra_namespaces() {
+  # Mirror kubernaut cmd/must-gather: mesh/gateway infra namespaces that
+  # DeployFleetCoreInfra creates outside kubernaut-system/kubernaut-workflows
+  # exist only in fleet topology.
+  [[ "$MODE" == "fleet" ]] || return 0
+  case "$GATEWAY_TYPE" in
+    eaigw) printf '%s\n' envoy-gateway-system envoy-ai-gateway-system ;;
+    kuadrant) printf '%s\n' mcp-system gateway-system istio-system ;;
+    *) return 0 ;;
+  esac
+}
+
+collect_must_gather() {
+  local cluster_name="$1" directory="$2" extra_ns
+  command -v podman >/dev/null 2>&1 || { echo "podman unavailable; skipping must-gather for ${cluster_name}" >&2; return 0; }
+  command -v kind >/dev/null 2>&1 || { echo "kind unavailable; skipping must-gather for ${cluster_name}" >&2; return 0; }
+  mkdir -p "$directory"
+
+  local kubeconfig_file
+  kubeconfig_file="$(mktemp "${directory}/kubeconfig-internal-XXXXXX.yaml")"
+  if ! write_internal_kubeconfig "$cluster_name" "$kubeconfig_file"; then
+    echo "kind get kubeconfig --internal failed for ${cluster_name}; falling back to kind logs" >&2
+    rm -f "$kubeconfig_file"
+    collect_kind_logs "$cluster_name" "$directory"
+    return 0
+  fi
+
+  local args=(
+    run --rm
+    --network kind
+    -e KUBECONFIG=/kubeconfig/kubeconfig-internal.yaml
+    -v "${kubeconfig_file}:/kubeconfig/kubeconfig-internal.yaml:ro,Z"
+    -v "${directory}:/must-gather:Z"
+    "$MUST_GATHER_IMAGE"
+    --dest-dir=/must-gather
+    --namespace=kubernaut-system
+    --workflow-namespace=kubernaut-workflows
+  )
+  while IFS= read -r extra_ns; do
+    [[ -n "$extra_ns" ]] && args+=("--extra-namespace=${extra_ns}")
+  done < <(gateway_extra_namespaces)
+
+  run_bounded "$KIND_MUST_GATHER_TIMEOUT_SECONDS" podman "${args[@]}" \
+    >"${directory}/must-gather-run.log" 2>&1
+  local status=$?
+  rm -f "$kubeconfig_file"
+
+  # The image writes kubernaut-must-gather-<timestamp>/ (and a .tar.gz) at
+  # the mount root. Treat "no collection and non-zero exit" as a hard miss
+  # and fall back to kind export logs (mirrors upstream ci-pipeline.yml).
+  if [[ $status -ne 0 ]] && ! ls "${directory}"/kubernaut-must-gather-* >/dev/null 2>&1; then
+    echo "must-gather produced no collection for ${cluster_name} (exit ${status}); falling back to kind logs" >&2
+    collect_kind_logs "$cluster_name" "$directory"
+  fi
+}
+
+collect_kind_logs() {
+  local cluster_name="$1" directory="$2"
+  command -v kind >/dev/null 2>&1 || return 0
+  run_bounded "$KIND_LOGS_TIMEOUT_SECONDS" \
+    kind export logs --name "$cluster_name" "${directory}/kind-logs" \
+    >"${directory}/kind-logs-export.log" 2>&1 \
+    || echo "kind export logs failed for ${cluster_name}" >&2
+}
+
+# must-gather runs its own sanitizer, but the lane's upload scan is
+# deliberately stricter: observed residuals are JWTs in service logs and
+# credential-shaped assignments in webhook/CRD config dumps, and the
+# sanitizer keeps *.pre-sanitize backups that hold the unredacted
+# originals. Delete the backups and apply the lane's redaction (which
+# mirrors scan-live-artifacts.py's rules) to every remaining text file
+# before the scan sees the output.
+redact_must_gather_output() {
+  local directory file
+  for directory in "$OUTPUT"/must-gather-hub "$OUTPUT"/must-gather-spoke; do
+    [[ -d "$directory" ]] || continue
+    find "$directory" -type f -name "*.pre-sanitize" -delete
+    while IFS= read -r -d '' file; do
+      # Skip binaries and oversized files; sed on them would corrupt or stall.
+      [[ "$(wc -c <"$file")" -gt 2097152 ]] && continue
+      grep -Iq . "$file" 2>/dev/null || continue
+      redact <"$file" >"${file}.redacted" 2>/dev/null && mv "${file}.redacted" "$file"
+      # Post-redaction audit aid: if a credential-assignment shape survives
+      # redaction, log the file, line, and KEY (never the value) so the
+      # failure is diagnosable from the step log even when the upload is
+      # blocked by the scan.
+      grep -inE "(^|[^[:alnum:]_-])(password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credentials?|access[_-]?token|refresh[_-]?token|id[_-]?token)[[:space:]]*[:=][[:space:]]*[^[:space:],}][^[:space:],}]*" "$file" 2>/dev/null \
+        | grep -viE "<REDACTED>|:[[:space:]]*(null|none|true|false)([[:space:],}]|$)" \
+        | while IFS= read -r match; do
+            printf 'post-redaction credential-shape survivor: %s (value masked)\n' \
+              "$(printf '%s' "$match" | sed -E 's/(:[[:space:]]*).+$/\1<VALUE-MASKED>/')" >&2
+          done
+    done < <(find "$directory" -type f -print0)
+  done
+}
+
 collect_cluster hub "$HUB_KUBECONFIG"
 if [[ "$MODE" == "fleet" && -s "$SPOKE_KUBECONFIG" ]]; then
   collect_cluster spoke "$SPOKE_KUBECONFIG"
+fi
+
+if [[ -n "$MUST_GATHER_IMAGE" && -n "$HUB_CLUSTER_NAME" ]]; then
+  collect_must_gather "$HUB_CLUSTER_NAME" "$OUTPUT/must-gather-hub"
+  if [[ "$MODE" == "fleet" && -n "$SPOKE_CLUSTER_NAME" ]]; then
+    collect_must_gather "$SPOKE_CLUSTER_NAME" "$OUTPUT/must-gather-spoke"
+  fi
+  redact_must_gather_output
 fi
 
 if command -v podman >/dev/null 2>&1; then
@@ -90,6 +234,7 @@ cat >"$OUTPUT/README.txt" <<EOF
 Diagnostics are sanitized and contain no Kubernetes Secret values.
 Mode: ${MODE}
 Hub kubeconfig: ${HUB_KUBECONFIG}
+Must-gather image: ${MUST_GATHER_IMAGE:-not configured}
 EOF
 if [[ "$MODE" == "fleet" ]]; then
   echo "Spoke kubeconfig: ${SPOKE_KUBECONFIG}" >>"$OUTPUT/README.txt"

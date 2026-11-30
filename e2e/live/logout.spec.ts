@@ -15,7 +15,11 @@ test.describe("Authenticated Console logout", () => {
     }, { previousText });
 
     await page.goto("/");
-    await expect(page.getByText(previousText)).toBeVisible();
+    // #190 (page-memory chat): a fresh page owner never adopts legacy
+    // sessionStorage transcripts, so the private message must NOT render
+    // even before logout — privacy holds from mount, not just after.
+    await expect(page.getByText(previousText)).not.toBeVisible();
+    await expect(page.locator(".kn-chat")).toBeVisible();
 
     const profile = page.locator(".kn-header-avatar");
     await expect(profile).toHaveAttribute("title", expectedIdentity);
