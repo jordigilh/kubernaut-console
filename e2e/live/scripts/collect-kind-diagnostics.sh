@@ -99,6 +99,34 @@ collect_cluster() {
   done <<<"$pods"
 }
 
+# Capture mock-llm's verification API (/api/test/*, the same endpoints
+# upstream's integration tests drive through test/testutil/mockllm.Client):
+# every tool call the mock SERVED with its full arguments — the response
+# payloads that the per-request log line omits. The production image is
+# scratch (no shell), so the endpoints are reached through a runner-side
+# port-forward. Read-only GETs; redaction applies like every other stream.
+capture_mockllm_verification() {
+  local kubeconfig="$1" directory="$2" pod pf_pid ep ready=false
+  command -v curl >/dev/null 2>&1 || return 0
+  pod="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get pods -n kubernaut-system -l app=mock-llm -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  [[ -n "$pod" && ! "$pod" =~ [^a-zA-Z0-9.-] ]] || return 0
+  kubectl_with_timeout --kubeconfig "$kubeconfig" port-forward "pod/${pod}" 18080:8080 >/dev/null 2>&1 &
+  pf_pid=$!
+  for _ in $(seq 1 20); do
+    if curl -sf --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>&1; then ready=true; break; fi
+    sleep 0.5
+  done
+  if [[ "$ready" == true ]]; then
+    for ep in tool-calls scenario dag-path request-count headers; do
+      capture "$directory/mock-llm-${ep}.json" curl -sf --max-time 10 "http://127.0.0.1:18080/api/test/${ep}"
+    done
+  else
+    echo "mock-llm verification API not reachable via port-forward" >"$directory/mock-llm-verification-unreachable.txt"
+  fi
+  kill "$pf_pid" 2>/dev/null || true
+  wait "$pf_pid" 2>/dev/null || true
+}
+
 # Must-gather collection mirrors upstream's DD-TESTING-003 invocation
 # (kubernaut test/infrastructure/must_gather_image.go): the image runs as a
 # local podman container joined to the cluster's own "kind" network with an
@@ -220,8 +248,10 @@ redact_must_gather_output() {
 }
 
 collect_cluster hub "$HUB_KUBECONFIG"
+capture_mockllm_verification "$HUB_KUBECONFIG" "$OUTPUT/hub"
 if [[ "$MODE" == "fleet" && -s "$SPOKE_KUBECONFIG" ]]; then
   collect_cluster spoke "$SPOKE_KUBECONFIG"
+  capture_mockllm_verification "$SPOKE_KUBECONFIG" "$OUTPUT/spoke"
 fi
 
 if [[ -n "$MUST_GATHER_IMAGE" && -n "$HUB_CLUSTER_NAME" ]]; then
