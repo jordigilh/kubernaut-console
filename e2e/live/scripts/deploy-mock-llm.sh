@@ -232,12 +232,13 @@ YAML
 # schema carries the RCA through typed fields (root_cause/severity/
 # contributing_factors) that flow into analysisJSON — the final
 # submit_result_with_workflow payload is complete and the
-# "RCA requires human review" gate clears. force_text: true lets the
-# non-discovery turns (including the investigator's validation
-# self-correction prompts) serve the analysis text instead of tool calls
-# with empty Content. The tool_call is still required by the schema; its
-# name keeps the first-turn proposal phase-correct (submit_result is the
-# RCA-phase tool the trusted phase policy expects).
+# "RCA requires human review" gate clears. force_text is deliberately
+# NOT set: run 46420471770 showed it breaks the discovery turns, which
+# need tool calls for the three-step protocol (the typed RCA fields
+# alone fixed the self-correction "empty JSON content" failures). The
+# tool_call is still required by the schema; its name keeps the
+# first-turn proposal phase-correct (submit_result is the RCA-phase
+# tool the trusted phase policy expects).
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" severity="$5" ns="$6" kind="$7" name="$8" api_version="$9"
   local uuid
@@ -253,7 +254,6 @@ emit_signal_selector() {
         contributing_factors:
           - "Fixture condition intentionally induced for the live lane"
           - "Signal ${signal} fired from the fixture's Prometheus rule"
-        force_text: true
         tool_call:
           name: "submit_result"
 YAML

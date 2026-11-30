@@ -115,14 +115,14 @@ sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
-assert sig["force_text"] is True, "force_text lets self-correction turns serve text instead of tool calls with empty Content"
+assert "force_text" not in sig, "force_text breaks discovery turns: the three-step protocol needs tool calls (run 46420471770)"
 assert sig["action_type"] == "FixStatefulSetPVC", "signal selectors must carry the workflow's real action type (the discovery planner queries list_workflows by it)"
 cl = by["console_e2e_signal_crashloop"]
 assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
 assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is RestartDeployment (crashloop-config-fix) which no catalog workflow matches"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
-assert sorted(cfg["scenarios"]) == ["crashloop", "console_e2e_signal_crashloop", "console_e2e_signal_memory", "console_e2e_signal_statefulset", "oomkilled"], "scenario overrides"
+assert sorted(cfg["scenarios"]) == ["console_e2e_signal_crashloop", "console_e2e_signal_memory", "console_e2e_signal_statefulset", "crashloop", "oomkilled"], "scenario overrides"
 for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "signal selectors need the confidence override (respondWithSubmitToolCall rebuilds from typed fields)"
 print("fleet manifest OK")
