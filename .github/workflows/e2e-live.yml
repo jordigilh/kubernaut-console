@@ -1217,6 +1217,19 @@ jobs:
               >"${proof_log}" 2>&1 &
             proof_pid=$!
           fi
+          # WFE job pods are deleted by the WorkflowExecution controller
+          # before the post-suite diagnostics run; watch their logs live.
+          e2e/live/scripts/watch-wf-job-logs.sh \
+            --kubeconfig "${HUB_KUBECONFIG}" \
+            --output-dir "${LIVE_E2E_DIAGNOSTICS_ROOT}/wf-job-logs-hub" &
+          wf_watch_pid=$!
+          wf_spoke_watch_pid=""
+          if [[ "${MODE}" == "fleet" ]]; then
+            e2e/live/scripts/watch-wf-job-logs.sh \
+              --kubeconfig "${SPOKE_KUBECONFIG}" \
+              --output-dir "${LIVE_E2E_DIAGNOSTICS_ROOT}/wf-job-logs-spoke" &
+            wf_spoke_watch_pid=$!
+          fi
           pnpm exec playwright test --config=playwright.live-kind.config.ts
           playwright_status=$?
           proof_status=0
@@ -1228,6 +1241,14 @@ jobs:
               kill "${proof_pid}" 2>/dev/null || true
               wait "${proof_pid}" 2>/dev/null || true
             fi
+          fi
+          # Let the watchers capture the final job output, then stop them.
+          sleep 5
+          kill "${wf_watch_pid}" 2>/dev/null || true
+          wait "${wf_watch_pid}" 2>/dev/null || true
+          if [[ -n "${wf_spoke_watch_pid}" ]]; then
+            kill "${wf_spoke_watch_pid}" 2>/dev/null || true
+            wait "${wf_spoke_watch_pid}" 2>/dev/null || true
           fi
           echo "status=${playwright_status}" >> "${GITHUB_OUTPUT}"
           if [[ "${playwright_status}" -ne 0 ]]; then
