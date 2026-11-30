@@ -115,6 +115,8 @@ sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
+ap = by["console_e2e_approval"]
+assert ap["root_cause"] and ap["severity"] and ap["contributing_factors"] and ap["workflow_id"], "interactive chat selectors need typed RCA + workflow_id: the interactive-session discover re-extracts the RCA from the AF conversation, which matches the chat selector, and rcaOnlyJSON builds it from these typed fields"
 args = sig["tool_call"]["arguments"]
 rca = args["root_cause_analysis"]
 assert rca["summary"] and rca["severity"] and rca["causal_chain"], "the scripted submit's arguments must carry a complete RCA (the DAG serves them verbatim on first/correction turns)"
@@ -128,7 +130,7 @@ assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
 assert sorted(cfg["scenarios"]) == ["console_e2e_signal_crashloop", "console_e2e_signal_memory", "console_e2e_signal_statefulset", "crashloop", "oomkilled"], "scenario overrides"
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop"):
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_full_remediation", "console_e2e_lifecycle"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "signal selectors need the confidence override (respondWithSubmitToolCall rebuilds from typed fields)"
 print("fleet manifest OK")
 PY

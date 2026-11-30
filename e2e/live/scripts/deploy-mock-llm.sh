@@ -89,7 +89,8 @@ done
 # selector-registered scenarios (registry_default.go:181). Without this,
 # analysisJSON emits confidence 0 and the AA marks "Low confidence
 # workflow, requires human review".
-for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop; do
+for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
+  console_e2e_approval console_e2e_approval_decline console_e2e_full_remediation console_e2e_lifecycle; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -140,6 +141,16 @@ cluster_id_arg_yaml() {
 # present_decision payload carries rr_id (resolved from the investigate
 # result) because the Console's execute path reads it from the decision
 # artifact to drive kubernaut_select_workflow.
+# The typed RCA fields (root_cause/severity/contributing_factors, kubernaut#2732)
+# and workflow_id matter beyond the chat chain: an INTERACTIVE session's
+# discover re-extracts the RCA from the AF conversation (which matches this
+# keyword selector, not the signal selector), and respondWithRCAExtraction
+# serves rcaOnlyJSON built from these typed cfg fields — without them the
+# extraction is empty and select_workflow blocks with "RCA requires human
+# review" (runs 46455858181-46482610734: the autonomous path selects fine
+# from the stored signal-selector RCA; only the interactive Execute path
+# failed). No remediation_target: a hardcoded target fails the
+# apiVersionValidationGate across fixtures.
 emit_interactive_selector() {
   local sel_name="$1" ns="$2" kind="$3" name="$4" api_version="$5" \
     workflow_name="$6" severity="$7" summary="$8"
@@ -163,6 +174,11 @@ emit_interactive_selector() {
         caller: "af"
         keywords: ["${ns}"]
         match_last_only: false
+        workflow_id: "${uuid}"
+        root_cause: "${summary}"
+        severity: "${severity}"
+        contributing_factors:
+          - "Fixture condition intentionally induced for the live lane"
         tool_call:
           name: "kubernaut_investigate"
           arguments:
