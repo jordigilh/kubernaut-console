@@ -239,9 +239,13 @@ YAML
 #     HumanReviewNeeded → select blocked with "RCA requires human review"
 #     (run 46469495396: 2 submit_result + 1 workflow submit per session, the
 #     first always parse-failing; selects failing on exactly that flag).
-# The arguments carry a complete target-less analysis (a remediation_target
+# The arguments carry a complete target-less RCA (a remediation_target
 # would fail the apiVersionValidationGate across the fixtures sharing the
-# signal) with selected_workflow so correction-turn validation passes.
+# signal) — but NO selected_workflow: run 46251962141 and 46477198690 both
+# show a workflow binding in the RCA-phase submit fails selection
+# validation before discovery has populated the session allowlist
+# (HumanReviewNeeded → select blocked); run 46234907586's workflow-less
+# payload parsed clean with no review gate.
 # force_text is deliberately NOT set: run 46420471770 showed it breaks the
 # discovery turns, which need tool calls for the three-step protocol.
 emit_signal_selector() {
@@ -277,10 +281,6 @@ emit_signal_selector() {
             confidence: 0.95
             investigation_outcome: "actionable"
             actionable: true
-            selected_workflow:
-              workflow_id: "${uuid}"
-              confidence: 0.95
-              rationale: "Scripted console live-E2E fixture workflow"
 YAML
 }
 
