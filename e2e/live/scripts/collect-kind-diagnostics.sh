@@ -113,7 +113,10 @@ capture_mockllm_verification() {
   # Raw kubectl, NOT kubectl_with_timeout: the request-timeout flag and the
   # run_bounded wrapper both kill a long-lived port-forward (run 46449723734:
   # "verification API not reachable" with the forward dying immediately).
-  kubectl --kubeconfig "$kubeconfig" port-forward "pod/${pod}" 18080:8080 >/dev/null 2>&1 &
+  # Capture the forward's own output for diagnosis (run 46455858181: still
+  # unreachable with raw kubectl; the marker file now includes the reason).
+  kubectl --kubeconfig "$kubeconfig" port-forward --address=127.0.0.1 \
+    "pod/${pod}" 18080:8080 >"$directory/mock-llm-portforward.log" 2>&1 &
   pf_pid=$!
   for _ in $(seq 1 20); do
     if curl -sf --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>&1; then ready=true; break; fi
@@ -124,7 +127,12 @@ capture_mockllm_verification() {
       capture "$directory/mock-llm-${ep}.json" curl -sf --max-time 10 "http://127.0.0.1:18080/api/test/${ep}"
     done
   else
-    echo "mock-llm verification API not reachable via port-forward" >"$directory/mock-llm-verification-unreachable.txt"
+    {
+      echo "mock-llm verification API not reachable via port-forward (pod ${pod})"
+      echo "--- port-forward output ---"
+      cat "$directory/mock-llm-portforward.log" 2>/dev/null
+      kill "$pf_pid" 2>/dev/null || true
+    } >"$directory/mock-llm-verification-unreachable.txt"
   fi
   kill "$pf_pid" 2>/dev/null || true
   wait "$pf_pid" 2>/dev/null || true
