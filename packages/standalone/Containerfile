@@ -35,8 +35,8 @@ RUN nginx -t
 # paths; the container runs as non-root USER 1001 and would exit at startup
 # (permission denied on error.log / temp dirs). Restore the image's 1001:0
 # ownership so the arbitrary-uid group pattern keeps working.
-RUN chown -R 1001:0 /var/lib/nginx /var/log/nginx /run/nginx \
-    && chmod -R g=u /var/lib/nginx /var/log/nginx /run/nginx
+RUN chown -R 1001:0 /var/lib/nginx /var/log/nginx \
+    && chmod -R g=u /var/lib/nginx /var/log/nginx
 # Diagnostic: start nginx exactly as the runtime does (USER 1001, daemon
 # off) and surface its stderr in the build log. The step succeeds when
 # nginx survives 3 seconds.
