@@ -110,7 +110,10 @@ capture_mockllm_verification() {
   command -v curl >/dev/null 2>&1 || return 0
   pod="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get pods -n kubernaut-system -l app=mock-llm -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
   [[ -n "$pod" && ! "$pod" =~ [^a-zA-Z0-9.-] ]] || return 0
-  kubectl_with_timeout --kubeconfig "$kubeconfig" port-forward "pod/${pod}" 18080:8080 >/dev/null 2>&1 &
+  # Raw kubectl, NOT kubectl_with_timeout: the request-timeout flag and the
+  # run_bounded wrapper both kill a long-lived port-forward (run 46449723734:
+  # "verification API not reachable" with the forward dying immediately).
+  kubectl --kubeconfig "$kubeconfig" port-forward "pod/${pod}" 18080:8080 >/dev/null 2>&1 &
   pf_pid=$!
   for _ in $(seq 1 20); do
     if curl -sf --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>&1; then ready=true; break; fi
@@ -224,7 +227,7 @@ collect_kind_logs() {
   # kubernaut-workflows pod logs (the WFE jobs) from the node export so the
   # artifact does not duplicate the must-gather's content.
   if [[ -d "${directory}/kind-logs" ]]; then
-    find "${directory}"/kind-logs-*/pods -maxdepth 1 -mindepth 1 -type d \
+    find "${directory}/kind-logs/pods" -maxdepth 1 -mindepth 1 -type d \
       ! -name 'kubernaut-workflows_*' -exec rm -rf {} + 2>/dev/null || true
   fi
 }
