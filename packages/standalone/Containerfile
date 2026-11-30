@@ -28,6 +28,9 @@ USER 0
 RUN dnf -y upgrade --refresh \
     && rpm -q curl-minimal libcurl-minimal glibc openssl-libs sqlite-libs util-linux-core vim-minimal \
     && dnf clean all
+# Build-time config validation: fail the build (with the nginx error in the
+# log) if the upgraded packages break the stock nginx configuration.
+RUN nginx -t
 COPY --from=build /build/packages/standalone/dist /opt/app-root/src
 
 USER 1001
