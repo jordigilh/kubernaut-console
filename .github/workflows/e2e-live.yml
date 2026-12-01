@@ -208,15 +208,10 @@ jobs:
           # mirroring upstream kubernaut's own FP/fleet lanes. The resolved SHA
           # is still format-checked above and recorded in the provenance
           # manifest, so every run is traceable to the exact operator commit.
-          # TEMPORARY (kubernaut#2738): operator main's console-role rename
-          # (#692) is ahead of kubernaut's demo binding code, so HEAD fails
-          # provisioning at the RBAC SAR check. Default the nightly to the
-          # last-good pre-rename SHA until the binding side catches up; an
-          # explicit dispatch operator_ref still overrides this.
-          if [[ -z "${REQUESTED_OPERATOR_REF:-}" ]]; then
-            operator_sha="7b9945c691dca807290af0104de7f802cd004d55"
-            echo "operator pinned to pre-#692 SHA (kubernaut#2738 skew): ${operator_sha}"
-          fi
+          # (The kubernaut#2738 rename skew is resolved: kubernaut#2722 landed
+          # the fixed-name console-role bindings on kubernaut main, so HEAD
+          # operator + HEAD kubernaut compose again. The temporary pre-#692
+          # pin default was removed 2026-12-01.)
           [[ "${scenarios_sha}" == "dfd70158c8c702d6c201071ebea1ee541424d33a" ]] || {
             echo "::error::demo_scenarios_ref is not an approved live-E2E pin"
             exit 1
