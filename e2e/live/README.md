@@ -34,7 +34,7 @@ verify the expected target-state change on the spoke.
 |---|---|
 | Kubernaut | current `main` HEAD at run time (`git ls-remote`); exact SHA recorded in the provenance manifest |
 | kubernaut-operator | current `main` HEAD at run time; exact SHA recorded in the provenance manifest |
-| demo scenarios | `0af47027d654bc5bf9ed055790c0311642b43be1` |
+| demo scenarios | `dfd70158c8c702d6c201071ebea1ee541424d33a` |
 | Kind / kubectl / Helm | `v0.32.0` / `v1.36.1` / `v3.18.6` |
 | Fleet gateway | EAIGW by default; Kuadrant is a dispatch choice |
 | Browser login | `sre-user` / `password` in the disposable demo only |

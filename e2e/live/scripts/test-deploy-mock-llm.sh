@@ -114,17 +114,28 @@ assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remedia
 sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
-rca = sig["tool_call"]["arguments"]["root_cause_analysis"]
-assert rca["severity"] and rca["summary"] and rca["causal_chain"], "submit_result must carry a complete RCA or KA's parse fails and the grounding guard strips the console's decision artifact"
-assert "remediation_target" not in rca, "a hardcoded target fails the apiVersionValidationGate for RRs from other fixture namespaces (HumanReviewNeeded → select blocked)"
+assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
+ap = by["console_e2e_approval"]
+assert ap["root_cause"] and ap["severity"] and ap["contributing_factors"] and ap["workflow_id"], "interactive chat selectors need typed RCA + workflow_id: the interactive-session discover re-extracts the RCA from the AF conversation, which matches the chat selector, and rcaOnlyJSON builds it from these typed fields"
+args = sig["tool_call"]["arguments"]
+rca = args["root_cause_analysis"]
+assert rca["summary"] and rca["severity"] and rca["causal_chain"], "the scripted submit's arguments must carry a complete RCA (the DAG serves them verbatim on first/correction turns)"
+assert "remediation_target" not in rca, "a hardcoded target fails the apiVersionValidationGate for RRs from other fixture namespaces"
+assert "selected_workflow" not in args, "a workflow binding in the RCA-phase submit fails selection validation before discovery populates the session allowlist (runs 46251962141, 46477198690)"
+assert "force_text" not in sig, "force_text breaks discovery turns: the three-step protocol needs tool calls (run 46420471770)"
 assert sig["action_type"] == "FixStatefulSetPVC", "signal selectors must carry the workflow's real action type (the discovery planner queries list_workflows by it)"
 cl = by["console_e2e_signal_crashloop"]
 assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
 assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is RestartDeployment (crashloop-config-fix) which no catalog workflow matches"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
-assert sorted(cfg["scenarios"]) == ["crashloop", "console_e2e_signal_crashloop", "console_e2e_signal_memory", "console_e2e_signal_statefulset", "oomkilled"], "scenario overrides"
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop"):
+assert sorted(cfg["scenarios"]) == [
+    "console_e2e_approval", "console_e2e_approval_decline",
+    "console_e2e_full_remediation", "console_e2e_lifecycle",
+    "console_e2e_signal_crashloop", "console_e2e_signal_memory",
+    "console_e2e_signal_statefulset", "crashloop", "oomkilled",
+], "scenario overrides"
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_full_remediation", "console_e2e_lifecycle"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "signal selectors need the confidence override (respondWithSubmitToolCall rebuilds from typed fields)"
 print("fleet manifest OK")
 PY

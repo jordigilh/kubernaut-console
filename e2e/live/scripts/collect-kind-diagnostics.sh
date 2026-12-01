@@ -87,6 +87,55 @@ collect_cluster() {
     [[ -z "$pod" || "$pod" =~ [^a-zA-Z0-9.-] ]] && continue
     capture_kube "$kubeconfig" "$directory/log-${pod}.txt" logs "$pod" --all-containers=true --tail=250 --timestamps=true
   done <<<"$pods"
+
+  # WFE job pods (kubernaut-workflows) run the actual remediation Jobs; their
+  # container output is the only evidence for BackoffLimitExceeded failures
+  # (run 46430292251: the WorkflowExecution failed with no pod log captured).
+  # Terminated-pod logs remain retrievable while the Job object exists.
+  pods="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get pods -n kubernaut-workflows -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+  while IFS= read -r pod; do
+    [[ -z "$pod" || "$pod" =~ [^a-zA-Z0-9.-] ]] && continue
+    capture_kube "$kubeconfig" "$directory/wf-log-${pod}.txt" logs "$pod" --all-containers=true --tail=250 --timestamps=true
+  done <<<"$pods"
+}
+
+# Capture mock-llm's verification API (/api/test/*, the same endpoints
+# upstream's integration tests drive through test/testutil/mockllm.Client):
+# every tool call the mock SERVED with its full arguments — the response
+# payloads that the per-request log line omits. The production image is
+# scratch (no shell), so the endpoints are reached through a runner-side
+# port-forward. Read-only GETs; redaction applies like every other stream.
+capture_mockllm_verification() {
+  local kubeconfig="$1" directory="$2" pod pf_pid ep ready=false
+  command -v curl >/dev/null 2>&1 || return 0
+  pod="$(kubectl_with_timeout --kubeconfig "$kubeconfig" get pods -n kubernaut-system -l app=mock-llm -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  [[ -n "$pod" && ! "$pod" =~ [^a-zA-Z0-9.-] ]] || return 0
+  # Raw kubectl, NOT kubectl_with_timeout: the request-timeout flag and the
+  # run_bounded wrapper both kill a long-lived port-forward (run 46449723734:
+  # "verification API not reachable" with the forward dying immediately).
+  # Capture the forward's own output for diagnosis (run 46455858181: still
+  # unreachable with raw kubectl; the marker file now includes the reason).
+  kubectl --kubeconfig "$kubeconfig" port-forward --address=127.0.0.1 \
+    -n kubernaut-system "pod/${pod}" 18080:8080 >"$directory/mock-llm-portforward.log" 2>&1 &
+  pf_pid=$!
+  for _ in $(seq 1 20); do
+    if curl -sf --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>&1; then ready=true; break; fi
+    sleep 0.5
+  done
+  if [[ "$ready" == true ]]; then
+    for ep in tool-calls scenario dag-path request-count headers; do
+      capture "$directory/mock-llm-${ep}.json" curl -sf --max-time 10 "http://127.0.0.1:18080/api/test/${ep}"
+    done
+  else
+    {
+      echo "mock-llm verification API not reachable via port-forward (pod ${pod})"
+      echo "--- port-forward output ---"
+      cat "$directory/mock-llm-portforward.log" 2>/dev/null
+      kill "$pf_pid" 2>/dev/null || true
+    } >"$directory/mock-llm-verification-unreachable.txt"
+  fi
+  kill "$pf_pid" 2>/dev/null || true
+  wait "$pf_pid" 2>/dev/null || true
 }
 
 # Must-gather collection mirrors upstream's DD-TESTING-003 invocation
@@ -166,6 +215,12 @@ collect_must_gather() {
   if [[ $status -ne 0 ]] && ! ls "${directory}"/kubernaut-must-gather-* >/dev/null 2>&1; then
     echo "must-gather produced no collection for ${cluster_name} (exit ${status}); falling back to kind logs" >&2
     collect_kind_logs "$cluster_name" "$directory"
+  else
+    # Always export node logs too: the kind nodes' /var/log/pods retains
+    # container output for pods the WorkflowExecution controller already
+    # deleted (failed WFE job pods, runs 46430292251-46443835595) — the
+    # only surviving copy of the remediation job's failure output.
+    collect_kind_logs "$cluster_name" "$directory"
   fi
 }
 
@@ -176,6 +231,13 @@ collect_kind_logs() {
     kind export logs --name "$cluster_name" "${directory}/kind-logs" \
     >"${directory}/kind-logs-export.log" 2>&1 \
     || echo "kind export logs failed for ${cluster_name}" >&2
+  # The must-gather already covers platform-namespace logs; keep only the
+  # kubernaut-workflows pod logs (the WFE jobs) from the node export so the
+  # artifact does not duplicate the must-gather's content.
+  if [[ -d "${directory}/kind-logs" ]]; then
+    find "${directory}/kind-logs/pods" -maxdepth 1 -mindepth 1 -type d \
+      ! -name 'kubernaut-workflows_*' -exec rm -rf {} + 2>/dev/null || true
+  fi
 }
 
 # must-gather runs its own sanitizer, but the lane's upload scan is
@@ -210,8 +272,10 @@ redact_must_gather_output() {
 }
 
 collect_cluster hub "$HUB_KUBECONFIG"
+capture_mockllm_verification "$HUB_KUBECONFIG" "$OUTPUT/hub"
 if [[ "$MODE" == "fleet" && -s "$SPOKE_KUBECONFIG" ]]; then
   collect_cluster spoke "$SPOKE_KUBECONFIG"
+  capture_mockllm_verification "$SPOKE_KUBECONFIG" "$OUTPUT/spoke"
 fi
 
 if [[ -n "$MUST_GATHER_IMAGE" && -n "$HUB_CLUSTER_NAME" ]]; then

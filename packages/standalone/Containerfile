@@ -1,5 +1,5 @@
-# registry.access.redhat.com/ubi9/nodejs-22-minimal:1-1773232371 (linux/amd64, linux/arm64)
-FROM registry.access.redhat.com/ubi9/nodejs-22-minimal:1-1773232371@sha256:5cde8b1e0ad0df74673a30114c1136d551f6df745f77430e3d271e2427f21ed1 AS build
+# registry.access.redhat.com/ubi9/nodejs-22-minimal:1-1791924375 (linux/amd64, linux/arm64)
+FROM registry.access.redhat.com/ubi9/nodejs-22-minimal:1795236167@sha256:b90855a16ee7e7e94fc9e70d1d83b7be048f2fa5dc273304d1e8dfbc3f2a5e09 AS build
 # Root is limited to build-time dependency installation; the runtime stage is non-root.
 USER 0
 WORKDIR /build
@@ -17,13 +17,13 @@ COPY packages/standalone/ packages/standalone/
 RUN pnpm --filter @kubernaut/ui-core build \
     && pnpm --filter @kubernaut/standalone build
 
-# registry.access.redhat.com/ubi9/nginx-126:1-1777855212 (linux/amd64, linux/arm64)
-FROM registry.access.redhat.com/ubi9/nginx-126:1-1777855212@sha256:dea385eb6a6712014fa41f11b2d5e590dbd8f2a7f89434013801f21d0e018f07
+# registry.access.redhat.com/ubi9/nginx-126:1-1794514156 (linux/amd64, linux/arm64)
+FROM registry.access.redhat.com/ubi9/nginx-126:1796026215@sha256:8627abce7ace8880abc571d5b5d22235c8732b4629310bc01cd67e4c51bfd23e
 # Keep security upgrades at build time so rebuilds consume current UBI
-# advisory fixes between vendor image refreshes; the running container
-# remains USER 1001 below. Plain full upgrade, not --security: UBI repos
-# ship no updateinfo metadata, so `dnf upgrade --security` sees nothing
-# even when newer fixed RPMs are available in the repos.
+# advisory fixes between vendor image refreshes; the running container remains
+# USER 1001 below. Plain full upgrade, not --security: UBI repos ship no
+# updateinfo metadata, so `dnf upgrade --security` sees nothing even when
+# newer fixed RPMs are available in the repos.
 USER 0
 RUN dnf -y upgrade --refresh \
     && rpm -q curl-minimal libcurl-minimal glibc openssl-libs sqlite-libs util-linux-core vim-minimal \
@@ -44,9 +44,9 @@ RUN rm -f /run/nginx.pid \
     && chmod g=u /run/nginx.pid \
     && chown -R 1001:0 /var/lib/nginx /var/log/nginx \
     && chmod -R g=u /var/lib/nginx /var/log/nginx
-# Diagnostic: start nginx exactly as the runtime does (USER 1001, daemon
-# off) and surface its stderr in the build log. The step succeeds when
-# nginx survives 3 seconds.
+# Diagnostic/guard: start nginx exactly as the runtime does (USER 1001,
+# daemon off) and surface its stderr in the build log. The step succeeds
+# when nginx survives 3 seconds.
 USER 1001
 RUN sh -c 'nginx -g "daemon off;" 2>&1 & pid=$!; sleep 3; if kill -0 "$pid" 2>/dev/null; then echo "nginx: still running after 3s (OK)"; kill "$pid"; else echo "nginx: EXITED at startup"; fi'
 USER 0

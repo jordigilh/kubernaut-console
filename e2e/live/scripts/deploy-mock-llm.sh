@@ -89,7 +89,8 @@ done
 # selector-registered scenarios (registry_default.go:181). Without this,
 # analysisJSON emits confidence 0 and the AA marks "Low confidence
 # workflow, requires human review".
-for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop; do
+for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
+  console_e2e_approval console_e2e_approval_decline console_e2e_full_remediation console_e2e_lifecycle; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -140,6 +141,16 @@ cluster_id_arg_yaml() {
 # present_decision payload carries rr_id (resolved from the investigate
 # result) because the Console's execute path reads it from the decision
 # artifact to drive kubernaut_select_workflow.
+# The typed RCA fields (root_cause/severity/contributing_factors, kubernaut#2732)
+# and workflow_id matter beyond the chat chain: an INTERACTIVE session's
+# discover re-extracts the RCA from the AF conversation (which matches this
+# keyword selector, not the signal selector), and respondWithRCAExtraction
+# serves rcaOnlyJSON built from these typed cfg fields — without them the
+# extraction is empty and select_workflow blocks with "RCA requires human
+# review" (runs 46455858181-46482610734: the autonomous path selects fine
+# from the stored signal-selector RCA; only the interactive Execute path
+# failed). No remediation_target: a hardcoded target fails the
+# apiVersionValidationGate across fixtures.
 emit_interactive_selector() {
   local sel_name="$1" ns="$2" kind="$3" name="$4" api_version="$5" \
     workflow_name="$6" severity="$7" summary="$8"
@@ -163,6 +174,11 @@ emit_interactive_selector() {
         caller: "af"
         keywords: ["${ns}"]
         match_last_only: false
+        workflow_id: "${uuid}"
+        root_cause: "${summary}"
+        severity: "${severity}"
+        contributing_factors:
+          - "Fixture condition intentionally induced for the live lane"
         tool_call:
           name: "kubernaut_investigate"
           arguments:
@@ -228,18 +244,26 @@ YAML
 # emit_signal_selector <selector-name> <signal-pattern> <workflow-name>
 #   <action-type> <severity> <ns> <kind> <name> <api-version>
 # Signal-based selectors steer KubernautAgent's internal investigator loop
-# for the fixture signals. The tool_call is submit_result — the RCA-phase
-# tool the trusted phase policy expects first (proposing anything else
-# burns ~75s in phase-policy rejection retries) — and its arguments carry
-# a root_cause_analysis payload (modeled on upstream's
-# structuredDecisionGrounding3Config). The payload deliberately OMITS
-# remediation_target: a signal serves RRs from several fixture
-# namespaces, and a hardcoded target fails the apiVersionValidationGate's
-# verification ("retry changed the remediation target" → HumanReviewNeeded
-# → select blocked); with no target the gate skips entirely and the
-# server-side RR target remains authoritative for discovery/execution.
-# cfg.WorkflowID/ActionType feed the discovery planner's expected workflow
-# and the catalog query's action-type filter.
+# for the fixture signals. Two payload paths must BOTH be complete:
+#   - The typed fields (root_cause/severity/contributing_factors, kubernaut#2732
+#     / PR #2733) flow into analysisJSON for the split-submit turns
+#     (respondWithSubmitToolCall rebuilds those from typed cfg fields).
+#   - The scripted tool_call's ARGUMENTS are served verbatim by the DAG on the
+#     FIRST turn of every new conversation — including the validation
+#     self-correction restarts. Without arguments there, every session burns a
+#     parse-level retry and every correction turn fails "empty JSON content" →
+#     HumanReviewNeeded → select blocked with "RCA requires human review"
+#     (run 46469495396: 2 submit_result + 1 workflow submit per session, the
+#     first always parse-failing; selects failing on exactly that flag).
+# The arguments carry a complete target-less RCA (a remediation_target
+# would fail the apiVersionValidationGate across the fixtures sharing the
+# signal) — but NO selected_workflow: run 46251962141 and 46477198690 both
+# show a workflow binding in the RCA-phase submit fails selection
+# validation before discovery has populated the session allowlist
+# (HumanReviewNeeded → select blocked); run 46234907586's workflow-less
+# payload parsed clean with no review gate.
+# force_text is deliberately NOT set: run 46420471770 showed it breaks the
+# discovery turns, which need tool calls for the three-step protocol.
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" severity="$5" ns="$6" kind="$7" name="$8" api_version="$9"
   local uuid
@@ -250,6 +274,11 @@ emit_signal_selector() {
         match_last_only: false
         workflow_id: "${uuid}"
         action_type: "${action_type}"
+        root_cause: "Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
+        severity: "${severity}"
+        contributing_factors:
+          - "Fixture condition intentionally induced for the live lane"
+          - "Signal ${signal} fired from the fixture's Prometheus rule"
         tool_call:
           name: "submit_result"
           arguments:
@@ -268,11 +297,6 @@ emit_signal_selector() {
             confidence: 0.95
             investigation_outcome: "actionable"
             actionable: true
-            selected_action_type: "${action_type}"
-            selected_workflow:
-              workflow_id: "${uuid}"
-              confidence: 0.95
-              rationale: "Scripted console live-E2E fixture workflow"
 YAML
 }
 
