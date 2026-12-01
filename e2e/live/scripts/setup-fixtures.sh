@@ -50,8 +50,8 @@ MONITORING_NAMESPACE="${MONITORING_NAMESPACE:-openshift-monitoring}"
 CONFIGMAP_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/crashloop/manifests/configmap.yaml"
 DEPLOYMENT_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/crashloop/manifests/deployment.yaml"
 PROMETHEUS_RULE_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/crashloop/manifests/prometheus-rule.yaml"
-MEMORY_DEPLOYMENT_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/memory-escalation/manifests/deployment.yaml"
-MEMORY_PROMETHEUS_RULE_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/memory-escalation/manifests/prometheus-rule.yaml"
+MEMORY_DEPLOYMENT_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/memory-leak/manifests/deployment.yaml"
+MEMORY_PROMETHEUS_RULE_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/memory-leak/manifests/prometheus-rule.yaml"
 STATEFULSET_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/statefulset.yaml"
 STATEFULSET_NAMESPACE_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/namespace.yaml"
 STATEFULSET_PROMETHEUS_RULE_MANIFEST="$DEMO_SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/prometheus-rule.yaml"
@@ -67,7 +67,9 @@ if [[ ! -f "$CONFIGMAP_MANIFEST" || ! -f "$DEPLOYMENT_MANIFEST" || ! -f "$PROMET
   exit 1
 fi
 if [[ ! -f "$MEMORY_DEPLOYMENT_MANIFEST" || ! -f "$MEMORY_PROMETHEUS_RULE_MANIFEST" ]]; then
-  echo "error: kubernaut-demo-scenarios memory-escalation manifests not found under $DEMO_SCENARIOS_DIR" >&2
+  echo "error: kubernaut-demo-scenarios memory-leak manifests not found under $DEMO_SCENARIOS_DIR" >&2
+  echo "       (the memory-escalation scenario was deleted 2026-09-22; memory-leak is its" >&2
+  echo "        replacement, same shape as the kind lane's kind-setup-fixtures.sh)" >&2
   echo "       set KUBERNAUT_DEMO_SCENARIOS_DIR if your checkout lives elsewhere" >&2
   exit 1
 fi
@@ -240,8 +242,9 @@ setup_crashloop() {
     >/dev/null
 }
 
-# memory-eater: kubernaut-demo-scenarios' `ml-worker` Deployment
-# (scenarios/memory-escalation), retargeted per-namespace, same shape as
+# memory-eater: kubernaut-demo-scenarios' `data-service` Deployment
+# (scenarios/memory-leak — the replacement for the scenario deleted as
+# memory-escalation on 2026-09-22), retargeted per-namespace, same shape as
 # setup_crashloop().
 #
 # This used to be a hand-rolled manifest kept only in this script, which is
@@ -253,14 +256,20 @@ setup_crashloop() {
 # and a throttled memory-fill rate tuned around that same incident. Neither
 # was a real scenario requirement, just cluster-specific debris nobody had
 # reason to revisit once that cluster was retired. Migrated to reuse
-# kubernaut-demo-scenarios' own validated `memory-escalation` manifest
-# instead (no nodeAffinity, no cluster-specific tuning; golden transcript at
-# kubernaut-demo-scenarios/golden-transcripts/memory-escalation*.json) —
+# kubernaut-demo-scenarios' own validated `memory-leak` manifest
+# instead (no nodeAffinity, no cluster-specific tuning) —
 # same principle as setup_crashloop(), and it eliminates this whole class of
 # bug at the source rather than patching around it here.
+#
+# Inert fixture (demo-scenarios #473 coordination): created with NO
+# kubernaut.ai/environment so SP classifies environment Unknown and the
+# catalog deterministically yields zero candidates at any severity, keeping
+# cancellation/consent/contract tests stable regardless of
+# increase-memory-limits-v1's severity labels (widened to include warning by
+# demo-scenarios#473).
 setup_memory_eater() {
   local ns="$1" src_ns
-  create_namespace "$ns" "production"
+  create_namespace "$ns" ""
   src_ns=$(grep -m1 '^\s*namespace:' "$MEMORY_DEPLOYMENT_MANIFEST" | awk '{print $2}')
   sed "s/namespace: $src_ns/namespace: $ns/" "$MEMORY_DEPLOYMENT_MANIFEST" | oc apply -f - >/dev/null
 }
