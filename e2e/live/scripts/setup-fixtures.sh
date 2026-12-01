@@ -266,15 +266,15 @@ setup_crashloop() {
 # same principle as setup_crashloop(), and it eliminates this whole class of
 # bug at the source rather than patching around it here.
 #
-# Inert fixture (demo-scenarios #473 coordination): created with NO
-# kubernaut.ai/environment so SP classifies environment Unknown and the
-# catalog deterministically yields zero candidates at any severity, keeping
-# cancellation/consent/contract tests stable regardless of
-# increase-memory-limits-v1's severity labels (widened to include warning by
-# demo-scenarios#473).
+# Inert fixture (demo-scenarios #473 coordination, revised after run
+# 46724114348): managed + kubernaut.ai/environment=development. SP's policy
+# accepts Development as valid, and no registered workflow lists development
+# (labels are [production, staging] only), so candidates are deterministically
+# zero at any severity. Do NOT omit the label: Unknown is rejected by SP's
+# policy as unusable and the RR fails at SignalProcessing (dead, not inert).
 setup_memory_eater() {
   local ns="$1" src_ns
-  create_namespace "$ns" ""
+  create_namespace "$ns" "development"
   src_ns=$(grep -m1 '^\s*namespace:' "$MEMORY_DEPLOYMENT_MANIFEST" | awk '{print $2}')
   # Rename the upstream `data-service` workload to the suite's long-standing
   # `memory-eater` target contract, exactly like the kind lane's
