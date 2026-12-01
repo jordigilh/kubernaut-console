@@ -9,11 +9,12 @@
 // version) and fails closed with no name/latest/first-record fallback. No
 // Select/Run/parameter-edit or other operational control exists here.
 
-import { useId, useState, type KeyboardEvent } from "react";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { findWorkflow, workflowFixtures, type FixtureWorkflow } from "./workflow-fixtures";
 import { actionTypeSummaries, catalogRows, filterCatalogRows, type WorkflowCatalogRow } from "./workflows-catalog";
+import "./workflows-page.css";
 
 export interface WorkflowsPageProps {
   route: ConsoleRoute;
@@ -57,7 +58,7 @@ function FieldType({ label, value }: { label: string; value?: string }) {
 
 function CatalogTable({ rows, onNavigate }: { rows: readonly WorkflowCatalogRow[]; onNavigate?: (path: string) => void }) {
   return (
-    <div className="kn-wf-table-scroll">
+    <div className="kn-workflows-table-scroll">
       <table>
         <thead>
           <tr>
@@ -96,7 +97,7 @@ function CatalogTable({ rows, onNavigate }: { rows: readonly WorkflowCatalogRow[
 function ActionTypesTable({ workflows }: { workflows: readonly FixtureWorkflow[] }) {
   const summaries = actionTypeSummaries(workflows);
   return (
-    <div className="kn-wf-table-scroll">
+    <div className="kn-workflows-table-scroll">
       <table>
         <thead>
           <tr>
@@ -110,7 +111,7 @@ function ActionTypesTable({ workflows }: { workflows: readonly FixtureWorkflow[]
             <tr key={summary.name}>
               <th scope="row">{summary.name}</th>
               <td>{summary.description || "Not recorded"}</td>
-              <td>
+              <td className="kn-workflows-action-type-workflows">
                 {summary.workflows.map((workflow) => (
                   <span key={`${workflow.id}/${workflow.version}`}>{workflow.id} · version {workflow.version}</span>
                 ))}
@@ -134,6 +135,9 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");
   const [text, setText] = useState("");
+  // WAI-ARIA tabs pattern: arrow keys move focus to the adjacent tab and
+  // selection follows, so focus and aria-selected never diverge.
+  const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
   // In-scope records use the fixture's own uniqueness/scope rules; the page
   // never invents a broader set.
   const scoped = workflowFixtures.workflows.filter(
@@ -151,6 +155,7 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
     const index = TABS.findIndex((entry) => entry.id === tab);
     const next = event.key === "ArrowRight" ? (index + 1) % TABS.length : (index - 1 + TABS.length) % TABS.length;
     setTab(TABS[next].id);
+    tabRefs.current[TABS[next].id]?.focus();
   }
 
   return (
@@ -163,6 +168,7 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
             key={entry.id}
             type="button"
             role="tab"
+            ref={(node) => { tabRefs.current[entry.id] = node; }}
             id={`kn-workflows-tab-${entry.id}`}
             aria-selected={tab === entry.id}
             aria-controls={`kn-workflows-panel-${entry.id}`}
@@ -235,7 +241,7 @@ function DetailView({ route, onNavigate }: { route: ConsoleRoute; onNavigate?: (
     : undefined;
   return (
     <section className="kn-console-screen kn-workflows-page" aria-labelledby={headingId} data-fixture="true">
-      <a className="kn-wf-back" href={formatConsoleRoute("workflows.catalog")} onClick={linkClickHandler(onNavigate)}>
+      <a className="kn-workflows-back" href={formatConsoleRoute("workflows.catalog")} onClick={linkClickHandler(onNavigate)}>
         Back to catalog
       </a>
       <h1 id={headingId}>Workflow detail</h1>

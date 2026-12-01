@@ -50,8 +50,11 @@ describe("UT-CONSOLE-113-011: catalog tabs and filters", () => {
     expect(actionTypesTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tabpanel", { name: "Action types" })).toBeVisible();
     expect(screen.getByText("GracefulRestart")).toBeInTheDocument();
+    actionTypesTab.focus();
     fireEvent.keyDown(actionTypesTab, { key: "ArrowLeft" });
     expect(catalogTab).toHaveAttribute("aria-selected", "true");
+    // WAI-ARIA tabs: focus follows the arrow key together with selection.
+    expect(document.activeElement).toBe(catalogTab);
     expect(screen.getByRole("tabpanel", { name: "Workflows catalog" })).toBeVisible();
   });
 
