@@ -18,7 +18,7 @@ RUN pnpm --filter @kubernaut/ui-core build \
     && pnpm --filter @kubernaut/standalone build
 
 # registry.access.redhat.com/ubi9/nginx-126:1-1794514156 (linux/amd64, linux/arm64)
-FROM registry.access.redhat.com/ubi9/nginx-126:1795267071@sha256:a9948e4d1f7a5cd6e70e30e6c3a9746c6b5521eec93c41f1312fb083d3f7a677
+FROM registry.access.redhat.com/ubi9/nginx-126:1796026215@sha256:8627abce7ace8880abc571d5b5d22235c8732b4629310bc01cd67e4c51bfd23e
 # Keep package-family upgrades at build time so rebuilds consume current UBI
 # advisory fixes between vendor image refreshes; the running container remains
 # USER 1001 below.
