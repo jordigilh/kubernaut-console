@@ -69,3 +69,19 @@ describe("page-lifetime chat session", () => {
     expect(uuid).toHaveBeenCalledOnce();
   });
 });
+
+describe("UT-CONSOLE-167: conversation seed", () => {
+  it("re-seeds the conversation id from a validated restore, replacing the initial rotation", () => {
+    const seeded = createPageChatSession(() => "11111111-1111-4111-8111-111111111111", { conversationId: "22222222-2222-4222-8222-222222222222" });
+    expect(seeded.storage.getItem(CONSOLE_CONTEXT_KEY)).toBe("22222222-2222-4222-8222-222222222222");
+    // The seed is consumed: a later rotation cannot reuse it.
+    expect(seeded.rotateContext()).toBe("11111111-1111-4111-8111-111111111111");
+  });
+
+  it("fails closed to a fresh context on an invalid seed", () => {
+    const fresh = createPageChatSession(() => "11111111-1111-4111-8111-111111111111", { conversationId: "not-a-uuid" });
+    expect(fresh.storage.getItem(CONSOLE_CONTEXT_KEY)).toBe("11111111-1111-4111-8111-111111111111");
+    const none = createPageChatSession(() => "11111111-1111-4111-8111-111111111111", {});
+    expect(none.storage.getItem(CONSOLE_CONTEXT_KEY)).toBe("11111111-1111-4111-8111-111111111111");
+  });
+});

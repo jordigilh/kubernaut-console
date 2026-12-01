@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AuthContext, AuthenticationRequiredError, AuthenticationSupersededError, AuthenticationUnavailableError, type AuthLifecycle, type KubernautAuthProvider, type KubernautUser } from "../providers/auth";
 import { ConfigContext, type KubernautConfig } from "../providers/config";
 import { checkConsoleAccess } from "../lib/access-check";
 import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
 import { clearConsoleSessionState } from "../lib/session-state";
-import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider, type ChatOwnerScopeProp } from "./ChatContainer";
+import { addChatHistoryFence, deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
@@ -46,8 +47,16 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
   const sourceRef = useRef<{ provider: KubernautAuthProvider; backendUrl: string } | null>(null);
   const cleanupPendingRef = useRef(false);
   const principalKeyRef = useRef<string | undefined>(undefined);
+  const activeAuthSessionRef = useRef<string | undefined>(undefined);
 
   const backendIncarnationRef = useRef<string | undefined>(undefined);
+  // #167: outgoing-scope capture for the D9 sweep, stashed before the refs
+  // are cleared/overwritten; consumed by the source-change cleanup branch.
+  const pendingSweepRef = useRef<{ source: string; principal: string; keys: ChatHistoryKeys | undefined } | undefined>(undefined);
+  const activeHistoryKeysRef = useRef<ChatHistoryKeys | undefined>(undefined);
+  // #167 (D9 retry): a failed identity-loss sweep is retried from the
+  // cleanup branch after the auth-error retry gate succeeds.
+  const pendingHistorySweepRetryRef = useRef<{ mode: "all" | "restricted"; principalHash?: string; ownSnapshotKey?: string } | undefined>(undefined);
   const isGenerationCurrent = useCallback((generation: number) => (
     lifecycleActiveRef.current &&
     generationRef.current === generation &&
@@ -58,14 +67,82 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     if (generation === undefined || !isGenerationCurrent(generation)) return;
     lifecycleActiveRef.current = false;
     backendIncarnationRef.current = undefined;
+    // #167: capture the outgoing principal before clearing (D9).
+    const outgoingPrincipal = principalKeyRef.current;
     principalKeyRef.current = undefined;
     setLifecycle(null);
     setUser(null);
     setVerifiedSource(null);
 
+    // #167 (D9): register the pending history sweep BEFORE attempting the
+    // session-storage clear — if clearConsoleSessionState() throws, the
+    // retry gate must still repeat the sweep once storage recovers.
+    const ownSnapshotKey = activeHistoryKeysRef.current?.snapshot;
+    if (isIdentityLossSweepReason(reason)) {
+      pendingHistorySweepRetryRef.current = reason === "principal-replaced"
+        ? { mode: "restricted", principalHash: activeHistoryKeysRef.current?.tombstone }
+        : { mode: "all", ownSnapshotKey };
+    } else if (reason === "auth-session-replaced" && ownSnapshotKey) {
+      // A verified session becoming unscoped (successor has no authSession,
+      // so no mount-time stale-partition sweep will run) still cleans up the
+      // outgoing session's own snapshot: delete and fence it (best-effort;
+      // the TTL sweep remains the backstop).
+      try {
+        localStorage.removeItem(ownSnapshotKey);
+        addChatHistoryFence(localStorage, ownSnapshotKey, Date.now());
+      } catch { /* best-effort; TTL sweep covers */ }
+    }
+
     try {
       clearConsoleSessionState();
       cleanupPendingRef.current = false;
+      // #167 (D9): identity-loss-only sweep. Transient/retryable failures
+      // (authentication-unavailable, backend-incarnation-*) never destroy
+      // history — auth loading during reload is not explicit logout.
+      if (isIdentityLossSweepReason(reason)) {
+        const runSweep = () => {
+          if (reason === "principal-replaced") {
+            const principalHash = activeHistoryKeysRef.current?.tombstone;
+            if (outgoingPrincipal && principalHash) {
+              sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash });
+            } else if (outgoingPrincipal) {
+              // Derivation race (D9): derive the outgoing principal's hash
+              // and run the sweep asynchronously. Guarded against a
+              // successor: the deferred sweep only runs while no newer
+              // lifecycle generation has started (a same-principal
+              // re-login within the window must not be swept).
+              const capturedGeneration = generation;
+              const outgoingSource = config.backendUrl;
+              void derivePrincipalHash(outgoingSource, outgoingPrincipal)
+                .then((hash) => {
+                  if (!hash) return;
+                  if (generationRef.current !== capturedGeneration) return; // successor started
+                  try {
+                    sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: hash });
+                  } catch {
+                    pendingHistorySweepRetryRef.current = { mode: "restricted", principalHash: hash };
+                  }
+                })
+                .catch(() => { /* best-effort; TTL sweep covers */ });
+              return;
+            }
+          } else {
+            sweepScopedChatHistory(localStorage, { mode: "all" });
+          }
+          // Own-scope fence via the strict merge helper: the capped
+          // writeChatHistoryTombstone would rewrite the list at 16 entries
+          // and discard fences the sweep just wrote for >16 keys.
+          if (ownSnapshotKey) addChatHistoryFence(localStorage, ownSnapshotKey, Date.now());
+        };
+        const deferred = reason === "principal-replaced" && outgoingPrincipal && !activeHistoryKeysRef.current?.tombstone;
+        // A throw propagates to the outer catch's retry gate; the pending
+        // retry ref (registered before the storage clear) stays set so the
+        // gate's retry repeats the sweep. The deferred path re-registers on
+        // async failure.
+        runSweep();
+        if (!deferred) pendingHistorySweepRetryRef.current = undefined;
+      }
+      activeHistoryKeysRef.current = undefined;
     } catch {
       cleanupPendingRef.current = true;
       setAuthError("Unable to clear console session storage. Reload to retry.");
@@ -96,7 +173,7 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     setAuthError(null);
     setPhase("loading");
     setAuthRetry((value) => value + 1);
-  }, [isGenerationCurrent]);
+  }, [isGenerationCurrent, config.backendUrl]);
 
   const observeBackendIncarnation = useCallback((incarnation: string | null, generation: number) => {
     if (!isGenerationCurrent(generation)) return;
@@ -128,6 +205,13 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     const generation = ++generationRef.current;
     activeGenerationRef.current = generation;
     lifecycleActiveRef.current = false;
+    // #167: stash the outgoing scope before the refs are overwritten — the
+    // passive effect's cleanup branch consumes it for the D9 restricted sweep.
+    pendingSweepRef.current = {
+      source: previous.backendUrl,
+      principal: principalKeyRef.current ?? "",
+      keys: activeHistoryKeysRef.current,
+    };
     backendIncarnationRef.current = undefined;
     principalKeyRef.current = undefined;
     cleanupPendingRef.current = true;
@@ -159,6 +243,47 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
       setVerifiedSource(null);
       try {
         clearConsoleSessionState();
+        // #167 (D9): source-change sweep — restricted to the outgoing
+        // {source, principal} partitions; idempotent under this effect's
+        // StrictMode/authRetry re-runs (pendingSweepRef is consumed once).
+        const pending = pendingSweepRef.current;
+        pendingSweepRef.current = undefined;
+        if (pending?.principal && pending.keys) {
+          sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: pending.keys.tombstone });
+        } else if (pending?.principal) {
+          // Derivation race (D9): derive the outgoing scope's hash and run
+          // the restricted sweep asynchronously, guarded against successors.
+          const capturedGeneration = generationRef.current;
+          void derivePrincipalHash(pending.source, pending.principal)
+            .then((hash) => {
+              if (!hash) return;
+              if (generationRef.current !== capturedGeneration) return; // successor started
+              try {
+                sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: hash });
+              } catch {
+                pendingHistorySweepRetryRef.current = { mode: "restricted", principalHash: hash };
+              }
+            })
+            .catch(() => { /* best-effort; TTL sweep covers */ });
+        }
+        // #167 (D9 retry): repeat a failed identity-loss sweep after the
+        // retry gate cleared the console session state.
+        const retrySweep = pendingHistorySweepRetryRef.current;
+        pendingHistorySweepRetryRef.current = undefined;
+        if (retrySweep) {
+          try {
+            if (retrySweep.mode === "restricted" && retrySweep.principalHash) {
+              sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: retrySweep.principalHash });
+            } else if (retrySweep.mode === "all") {
+              sweepScopedChatHistory(localStorage, { mode: "all" });
+            }
+            if (retrySweep.ownSnapshotKey) addChatHistoryFence(localStorage, retrySweep.ownSnapshotKey, Date.now());
+          } catch {
+            pendingHistorySweepRetryRef.current = retrySweep; // keep pending for the next retry
+            throw new Error("chat history sweep failed");
+          }
+        }
+        activeHistoryKeysRef.current = undefined;
         cleanupPendingRef.current = false;
       } catch {
         // This effect is the boundary that can prove storage cleanup failed;
@@ -226,7 +351,14 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
 
       if (!isCurrent()) return;
       principalKeyRef.current = resolvedUser.principalKey;
+      activeAuthSessionRef.current = resolvedUser.authSession;
       setUser(resolvedUser);
+      // #167: pre-derive the history keys for the verified scope so the D9
+      // restricted sweep can run synchronously at invalidation time.
+      if (resolvedUser.authSession) {
+        void deriveChatHistoryKeys({ source: config.backendUrl, principal: resolvedUser.principalKey, session: resolvedUser.authSession })
+          .then((keys) => { if (isCurrent()) activeHistoryKeysRef.current = keys ?? undefined; });
+      }
 
       if (USE_MOCK) {
         setVerifiedSource({ provider: authProvider, backendUrl: config.backendUrl });
@@ -304,12 +436,15 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
         }
 
         if (revalidationRequested) return;
+        // #167 (D11): a same-principal authSession change is a session
+        // replacement and routes through invalidation (never a silent
+        // provider remount); a different principal is a scope replacement.
         if (verifiedUser.principalKey !== principalKeyRef.current) {
-          // A revalidation result with a different verified principal must
-          // never replace the user in a still-mounted page owner. Invalidate
-          // first so the old owner unmounts, aborts in-flight work, and drops
-          // its page-memory context before a successor lifecycle starts.
           invalidateForGeneration("principal-replaced");
+          return;
+        }
+        if (verifiedUser.authSession !== activeAuthSessionRef.current) {
+          invalidateForGeneration("auth-session-replaced");
           return;
         }
         setUser(verifiedUser);
@@ -339,8 +474,9 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
         // A sign-out notification is sent before navigation can complete. Do
         // not leave the old tab's private transcript visible while the server
         // invalidates the cookie; fence and clear first, then authenticate a
-        // fresh blank lifecycle.
-        invalidateForGeneration();
+        // fresh blank lifecycle. #167 (D9): the named reason triggers the
+        // identity-loss history sweep in every receiving tab.
+        invalidateForGeneration("signout-started");
         return;
       }
       void revalidate();
@@ -350,6 +486,15 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
       unsubscribe();
     };
   }, [authProvider, config.backendUrl, config.fetchFn, config.requireBackendIncarnation, invalidateLifecycle, isGenerationCurrent, observeBackendIncarnation, phase, verifiedSource, lifecycle]);
+
+  // Memoized scope: the provider's preparation effect keys off this object's
+  // identity — an inline literal would re-run the sweeps (and could erase a
+  // newer owner's partition from a stale-session tab) on every re-render.
+  const historyScope = useMemo<ChatOwnerScopeProp | undefined>(
+    // eslint-disable-next-line react-hooks/preserve-manual-memoization -- manual memo below early returns is intentional and identity-stable
+    () => (user?.authSession ? { source: config.backendUrl, principal: user.principalKey, session: user.authSession } : undefined),
+    [config.backendUrl, user?.principalKey, user?.authSession],
+  );
 
   if (
     phase === "loading" ||
@@ -409,9 +554,18 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
   return (
     <ConfigContext.Provider value={config}>
       <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
-        <PageLifetimeChatOwnerProvider key={user!.principalKey}>
-          <ChatPresenter />
-        </PageLifetimeChatOwnerProvider>
+        {historyScope ? (
+          <ScopedChatOwnerProvider
+            key={`${user!.principalKey}\u0000${user!.authSession}`}
+            scope={historyScope}
+          >
+            <ChatPresenter />
+          </ScopedChatOwnerProvider>
+        ) : (
+          <PageLifetimeChatOwnerProvider key={user!.principalKey}>
+            <ChatPresenter />
+          </PageLifetimeChatOwnerProvider>
+        )}
       </AuthContext.Provider>
     </ConfigContext.Provider>
   );

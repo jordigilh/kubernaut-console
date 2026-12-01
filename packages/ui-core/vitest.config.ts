@@ -33,6 +33,11 @@ export default defineConfig({
         lines: 90,
         functions: 90,
         branches: 88,
+        // #167: new/rewritten modules carry the scoped-history business
+        // logic and are held to the issue's ≥90% bar (glob-keyed object
+        // form; the array form is silently ignored on vitest 5.1.0).
+        "src/lib/chat-history-store.ts": { lines: 90, branches: 90, functions: 90, statements: 90 },
+        "src/lib/page-chat-session.ts": { lines: 90, branches: 90, functions: 90, statements: 90 },
       },
     },
     server: {

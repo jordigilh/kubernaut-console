@@ -1,0 +1,652 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatMessage } from "../hooks/useChat";
+import {
+  CHAT_HISTORY_MAX_BYTES,
+  CHAT_HISTORY_MAX_MESSAGES,
+  CHAT_HISTORY_PREFIX,
+  CHAT_HISTORY_TOMBSTONE_KEY,
+  CHAT_HISTORY_TTL_MS,
+  CHAT_HISTORY_VERSION,
+  clearChatHistoryTombstone,
+  createChatHistoryStore,
+  deriveChatHistoryKeys,
+  hasChatHistoryTombstone,
+  isHistorySnapshotMessage,
+  isIdentityLossSweepReason,
+  sweepExpiredChatHistory,
+  sweepScopedChatHistory,
+  sweepStalePartitions,
+  writeChatHistoryTombstone,
+  type ChatHistoryKeys,
+  type ChatHistoryStorage,
+} from "./chat-history-store";
+
+class MemoryStorage implements ChatHistoryStorage {
+  private values = new Map<string, string>();
+  failOn?: (key: string) => boolean;
+  failRead?: (key: string) => boolean;
+  /** Simulates a full origin: writes fail with QuotaExceededError while the predicate holds. */
+  quotaOn?: (key: string) => boolean;
+  get length() { return this.values.size; }
+  key(index: number): string | null { return Array.from(this.values.keys())[index] ?? null; }
+  getItem(key: string): string | null {
+    if (this.failRead?.(key)) throw new DOMException("denied", "SecurityError");
+    return this.values.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    if (this.failOn?.(key)) throw new DOMException("denied", "SecurityError");
+    if (this.quotaOn?.(key)) throw new DOMException("quota", "QuotaExceededError");
+    this.values.set(key, value);
+  }
+  removeItem(key: string): void {
+    if (this.failOn?.(key)) throw new DOMException("denied", "SecurityError");
+    this.values.delete(key);
+  }
+}
+
+const SCOPE = { source: "https://af.example", principal: "issuer\u0000subject", session: "sess-1" };
+const OTHER_PRINCIPAL = { source: SCOPE.source, principal: "issuer\u0000other", session: "sess-9" };
+
+let storage: MemoryStorage;
+let keys: ChatHistoryKeys;
+let otherKeys: ChatHistoryKeys;
+let now: number;
+const clock = () => now;
+
+const message = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
+  id: `msg-${Math.random().toString(36).slice(2)}`,
+  role: "agent",
+  text: "hello",
+  timestamp: 1234,
+  ...overrides,
+});
+
+beforeEach(async () => {
+  storage = new MemoryStorage();
+  now = 1_000_000;
+  const derived = await deriveChatHistoryKeys(SCOPE);
+  const other = await deriveChatHistoryKeys(OTHER_PRINCIPAL);
+  if (!derived || !other) throw new Error("key derivation unavailable in test environment");
+  keys = derived;
+  otherKeys = other;
+});
+
+describe("deriveChatHistoryKeys", () => {
+  it("derives distinct keys per scope and session", async () => {
+    const rotated = await deriveChatHistoryKeys({ ...SCOPE, session: "sess-2" });
+    expect(rotated).not.toBeNull();
+    expect(rotated!.snapshot).not.toBe(keys.snapshot);
+    // Same {source, principal} keeps the tombstone segment; only session changes.
+    expect(rotated!.tombstone).toBe(keys.tombstone);
+    expect(keys.snapshot.startsWith(CHAT_HISTORY_PREFIX)).toBe(true);
+    expect(otherKeys.tombstone).not.toBe(keys.tombstone);
+  });
+
+  it("returns null when crypto.subtle is unavailable (non-secure context)", async () => {
+    const subtle = globalThis.crypto.subtle;
+    vi.stubGlobal("crypto", { ...globalThis.crypto, subtle: undefined });
+    try {
+      expect(await deriveChatHistoryKeys(SCOPE)).toBeNull();
+    } finally {
+      vi.stubGlobal("crypto", { ...globalThis.crypto, subtle });
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("isHistorySnapshotMessage", () => {
+  it("accepts allowlisted presentation fields and rejects decision-critical ones", () => {
+    expect(isHistorySnapshotMessage({ id: "a", role: "user", text: "t", timestamp: 1 })).toBe(true);
+    expect(isHistorySnapshotMessage({ id: "a", role: "agent", text: "t", timestamp: 1, rrId: "rr-1", phase: "decision" })).toBe(true);
+    expect(isHistorySnapshotMessage({ id: "", role: "user", text: "t", timestamp: 1 })).toBe(false);
+    expect(isHistorySnapshotMessage({ id: "a", role: "system", text: "t", timestamp: 1 })).toBe(false);
+    expect(isHistorySnapshotMessage({ id: "a", role: "user", text: 5, timestamp: 1 })).toBe(false);
+    expect(isHistorySnapshotMessage({ id: "a", role: "user", text: "t", timestamp: NaN })).toBe(false);
+    expect(isHistorySnapshotMessage({ id: "a", role: "agent", text: "t", timestamp: 1, phase: "bogus" })).toBe(false);
+  });
+});
+
+describe("createChatHistoryStore", () => {
+  it("round-trips a valid snapshot and reports restored rrIds including rca.rrId", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(
+      store.save({
+        conversationId: "33333333-3333-4333-8333-333333333333",
+        messages: [
+          message({ role: "user", text: "investigate" }),
+          message({ rrId: "rr-1", rca: { severity: "high", confidence: 0.9, causalChain: ["c"], target: "Deployment/x", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: "rr-1" } }),
+        ],
+        draft: "unsent",
+        phase: "decision",
+      }),
+    ).toBe(true);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.conversationId).toBe("33333333-3333-4333-8333-333333333333");
+    expect(restored!.draft).toBe("unsent");
+    expect(restored!.phase).toBe("decision");
+    expect(restored!.restoredRrIds).toEqual(new Set(["rr-1"]));
+    expect(restored!.messages).toHaveLength(2);
+  });
+
+  it("redacts decision-critical and liveness-implying fields on save (D7)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [
+        message({
+          isStreaming: true,
+          thinking: [{ id: "t1", type: "reasoning", text: "secret reasoning" }],
+          thinkingLabel: "label",
+          workflowOptions: [{ workflowId: "wf", name: "n", description: "d", parameters: { evil: "1" } }],
+          approvalRequest: { name: "rar", confidence: 1, confidenceLevel: "High", reason: "r", requiredBy: "x" },
+          approvalResolution: { name: "rar", decision: "Approved" },
+          alignmentVerdict: { result: "r", summary: "s", findings: [], flagged: 0, total: 0, circuit_breaker_activated: false },
+          verificationSteps: [{ step: "alert_check", status: "completed", updatedAt: 1 }],
+          targetDivergence: {} as never,
+          verifyingStartedAt: 99,
+          stabilizationWindow: 60,
+        }),
+      ],
+      draft: "",
+      phase: undefined,
+    });
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; interruptedAtSave: boolean };
+    const saved = persisted.messages[0] as Record<string, unknown>;
+    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
+      expect(saved[stripped]).toBeUndefined();
+    }
+    expect(persisted.interruptedAtSave).toBe(true);
+  });
+
+  it("caps message count and trims oldest-first under the byte cap", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const many = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 50 }, (_, i) =>
+      message({ text: "x".repeat(3 * 1024), timestamp: i }),
+    );
+    expect(store.save({ conversationId: "33333333-3333-4333-8333-333333333333", messages: many, draft: "", phase: undefined })).toBe(true);
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: { id: string; text: string }[] };
+    expect(persisted.messages.length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_MESSAGES);
+    expect(persisted.messages.length).toBeGreaterThan(1);
+    // Oldest were trimmed: the newest message survives.
+    expect(persisted.messages[persisted.messages.length - 1].id).toBe(many[many.length - 1].id);
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+  });
+
+  it("fails closed on malformed, wrong-version, invalid-message and expired snapshots (D6)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const id = "33333333-3333-4333-8333-333333333333";
+    const write = (value: unknown) => storage.setItem(keys.snapshot, JSON.stringify(value));
+
+    storage.setItem(keys.snapshot, "{not json");
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+
+    write({ version: 999, conversationId: id, savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false });
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+
+    write({ version: CHAT_HISTORY_VERSION, conversationId: "not-a-uuid", savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false });
+    expect(store.load()).toBeNull();
+
+    write({ version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now, messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, workflowOptions: [{ workflowId: "w", name: "n", description: "d" }] }], draft: "", phase: null, interruptedAtSave: false });
+    // D7 restore-side rejection: a message carrying decision-critical
+    // content (e.g. a tampered workflowOptions payload) rejects the whole
+    // snapshot — it must never become actionable after restore.
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+
+    write({ version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now, messages: [{ id: "x", role: "agent", text: "t", timestamp: "not-a-number" }], draft: "", phase: null, interruptedAtSave: false });
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+
+    write({ version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now - CHAT_HISTORY_TTL_MS, messages: [], draft: "", phase: null, interruptedAtSave: false });
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("refuses to load when a tombstone fences the scope (D8)", () => {
+    // Seed a valid snapshot first (CodeRabbit review): the test must prove
+    // the FENCE is what blocks the load, not a missing snapshot.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const input = { conversationId: "33333333-3333-4333-8333-333333333333", messages: [message()], draft: "", phase: undefined };
+    expect(store.save(input)).toBe(true);
+    expect(store.load()).not.toBeNull();
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
+    expect(store.load()).toBeNull();
+  });
+
+  it("refuses and closes saves after close() and when tombstoned (D5/D8)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const input = { conversationId: "33333333-3333-4333-8333-333333333333", messages: [message()], draft: "", phase: undefined };
+    store.close();
+    expect(store.save(input)).toBe(false);
+    expect(store.isClosed()).toBe(true);
+    store.reopen(); // StrictMode remount
+    expect(store.save(input)).toBe(true);
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
+    expect(store.save(input)).toBe(false);
+    expect(store.isClosed()).toBe(true);
+  });
+
+  it("degrades (one-time notice) on read and write denial without throwing", () => {
+    const onDegrade = vi.fn();
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    storage.failOn = () => true;
+    expect(store.load()).toBeNull();
+    expect(
+      store.save({ conversationId: "33333333-3333-4333-8333-333333333333", messages: [], draft: "", phase: undefined }),
+    ).toBe(false);
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+  });
+
+  it("clearConversationSnapshot removes only the snapshot key", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    storage.setItem(keys.snapshot, "{}");
+    storage.setItem("kubernaut-console-messages", "legacy"); // #170 territory
+    store.clearConversationSnapshot();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem("kubernaut-console-messages")).toBe("legacy");
+  });
+});
+
+describe("isIdentityLossSweepReason", () => {
+  it("sweeps only on verified identity loss, never on retryable failures (D9)", () => {
+    expect(isIdentityLossSweepReason("authentication-required")).toBe(true);
+    expect(isIdentityLossSweepReason("principal-replaced")).toBe(true);
+    expect(isIdentityLossSweepReason("signout-started")).toBe(true);
+    expect(isIdentityLossSweepReason("auth-session-replaced")).toBe(false);
+    expect(isIdentityLossSweepReason("authentication-unavailable")).toBe(false);
+    expect(isIdentityLossSweepReason("backend-incarnation-unavailable")).toBe(false);
+    expect(isIdentityLossSweepReason("backend-incarnation-changed")).toBe(false);
+    expect(isIdentityLossSweepReason(undefined)).toBe(false);
+    expect(isIdentityLossSweepReason("authenticated lifecycle replaced")).toBe(false);
+  });
+});
+
+describe("sweepScopedChatHistory", () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const seed = (k: ChatHistoryKeys, savedAt = now) =>
+    storage.setItem(k.snapshot, JSON.stringify({ version: 1, conversationId: id, savedAt, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+
+  it("mode all: deletes every namespace key, keeps legacy keys, tombstones deleted keys, verify-after-delete", () => {
+    seed(keys);
+    seed(otherKeys);
+    storage.setItem("kubernaut-console-messages", "legacy");
+    sweepScopedChatHistory(storage, { mode: "all" });
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).toBeNull();
+    expect(storage.getItem("kubernaut-console-messages")).toBe("legacy");
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, otherKeys.snapshot)).toBe(true);
+  });
+
+  it("mode all: throws when verify-after-delete fails", () => {
+    seed(keys);
+    storage.failRead = (key) => key === keys.snapshot;
+    expect(() => sweepScopedChatHistory(storage, { mode: "all" })).toThrow(/sweep failed/);
+    storage.failRead = undefined;
+  });
+
+  it("mode restricted: deletes the outgoing principal's partitions and expired keys, keeps a newer owner's data, tombstones only what it deleted", () => {
+    seed(keys);
+    seed(otherKeys); // different principal, fresh
+    const expiredKey = `${CHAT_HISTORY_PREFIX}aaaa:${"b".repeat(64)}`;
+    storage.setItem(expiredKey, JSON.stringify({ version: 1, conversationId: id, savedAt: now - CHAT_HISTORY_TTL_MS - 1, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+    sweepScopedChatHistory(storage, { mode: "restricted", principalHash: keys.tombstone, now });
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
+    expect(storage.getItem(expiredKey)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, expiredKey)).toBe(true);
+    // A newer owner's data was neither deleted nor fenced.
+    expect(hasChatHistoryTombstone(storage, otherKeys.snapshot)).toBe(false);
+  });
+});
+
+describe("sweepExpiredChatHistory / sweepStalePartitions", () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const seed = (k: ChatHistoryKeys, savedAt = now) =>
+    storage.setItem(k.snapshot, JSON.stringify({ version: 1, conversationId: id, savedAt, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+
+  it("expired sweep removes only past-TTL namespace keys, any principal", () => {
+    seed(keys, now - CHAT_HISTORY_TTL_MS - 1);
+    seed(otherKeys);
+    sweepExpiredChatHistory(storage, now);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
+  });
+
+  it("stale-partition sweep removes older-session partitions of the same principal and tombstones them", () => {
+    seed(keys);
+    const older = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:${"c".repeat(64)}`;
+    storage.setItem(older, JSON.stringify({ version: 1, conversationId: id, savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+    seed(otherKeys);
+    sweepStalePartitions(storage, keys, now);
+    expect(storage.getItem(older)).toBeNull();
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
+    expect(hasChatHistoryTombstone(storage, older)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(false);
+  });
+});
+
+describe("tombstone helpers", () => {
+  it("writes, detects, scope-matched clears, and caps entries", () => {
+    writeChatHistoryTombstone(storage, "h1", now);
+    expect(hasChatHistoryTombstone(storage, "h1")).toBe(true);
+    expect(hasChatHistoryTombstone(storage, "h2")).toBe(false);
+    writeChatHistoryTombstone(storage, "h2", now);
+    clearChatHistoryTombstone(storage, "h1");
+    expect(hasChatHistoryTombstone(storage, "h1")).toBe(false);
+    expect(hasChatHistoryTombstone(storage, "h2")).toBe(true);
+    for (let i = 0; i < 30; i += 1) writeChatHistoryTombstone(storage, `h-${i}`, now + i);
+    const entries = JSON.parse(String(storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY))) as unknown[];
+    expect(entries.length).toBeLessThanOrEqual(16);
+  });
+
+  it("clear removes the tombstone key entirely when empty", () => {
+    writeChatHistoryTombstone(storage, "h1", now);
+    clearChatHistoryTombstone(storage, "h1");
+    expect(storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY)).toBeNull();
+  });
+
+  it("clear is a no-op for an absent hash and tolerates malformed tombstone data", () => {
+    expect(() => clearChatHistoryTombstone(storage, "absent")).not.toThrow();
+    storage.setItem(CHAT_HISTORY_TOMBSTONE_KEY, "{not json");
+    expect(hasChatHistoryTombstone(storage, "h1")).toBe(false);
+    storage.setItem(CHAT_HISTORY_TOMBSTONE_KEY, JSON.stringify([{ hash: 5, at: "x" }, null, "junk"]));
+    expect(hasChatHistoryTombstone(storage, "h1")).toBe(false);
+    expect(() => clearChatHistoryTombstone(storage, "h1")).not.toThrow();
+  });
+});
+
+describe("validation edge branches", () => {
+  it("isHistorySnapshotMessage rejects non-objects and invalid optional fields", () => {
+    expect(isHistorySnapshotMessage(null)).toBe(false);
+    expect(isHistorySnapshotMessage("str")).toBe(false);
+    expect(isHistorySnapshotMessage({ id: "a", role: "agent", text: "t", timestamp: 1, alertName: 5 })).toBe(false);
+    expect(isHistorySnapshotMessage({ id: "a", role: "agent", text: "t", timestamp: 1, recoverySignal: "bogus" })).toBe(false);
+    expect(isHistorySnapshotMessage({ id: "a", role: "agent", text: "t", timestamp: 1, rca: { severity: "h" } })).toBe(false);
+    expect(isHistorySnapshotMessage({ id: "a", role: "agent", text: "t", timestamp: 1, rca: { severity: "h", confidence: 1, causalChain: [1], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s" } })).toBe(false);
+  });
+
+  it("derivation returns null when the digest rejects", async () => {
+    const subtle = globalThis.crypto.subtle;
+    vi.stubGlobal("crypto", { ...globalThis.crypto, subtle: { digest: async () => { throw new Error("boom"); } } });
+    try {
+      expect(await deriveChatHistoryKeys(SCOPE)).toBeNull();
+    } finally {
+      vi.stubGlobal("crypto", { ...globalThis.crypto, subtle });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("sweeps tolerate malformed namespace entries and keys without the principal segment", () => {
+    storage.setItem(`${CHAT_HISTORY_PREFIX}nosegment`, "{not json");
+    storage.setItem("unrelated-key", "keep");
+    sweepExpiredChatHistory(storage, now);
+    expect(storage.getItem(`${CHAT_HISTORY_PREFIX}nosegment`)).toBeNull();
+    expect(storage.getItem("unrelated-key")).toBe("keep");
+  });
+
+  it("restricted sweep deletes malformed other-principal entries (treated as expired)", () => {
+    storage.setItem(`${CHAT_HISTORY_PREFIX}${"d".repeat(64)}:${"e".repeat(64)}`, "{not json");
+    sweepScopedChatHistory(storage, { mode: "restricted", principalHash: keys.tombstone, now });
+    expect(storage.getItem(`${CHAT_HISTORY_PREFIX}${"d".repeat(64)}:${"e".repeat(64)}`)).toBeNull();
+  });
+
+  it("stale-partition sweep writes no tombstone when there is nothing to delete", () => {
+    sweepStalePartitions(storage, keys, now);
+    expect(storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY)).toBeNull();
+  });
+
+  it("stale-partition sweep tombstones only the deleted older-session keys, never the successor's own", () => {
+    const older = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:${"c".repeat(64)}`;
+    storage.setItem(older, JSON.stringify({ version: 1, conversationId: "33333333-3333-4333-8333-333333333333", savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+    sweepStalePartitions(storage, keys, now);
+    expect(hasChatHistoryTombstone(storage, older)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(false);
+  });
+
+  it("load degrades on a denied snapshot read; clearConversationSnapshot degrades on denied remove", () => {
+    const onDegrade = vi.fn();
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    storage.setItem(keys.snapshot, "{}");
+    storage.failRead = (key) => key === keys.snapshot;
+    // The denied read alone must trigger the one-time notice (CodeRabbit
+    // round 4: assert immediately, so a later failure cannot mask it).
+    expect(store.load()).toBeNull();
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+    storage.failRead = undefined;
+    storage.failOn = (key) => key === keys.snapshot;
+    store.clearConversationSnapshot();
+    expect(onDegrade).toHaveBeenCalledTimes(1); // still once: notice is one-time
+  });
+
+  it("save persists a message carrying every allowlisted optional field", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [message({
+        phase: "complete",
+        alertName: "alert",
+        namespace: "ns",
+        resource: "res",
+        clusterId: "cluster",
+        rrId: "rr-2",
+        recoverySignal: "problem_resolved",
+        rca: { severity: "low", confidence: 0.5, causalChain: [], target: "t", toolCallsCount: 0, llmTurns: 0, summary: "s" },
+      })],
+      draft: "",
+      phase: "complete",
+    });
+    const restored = store.load();
+    expect(restored!.messages[0]).toMatchObject({ alertName: "alert", namespace: "ns", resource: "res", clusterId: "cluster", rrId: "rr-2", recoverySignal: "problem_resolved" });
+    expect(restored!.restoredRrIds).toEqual(new Set(["rr-2"]));
+    expect(restored!.messages[0].rca).toBeDefined();
+  });
+});
+
+describe("restore-side projection (D7)", () => {
+  it("projects restored messages to the allowlist and drops unknown fields", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const id = "33333333-3333-4333-8333-333333333333";
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now,
+      messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, rrId: "rr-9", maliciousExtra: "drop me" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages[0]).toEqual({ id: "x", role: "agent", text: "t", timestamp: 1, rrId: "rr-9" });
+  });
+
+  it("rejects a snapshot whose messages carry decision-critical fields (tamper fail-closed)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const id = "33333333-3333-4333-8333-333333333333";
+    for (const field of ["workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "thinking", "thinkingLabel", "isStreaming", "verifyingStartedAt", "stabilizationWindow"]) {
+      storage.setItem(keys.snapshot, JSON.stringify({
+        version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now,
+        messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, [field]: {} }],
+        draft: "", phase: null, interruptedAtSave: false,
+      }));
+      expect(store.load()).toBeNull();
+      expect(storage.getItem(keys.snapshot)).toBeNull();
+    }
+  });
+
+  it("truncates a single oversized message instead of dropping the save", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const huge = message({ text: "y".repeat(CHAT_HISTORY_MAX_BYTES) });
+    expect(store.save({ conversationId: "33333333-3333-4333-8333-333333333333", messages: [huge], draft: "", phase: undefined })).toBe(true);
+    const raw = storage.getItem(keys.snapshot);
+    expect(raw).not.toBeNull();
+    expect(new TextEncoder().encode(String(raw)).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+    const persisted = JSON.parse(String(raw)) as { messages: { text: string }[] };
+    expect(persisted.messages[0].text).toContain("[message truncated");
+  });
+});
+
+describe("CodeRabbit review: fence-first sweeps and limits", () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const seedKey = (key: string, savedAt = now) =>
+    storage.setItem(key, JSON.stringify({ version: 1, conversationId: id, savedAt, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+
+  it("sweep fences all doomed keys before deleting; a denied fence write deletes nothing", () => {
+    seedKey(keys.snapshot);
+    seedKey(otherKeys.snapshot);
+    // Deny the tombstone write (security denial, not quota): the sweep must
+    // fail before any deletion.
+    storage.failOn = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    expect(() => sweepScopedChatHistory(storage, { mode: "all", now })).toThrow(/sweep failed/);
+    storage.failOn = undefined;
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
+    // Retrying with storage healthy fences then deletes both.
+    sweepScopedChatHistory(storage, { mode: "all", now });
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, otherKeys.snapshot)).toBe(true);
+  });
+
+  it("a partial deletion failure keeps the full fence set (retry fences A too)", () => {
+    const keyA = keys.snapshot;
+    const keyB = otherKeys.snapshot;
+    seedKey(keyA);
+    seedKey(keyB);
+    storage.failOn = (key) => key === keyB; // removeItem(B) fails
+    expect(() => sweepScopedChatHistory(storage, { mode: "all", now })).toThrow(/sweep failed/);
+    storage.failOn = undefined;
+    // A was deleted but stays fenced by the pre-deletion fence write.
+    expect(storage.getItem(keyA)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keyA)).toBe(true);
+    // The retry deletes B; A is absent but its fence persists.
+    sweepScopedChatHistory(storage, { mode: "all", now });
+    expect(storage.getItem(keyB)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keyA)).toBe(true);
+  });
+
+  it("expired sweep fences the keys it deletes", () => {
+    seedKey(keys.snapshot, now - CHAT_HISTORY_TTL_MS - 1);
+    sweepExpiredChatHistory(storage, now);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+  });
+
+  it("load rejects oversized payloads and trims over-count snapshots to the newest window", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Valid JSON with a MULTIBYTE draft: the payload is under the byte cap
+    // in UTF-16 code units but over it in UTF-8 bytes, proving the check is
+    // byte-based (a raw.length check would pass this snapshot).
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: 1, conversationId: id, savedAt: now,
+      messages: [{ id: "x", role: "agent", text: "t", timestamp: 1 }],
+      draft: "é".repeat(Math.floor(CHAT_HISTORY_MAX_BYTES / 2) + 1024), phase: null, interruptedAtSave: false,
+    }));
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+
+    const many = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({ id: `m${i}`, role: "user" as const, text: "t", timestamp: i }));
+    storage.setItem(keys.snapshot, JSON.stringify({ version: 1, conversationId: id, savedAt: now, messages: many, draft: "", phase: null, interruptedAtSave: false }));
+    const restored = store.load();
+    expect(restored!.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages[restored!.messages.length - 1].id).toBe(`m${CHAT_HISTORY_MAX_MESSAGES + 4}`);
+  });
+
+  it("save bounds an oversized draft with no messages", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({ conversationId: id, messages: [], draft: "d".repeat(CHAT_HISTORY_MAX_BYTES), phase: undefined })).toBe(true);
+    const raw = String(storage.getItem(keys.snapshot));
+    expect(new TextEncoder().encode(raw).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+    expect((JSON.parse(raw) as { draft: string }).draft).toContain("[draft truncated]");
+  });
+});
+
+describe("CodeRabbit round 3", () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const snapshot = (messages: unknown[], draft = "") => ({
+    version: 1, conversationId: id, savedAt: now, messages, draft, phase: null, interruptedAtSave: false,
+  });
+
+  it("recovers from a full quota at sweep time by deleting before fencing", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }])));
+    // Simulate a full origin: the tombstone write fails with a quota error
+    // while the doomed snapshot still occupies the space, and succeeds once
+    // it is gone.
+    storage.quotaOn = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY && storage.getItem(keys.snapshot) !== null;
+    expect(() => sweepScopedChatHistory(storage, { mode: "all", now })).not.toThrow();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    storage.quotaOn = undefined;
+  });
+
+  it("rejects a snapshot whose rca carries non-string optional fields", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([
+      { id: "m1", role: "agent", text: "t", timestamp: 1, rca: { severity: "high", confidence: 1, causalChain: [], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: 42 } },
+    ])));
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("projects restored rca objects to the validated sub-allowlist", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([
+      { id: "m1", role: "agent", text: "t", timestamp: 1, rca: { severity: "high", confidence: 1, causalChain: ["c"], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: "rr-7", unknownExtra: "drop" } },
+    ])));
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const restored = store.load();
+    expect(restored!.messages[0].rca).toEqual({ severity: "high", confidence: 1, causalChain: ["c"], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: "rr-7" });
+    expect(restored!.restoredRrIds).toEqual(new Set(["rr-7"]));
+  });
+});
+
+describe("CodeRabbit round 4", () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const snapshot = (messages: unknown[], draft = "", savedAt = now) => ({
+    version: 1, conversationId: id, savedAt, messages, draft, phase: null, interruptedAtSave: false,
+  });
+
+  it("rejects a tampered future savedAt that would extend retention", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }], "", now + 365 * 24 * 60 * 60 * 1000)));
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("sweeps treat a future savedAt beyond clock skew as expired", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }], "", now + 60 * 60 * 1000)));
+    sweepExpiredChatHistory(storage, now);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("accepts a savedAt within the clock-skew tolerance", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }], "", now + 60 * 1000)));
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).not.toBeNull();
+  });
+
+  it("projects the RCA allowlist on save — extra runtime properties never reach storage", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({
+      conversationId: id,
+      messages: [message({ rca: { severity: "h", confidence: 1, causalChain: [], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", runtimeExtra: "leak" } as never })],
+      draft: "", phase: undefined,
+    });
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: { rca?: Record<string, unknown> }[] };
+    expect(persisted.messages[0].rca).not.toHaveProperty("runtimeExtra");
+    expect(persisted.messages[0].rca).toEqual({ severity: "h", confidence: 1, causalChain: [], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s" });
+  });
+
+  it("shortens an oversized draft before evicting history", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const messages = Array.from({ length: 5 }, (_, i) => message({ text: "x".repeat(30 * 1024), timestamp: i }));
+    expect(store.save({ conversationId: id, messages, draft: "d".repeat(CHAT_HISTORY_MAX_BYTES), phase: undefined })).toBe(true);
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; draft: string };
+    // History survives; the draft is the field that got shortened.
+    expect(persisted.messages).toHaveLength(5);
+    expect(persisted.draft).toContain("[draft truncated]");
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+  });
+});
