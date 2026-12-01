@@ -29,3 +29,14 @@ CVE-2026-71200 exp:2026-11-29
 # rpm family
 CVE-2026-78367 exp:2026-11-29
 CVE-2026-84837 exp:2026-11-29
+
+# sqlite-libs 3.34.1-11.el9_8 (fixed in 3.34.1-12.el9_9) inherited from the
+# ubi9/nginx-126 base bumped in #202 (tag 1796026215). The fixed RPM is not
+# yet in any published UBI tag. The vulnerable surfaces (FTS5 detail=none
+# queries, session changesets, the sqlite3 CLI .recover command) are not
+# reachable from the nginx static-serving runtime.
+# Added: 2026-12-01
+# Expires: 2026-12-15 (14 days; remove when the UBI image is refreshed.)
+CVE-2026-119373 exp:2026-12-15
+CVE-2026-119379 exp:2026-12-15
+CVE-2026-119586 exp:2026-12-15
