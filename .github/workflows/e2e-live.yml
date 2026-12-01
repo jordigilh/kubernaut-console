@@ -181,7 +181,7 @@ jobs:
 
           kubernaut_sha="$(resolve_git_sha jordigilh/kubernaut "${REQUESTED_KUBERNAUT_REF:-}")"
           operator_sha="$(resolve_git_sha jordigilh/kubernaut-operator "${REQUESTED_OPERATOR_REF:-}")"
-          scenarios_sha="${REQUESTED_SCENARIOS_REF:-0af47027d654bc5bf9ed055790c0311642b43be1}"
+          scenarios_sha="${REQUESTED_SCENARIOS_REF:-dfd70158c8c702d6c201071ebea1ee541424d33a}"
           lifecycle_contract="${REQUESTED_LIFECYCLE_CONTRACT:-existing}"
           investigation_timeout_ms="${REQUESTED_INVESTIGATION_TIMEOUT_MS:-300000}"
 
@@ -217,7 +217,7 @@ jobs:
             operator_sha="7b9945c691dca807290af0104de7f802cd004d55"
             echo "operator pinned to pre-#692 SHA (kubernaut#2738 skew): ${operator_sha}"
           fi
-          [[ "${scenarios_sha}" == "0af47027d654bc5bf9ed055790c0311642b43be1" ]] || {
+          [[ "${scenarios_sha}" == "dfd70158c8c702d6c201071ebea1ee541424d33a" ]] || {
             echo "::error::demo_scenarios_ref is not an approved live-E2E pin"
             exit 1
           }
