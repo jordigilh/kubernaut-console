@@ -29,7 +29,7 @@ on:
         description: Approved full kubernaut-demo-scenarios commit SHA
         required: false
         type: string
-        default: 0af47027d654bc5bf9ed055790c0311642b43be1
+        default: dfd70158c8c702d6c201071ebea1ee541424d33a
       lifecycle_contract:
         description: Lifecycle contract selected for the future live lane
         required: false
