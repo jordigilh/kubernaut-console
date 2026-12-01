@@ -165,4 +165,20 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
     await expect(page.getByText(/Workflow version: 2.3.1/)).toBeVisible();
     await expect(page.getByRole("link", { name: "Back to catalog" })).toBeVisible();
   });
+
+  test("workflows catalog stylesheet is loaded (scroll wrapper and borders apply)", async ({
+    page,
+  }) => {
+    await page.goto("/workflows");
+    await page.waitForLoadState("networkidle");
+
+    // Guards the package-exports stylesheet wiring: a regression that drops
+    // workflows-page.css from the standalone bundle leaves the wide catalog
+    // table able to overflow the route container undetected by axe.
+    const wrapper = page.locator(".kn-workflows-table-scroll").first();
+    await expect(wrapper).toBeVisible();
+    await expect(wrapper).toHaveCSS("overflow-x", "auto");
+    const firstHeader = page.getByRole("table").first().getByRole("columnheader").first();
+    await expect(firstHeader).toHaveCSS("border-top-width", "1px");
+  });
 });
