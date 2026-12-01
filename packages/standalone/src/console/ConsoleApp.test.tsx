@@ -133,6 +133,27 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/Console route not found/i);
   });
 
+  it("renders the audit screen at /audit with its honest not-live-ready state (#114)", () => {
+    window.history.replaceState(null, "", "/audit?case=case-lifecycle-1");
+    renderApp();
+    expect(screen.getByRole("heading", { name: "Audit trail", level: 1 })).toBeVisible();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    // No fixture data at production routes; only the requested reference is echoed.
+    expect(screen.queryByText(/corr-remediation-042|fixture-operator-b/)).not.toBeInTheDocument();
+    expect(screen.getByText(/filter case: case-lifecycle-1/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Policies & audit" })).toHaveAttribute("aria-current", "page");
+    // The chat stays mounted (O01/O02): a view change is not cancellation.
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+  });
+
+  it("renders the audit event screen at its route with its honest not-live-ready state (#114)", () => {
+    window.history.replaceState(null, "", "/audit/events/event-lc-approval");
+    renderApp();
+    expect(screen.getByRole("heading", { name: "Audit event", level: 1 })).toBeVisible();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    expect(screen.getByText(/eventId: event-lc-approval/)).toBeVisible();
+  });
+
   it("direct detail links show only the requested reference, never another record", () => {
     window.history.replaceState(null, "", "/approvals/review/rar-9");
     renderApp();

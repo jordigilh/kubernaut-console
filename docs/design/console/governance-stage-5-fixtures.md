@@ -26,3 +26,25 @@ authorization, ownership, logout and concurrency evidence. G1–G5, NAV, RAR,
 investigation/ownership and deployed acceptance remain open. Parameter editing,
 workflow overrides, #2570 and V8 remain on hold. Stage 5 fixture coverage is
 not release readiness or a claim of production screen implementation.
+
+## Lifecycle reconstruction by correlation ID (#114)
+
+The audit view additionally reconstructs one complete remediation lifecycle
+from the loaded fixture events by exact correlation ID (BR-AUDIT-005 shape).
+A correlation ID resolves only when every event carrying it resolves, within
+scope, to exactly one case; an empty set, a cross-case or out-of-scope event,
+a duplicate event identity, or a case filter that differs from the resolved
+case fails closed to the missing state and never shows another record's
+events. The unresolved query control remains reachable so it can be cleared.
+Resolved events group by the upstream `kubernaut_get_audit_trail` phase
+vocabulary (Signal Processing, Triage, RR Creation, Investigation, Workflow
+Discovery, Approval, Execution, Effectiveness, Other), newest-first within
+each phase; phases without recorded events are omitted, and notification
+events have no dedicated upstream phase and are recorded under Other. The
+human-actor approval decision keeps actor, initiator and reviewer distinct
+(AU-3 shape). This vocabulary and grouping are shared with the production
+`AuditTrailScreen`/`AuditEventScreen` (#114), which remain not-live-ready:
+no qualified live audit read exists (upstream PR #2589 explicitly deferred
+typed, paged, redacted RAR-scoped audit evidence and broader audit-review
+UI), and those screens never mount fixture data. No export path exists
+(AU-9).

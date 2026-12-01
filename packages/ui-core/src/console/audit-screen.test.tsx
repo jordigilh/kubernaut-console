@@ -1,0 +1,141 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuditEventScreen, AuditTrailScreen, type AuditEventRead, type AuditListRead } from "./audit-screen";
+import { parseConsoleRoute } from "./routes";
+import { findGovernanceLifecycle, governanceFixtures } from "./governance-fixtures";
+import { groupAuditEventsByPhase } from "./audit-phases";
+
+const scope = "fixture-scope-a";
+const lifecycle = findGovernanceLifecycle(governanceFixtures, scope, "corr-remediation-042");
+const approvalEvent = lifecycle?.events.find((event) => event.id === "event-lc-approval");
+
+const listRoute = parseConsoleRoute("/audit", "?case=case-lifecycle-1");
+const eventRoute = parseConsoleRoute("/audit/events/event-lc-approval", "?case=case-lifecycle-1");
+if (!listRoute || !eventRoute || !lifecycle || !approvalEvent) throw new Error("audit screen test fixtures failed to resolve");
+
+const readyListRead: AuditListRead = {
+  status: "ready",
+  provenance: { source: "Injected qualified read (test)", observedAt: "2026-02-01T10:00:00Z" },
+  lifecycle,
+  completeness: "Complete loaded lifecycle",
+  retention: "Not supplied",
+  paging: "Single loaded page",
+};
+
+const readyEventRead: AuditEventRead = {
+  status: "ready",
+  provenance: { source: "Injected qualified read (test)", observedAt: "2026-02-01T10:00:00Z" },
+  event: approvalEvent,
+};
+
+afterEach(() => cleanup());
+
+describe("UT-CONSOLE-114-AUD1: audit screens fail closed without a qualified read", () => {
+  it("renders the honest not-live-ready state with no injected read", () => {
+    render(<AuditTrailScreen route={listRoute} />);
+    expect(screen.getByRole("heading", { name: "Audit trail", level: 1 })).toBeVisible();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    expect(screen.getByText(/kubernaut#2565/)).toBeVisible();
+    expect(screen.queryByText(/fixture-operator-b|corr-remediation-042/)).not.toBeInTheDocument();
+  });
+
+  it("does not grant content when a wired capability source lacks audit (AC-6)", () => {
+    render(<AuditTrailScreen route={listRoute} read={readyListRead} />);
+    expect(screen.getByText(/Access denied/)).toBeVisible();
+    expect(screen.queryByText(/corr-remediation-042|fixture-operator-b/)).not.toBeInTheDocument();
+  });
+
+  it("withholds records and provenance for withheld read states", () => {
+    for (const status of ["loading", "empty", "unavailable", "forbidden", "missing"] as const) {
+      const { unmount } = render(<AuditTrailScreen route={listRoute} read={{ status, lifecycle }} auditAccess />);
+      expect(screen.queryByText(/corr-remediation-042|fixture-operator-b|Injected qualified read/)).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("preserves supplied content for partial and stale reads", () => {
+    for (const status of ["partial", "stale"] as const) {
+      const { unmount } = render(<AuditTrailScreen route={listRoute} read={{ ...readyListRead, status }} auditAccess />);
+      expect(screen.getAllByText("Correlation ID: corr-remediation-042").length).toBeGreaterThan(0);
+      unmount();
+    }
+  });
+});
+
+describe("UT-CONSOLE-114-AUD2: lifecycle reconstruction by correlation ID (BR-AUDIT-005, SOC2 CC7.2)", () => {
+  it("renders the complete phase-grouped lifecycle for the correlation ID", () => {
+    render(<AuditTrailScreen route={listRoute} read={readyListRead} auditAccess />);
+    expect(screen.getAllByText("Correlation ID: corr-remediation-042").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Case ID: case-lifecycle-1").length).toBeGreaterThan(0);
+    const phases = screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent);
+    expect(phases).toEqual([
+      "Signal Processing", "Triage", "RR Creation", "Investigation",
+      "Workflow Discovery", "Approval", "Execution", "Effectiveness", "Other",
+    ]);
+  });
+
+  it("orders events newest-first within a phase group (screen-contracts.md)", () => {
+    const investigation = groupAuditEventsByPhase(lifecycle.events).find((group) => group.phase === "Investigation");
+    expect(investigation?.events.map((event) => event.id)).toEqual(["event-lc-findings", "event-lc-analysis"]);
+    render(<AuditTrailScreen route={listRoute} read={readyListRead} auditAccess />);
+    const group = screen.getByRole("region", { name: "Investigation events" });
+    const ids = Array.from(group.querySelectorAll("li p:first-child")).map((node) => node.textContent);
+    expect(ids).toEqual(["Event ID: event-lc-findings", "Event ID: event-lc-analysis"]);
+  });
+
+  it("displays completeness, retention and paging provenance honestly, never fabricated", () => {
+    render(<AuditTrailScreen route={listRoute} read={{ status: "ready", lifecycle }} auditAccess />);
+    expect(screen.getByText("Completeness: Unknown")).toBeVisible();
+    expect(screen.getByText("Retention: Unknown")).toBeVisible();
+    expect(screen.getByText("Paging: Unknown")).toBeVisible();
+  });
+
+  it("echoes the requested case filter without widening scope", () => {
+    render(<AuditTrailScreen route={listRoute} read={readyListRead} auditAccess />);
+    expect(screen.getByText("Case filter: case-lifecycle-1")).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU-3)", () => {
+  it("keeps actor, initiator and reviewer separate, showing the acting human", () => {
+    render(<AuditEventScreen route={eventRoute} read={readyEventRead} auditAccess />);
+    expect(screen.getByText("Actor kind: human")).toBeVisible();
+    expect(screen.getByText("Actor: fixture-operator-b")).toBeVisible();
+    expect(screen.getByText("Initiator: fixture-initiator-a")).toBeVisible();
+    expect(screen.getByText("Reviewer: fixture-operator-b")).toBeVisible();
+    expect(screen.getByText("Reason: Recorded approval rationale")).toBeVisible();
+    expect(screen.getByText("Phase: Approval")).toBeVisible();
+    expect(screen.getByText("Correlation ID: corr-remediation-042")).toBeVisible();
+  });
+
+  it("returns to the same scoped list, preserving the case filter", () => {
+    render(<AuditEventScreen route={eventRoute} read={readyEventRead} auditAccess />);
+    expect(screen.getByRole("link", { name: "Back to audit trail" })).toHaveAttribute("href", "/audit?case=case-lifecycle-1");
+  });
+
+  it("links event detail from the list with the scoped query preserved", () => {
+    render(<AuditTrailScreen route={listRoute} read={readyListRead} auditAccess />);
+    expect(screen.getByRole("link", { name: "Open event event-lc-approval" })).toHaveAttribute(
+      "href",
+      "/audit/events/event-lc-approval?case=case-lifecycle-1",
+    );
+  });
+
+  it("echoes the requested reference when a readable read has no matching event", () => {
+    render(<AuditEventScreen route={eventRoute} read={{ status: "ready" }} auditAccess />);
+    expect(screen.getByText(/Requested reference — eventId: event-lc-approval/)).toBeVisible();
+    expect(screen.getByText(/filter case: case-lifecycle-1/)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-114-AUD4: strictly read-only audit surface (AU-9)", () => {
+  it("offers no mutation, export or retry affordances and issues no requests", () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    render(<AuditTrailScreen route={listRoute} read={readyListRead} auditAccess />);
+    render(<AuditEventScreen route={eventRoute} read={readyEventRead} auditAccess />);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByText(/export|delete|clear|edit|download/i)).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockRestore();
+  });
+});

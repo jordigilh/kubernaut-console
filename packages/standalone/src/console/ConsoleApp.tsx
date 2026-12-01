@@ -5,13 +5,17 @@
 // mounted across route changes: a view change is not cancellation and must
 // not dispose operational owners (design-and-navigation.md, O01/O02). Every
 // non-chat screen renders its honest not-live-ready state until the upstream
-// read contracts close; nothing here presents fixture data as live.
+// read contracts close — through the purpose-built renderers registered in
+// consoleScreenRenderers (#114 audit screens; each itself fails closed to
+// not-live-ready without a qualified host-injected read) or the default
+// fallback. Nothing here presents fixture data as live.
 
 import { useEffect, useRef, useState } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
   NotLiveReadyScreen,
+  consoleScreenRenderers,
   formatConsoleRoute,
   screenHeadings,
   sectionForScreen,
@@ -132,7 +136,10 @@ export function ConsoleApp({
         {route === null ? (
           <ConsoleRouteNotFound />
         ) : (
-          !isChat && <NotLiveReadyScreen route={route} />
+          // Purpose-built screens registered for this ID render themselves
+          // (still failing closed without a qualified read); everything else
+          // keeps the honest not-live-ready state.
+          !isChat && (consoleScreenRenderers[route.screenId]?.(route) ?? <NotLiveReadyScreen route={route} />)
         )}
       </div>
     </ConsoleShell>
