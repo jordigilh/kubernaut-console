@@ -112,23 +112,28 @@ setup_crashloop() {
 
 setup_memory_eater() {
   local namespace="$1"
-  # Inert fixture (demo-scenarios #473 coordination): managed but NO
-  # kubernaut.ai/environment, so SP classifies environment Unknown and the
-  # catalog deterministically yields zero candidates at any severity. This
+  # Inert fixture (demo-scenarios #473 coordination, revised after run
+  # 46724114348): managed + kubernaut.ai/environment=development. SP's
+  # environment policy accepts Development as a valid classification, and no
+  # registered catalog workflow lists development in its environment labels
+  # ([production, staging] only), so candidates are deterministically zero at
+  # any severity. Do NOT omit the environment label entirely: SP then
+  # classifies Unknown, which its policy rejects as unusable
+  # ("environment policy returned unusable classification \"Unknown\"") and
+  # the RR fails at SignalProcessing — dead, not inert (run 46724114348's
+  # cancellation regression: the terminal RR hid the Cancel button). This
   # keeps cancellation/consent/contract tests stable regardless of
   # increase-memory-limits-v1's severity labels (widened to include warning
-  # by demo-scenarios#473). The warning-severity RRs that stay in Analyzing
-  # belong to passing tests and are harmless (run 46443835595 showed the
-  # selection-capable variant instead ends Failed after Cancel).
-  create_namespace "$namespace"
+  # by demo-scenarios#473).
+  create_namespace "$namespace" development
   # The pinned repository calls this scenario memory-leak. The Console suite's
   # long-standing target contract is memory-eater, so retarget the validated
   # source manifest without inventing a workload or image.
   sed -e "s/demo-telemetry/${namespace}/g" -e 's/data-service/memory-eater/g' \
     "$SCENARIOS_DIR/scenarios/memory-leak/manifests/deployment.yaml" \
     | target_kubectl apply -f - >/dev/null
-  # NOTE: do NOT raise this rule's severity to critical, and do NOT add an
-  # environment label to the namespace: either makes the fixture
+  # NOTE: do NOT raise this rule's severity to critical, and keep the
+  # namespace environment at development: either makes the fixture
   # selection-capable once demo-scenarios#473 widens
   # increase-memory-limits-v1's severity labels to include warning.
   sed "s/demo-telemetry/${namespace}/g" \

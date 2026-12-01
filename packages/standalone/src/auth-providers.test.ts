@@ -56,14 +56,21 @@ describe("ProxyAuthProvider", () => {
     },
   );
 
-  it("UT-CONSOLE-168-024: refuses a changed verified session even if display name is unchanged", async () => {
+  it("UT-CONSOLE-168-024 (amended for #167 D11): same-principal session rotation resolves with the new authSession; changed identity still refuses", async () => {
     const redirect = vi.fn();
     vi.stubGlobal("window", { location: { set href(value: string) { redirect(value); } } });
-    const response = (sid: string) => new Response(JSON.stringify({ user: "same", additionalClaims: { iss: "issuer", sub: "subject", sid } }));
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response("one")).mockResolvedValueOnce(response("two")));
+    const response = (sid: string, sub = "subject") => new Response(JSON.stringify({ user: "same", additionalClaims: { iss: "issuer", sub, sid } }));
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(response("one"))
+      .mockResolvedValueOnce(response("two"))
+      .mockResolvedValueOnce(response("three", "other-subject")));
     const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
     const provider = new ProxyAuthProvider();
-    await expect(provider.getUser()).resolves.toMatchObject({ name: "same" });
+    await expect(provider.getUser()).resolves.toMatchObject({ name: "same", authSession: "one" });
+    // #167: sid rotation with unchanged iss+sub is a session replacement,
+    // not an authentication failure.
+    await expect(provider.getUser()).resolves.toMatchObject({ name: "same", authSession: "two" });
+    // Changed subject is still a verified identity change: fail closed.
     await expect(provider.getUser()).rejects.toThrow();
     expect(redirect).not.toHaveBeenCalled();
   });
@@ -137,32 +144,32 @@ describe("ProxyAuthProvider", () => {
     [
       "preferredUsername with a full name",
       { preferredUsername: "Jane Doe", email: "jane@example.com" },
-      { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "issuer\u0000subject" },
+      { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "issuer\u0000subject", authSession: "session" },
     ],
     [
       "user with a single name",
       { user: "alice", email: "" },
-      { name: "alice", email: "", initials: "AL", principalKey: "issuer\u0000subject" },
+      { name: "alice", email: "", initials: "AL", principalKey: "issuer\u0000subject", authSession: "session" },
     ],
     [
       "name with a full name",
       { name: "Alice Smith", email: "" },
-      { name: "Alice Smith", email: "", initials: "AS", principalKey: "issuer\u0000subject" },
+      { name: "Alice Smith", email: "", initials: "AS", principalKey: "issuer\u0000subject", authSession: "session" },
     ],
     [
       "email-only identity",
       { email: "bob@example.com" },
-      { name: "", email: "bob@example.com", initials: "BO", principalKey: "issuer\u0000subject" },
+      { name: "", email: "bob@example.com", initials: "BO", principalKey: "issuer\u0000subject", authSession: "session" },
     ],
     [
       "same name and email",
       { name: "same@example.com", email: "same@example.com" },
-      { name: "same@example.com", email: "same@example.com", initials: "SA", principalKey: "issuer\u0000subject" },
+      { name: "same@example.com", email: "same@example.com", initials: "SA", principalKey: "issuer\u0000subject", authSession: "session" },
     ],
     [
       "empty identity",
       {},
-      { name: "", email: "", initials: "??", principalKey: "issuer\u0000subject" },
+      { name: "", email: "", initials: "??", principalKey: "issuer\u0000subject", authSession: "session" },
     ],
   ])(
     "UT-CONSOLE-AUTH-092-004: maps %s from /oauth2/userinfo",
@@ -249,5 +256,23 @@ describe("LiveE2EAuthProvider", () => {
       initials: "SR",
       principalKey: "live-e2e:sre-user",
     });
+  });
+});
+
+describe("UT-CONSOLE-167: authSession and claims hardening", () => {
+  it("rejects NUL bytes in verified claims (principalKey delimiter defense-in-depth)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ user: "x", additionalClaims: { iss: "iss\u0000uer", sub: "subject", sid: "session" } }), { status: 200 }),
+    ));
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    await expect(new ProxyAuthProvider().getUser()).rejects.toThrow();
+  });
+
+  it("returns the verified sid as the nonsecret authSession", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ user: "jane", additionalClaims: { iss: "issuer", sub: "subject", sid: "sess-42" } }), { status: 200 }),
+    ));
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    await expect(new ProxyAuthProvider().getUser()).resolves.toMatchObject({ authSession: "sess-42", principalKey: "issuer\u0000subject" });
   });
 });

@@ -164,12 +164,17 @@ docker build -f packages/standalone/Containerfile -t kubernaut-console:latest .
 ```
 
 The multi-stage Containerfile uses:
-- **Build stage**: `registry.access.redhat.com/ubi9/nodejs-22-minimal:1-1791924375` (pnpm install + pnpm build)
+The multi-stage Containerfile uses:
+- **Build stage**: `registry.access.redhat.com/ubi9/nodejs-22-minimal:1795236167` (pnpm install + pnpm build)
 - **Runtime stage**: `registry.access.redhat.com/ubi10/nginx-126:1795479895` (serves static files; moved from ubi9 to ubi10 on 2026-12-01 — the ubi10 image ships `sqlite-libs 3.46.1-6.el10_2` and scans clean, while no published ubi9 tag carried the sqlite-libs errata fix)
 
 Both UBI images are pinned by manifest digest in `packages/standalone/Containerfile`;
 the timestamped tags above document the corresponding Red Hat releases. Bump
-the tag and digest together when refreshing the base images.
+the tag and digest together when refreshing the base images. The runtime
+stage additionally upgrades installed packages to the newest versions in the
+image's public UBI repositories at build time, so rebuilds consume advisory
+fixes between vendor image refreshes (see the Containerfile's runtime-stage
+comments).
 
 The runtime stage also applies build-time `dnf upgrade --refresh` to the
 curl/glibc/util-linux package families. On the UBI 10 runtime the image ships

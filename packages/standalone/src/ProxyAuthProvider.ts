@@ -47,17 +47,21 @@ export class ProxyAuthProvider implements KubernautAuthProvider {
     const claims = record?.additionalClaims && typeof record.additionalClaims === "object"
       ? record.additionalClaims as Record<string, unknown>
       : undefined;
-    const valid = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 2048 && value.trim() === value;
+    const valid = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 2048 && value.trim() === value && !value.includes("\0");
     if (!claims || !valid(claims.iss) || !valid(claims.sub) || !valid(claims.sid) ||
-        (this.principal && (claims.iss !== this.principal.iss || claims.sub !== this.principal.sub || claims.sid !== this.principal.sid))) {
+        (this.principal && (claims.iss !== this.principal.iss || claims.sub !== this.principal.sub))) {
       throw new AuthenticationRequiredError();
     }
+    // #167 (D11): a same-principal `sid` rotation is a session replacement,
+    // not an authentication failure — the console fences the old owner and
+    // activates a successor scoped to the new session generation. Changed
+    // iss/sub remains an authentication-required transition.
     this.principal = { iss: claims.iss, sub: claims.sub, sid: claims.sid };
     const name = typeof record?.preferredUsername === "string" ? record.preferredUsername
       : typeof record?.user === "string" ? record.user
         : typeof record?.name === "string" ? record.name : "";
     const email = typeof record?.email === "string" ? record.email : "";
-    return { name, email, initials: getInitials(name, email), principalKey: `${claims.iss}\u0000${claims.sub}` };
+    return { name, email, initials: getInitials(name, email), principalKey: `${claims.iss}\u0000${claims.sub}`, authSession: claims.sid };
   }
 }
 

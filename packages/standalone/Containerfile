@@ -21,28 +21,40 @@ RUN pnpm --filter @kubernaut/ui-core build \
 # RHEL 10 package set: the image ships full `curl` (not `curl-minimal`) and
 # has no `glibc-locale-source` subpackage; `glibc-langpack-en` covers locales.
 FROM registry.access.redhat.com/ubi10/nginx-126:1795479895@sha256:8e85a835878b40710c812342de5a05d3e40d494440157962c9b17f4b04fef096
-# Keep package-family upgrades at build time so rebuilds consume current UBI
+# Keep security upgrades at build time so rebuilds consume current UBI
 # advisory fixes between vendor image refreshes; the running container remains
-# USER 1001 below.
+# USER 1001 below. Plain full upgrade, not --security: UBI repos ship no
+# updateinfo metadata, so `dnf upgrade --security` sees nothing even when
+# newer fixed RPMs are available in the repos.
 USER 0
 RUN dnf -y upgrade --refresh \
-    curl \
-    libcurl-minimal \
-    glibc \
-    glibc-common \
-    glibc-langpack-en \
-    util-linux \
-    util-linux-core \
-    libblkid \
-    libfdisk \
-    libmount \
-    libsmartcols \
-    libuuid \
     && rpm -q curl libcurl-minimal glibc glibc-common glibc-langpack-en util-linux util-linux-core libblkid libfdisk libmount libsmartcols libuuid \
     && dnf clean all \
     # The filesystem RPM reset /run to 0755; the base image ships it 1777 so
     # uid 1001 can create /run/nginx.pid.
     && chmod 1777 /run
+# Build-time config validation: fail the build (with the nginx error in the
+# log) if the upgraded packages break the stock nginx configuration.
+RUN nginx -t
+# The upgrade's RPM scriptlets reset ownership on nginx's runtime-writable
+# paths; the container runs as non-root USER 1001 and would exit at startup
+# (permission denied on error.log / temp dirs / the pid file). Restore the
+# image's 1001:0 ownership so the arbitrary-uid group pattern keeps working.
+# /run/nginx.pid may be recreated by the upgrade as root-owned; pre-create it
+# with the runtime user's ownership (confirmed root cause via the build-time
+# startup probe: nginx [emerg] open() "/run/nginx.pid" failed (13)).
+RUN rm -f /run/nginx.pid \
+    && touch /run/nginx.pid \
+    && chown 1001:0 /run/nginx.pid \
+    && chmod g=u /run/nginx.pid \
+    && chown -R 1001:0 /var/lib/nginx /var/log/nginx \
+    && chmod -R g=u /var/lib/nginx /var/log/nginx
+# Guard: start nginx exactly as the runtime does (USER 1001, daemon off) and
+# surface its stderr in the build log. The step succeeds only when nginx
+# survives 3 seconds — an early exit fails the build (CodeRabbit round 4).
+USER 1001
+RUN sh -c 'nginx -g "daemon off;" 2>&1 & pid=$!; sleep 3; if kill -0 "$pid" 2>/dev/null; then echo "nginx: still running after 3s (OK)"; kill "$pid"; else echo "nginx: EXITED at startup"; exit 1; fi'
+USER 0
 COPY --from=build /build/packages/standalone/dist /opt/app-root/src
 
 USER 1001
