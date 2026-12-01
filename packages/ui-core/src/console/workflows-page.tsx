@@ -197,7 +197,7 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
       >
         <p>Loaded workflow versions: {rows.length}</p>
         {tab === "catalog" ? (
-          <div id="kn-workflows-panel-catalog" role="tabpanel" aria-labelledby="kn-workflows-tab-catalog">
+          <div id="kn-workflows-panel-catalog" role="tabpanel" aria-labelledby="kn-workflows-tab-catalog" tabIndex={0}>
             <form className="kn-workflows-filters" onSubmit={(event) => event.preventDefault()}>
               <label>
                 Category
@@ -225,7 +225,7 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
             )}
           </div>
         ) : (
-          <div id="kn-workflows-panel-action-types" role="tabpanel" aria-labelledby="kn-workflows-tab-action-types">
+          <div id="kn-workflows-panel-action-types" role="tabpanel" aria-labelledby="kn-workflows-tab-action-types" tabIndex={0}>
             <p>Distinct supplied action types: {actionTypeSummaries(scoped).length}</p>
             <ActionTypesTable workflows={scoped} />
           </div>

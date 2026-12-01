@@ -100,6 +100,20 @@ describe("UT-CONSOLE-113-011: catalog tabs and filters", () => {
     expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(workflowFixtures.workflows.length + 1);
   });
 
+  it("makes the selected tab panel keyboard-focusable (WAI-ARIA tabs)", () => {
+    render(<WorkflowsPage route={catalogRoute} />);
+    const actionTypesTab = screen.getByRole("tab", { name: "Action types" });
+    fireEvent.click(actionTypesTab);
+    const panel = screen.getByRole("tabpanel", { name: "Action types" });
+    panel.focus();
+    expect(document.activeElement).toBe(panel);
+    // Arrow keys keep working from the focused panel's tab.
+    fireEvent.keyDown(actionTypesTab, { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Workflows catalog" })).toHaveAttribute("aria-selected", "true");
+    screen.getByRole("tabpanel", { name: "Workflows catalog" }).focus();
+    expect(document.activeElement).toBe(screen.getByRole("tabpanel", { name: "Workflows catalog" }));
+  });
+
   it("preserves native anchor behavior for modified clicks (open in new tab/window)", () => {
     const onNavigate = vi.fn();
     render(<WorkflowsPage route={catalogRoute} onNavigate={onNavigate} />);
