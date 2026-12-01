@@ -61,10 +61,22 @@ target_kubectl() { kubectl_with_timeout --kubeconfig "$TARGET_KUBECONFIG" "$@"; 
 target_kubectl_wait() { kubectl_with_wait_timeout --kubeconfig "$TARGET_KUBECONFIG" "$@"; }
 
 create_namespace() {
-  local namespace="$1"
+  # $2 (optional): kubernaut.ai/environment value for selection-capable
+  # fixtures. Omit it for inert fixtures: SP then classifies environment
+  # Unknown, no catalog workflow matches (labels are [production, staging]
+  # with no wildcard), and candidates are deterministically zero at any
+  # severity (demo-scenarios #473 coordination: inert-fixture contract).
+  local namespace="$1" environment="${2:-}"
   target_kubectl create namespace "$namespace" --dry-run=client -o yaml | target_kubectl apply -f - >/dev/null
   target_kubectl label namespace "$namespace" kubernaut.ai/managed=true --overwrite >/dev/null
-  target_kubectl label namespace "$namespace" kubernaut.ai/environment=production --overwrite >/dev/null
+  if [[ -n "$environment" ]]; then
+    target_kubectl label namespace "$namespace" "kubernaut.ai/environment=${environment}" --overwrite >/dev/null
+  else
+    # A reused suffix can carry the label from a pre-inert-fixture run;
+    # remove it so inertness does not depend on cluster freshness
+    # (CodeRabbit: apply does not remove labels previously set).
+    target_kubectl label namespace "$namespace" kubernaut.ai/environment- >/dev/null 2>&1 || true
+  fi
 }
 
 apply_retargeted() {
@@ -79,7 +91,7 @@ wait_deployment() {
 
 setup_crashloop() {
   local namespace="$1"
-  create_namespace "$namespace"
+  create_namespace "$namespace" production
   apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/configmap.yaml" demo-checkout "$namespace"
   apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/deployment.yaml" demo-checkout "$namespace"
   apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/prometheus-rule.yaml" demo-checkout "$namespace"
@@ -100,6 +112,14 @@ setup_crashloop() {
 
 setup_memory_eater() {
   local namespace="$1"
+  # Inert fixture (demo-scenarios #473 coordination): managed but NO
+  # kubernaut.ai/environment, so SP classifies environment Unknown and the
+  # catalog deterministically yields zero candidates at any severity. This
+  # keeps cancellation/consent/contract tests stable regardless of
+  # increase-memory-limits-v1's severity labels (widened to include warning
+  # by demo-scenarios#473). The warning-severity RRs that stay in Analyzing
+  # belong to passing tests and are harmless (run 46443835595 showed the
+  # selection-capable variant instead ends Failed after Cancel).
   create_namespace "$namespace"
   # The pinned repository calls this scenario memory-leak. The Console suite's
   # long-standing target contract is memory-eater, so retarget the validated
@@ -107,11 +127,10 @@ setup_memory_eater() {
   sed -e "s/demo-telemetry/${namespace}/g" -e 's/data-service/memory-eater/g' \
     "$SCENARIOS_DIR/scenarios/memory-leak/manifests/deployment.yaml" \
     | target_kubectl apply -f - >/dev/null
-  # NOTE: do NOT raise this rule's severity to critical. The workflow catalog
-  # (increase-memory-limits-v1 allows [critical, high]) would then match, but
-  # the cancellation test's RR phase contract breaks (run 46443835595: phase
-  # Failed instead of Complete after Cancel) — the warning-severity RRs that
-  # stay in Analyzing belong to passing tests and are harmless.
+  # NOTE: do NOT raise this rule's severity to critical, and do NOT add an
+  # environment label to the namespace: either makes the fixture
+  # selection-capable once demo-scenarios#473 widens
+  # increase-memory-limits-v1's severity labels to include warning.
   sed "s/demo-telemetry/${namespace}/g" \
     "$SCENARIOS_DIR/scenarios/memory-leak/manifests/prometheus-rule.yaml" \
     | target_kubectl apply -f - >/dev/null
