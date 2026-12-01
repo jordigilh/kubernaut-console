@@ -1104,6 +1104,21 @@ jobs:
             echo "applied oauth2-proxy pin carry (kubernaut#2729)"
           fi
           go run ./hack/setup-demo-infra "${args[@]}"
+
+          # RO stabilization-window carry (kubernaut-demo-scenarios#471, fix
+          # #474): the operator renders the RO ConfigMap's
+          # effectivenessAssessment.stabilizationWindow from the Kubernaut CR,
+          # defaulting to 5m when unset. The demo-scenarios fix landed in the
+          # KIND HELM VALUES (helm/kubernaut-kind-values.yaml), which this
+          # lane does not use — it provisions via setup-demo-infra and the
+          # operator-default CR. Patch the CR to 30s (kind's value per #474;
+          # OCP keeps 120s for the 1m kube-state-metrics scrape) so the RR
+          # reaches Completed ~30-45s after the remediation job succeeds,
+          # inside the suite's Verifying-phase timeout.
+          kubectl --kubeconfig "${HUB_KUBECONFIG}" patch kubernaut kubernaut \
+            -n kubernaut-system --type merge \
+            -p '{"spec":{"remediationOrchestrator":{"effectivenessAssessment":{"stabilizationWindow":"30s"}}}}'
+          echo "patched Kubernaut CR stabilizationWindow to 30s (demo-scenarios#471)"
       - name: Emit and consume sanitized runtime manifest
         id: runtime
         if: steps.provision.outcome == 'success'
