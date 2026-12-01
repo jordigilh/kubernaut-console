@@ -16,7 +16,7 @@
 // FedRAMP AU-3: actor (service vs human), initiator and reviewer are surfaced
 // separately per event; the acting human is shown for recorded decisions.
 
-import { useId } from "react";
+import { useId, useState } from "react";
 import { groupAuditEventsByPhase } from "./audit-phases";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
@@ -45,6 +45,8 @@ export interface AuditLifecycleRecord {
  */
 export interface AuditListRead extends ConsoleReadState {
   lifecycle?: AuditLifecycleRecord;
+  /** The correlation ID the read was scoped to, echoed for verification. */
+  correlationId?: string;
   completeness?: string;
   retention?: string;
   paging?: string;
@@ -86,6 +88,11 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
   auditAccess?: boolean;
 }) {
   const headingId = useId();
+  // Loaded-page search/outcome filter (screen-contracts.md governance.audit):
+  // applies only to the loaded lifecycle events, visibly — never a silent
+  // truncation of the reconstructed trail.
+  const [search, setSearch] = useState("");
+  const [outcome, setOutcome] = useState("");
   if (!read) return <NotLiveReadyScreen route={route} />;
   const heading = screenHeadings[route.screenId] ?? "Audit trail";
   // AC-6 least privilege: fail closed and withhold records when the wired
@@ -94,7 +101,10 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
     ? read
     : { status: "forbidden", message: "The wired capability source does not include audit read access." };
   const lifecycle = hasDataStatus(state.status) ? read.lifecycle : undefined;
-  const groups = lifecycle ? groupAuditEventsByPhase(lifecycle.events) : [];
+  const visibleEvents = lifecycle
+    ? lifecycle.events.filter((item) => (!outcome || item.outcome === outcome) && [item.id, item.version, item.time, item.category, item.action, item.actor.kind, item.actor.name, item.outcome, item.caseId, item.phase ?? "", item.correlationId ?? "", item.resource ?? ""].some((value) => value.toLowerCase().includes(search.toLowerCase())))
+    : undefined;
+  const groups = visibleEvents ? groupAuditEventsByPhase(visibleEvents) : [];
   const caseFilter = route.query.case;
   return (
     <section className="kn-console-screen" aria-labelledby={headingId} data-audit-screen="list">
@@ -108,6 +118,8 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
             <Field label="Retention" value={read.retention} />
             <Field label="Paging" value={read.paging} />
             {caseFilter !== undefined && caseFilter !== "" && <Field label="Case filter" value={caseFilter} />}
+            <label>Search loaded events <input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+            <label>Outcome <select value={outcome} onChange={(event) => setOutcome(event.target.value)}><option value="">All loaded outcomes</option>{Array.from(new Set((lifecycle?.events ?? []).map((event) => event.outcome))).map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
             {groups.map((group) => (
               <section key={group.phase} className="kn-audit-phase" aria-label={`${group.phase} events`}>
                 <h2>{group.phase}</h2>
@@ -123,12 +135,14 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
                 </ul>
               </section>
             ))}
-            {groups.length === 0 && <p>No recorded events for this correlation ID.</p>}
+            {groups.length === 0 && <p>{lifecycle.events.length === 0 ? "No recorded events for this correlation ID." : "No matching loaded events."}</p>}
           </>
         ) : null}
       </ReadStatePanel>
       {hasDataStatus(state.status) && !lifecycle && (
-        <p className="kn-console-requested-reference">No lifecycle resolved for the requested correlation ID.</p>
+        <p className="kn-console-requested-reference">
+          No lifecycle resolved{read.correlationId ? ` for correlation ID: ${read.correlationId}` : " for the requested correlation ID"}.
+        </p>
       )}
     </section>
   );

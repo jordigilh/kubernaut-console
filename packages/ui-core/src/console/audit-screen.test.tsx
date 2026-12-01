@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuditEventScreen, AuditTrailScreen, type AuditEventRead, type AuditListRead } from "./audit-screen";
 import { parseConsoleRoute } from "./routes";
@@ -99,6 +99,23 @@ describe("UT-CONSOLE-114-AUD2: lifecycle reconstruction by correlation ID (BR-AU
     render(<AuditTrailScreen route={listRoute} read={{ status: "ready" }} auditAccess />);
     expect(screen.getByText(/No lifecycle resolved for the requested correlation ID/)).toBeVisible();
     expect(screen.queryByText(/corr-remediation-042|fixture-operator-b/)).not.toBeInTheDocument();
+  });
+
+  it("echoes the requested correlation ID when no lifecycle resolves", () => {
+    render(<AuditTrailScreen route={listRoute} read={{ status: "ready", correlationId: "corr-unknown-7" }} auditAccess />);
+    expect(screen.getByText("No lifecycle resolved for correlation ID: corr-unknown-7.")).toBeVisible();
+  });
+
+  it("filters loaded lifecycle events visibly, never silently (screen-contracts.md)", () => {
+    render(<AuditTrailScreen route={listRoute} read={readyListRead} auditAccess />);
+    expect(screen.getByRole("heading", { name: "Signal Processing" })).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Outcome"), { target: { value: "approved" } });
+    expect(screen.queryByRole("heading", { name: "Signal Processing" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Approval" })).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Search loaded events"), { target: { value: "fixture-operator-b" } });
+    expect(screen.getByText("Actor: fixture-operator-b")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Search loaded events"), { target: { value: "not-present" } });
+    expect(screen.getByText("No matching loaded events.")).toBeVisible();
   });
 });
 

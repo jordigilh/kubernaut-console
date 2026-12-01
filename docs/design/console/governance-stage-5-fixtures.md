@@ -48,3 +48,10 @@ no qualified live audit read exists (upstream PR #2589 explicitly deferred
 typed, paged, redacted RAR-scoped audit evidence and broader audit-review
 UI), and those screens never mount fixture data. No export path exists
 (AU-9).
+
+The lifecycle view implements the `governance.audit` contract's loaded-page
+search/outcome filter and newest-first ordering over the reconstructed
+lifecycle: within the single-correlation view the contract's "newest-first
+among loaded records" applies within each phase group, and an active filter
+can only hide lifecycle events visibly — the controls stay rendered — never
+silently.
