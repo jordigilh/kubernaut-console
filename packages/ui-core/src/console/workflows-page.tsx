@@ -14,6 +14,11 @@ import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { findWorkflow, workflowFixtures, type FixtureWorkflow } from "./workflow-fixtures";
 import { actionTypeSummaries, catalogRows, filterCatalogRows, type WorkflowCatalogRow } from "./workflows-catalog";
+// Production load path is the package exports entry
+// (@kubernaut/ui-core/styles/workflows-page.css, imported by the standalone
+// entry): vite lib mode extracts this component-local import into
+// dist/index.css without a JS-side import, which no consumer loads. Kept for
+// the vitest source-alias mode only.
 import "./workflows-page.css";
 
 export interface WorkflowsPageProps {

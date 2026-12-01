@@ -20,6 +20,7 @@ import {
   useConsoleRoute,
   type ChatSlot,
   type ConsoleRoute,
+  type ConsoleScreenId,
   type NavigationId,
   type Topology,
 } from "@kubernaut/ui-core";
@@ -54,7 +55,7 @@ const SECTION_HREFS: Partial<Record<NavigationId, string>> = Object.fromEntries(
  * issues (#113 workflows; #112 clusters and #114 audit append their entries
  * here): adding a screen means adding one map entry, nothing else.
  */
-const SCREEN_RENDERERS: Partial<Record<string, (route: ConsoleRoute, onNavigate: (path: string) => void) => ReactNode>> = {
+const SCREEN_RENDERERS: Partial<Record<ConsoleScreenId, (route: ConsoleRoute, onNavigate: (path: string) => void) => ReactNode>> = {
   // #113: fixture-backed Workflows catalog — a clearly labeled synthetic
   // presentation under the scoped amendment in
   // docs/design/console/workflow-stage-5-fixtures.md, not a qualified live read.
