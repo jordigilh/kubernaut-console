@@ -26,10 +26,10 @@ on:
         type: string
         default: ""
       demo_scenarios_ref:
-        description: Approved full kubernaut-demo-scenarios commit SHA
+        description: kubernaut-demo-scenarios ref (empty = main HEAD; explicit SHA for controlled comparisons)
         required: false
         type: string
-        default: dfd70158c8c702d6c201071ebea1ee541424d33a
+        default: ""
       lifecycle_contract:
         description: Lifecycle contract selected for the future live lane
         required: false
@@ -181,7 +181,7 @@ jobs:
 
           kubernaut_sha="$(resolve_git_sha jordigilh/kubernaut "${REQUESTED_KUBERNAUT_REF:-}")"
           operator_sha="$(resolve_git_sha jordigilh/kubernaut-operator "${REQUESTED_OPERATOR_REF:-}")"
-          scenarios_sha="${REQUESTED_SCENARIOS_REF:-dfd70158c8c702d6c201071ebea1ee541424d33a}"
+          scenarios_sha="$(resolve_git_sha jordigilh/kubernaut-demo-scenarios "${REQUESTED_SCENARIOS_REF:-}")"
           lifecycle_contract="${REQUESTED_LIFECYCLE_CONTRACT:-existing}"
           investigation_timeout_ms="${REQUESTED_INVESTIGATION_TIMEOUT_MS:-300000}"
 
@@ -212,10 +212,14 @@ jobs:
           # the fixed-name console-role bindings on kubernaut main, so HEAD
           # operator + HEAD kubernaut compose again. The temporary pre-#692
           # pin default was removed 2026-12-01.)
-          [[ "${scenarios_sha}" == "dfd70158c8c702d6c201071ebea1ee541424d33a" ]] || {
-            echo "::error::demo_scenarios_ref is not an approved live-E2E pin"
-            exit 1
-          }
+          # demo_scenarios_ref has no frozen allowlist — same rationale as
+          # kubernaut and operator above: kubernaut-demo-scenarios is part of
+          # the kubernaut family and provides the use cases the lane validates,
+          # so it tracks its current main HEAD to catch cross-repo regressions
+          # in the demos the same day they land. An explicit dispatch
+          # demo_scenarios_ref still pins a known SHA for controlled
+          # comparisons; the resolved SHA is format-checked above and recorded
+          # in the provenance manifest for post-hoc attribution.
           # kubernaut_ref has no frozen allowlist either — same rationale as
           # operator above: the lane builds kubernaut's current main, mirroring
           # how upstream's own FP/fleet lanes consume the stack under test. The
