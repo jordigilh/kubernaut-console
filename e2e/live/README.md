@@ -34,14 +34,15 @@ verify the expected target-state change on the spoke.
 |---|---|
 | Kubernaut | current `main` HEAD at run time (`git ls-remote`); exact SHA recorded in the provenance manifest |
 | kubernaut-operator | current `main` HEAD at run time; exact SHA recorded in the provenance manifest |
-| demo scenarios | `0af47027d654bc5bf9ed055790c0311642b43be1` |
+| demo scenarios | current `main` HEAD at run time; exact SHA recorded in the provenance manifest |
 | Kind / kubectl / Helm | `v0.32.0` / `v1.36.1` / `v3.18.6` |
 | Fleet gateway | EAIGW by default; Kuadrant is a dispatch choice |
 | Browser login | `sre-user` / `password` in the disposable demo only |
 
-Dispatch-controlled Kubernaut and operator references resolve to their
-`main` HEAD at run time; an explicit branch, tag, or SHA dispatch input
-overrides. The demo-scenarios pin is frozen, the Console reference must be
+Dispatch-controlled Kubernaut, operator, and demo-scenarios references resolve
+to their `main` HEAD at run time; an explicit branch, tag, or SHA dispatch
+input overrides (use an explicit demo-scenarios SHA for controlled
+comparisons). The Console reference must be
 the workflow SHA from `main`, and a
 dispatch endpoint, when supplied, must equal the trusted repository variable;
 arbitrary endpoints never receive the LLM credential.
