@@ -150,3 +150,25 @@ refresh this record if the finding set changes.
 
 No CRITICAL finding was present in this scan. Fixable HIGH or CRITICAL findings
 remain blocking if they appear in future scans.
+
+## Resolution — 2026-11-30
+
+The temporary `.trivyignore` exception has been removed. The `feat/167`
+container hardening (PR #201) resolves the underlying package-provenance
+blocker durably: the runtime stage now runs a plain build-time
+`dnf -y upgrade --refresh` against the image's public UBI repositories,
+which pulls the fixed `krb5-libs` and `rpm` family versions (verified in
+the CI build transaction and by a green `security-scan`). UBI repositories
+expose no advisory (`updateinfo`) metadata, so `dnf upgrade --security` is
+a no-op there — a plain full upgrade is the working mechanism. The
+Containerfile also pre-creates `/run/nginx.pid` with `USER 1001`
+ownership (the upgrade's RPM scriptlets reset it root-owned, which kills
+the non-root nginx master) and validates the configuration and a
+non-root startup at build time.
+
+When triaging future scan failures, distinguish: (a) newly published CVEs
+against a digest-pinned base (fix: bump the vendor tag/digest or extend
+the build-time upgrade), (b) CVEs whose fixes exist only in subscribed
+RHEL repos (the pre-#201 situation — now handled by the build-time
+upgrade when UBI publishes the fixed RPMs), and (c) genuinely unfixed
+CVEs (`.trivyignore` with an expiry, per this record's original policy).

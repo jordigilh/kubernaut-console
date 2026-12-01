@@ -164,12 +164,16 @@ docker build -f packages/standalone/Containerfile -t kubernaut-console:latest .
 ```
 
 The multi-stage Containerfile uses:
-- **Build stage**: `registry.access.redhat.com/ubi9/nodejs-22-minimal:1-1791924375` (pnpm install + pnpm build)
-- **Runtime stage**: `registry.access.redhat.com/ubi9/nginx-126:1-1793251909` (serves static files)
+- **Build stage**: `registry.access.redhat.com/ubi9/nodejs-22-minimal:1795236167` (pnpm install + pnpm build)
+- **Runtime stage**: `registry.access.redhat.com/ubi9/nginx-126:1796026215` (serves static files)
 
 Both UBI images are pinned by manifest digest in `packages/standalone/Containerfile`;
 the timestamped tags above document the corresponding Red Hat releases. Bump
-the tag and digest together when refreshing the base images.
+the tag and digest together when refreshing the base images. The runtime
+stage additionally upgrades installed packages to the newest versions in the
+image's public UBI repositories at build time, so rebuilds consume advisory
+fixes between vendor image refreshes (see the Containerfile's runtime-stage
+comments).
 
 The runtime stage also applies the pinned Red Hat `curl-minimal` and
 `libcurl-minimal` `7.76.1-40.el9_8.9` RPM fixes, which postdate that vendor image.
