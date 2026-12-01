@@ -261,7 +261,7 @@ docker build -f packages/standalone/Containerfile -t kubernaut-console:dev .
 
 Multi-stage build:
 1. `ubi9/nodejs-22-minimal:1` — `pnpm install --frozen-lockfile && pnpm build`
-2. `ubi9/nginx-126` — serves `dist/` with `deploy/nginx.conf`
+2. `ubi10/nginx-126` — serves `dist/` with `deploy/nginx.conf`
 
 ### CI Pipeline
 

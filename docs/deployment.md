@@ -164,8 +164,9 @@ docker build -f packages/standalone/Containerfile -t kubernaut-console:latest .
 ```
 
 The multi-stage Containerfile uses:
+The multi-stage Containerfile uses:
 - **Build stage**: `registry.access.redhat.com/ubi9/nodejs-22-minimal:1795236167` (pnpm install + pnpm build)
-- **Runtime stage**: `registry.access.redhat.com/ubi9/nginx-126:1796026215` (serves static files)
+- **Runtime stage**: `registry.access.redhat.com/ubi10/nginx-126:1795479895` (serves static files; moved from ubi9 to ubi10 on 2026-12-01 — the ubi10 image ships `sqlite-libs 3.46.1-6.el10_2` and scans clean, while no published ubi9 tag carried the sqlite-libs errata fix)
 
 Both UBI images are pinned by manifest digest in `packages/standalone/Containerfile`;
 the timestamped tags above document the corresponding Red Hat releases. Bump
@@ -175,8 +176,10 @@ image's public UBI repositories at build time, so rebuilds consume advisory
 fixes between vendor image refreshes (see the Containerfile's runtime-stage
 comments).
 
-The runtime stage also applies the pinned Red Hat `curl-minimal` and
-`libcurl-minimal` `7.76.1-40.el9_8.9` RPM fixes, which postdate that vendor image.
+The runtime stage also applies build-time `dnf upgrade --refresh` to the
+curl/glibc/util-linux package families. On the UBI 10 runtime the image ships
+full `curl` (not `curl-minimal`) and has no `glibc-locale-source` subpackage,
+so the el9 package list was adapted accordingly.
 Only this build-time patch uses root; the final image still runs as `USER 1001`.
 Revalidate both architecture repositories and the image scan when changing these
 RPM pins; do not remove the patches just because the base-image HIGH/CRITICAL
