@@ -127,6 +127,9 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
           </>
         ) : null}
       </ReadStatePanel>
+      {hasDataStatus(state.status) && !lifecycle && (
+        <p className="kn-console-requested-reference">No lifecycle resolved for the requested correlation ID.</p>
+      )}
     </section>
   );
 }

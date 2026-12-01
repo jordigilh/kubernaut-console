@@ -94,6 +94,12 @@ describe("UT-CONSOLE-114-AUD2: lifecycle reconstruction by correlation ID (BR-AU
     render(<AuditTrailScreen route={listRoute} read={readyListRead} auditAccess />);
     expect(screen.getByText("Case filter: case-lifecycle-1")).toBeVisible();
   });
+
+  it("states honestly when a readable read resolves no lifecycle", () => {
+    render(<AuditTrailScreen route={listRoute} read={{ status: "ready" }} auditAccess />);
+    expect(screen.getByText(/No lifecycle resolved for the requested correlation ID/)).toBeVisible();
+    expect(screen.queryByText(/corr-remediation-042|fixture-operator-b/)).not.toBeInTheDocument();
+  });
 });
 
 describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU-3)", () => {

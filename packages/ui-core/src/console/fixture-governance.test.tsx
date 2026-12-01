@@ -144,6 +144,18 @@ describe("read-only governance screens", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to audit trail" }));
     expect(screen.getByText("Reconstructed lifecycle for corr-remediation-042")).toBeInTheDocument();
   });
+  it("keeps filter controls visible with the lifecycle so an active filter cannot silently hide events", () => {
+    render(<FixtureGovernance initialScreen={{ screen: "governance.audit" }} embedded />);
+    fireEvent.change(screen.getByLabelText("Outcome"), { target: { value: "recorded" } });
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-remediation-042" } });
+    // The outcome filter applies to the lifecycle, but the control stays
+    // visible so the truncation is discoverable, never silent.
+    expect(screen.queryByText("Actor kind: human")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Outcome")).toBeInTheDocument();
+    expect(screen.getByText("Reconstructed lifecycle for corr-remediation-042")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Outcome"), { target: { value: "" } });
+    expect(screen.getByText("Actor kind: human")).toBeInTheDocument();
+  });
   it("fails closed on an unresolved correlation query but keeps the query control clearable", () => {
     render(<FixtureGovernance initialScreen={{ screen: "governance.audit" }} embedded />);
     fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-missing" } });
