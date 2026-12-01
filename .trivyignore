@@ -1,6 +1,8 @@
-# Temporary PR #190 exception for vulnerabilities inherited from the pinned
-# public UBI nginx runtime. Red Hat has published RHEL fixes, but the fixed
-# RPMs are not yet available from public UBI repositories.
+# Temporary PR #190 exception, RESOLVED 2026-12-01: the runtime base moved to
+# ubi10/nginx-126:1795479895 (sqlite-libs 3.46.1-6.el10_2), which scans clean
+# (0 findings, no ignores) against the current Trivy DB. The entries below are
+# kept for history and are past their expiry; the 2026-12-01 sqlite triage
+# (CVE-2026-1193xx family) was removed together with the ubi9 base.
 # Added: 2026-11-14
 # Expires: 2026-11-29 (15 days; remove when the UBI image is refreshed.)
 # Trivy 0.70.0 enforces each exp: date. Do not extend without rechecking UBI.
@@ -29,3 +31,13 @@ CVE-2026-71200 exp:2026-11-29
 # rpm family
 CVE-2026-78367 exp:2026-11-29
 CVE-2026-84837 exp:2026-11-29
+
+# sqlite-libs 3.34.1-11.el9_8 (fixed in 3.34.1-12.el9_9) inherited from the
+# ubi9/nginx-126 base bumped in #202 (tag 1796026215). The fixed RPM is not
+# yet in any published UBI tag. The vulnerable surfaces (FTS5 detail=none
+# queries, session changesets, the sqlite3 CLI .recover command) are not
+# reachable from the nginx static-serving runtime.
+# Added: 2026-12-01
+# Expires: 2026-12-15 (14 days; remove when the UBI image is refreshed.)
+# REMOVED 2026-12-01: resolved by moving the runtime base to
+# ubi10/nginx-126:1795479895, which scans clean.

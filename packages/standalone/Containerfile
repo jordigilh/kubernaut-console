@@ -17,20 +17,20 @@ COPY packages/standalone/ packages/standalone/
 RUN pnpm --filter @kubernaut/ui-core build \
     && pnpm --filter @kubernaut/standalone build
 
-# registry.access.redhat.com/ubi9/nginx-126:1-1794514156 (linux/amd64, linux/arm64)
-FROM registry.access.redhat.com/ubi9/nginx-126:1796026215@sha256:8627abce7ace8880abc571d5b5d22235c8732b4629310bc01cd67e4c51bfd23e
+# registry.access.redhat.com/ubi10/nginx-126:1795479895 (linux/amd64, linux/arm64)
+# RHEL 10 package set: the image ships full `curl` (not `curl-minimal`) and
+# has no `glibc-locale-source` subpackage; `glibc-langpack-en` covers locales.
+FROM registry.access.redhat.com/ubi10/nginx-126:1795479895@sha256:8e85a835878b40710c812342de5a05d3e40d494440157962c9b17f4b04fef096
 # Keep package-family upgrades at build time so rebuilds consume current UBI
 # advisory fixes between vendor image refreshes; the running container remains
 # USER 1001 below.
 USER 0
 RUN dnf -y upgrade --refresh \
-    curl-minimal \
+    curl \
     libcurl-minimal \
     glibc \
     glibc-common \
     glibc-langpack-en \
-    glibc-locale-source \
-    glibc-minimal-langpack \
     util-linux \
     util-linux-core \
     libblkid \
@@ -38,8 +38,11 @@ RUN dnf -y upgrade --refresh \
     libmount \
     libsmartcols \
     libuuid \
-    && rpm -q curl-minimal libcurl-minimal glibc glibc-common glibc-langpack-en glibc-locale-source glibc-minimal-langpack util-linux util-linux-core libblkid libfdisk libmount libsmartcols libuuid \
-    && dnf clean all
+    && rpm -q curl libcurl-minimal glibc glibc-common glibc-langpack-en util-linux util-linux-core libblkid libfdisk libmount libsmartcols libuuid \
+    && dnf clean all \
+    # The filesystem RPM reset /run to 0755; the base image ships it 1777 so
+    # uid 1001 can create /run/nginx.pid.
+    && chmod 1777 /run
 COPY --from=build /build/packages/standalone/dist /opt/app-root/src
 
 USER 1001

@@ -1,5 +1,18 @@
 # Standalone image scan exception record
 
+## Resolved — 2026-12-01 (runtime base moved to UBI 10)
+
+The runtime base moved from `ubi9/nginx-126` to
+`registry.access.redhat.com/ubi10/nginx-126:1795479895` at manifest-list
+digest
+`sha256:8e85a835878b40710c812342de5a05d3e40d494440157962c9b17f4b04fef096`
+(RHEL 10.3, `sqlite-libs 3.46.1-6.el10_2`). This image scans **clean** —
+0 findings, no `.trivyignore` entries required — against the Trivy DB of
+2026-12-01. The 2026-11-30 sqlite-libs triage (CVE-2026-1193xx family,
+fixed in RHEL 9 only by errata RHSA-2026:102648/104829 with no published
+ubi9 image) is therefore obsolete and was removed from `.trivyignore`.
+If a future UBI 10 rebuild regresses, re-triage per the process below.
+
 ## Current triage and temporary exception — 2026-11-14
 
 PR #190's `security-scan` failure is a fresh runtime-image result, not stale
