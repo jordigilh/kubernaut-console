@@ -40,3 +40,11 @@ CVE-2026-84837 exp:2026-11-29
 CVE-2026-119373 exp:2026-12-15
 CVE-2026-119379 exp:2026-12-15
 CVE-2026-119586 exp:2026-12-15
+# Same sqlite-libs RPM, MEDIUM severity. The SARIF-mode scan unsets the
+# severity filter, so these fail the exit-code gate too.
+CVE-2026-119371 exp:2026-12-15
+CVE-2026-119372 exp:2026-12-15
+CVE-2026-119375 exp:2026-12-15
+CVE-2026-119376 exp:2026-12-15
+CVE-2026-119378 exp:2026-12-15
+CVE-2026-119591 exp:2026-12-15
