@@ -48,7 +48,12 @@ live reads. The [scope fixture wave](scope-stage-5-fixtures.md) likewise covers
 Overview, Managed Resources and Clusters only as synthetic presentation.
 The [governance fixture wave](governance-stage-5-fixtures.md) covers Policies &
 Audit and Administration as synthetic presentation only. Live contracts and
-acceptance for all Stage 5 screens remain open.
+acceptance for all Stage 5 screens remain open, with one scoped exception: the
+#113 Workflows catalog (`workflows.catalog` and `workflows.detail` only) is
+mounted on its production routes as a clearly labeled synthetic presentation
+under the terms recorded in
+[workflow-stage-5-fixtures.md](workflow-stage-5-fixtures.md#113-workflows-catalog-production-mount-scoped-amendment);
+it is not a qualified live read and authorizes no other fixture-backed mount.
 
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
 

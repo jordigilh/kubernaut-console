@@ -20,6 +20,8 @@ vi.mock("@kubernaut/ui-core", () => ({
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConsoleRouteNotFound: () => null,
   NotLiveReadyScreen: () => null,
+  // #113: the Workflows catalog renderer must exist for ConsoleApp's import.
+  WorkflowsPage: () => null,
   formatConsoleRoute: () => "/",
   sectionForScreen: () => undefined,
   sectionScreens: {

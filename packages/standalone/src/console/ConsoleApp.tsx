@@ -7,17 +7,19 @@
 // non-chat screen renders its honest not-live-ready state until the upstream
 // read contracts close; nothing here presents fixture data as live.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
   NotLiveReadyScreen,
+  WorkflowsPage,
   formatConsoleRoute,
   screenHeadings,
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
   type ChatSlot,
+  type ConsoleRoute,
   type NavigationId,
   type Topology,
 } from "@kubernaut/ui-core";
@@ -45,6 +47,25 @@ const SECTION_HREFS: Partial<Record<NavigationId, string>> = Object.fromEntries(
     formatConsoleRoute(sectionScreens[section]),
   ]),
 ) as Partial<Record<NavigationId, string>>;
+
+/**
+ * Screen renderers for routes that have a presentation beyond the honest
+ * not-live-ready state. This map is the append surface for screen-owning
+ * issues (#113 workflows; #112 clusters and #114 audit append their entries
+ * here): adding a screen means adding one map entry, nothing else.
+ */
+const SCREEN_RENDERERS: Partial<Record<string, (route: ConsoleRoute, onNavigate: (path: string) => void) => ReactNode>> = {
+  // #113: fixture-backed Workflows catalog — a clearly labeled synthetic
+  // presentation under the scoped amendment in
+  // docs/design/console/workflow-stage-5-fixtures.md, not a qualified live read.
+  "workflows.catalog": (route, onNavigate) => <WorkflowsPage route={route} onNavigate={onNavigate} />,
+  "workflows.detail": (route, onNavigate) => <WorkflowsPage route={route} onNavigate={onNavigate} />,
+};
+
+function renderScreen(route: ConsoleRoute, onNavigate: (path: string) => void): ReactNode {
+  const renderer = SCREEN_RENDERERS[route.screenId];
+  return renderer ? renderer(route, onNavigate) : <NotLiveReadyScreen route={route} />;
+}
 
 export function ConsoleApp({
   chat,
@@ -132,7 +153,7 @@ export function ConsoleApp({
         {route === null ? (
           <ConsoleRouteNotFound />
         ) : (
-          !isChat && <NotLiveReadyScreen route={route} />
+          !isChat && renderScreen(route, navigate)
         )}
       </div>
     </ConsoleShell>

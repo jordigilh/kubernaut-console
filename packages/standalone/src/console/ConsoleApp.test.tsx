@@ -76,9 +76,22 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
 
   it("navigates to a section screen with heading and focus on the new route", async () => {
     renderApp();
+    await clickNav("Approvals");
+    expect(screen.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    const focused = document.activeElement as HTMLElement | null;
+    expect(focused).not.toBeNull();
+    expect(focused).toHaveAttribute("role", "group");
+    expect(focused).toHaveAccessibleName("Approvals");
+  });
+
+  it("renders the #113 fixture-backed Workflows catalog with focus on the new route", async () => {
+    renderApp();
     await clickNav("Workflows");
     expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
-    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    expect(screen.getByText(/Synthetic catalog preview — not live data/i)).toBeVisible();
+    expect(screen.getByText(/Source: Synthetic workflow fixture/)).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Action types" })).toBeVisible();
     const focused = document.activeElement as HTMLElement | null;
     expect(focused).not.toBeNull();
     expect(focused).toHaveAttribute("role", "group");

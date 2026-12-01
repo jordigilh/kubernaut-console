@@ -95,4 +95,74 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
     const focused = page.locator(":focus");
     await expect(focused).toBeVisible();
   });
+
+  // #113: the routed Workflows catalog is fixture-backed synthetic
+  // presentation; it must still meet the same a11y bar as the chat page.
+  test("workflows catalog route has no critical accessibility violations", async ({
+    page,
+  }) => {
+    await page.goto("/workflows");
+    await page.waitForLoadState("networkidle");
+
+    const results = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+      .exclude(".pf-chatbot__messagebox") // mounted-hidden chat, same as welcome state
+      .analyze();
+
+    const critical = results.violations.filter(
+      (v) => v.impact === "critical" || v.impact === "serious",
+    );
+    expect(critical).toHaveLength(0);
+  });
+
+  test("workflows detail route has no critical accessibility violations", async ({
+    page,
+  }) => {
+    await page.goto("/workflows/wf-fixture-02?version=2.3.1");
+    await page.waitForLoadState("networkidle");
+
+    const results = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+      .exclude(".pf-chatbot__messagebox")
+      .analyze();
+
+    const critical = results.violations.filter(
+      (v) => v.impact === "critical" || v.impact === "serious",
+    );
+    expect(critical).toHaveLength(0);
+  });
+
+  test("workflows catalog route smoke: tabs, filters and detail navigation", async ({
+    page,
+  }) => {
+    await page.goto("/workflows");
+    await page.waitForLoadState("networkidle");
+
+    await expect(
+      page.getByRole("heading", { name: "Workflows", level: 1 }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/Synthetic catalog preview — not live data/i),
+    ).toBeVisible();
+
+    await page.getByRole("tab", { name: "Action types" }).click();
+    await expect(page.getByText("ExpandPersistentVolumeClaim")).toBeVisible();
+
+    await page.getByRole("tab", { name: "Workflows catalog" }).click();
+    await page.getByLabel("Category").selectOption("Storage");
+    await expect(
+      page.getByRole("link", {
+        name: "Open workflow wf-fixture-02 version 2.3.1",
+      }),
+    ).toBeVisible();
+
+    await page
+      .getByRole("link", { name: "Open workflow wf-fixture-02 version 2.3.1" })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Workflow detail", level: 1 }),
+    ).toBeVisible();
+    await expect(page.getByText(/Workflow version: 2.3.1/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back to catalog" })).toBeVisible();
+  });
 });

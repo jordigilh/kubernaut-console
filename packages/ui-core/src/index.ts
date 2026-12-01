@@ -43,6 +43,11 @@ export { FixtureInvestigations } from "./console/fixture-investigations";
 export type { FixtureInvestigationsProps } from "./console/fixture-investigations";
 export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";
+// #113: production-route Workflows catalog presentation (synthetic, clearly labeled).
+export { WorkflowsPage } from "./console/workflows-page";
+export type { WorkflowsPageProps } from "./console/workflows-page";
+export { catalogRows, filterCatalogRows, actionTypeSummaries } from "./console/workflows-catalog";
+export type { WorkflowCatalogRow, WorkflowCatalogFilters, ActionTypeSummary } from "./console/workflows-catalog";
 export { FixtureScope } from "./console/fixture-scope";
 export type { FixtureScopeProps, FixtureScopeScreen } from "./console/fixture-scope";
 export { FixtureGovernance } from "./console/fixture-governance";

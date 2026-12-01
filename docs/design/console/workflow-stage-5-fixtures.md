@@ -30,3 +30,31 @@ Live Stage 3 RAR remains parked on #2564/#2565, reviewed binding and evidence
 contracts, authorization, ownership, logout and concurrency evidence. G1–G5,
 NAV, RAR, investigation/ownership, supported browser/device/AT and deployed
 acceptance remain open. This fixture wave closes no live acceptance gate.
+
+## #113 Workflows catalog production mount (scoped amendment)
+
+Issue #113 assigns the Workflows screen territory, including its production
+route registration, to the console team while the backend catalog list
+endpoint remains unimplemented. Under that assignment, the production routes
+`/workflows` (`workflows.catalog`) and `/workflows/:workflowId` with an exact
+`?version=` reference (`workflows.detail`) render the synthetic fixture
+catalog through `WorkflowsPage` — a clearly labeled synthetic presentation,
+not a qualified live read. The mount is register-compliant only with all of
+the following, which tests must assert:
+
+- a persistent notice states that the catalog is a synthetic preview and that
+  the authorized read-only catalog read is not yet qualified;
+- the read panel renders the authored fixture provenance (`Synthetic workflow
+  fixture`, authored `observedAt`) together with the records — records never
+  render as a plain live-ready read without that provenance and notice;
+- the authored `observedAt` value is never refreshed to manufacture freshness;
+- detail resolution stays exact (ID plus supplied non-empty version) and fails
+  closed with no name/latest/first-record fallback;
+- no Select/Run/parameter-edit or other operational control is offered.
+
+Only `workflows.catalog` and `workflows.detail` are mounted this way. The
+`workflows.executions`, `executions.detail` and `outcomes.verification`
+screens keep their honest not-live-ready states, and every other fixture
+wave remains unmounted in standalone. This paragraph authorizes nothing
+beyond the #113 catalog slice; any later fixture-backed production mount
+needs its own scoped decision.
