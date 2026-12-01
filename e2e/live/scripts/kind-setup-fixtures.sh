@@ -71,6 +71,11 @@ create_namespace() {
   target_kubectl label namespace "$namespace" kubernaut.ai/managed=true --overwrite >/dev/null
   if [[ -n "$environment" ]]; then
     target_kubectl label namespace "$namespace" "kubernaut.ai/environment=${environment}" --overwrite >/dev/null
+  else
+    # A reused suffix can carry the label from a pre-inert-fixture run;
+    # remove it so inertness does not depend on cluster freshness
+    # (CodeRabbit: apply does not remove labels previously set).
+    target_kubectl label namespace "$namespace" kubernaut.ai/environment- >/dev/null 2>&1 || true
   fi
 }
 

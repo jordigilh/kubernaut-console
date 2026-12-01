@@ -188,6 +188,11 @@ create_namespace() {
     # remediation_workflow_catalog query, 2026-08-05). Without this label,
     # workflow discovery returns zero candidates regardless of confidence.
     oc label namespace "$ns" kubernaut.ai/environment=production --overwrite >/dev/null
+  else
+    # A reused suffix can carry the label from a pre-inert-fixture run;
+    # remove it so inertness does not depend on cluster freshness
+    # (CodeRabbit: apply does not remove labels previously set).
+    oc label namespace "$ns" kubernaut.ai/environment- >/dev/null 2>&1 || true
   fi
 }
 
@@ -271,7 +276,14 @@ setup_memory_eater() {
   local ns="$1" src_ns
   create_namespace "$ns" ""
   src_ns=$(grep -m1 '^\s*namespace:' "$MEMORY_DEPLOYMENT_MANIFEST" | awk '{print $2}')
-  sed "s/namespace: $src_ns/namespace: $ns/" "$MEMORY_DEPLOYMENT_MANIFEST" | oc apply -f - >/dev/null
+  # Rename the upstream `data-service` workload to the suite's long-standing
+  # `memory-eater` target contract, exactly like the kind lane's
+  # kind-setup-fixtures.sh — tests look up Deployment/memory-eater in the
+  # fixture namespace (CodeRabbit: without the rename the OCP lane creates
+  # data-service and the lookups fail). The namespace placeholder is read
+  # dynamically from the manifest because demo-scenarios renamed it before.
+  sed -e "s/${src_ns}/${ns}/g" -e 's/data-service/memory-eater/g' \
+    "$MEMORY_DEPLOYMENT_MANIFEST" | oc apply -f - >/dev/null
 }
 
 # statefulset-pvc-failure: kubernaut-demo-scenarios' StatefulSet/PVC fixture,
