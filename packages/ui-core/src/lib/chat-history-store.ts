@@ -106,15 +106,39 @@ const RECOVERY_SIGNALS = new Set(["problem_resolved", "alignment_check_failed"])
 function isRca(value: unknown): value is NonNullable<ChatMessage["rca"]> {
   if (!value || typeof value !== "object") return false;
   const r = value as Record<string, unknown>;
-  return (
-    typeof r.severity === "string" &&
-    typeof r.confidence === "number" &&
-    Array.isArray(r.causalChain) && r.causalChain.every((c) => typeof c === "string") &&
-    typeof r.target === "string" &&
-    typeof r.toolCallsCount === "number" &&
-    typeof r.llmTurns === "number" &&
-    typeof r.summary === "string"
-  );
+  if (
+    typeof r.severity !== "string" ||
+    typeof r.confidence !== "number" ||
+    !Array.isArray(r.causalChain) || !r.causalChain.every((c) => typeof c === "string") ||
+    typeof r.target !== "string" ||
+    typeof r.toolCallsCount !== "number" ||
+    typeof r.llmTurns !== "number" ||
+    typeof r.summary !== "string"
+  ) return false;
+  // Optional fields must be strings when present (CodeRabbit review): a
+  // tampered numeric rrId must not flow into the restored-rrId set.
+  for (const field of ["rrId", "signalName", "namespace", "clusterId"] as const) {
+    if (r[field] !== undefined && typeof r[field] !== "string") return false;
+  }
+  return true;
+}
+
+/** D7 projection for the RCA sub-object: only validated fields survive. */
+function projectRca(r: NonNullable<ChatMessage["rca"]>): NonNullable<ChatMessage["rca"]> {
+  const out: NonNullable<ChatMessage["rca"]> = {
+    severity: r.severity,
+    confidence: r.confidence,
+    causalChain: [...r.causalChain],
+    target: r.target,
+    toolCallsCount: r.toolCallsCount,
+    llmTurns: r.llmTurns,
+    summary: r.summary,
+  };
+  if (r.rrId !== undefined) out.rrId = r.rrId;
+  if (r.signalName !== undefined) out.signalName = r.signalName;
+  if (r.namespace !== undefined) out.namespace = r.namespace;
+  if (r.clusterId !== undefined) out.clusterId = r.clusterId;
+  return out;
 }
 
 /** Fields stripped on save and REJECTED on restore (decision-critical or liveness-implying — D7). */
@@ -147,7 +171,7 @@ export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySn
   if (value.clusterId !== undefined) out.clusterId = value.clusterId;
   if (value.rrId !== undefined) out.rrId = value.rrId;
   if (value.recoverySignal !== undefined) out.recoverySignal = value.recoverySignal;
-  if (value.rca !== undefined) out.rca = value.rca;
+  if (value.rca !== undefined) out.rca = projectRca(value.rca); // validated sub-allowlist
   return out;
 }
 
@@ -375,10 +399,28 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
     doomed.push(key);
   }
   if (doomed.length === 0) return;
+  // Fence first (CodeRabbit review): if the tombstone cannot be stored, fail
+  // before deleting anything — deletion without a fence lets a remote tab
+  // re-persist the scope after cleanup reports success. Partial failures
+  // keep the full fence set across retries because every doomed key is
+  // fenced before the first deletion.
   try {
     writeTombstonesStrict(storage, doomed.map((key) => ({ hash: key, at: now })));
-  } catch {
-    throw new Error("chat history sweep failed");
+  } catch (error) {
+    // Quota recovery (CodeRabbit review): a full origin cannot make room
+    // for the fence while the doomed snapshots still occupy it. The data is
+    // already condemned by the identity-loss intent, so delete first to
+    // free the space, then re-attempt the fence. Only quota errors take
+    // this path — a security denial still fails the sweep without deleting
+    // (deletion without a fence lets remote tabs re-persist the scope).
+    const isQuota = error instanceof DOMException && (error.name === "QuotaExceededError" || error.code === 22);
+    if (!isQuota) throw new Error("chat history sweep failed", { cause: error });
+    try {
+      for (const key of doomed) storage.removeItem(key);
+      writeTombstonesStrict(storage, doomed.map((key) => ({ hash: key, at: now })));
+    } catch {
+      throw new Error("chat history sweep failed");
+    }
   }
   try {
     for (const key of doomed) storage.removeItem(key);
@@ -453,7 +495,9 @@ export interface ChatHistorySaveInput {
 export interface ChatHistoryStore {
   load(): RestoredChatHistory | null;
   save(input: ChatHistorySaveInput): boolean;
-  clearConversationSnapshot(): void;
+  /** False when storage denied the removal (callers must not report a
+   * successful reset). */
+  clearConversationSnapshot(): boolean;
   /** Fences this instance: post-close reads/writes are refused (D5). */
   close(): void;
   /** Re-opens after StrictMode's simulated cleanup remounts the effect. */
@@ -629,12 +673,16 @@ export function createChatHistoryStore(options: {
     }
   };
 
-  const clearConversationSnapshot = () => {
-    if (closed) return;
+  /** Deletes the conversation snapshot; false when storage denied the
+   * removal (the caller must not report a successful reset). */
+  const clearConversationSnapshot = (): boolean => {
+    if (closed) return false;
     try {
       storage.removeItem(keys.snapshot);
+      return true;
     } catch {
       degrade();
+      return false;
     }
   };
 

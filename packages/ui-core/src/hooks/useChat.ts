@@ -365,11 +365,15 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
   const artifactRef = useRef("");
   // #167: new message ids must never collide with restored ones — the
   // per-page counter starts past the highest restored numeric suffix.
+  // Unsafe integers (e.g. msg-9007199254740992) are ignored: ++ saturates
+  // beyond Number.MAX_SAFE_INTEGER and would emit duplicate ids.
   const messageIdRef = useRef((() => {
     let highest = 0;
     for (const message of restored?.messages ?? []) {
       const match = /^msg-(\d+)$/.exec(message.id);
-      if (match) highest = Math.max(highest, Number(match[1]));
+      if (!match) continue;
+      const suffix = Number(match[1]);
+      if (Number.isSafeInteger(suffix)) highest = Math.max(highest, suffix);
     }
     return highest;
   })());
@@ -1190,8 +1194,10 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
     setInvestigationStartTime(undefined);
     activeRrIdRef.current = undefined;
     pendingContextRef.current = [];
-    // #167: "New conversation" abandons the persisted snapshot too.
-    history?.store.clearConversationSnapshot();
+    // #167: "New conversation" abandons the persisted snapshot too. A
+    // failed deletion must not report a successful reset — the snapshot
+    // would resurrect on reload.
+    if (history && history.store.clearConversationSnapshot() === false) return false;
     if (session) {
       contextIdRef.current = session.clearConversation();
       if (!contextIdRef.current) {

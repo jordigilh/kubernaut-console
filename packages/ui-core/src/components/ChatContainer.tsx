@@ -39,9 +39,12 @@ const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
 
 /** #167: what the scoped owner needs from the resolved history preparation. */
 interface ChatOwnerHistory {
-  store: ReturnType<typeof createChatHistoryStore>;
+  /** Absent in the degraded case (derivation/sweep failure): the owner is
+   * page-memory-only but sign-out cleanup still runs (mode "all" needs no
+   * keys). */
+  store?: ReturnType<typeof createChatHistoryStore>;
   restored: RestoredChatHistory | null;
-  keys: ChatHistoryKeys;
+  keys?: ChatHistoryKeys;
   /** One-time notice: persistence degraded to page-memory (denial/quota). */
   degraded: boolean;
   /** Sign-out sweep (identity loss in this tab; BroadcastChannel never delivers to self). */
@@ -54,7 +57,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? "");
   const getDraft = useCallback(() => draftRef.current, []);
   const integration = useMemo(
-    () => (history ? { store: history.store, restored: history.restored, getDraft } : undefined),
+    () => (history?.store ? { store: history.store, restored: history.restored, getDraft } : undefined),
     [history, getDraft],
   );
   const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
@@ -143,7 +146,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const [restoredReadOnly, setRestoredReadOnly] = useState(() => Boolean(history?.restored));
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const persistSnapshot = useCallback(() => {
-    if (!history) return;
+    if (!history?.store) return;
     const conversationId = getConversationId();
     if (conversationId) history.store.save({ conversationId, messages, phase: currentPhase, draft: draftRef.current });
   }, [history, getConversationId, messages, currentPhase]);
@@ -158,7 +161,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       draftRef.current = next;
       return next;
     });
-    if (history) {
+    if (history?.store) {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = setTimeout(() => persistSnapshotRef.current(), 250);
     }
@@ -166,7 +169,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   useEffect(() => () => clearTimeout(draftTimerRef.current), []);
   // pagehide/visibility flush: a typed draft must survive tab close.
   useEffect(() => {
-    if (!history) return;
+    if (!history?.store) return;
     const flush = () => persistSnapshot();
     const onVisibility = () => { if (document.visibilityState === "hidden") flush(); };
     window.addEventListener("pagehide", flush);
@@ -221,6 +224,8 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     clearTimeout(draftTimerRef.current);
     const result = clearHistory();
     if (result !== false) {
+      // The unsent draft intentionally survives a successful reset — pinned
+      // by IT-CONSOLE-170-004 (the retry flow depends on it).
       approvalFetchedRef.current = null;
       setApprovalDenied(false);
       setCancellingInvestigation(false);
@@ -775,19 +780,20 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
 
   // Stable identity: the owner's integration memoizes off this object, so a
   // new literal per render would re-fire the persist effect every render.
-  const history = useMemo<ChatOwnerHistory | undefined>(
-    () => (prepared
-      ? {
-          store: prepared.store,
-          restored: prepared.restored,
-          keys: prepared.keys,
-          degraded,
-          sweepOnSignOut: () => {
-            sweepScopedChatHistory(localStorage, { mode: "all" });
-            if (prepared?.keys) addChatHistoryFence(localStorage, prepared.keys.snapshot, Date.now());
-          },
-        }
-      : undefined),
+  // Always present (even degraded): sign-out cleanup must run regardless of
+  // whether history preparation succeeded (CodeRabbit review) — the mode
+  // "all" sweep needs no derived keys.
+  const history = useMemo<ChatOwnerHistory>(
+    () => ({
+      store: prepared?.store,
+      restored: prepared?.restored ?? null,
+      keys: prepared?.keys,
+      degraded,
+      sweepOnSignOut: () => {
+        sweepScopedChatHistory(localStorage, { mode: "all" });
+        if (prepared?.keys) addChatHistoryFence(localStorage, prepared.keys.snapshot, Date.now());
+      },
+    }),
     [prepared, degraded],
   );
 

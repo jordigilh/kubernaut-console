@@ -25,6 +25,8 @@ class MemoryStorage implements ChatHistoryStorage {
   private values = new Map<string, string>();
   failOn?: (key: string) => boolean;
   failRead?: (key: string) => boolean;
+  /** Simulates a full origin: writes fail with QuotaExceededError while the predicate holds. */
+  quotaOn?: (key: string) => boolean;
   get length() { return this.values.size; }
   key(index: number): string | null { return Array.from(this.values.keys())[index] ?? null; }
   getItem(key: string): string | null {
@@ -32,7 +34,8 @@ class MemoryStorage implements ChatHistoryStorage {
     return this.values.get(key) ?? null;
   }
   setItem(key: string, value: string): void {
-    if (this.failOn?.(key)) throw new DOMException("denied", "QuotaExceededError");
+    if (this.failOn?.(key)) throw new DOMException("denied", "SecurityError");
+    if (this.quotaOn?.(key)) throw new DOMException("quota", "QuotaExceededError");
     this.values.set(key, value);
   }
   removeItem(key: string): void {
@@ -203,8 +206,13 @@ describe("createChatHistoryStore", () => {
   });
 
   it("refuses to load when a tombstone fences the scope (D8)", () => {
-    writeChatHistoryTombstone(storage, keys.snapshot, now);
+    // Seed a valid snapshot first (CodeRabbit review): the test must prove
+    // the FENCE is what blocks the load, not a missing snapshot.
     const store = createChatHistoryStore({ keys, storage, now: clock });
+    const input = { conversationId: "33333333-3333-4333-8333-333333333333", messages: [message()], draft: "", phase: undefined };
+    expect(store.save(input)).toBe(true);
+    expect(store.load()).not.toBeNull();
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
     expect(store.load()).toBeNull();
   });
 
@@ -482,10 +490,11 @@ describe("CodeRabbit review: fence-first sweeps and limits", () => {
   const seedKey = (key: string, savedAt = now) =>
     storage.setItem(key, JSON.stringify({ version: 1, conversationId: id, savedAt, messages: [], draft: "", phase: null, interruptedAtSave: false }));
 
-  it("sweep fences all doomed keys before deleting; a failed fence write deletes nothing", () => {
+  it("sweep fences all doomed keys before deleting; a denied fence write deletes nothing", () => {
     seedKey(keys.snapshot);
     seedKey(otherKeys.snapshot);
-    // Deny the tombstone write: the sweep must fail before any deletion.
+    // Deny the tombstone write (security denial, not quota): the sweep must
+    // fail before any deletion.
     storage.failOn = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
     expect(() => sweepScopedChatHistory(storage, { mode: "all", now })).toThrow(/sweep failed/);
     storage.failOn = undefined;
@@ -548,5 +557,43 @@ describe("CodeRabbit review: fence-first sweeps and limits", () => {
     const raw = String(storage.getItem(keys.snapshot));
     expect(new TextEncoder().encode(raw).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
     expect((JSON.parse(raw) as { draft: string }).draft).toContain("[draft truncated]");
+  });
+});
+
+describe("CodeRabbit round 3", () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const snapshot = (messages: unknown[], draft = "") => ({
+    version: 1, conversationId: id, savedAt: Date.now(), messages, draft, phase: null, interruptedAtSave: false,
+  });
+
+  it("recovers from a full quota at sweep time by deleting before fencing", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }])));
+    // Simulate a full origin: the tombstone write fails with a quota error
+    // while the doomed snapshot still occupies the space, and succeeds once
+    // it is gone.
+    storage.quotaOn = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY && storage.getItem(keys.snapshot) !== null;
+    expect(() => sweepScopedChatHistory(storage, { mode: "all", now })).not.toThrow();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    storage.quotaOn = undefined;
+  });
+
+  it("rejects a snapshot whose rca carries non-string optional fields", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([
+      { id: "m1", role: "agent", text: "t", timestamp: 1, rca: { severity: "high", confidence: 1, causalChain: [], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: 42 } },
+    ])));
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("projects restored rca objects to the validated sub-allowlist", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([
+      { id: "m1", role: "agent", text: "t", timestamp: 1, rca: { severity: "high", confidence: 1, causalChain: ["c"], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: "rr-7", unknownExtra: "drop" } },
+    ])));
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const restored = store.load();
+    expect(restored!.messages[0].rca).toEqual({ severity: "high", confidence: 1, causalChain: ["c"], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: "rr-7" });
+    expect(restored!.restoredRrIds).toEqual(new Set(["rr-7"]));
   });
 });
