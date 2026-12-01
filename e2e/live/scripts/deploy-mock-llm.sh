@@ -311,19 +311,19 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_decline \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_dismiss \
   "$(fixture_ns console-e2e-approval-3)" Deployment memory-eater apps/v1 \
-  increase-memory-limits-v1 critical \
+  increase-memory-limits-v1 warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_cancel \
   "$(fixture_ns console-e2e-cancel)" Deployment memory-eater apps/v1 \
-  increase-memory-limits-v1 critical \
+  increase-memory-limits-v1 warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_sse \
   "$(fixture_ns console-e2e-contract)" Deployment memory-eater apps/v1 \
-  increase-memory-limits-v1 critical \
+  increase-memory-limits-v1 warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_rr \
   "$(fixture_ns console-e2e-contract-2)" Deployment memory-eater apps/v1 \
-  increase-memory-limits-v1 critical \
+  increase-memory-limits-v1 warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_contract_summary \
   "$(fixture_ns console-e2e-contract-3)" Deployment worker apps/v1 \
@@ -342,11 +342,11 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle \
   rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle_oom \
   "$(fixture_ns console-e2e-lifecycle-2)" Deployment memory-eater apps/v1 \
-  increase-memory-limits-v1 critical \
+  increase-memory-limits-v1 warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_consent_gate \
   "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1 \
-  increase-memory-limits-v1 critical \
+  increase-memory-limits-v1 warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_autonomous_selector console_e2e_autonomous_fix \
   "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1 \
@@ -355,7 +355,7 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_statefulset \
   kubestatefulsetreplicasmismatch fix-statefulset-pvc-v1 FixStatefulSetPVC critical \
   "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
-  containermemoryexhaustionpredicted increase-memory-limits-v1 IncreaseMemoryLimits critical \
+  containermemoryexhaustionpredicted increase-memory-limits-v1 IncreaseMemoryLimits warning \
   "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1)" || exit 1
 # The default registry's crashloop scenario carries crashloop-config-fix /
 # RestartDeployment (upstream test fixtures), which no demo-scenarios
