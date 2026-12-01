@@ -365,8 +365,9 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
   const artifactRef = useRef("");
   // #167: new message ids must never collide with restored ones — the
   // per-page counter starts past the highest restored numeric suffix.
-  // Unsafe integers (e.g. msg-9007199254740992) are ignored: ++ saturates
-  // beyond Number.MAX_SAFE_INTEGER and would emit duplicate ids.
+  // Suffixes at or near Number.MAX_SAFE_INTEGER saturate the counter (++
+  // stops changing the value), so in that case new ids switch to a
+  // collision-free random namespace instead (CodeRabbit round 3 follow-up).
   const messageIdRef = useRef((() => {
     let highest = 0;
     for (const message of restored?.messages ?? []) {
@@ -376,6 +377,13 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
       if (Number.isSafeInteger(suffix)) highest = Math.max(highest, suffix);
     }
     return highest;
+  })());
+  const idNamespaceSaturatedRef = useRef((() => {
+    for (const message of restored?.messages ?? []) {
+      const match = /^msg-(\d+)$/.exec(message.id);
+      if (match && Number(match[1]) >= Number.MAX_SAFE_INTEGER - 1) return true;
+    }
+    return false;
   })());
   const lastSendRef = useRef(0);
   const terminalReceivedRef = useRef(false);
@@ -443,7 +451,7 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
 
   const canSendMessage = useCallback(() => !session || Boolean(contextIdRef.current), [session]);
 
-  const nextId = () => `msg-${++messageIdRef.current}`;
+  const nextId = () => (idNamespaceSaturatedRef.current ? `msg-${crypto.randomUUID()}` : `msg-${++messageIdRef.current}`);
 
   const sendMessage = useCallback(async (text: string, options?: { silent?: boolean }) => {
     if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return;

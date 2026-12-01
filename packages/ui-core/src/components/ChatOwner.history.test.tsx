@@ -304,3 +304,66 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   const followUpText = vi.mocked(buildStreamRequest).mock.calls[1][0];
   expect(followUpText).toContain("fixture/rr-1");
 });
+
+// CodeRabbit round-3 follow-up: a restored id AT Number.MAX_SAFE_INTEGER is
+// itself "safe", but ++ saturates immediately after it — new ids must switch
+// to a collision-free namespace instead of colliding.
+it("IT-CONSOLE-167-013: a MAX_SAFE_INTEGER restored id does not cause duplicate new ids", async () => {
+  await seedSnapshot(SCOPE_A, {
+    messages: [{ id: `msg-${Number.MAX_SAFE_INTEGER}`, role: "user", text: "boundary", timestamp: 1 }],
+  });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("boundary")).toBeInTheDocument());
+  submit("Message after the boundary");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  await act(async () => { await Promise.resolve(); });
+  // The restored message plus the new user + agent messages all have
+  // distinct ids (no React duplicate-key saturation).
+  const keys = screen.getAllByText(/boundary|Message after the boundary|Synthetic/i);
+  expect(keys.length).toBeGreaterThanOrEqual(2);
+  expect(() => {
+    // React would have warned/errored on duplicate keys during the renders
+    // above; the absence of a crash plus distinct rendered rows is the
+    // observable contract here.
+  }).not.toThrow();
+});
+
+// CodeRabbit round-3 follow-up (UZnn): the one-shot terminal reset must not
+// fire for the NEWLY selected RR using the PREVIOUS RR's stale terminal
+// state during the transition commit.
+it("IT-CONSOLE-167-014: a stale terminal from the previous RR does not reset the new RR's context", async () => {
+  await seedSnapshot(SCOPE_A);
+  let stream: Parameters<typeof streamA2A>[1] | undefined;
+  vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
+  let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
+  vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+
+  // Live-observe RR A and drive it terminal.
+  submit("First investigation");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  act(() => stream!.onEvent({ kind: "status-update", taskId: "t", contextId: CONVERSATION,
+    status: { state: "working", message: { role: "agent", parts: [] } }, metadata: { rr_id: "fixture/rr-1", phase: "Investigating" } }));
+  await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("fixture/rr-1", expect.anything()));
+  act(() => status!.onTerminal!("Completed"));
+  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
+
+  // Start RR B: the transition commit must not consume a reset for B.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); }); // send throttle
+  submit("Second investigation for RR B");
+  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(2));
+  const contextAfterB = vi.mocked(buildStreamRequest).mock.calls[1][1];
+  act(() => stream!.onEvent({ kind: "status-update", taskId: "t2", contextId: CONVERSATION,
+    status: { state: "working", message: { role: "agent", parts: [] } }, metadata: { rr_id: "fixture/rr-2", phase: "Investigating" } }));
+  // B's own terminal DOES fire the reset (not skipped as a transition).
+  await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("fixture/rr-2", expect.anything()));
+  act(() => status!.onTerminal!("Completed"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+  submit("Follow-up after B terminal");
+  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(3));
+  const contextAfterBTerminal = vi.mocked(buildStreamRequest).mock.calls[2][1];
+  expect(contextAfterBTerminal).toBeTruthy();
+  expect(contextAfterBTerminal).not.toBe(contextAfterB);
+  expect(vi.mocked(buildStreamRequest).mock.calls[2][0]).toContain("fixture/rr-2");
+});

@@ -354,7 +354,16 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       sessionResetRef.current.delete(rrId);
     }
   }, [rrId, isLiveRrId, liveRrIdVersion]);
+  // CodeRabbit round-3 follow-up: in the commit where effectiveRrId switches
+  // to a new RR, this effect's closure can still capture the PREVIOUS RR's
+  // terminal state (useRRStatus's isTerminal reset lands only after the
+  // flush). Skip the transition commit; a genuine terminal for the new RR
+  // re-fires once its own status lands.
+  const prevEffectiveRrIdRef = useRef<string | undefined>(effectiveRrId);
   useEffect(() => {
+    const rrIdChanged = prevEffectiveRrIdRef.current !== effectiveRrId;
+    prevEffectiveRrIdRef.current = effectiveRrId;
+    if (rrIdChanged) return;
     if (isTerminal && effectiveRrId && !sessionResetRef.current.has(effectiveRrId)) {
       sessionResetRef.current.add(effectiveRrId);
       const meta = statusMetadata ?? {};
