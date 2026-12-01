@@ -147,6 +147,10 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const persistSnapshot = useCallback(() => {
     if (!history?.store) return;
+    // Minimization guard (CodeRabbit round 4): an untouched empty tab must
+    // never flush an empty snapshot over another tab's saved history —
+    // same rule as the message-change save effect.
+    if (messages.length === 0 && draftRef.current === "") return;
     const conversationId = getConversationId();
     if (conversationId) history.store.save({ conversationId, messages, phase: currentPhase, draft: draftRef.current });
   }, [history, getConversationId, messages, currentPhase]);

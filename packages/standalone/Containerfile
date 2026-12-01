@@ -50,10 +50,10 @@ RUN rm -f /run/nginx.pid \
     && chown -R 1001:0 /var/lib/nginx /var/log/nginx \
     && chmod -R g=u /var/lib/nginx /var/log/nginx
 # Guard: start nginx exactly as the runtime does (USER 1001, daemon off) and
-# surface its stderr in the build log. The step succeeds when nginx survives
-# 3 seconds.
+# surface its stderr in the build log. The step succeeds only when nginx
+# survives 3 seconds — an early exit fails the build (CodeRabbit round 4).
 USER 1001
-RUN sh -c 'nginx -g "daemon off;" 2>&1 & pid=$!; sleep 3; if kill -0 "$pid" 2>/dev/null; then echo "nginx: still running after 3s (OK)"; kill "$pid"; else echo "nginx: EXITED at startup"; fi'
+RUN sh -c 'nginx -g "daemon off;" 2>&1 & pid=$!; sleep 3; if kill -0 "$pid" 2>/dev/null; then echo "nginx: still running after 3s (OK)"; kill "$pid"; else echo "nginx: EXITED at startup"; exit 1; fi'
 USER 0
 COPY --from=build /build/packages/standalone/dist /opt/app-root/src
 

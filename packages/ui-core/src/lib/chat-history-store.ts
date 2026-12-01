@@ -226,7 +226,10 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   if (message.clusterId !== undefined) out.clusterId = message.clusterId;
   if (message.rrId !== undefined) out.rrId = message.rrId;
   if (message.recoverySignal !== undefined) out.recoverySignal = message.recoverySignal;
-  if (message.rca !== undefined) out.rca = message.rca; // presentation-only sub-fields
+  // Project the RCA on save too (CodeRabbit round 4): runtime objects can
+  // carry extra properties past the validated shape; only approved fields
+  // belong at rest, not just on restore.
+  if (message.rca !== undefined) out.rca = projectRca(message.rca);
   return out;
 }
 
@@ -358,13 +361,18 @@ export interface SweepOptions {
   now?: number;
 }
 
+/** Clock-skew tolerance: a savedAt further in the future is treated as
+ * expired (a tampered future timestamp must not extend retention). */
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+
 /**
  * Reads a namespace key's savedAt. Returns undefined for malformed data
- * (treated as expired), or null when the read itself failed — callers must
- * NOT delete keys they could not read (a momentarily denied read of another
- * principal's fresh snapshot must not be swept).
+ * (treated as expired), null when the read itself failed, or the timestamp
+ * when usable. A savedAt beyond the clock-skew tolerance from `now` is
+ * reported as undefined (expired): a tampered future timestamp must not
+ * extend the 24h retention (CodeRabbit round 4).
  */
-function readSavedAt(storage: ChatHistoryStorage, key: string): number | undefined | null {
+function readSavedAt(storage: ChatHistoryStorage, key: string, now: number): number | undefined | null {
   let raw: string | null;
   try {
     raw = storage.getItem(key);
@@ -374,7 +382,9 @@ function readSavedAt(storage: ChatHistoryStorage, key: string): number | undefin
   try {
     const parsed: unknown = JSON.parse(String(raw));
     if (parsed && typeof parsed === "object" && typeof (parsed as StoredSnapshot).savedAt === "number") {
-      return (parsed as StoredSnapshot).savedAt;
+      const savedAt = (parsed as StoredSnapshot).savedAt;
+      if (savedAt > now + CLOCK_SKEW_MS) return undefined;
+      return savedAt;
     }
   } catch {
     // Malformed namespace entries are treated as expired and swept.
@@ -391,7 +401,7 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
     if (options.mode === "restricted") {
       const segment = principalSegmentOf(key);
       if (segment !== undefined && segment !== options.principalHash) {
-        const savedAt = readSavedAt(storage, key);
+        const savedAt = readSavedAt(storage, key, now);
         if (savedAt === null) continue; // unreadable: never delete what we cannot read
         if (savedAt !== undefined && now - savedAt < CHAT_HISTORY_TTL_MS) continue; // newer owner's data
       }
@@ -443,7 +453,7 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
     if (!key || !key.startsWith(CHAT_HISTORY_PREFIX)) continue;
-    const savedAt = readSavedAt(storage, key);
+    const savedAt = readSavedAt(storage, key, now);
     if (savedAt === null) continue; // unreadable: never delete what we cannot read
     if (savedAt === undefined || now - savedAt >= CHAT_HISTORY_TTL_MS) doomed.push(key);
   }
@@ -563,7 +573,9 @@ export function createChatHistoryStore(options: {
       try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
       return null;
     }
-    if (now() - snapshot.savedAt >= CHAT_HISTORY_TTL_MS) {
+    if (now() - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now() + CLOCK_SKEW_MS) {
+      // Expired, or a tampered future timestamp attempting to extend
+      // retention (CodeRabbit round 4): reject and delete either way.
       try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
       return null;
     }
@@ -627,9 +639,16 @@ export function createChatHistoryStore(options: {
     } satisfies StoredSnapshot);
     try {
       let serialized = serialize();
-      // Size cap: trim oldest messages first until the snapshot fits. A
-      // single oversized message has its text truncated (with an explicit
-      // marker) rather than dropping persistence for the live save.
+      // Size cap, in eviction-preference order (CodeRabbit round 4): shorten
+      // the draft first (an oversized draft must not evict history that
+      // would fit beside a shortened draft), then trim oldest messages, then
+      // truncate a single oversized message's text (with an explicit marker)
+      // rather than dropping persistence for the live save.
+      const DRAFT_MARKER = "…[draft truncated]";
+      while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && draft.length > DRAFT_MARKER.length) {
+        draft = draft.slice(0, Math.max(0, Math.floor((draft.length - DRAFT_MARKER.length) / 2))) + DRAFT_MARKER;
+        serialized = serialize();
+      }
       while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length > 1) {
         messages = messages.slice(1);
         serialized = serialize();
@@ -644,12 +663,6 @@ export function createChatHistoryStore(options: {
           messages = [{ ...messages[0], text }];
           serialized = serialize();
         }
-      }
-      // A huge draft with no (or short) messages is bounded the same way.
-      const DRAFT_MARKER = "…[draft truncated]";
-      while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && draft.length > DRAFT_MARKER.length) {
-        draft = draft.slice(0, Math.max(0, Math.floor((draft.length - DRAFT_MARKER.length) / 2))) + DRAFT_MARKER;
-        serialized = serialize();
       }
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES) {
         // Still oversized after bounding: do not write an invalid snapshot.

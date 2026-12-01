@@ -414,11 +414,14 @@ describe("validation edge branches", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
     storage.setItem(keys.snapshot, "{}");
     storage.failRead = (key) => key === keys.snapshot;
+    // The denied read alone must trigger the one-time notice (CodeRabbit
+    // round 4: assert immediately, so a later failure cannot mask it).
     expect(store.load()).toBeNull();
+    expect(onDegrade).toHaveBeenCalledTimes(1);
     storage.failRead = undefined;
     storage.failOn = (key) => key === keys.snapshot;
     store.clearConversationSnapshot();
-    expect(onDegrade).toHaveBeenCalledTimes(1);
+    expect(onDegrade).toHaveBeenCalledTimes(1); // still once: notice is one-time
   });
 
   it("save persists a message carrying every allowlisted optional field", () => {
@@ -564,7 +567,7 @@ describe("CodeRabbit review: fence-first sweeps and limits", () => {
 describe("CodeRabbit round 3", () => {
   const id = "33333333-3333-4333-8333-333333333333";
   const snapshot = (messages: unknown[], draft = "") => ({
-    version: 1, conversationId: id, savedAt: Date.now(), messages, draft, phase: null, interruptedAtSave: false,
+    version: 1, conversationId: id, savedAt: now, messages, draft, phase: null, interruptedAtSave: false,
   });
 
   it("recovers from a full quota at sweep time by deleting before fencing", () => {
@@ -596,5 +599,54 @@ describe("CodeRabbit round 3", () => {
     const restored = store.load();
     expect(restored!.messages[0].rca).toEqual({ severity: "high", confidence: 1, causalChain: ["c"], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: "rr-7" });
     expect(restored!.restoredRrIds).toEqual(new Set(["rr-7"]));
+  });
+});
+
+describe("CodeRabbit round 4", () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const snapshot = (messages: unknown[], draft = "", savedAt = now) => ({
+    version: 1, conversationId: id, savedAt, messages, draft, phase: null, interruptedAtSave: false,
+  });
+
+  it("rejects a tampered future savedAt that would extend retention", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }], "", now + 365 * 24 * 60 * 60 * 1000)));
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("sweeps treat a future savedAt beyond clock skew as expired", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }], "", now + 60 * 60 * 1000)));
+    sweepExpiredChatHistory(storage, now);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("accepts a savedAt within the clock-skew tolerance", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }], "", now + 60 * 1000)));
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).not.toBeNull();
+  });
+
+  it("projects the RCA allowlist on save — extra runtime properties never reach storage", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({
+      conversationId: id,
+      messages: [message({ rca: { severity: "h", confidence: 1, causalChain: [], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", runtimeExtra: "leak" } as never })],
+      draft: "", phase: undefined,
+    });
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: { rca?: Record<string, unknown> }[] };
+    expect(persisted.messages[0].rca).not.toHaveProperty("runtimeExtra");
+    expect(persisted.messages[0].rca).toEqual({ severity: "h", confidence: 1, causalChain: [], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s" });
+  });
+
+  it("shortens an oversized draft before evicting history", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const messages = Array.from({ length: 5 }, (_, i) => message({ text: "x".repeat(30 * 1024), timestamp: i }));
+    expect(store.save({ conversationId: id, messages, draft: "d".repeat(CHAT_HISTORY_MAX_BYTES), phase: undefined })).toBe(true);
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; draft: string };
+    // History survives; the draft is the field that got shortened.
+    expect(persisted.messages).toHaveLength(5);
+    expect(persisted.draft).toContain("[draft truncated]");
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
   });
 });

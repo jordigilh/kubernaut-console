@@ -410,7 +410,7 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
       setLiveRrIdVersion((version) => version + 1);
     }
   }, []);
-  const isLiveRrId = useCallback((id: string | undefined) => Boolean(id) && liveRrIdsRef.current.has(id!), []);
+  const isLiveRrId = useCallback((id: string | undefined): id is string => Boolean(id) && liveRrIdsRef.current.has(id!), []);
 
   useEffect(() => {
     if (!isStreaming) {

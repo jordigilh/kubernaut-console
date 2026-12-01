@@ -216,15 +216,27 @@ it("IT-CONSOLE-167-007: tampered snapshots fail closed and render nothing", asyn
 
 // D7 handler guards: operational commands are refused while restored, even
 // if a tampered snapshot smuggled actionable-looking content into state.
-it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and stay inert after send", async () => {
+// CodeRabbit round 4: also exercise the post-send state — a send that
+// observes no live RR id lifts read-only but must not make the restored
+// rrId operationally actionable.
+it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and stay inert after a send without a live RR", async () => {
   await seedSnapshot(SCOPE_A);
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
-  // Direct handler exercise via the presenter's exposed controls: the
-  // restored conversation has an rrId, so Cancel would be the live control.
+  // Restored rrId must not drive the status stream or approval fetch (D10).
+  expect(subscribeRRStatus).not.toHaveBeenCalled();
+  expect(callMcpTool).not.toHaveBeenCalled();
+  // The restored conversation has an rrId, so Cancel would be the live control.
   expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
   // A tampered approval card must never render from a restored snapshot.
   expect(screen.queryByText(/approval required/i)).not.toBeInTheDocument();
+
+  // Send WITHOUT emitting a live RR id: read-only lifts, but the restored
+  // rrId still cannot drive an operational command (provenance gating).
+  submit("Status question without a live RR");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
+  expect(callMcpTool).not.toHaveBeenCalled();
 });
 
 // ASVS V5.1: tampered decision-critical content is rejected at restore.
@@ -309,23 +321,26 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
 // itself "safe", but ++ saturates immediately after it — new ids must switch
 // to a collision-free namespace instead of colliding.
 it("IT-CONSOLE-167-013: a MAX_SAFE_INTEGER restored id does not cause duplicate new ids", async () => {
-  await seedSnapshot(SCOPE_A, {
+  let stream: Parameters<typeof streamA2A>[1] | undefined;
+  vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
+  const keys = await seedSnapshot(SCOPE_A, {
     messages: [{ id: `msg-${Number.MAX_SAFE_INTEGER}`, role: "user", text: "boundary", timestamp: 1 }],
   });
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("boundary")).toBeInTheDocument());
   submit("Message after the boundary");
   await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
-  await act(async () => { await Promise.resolve(); });
-  // The restored message plus the new user + agent messages all have
-  // distinct ids (no React duplicate-key saturation).
-  const keys = screen.getAllByText(/boundary|Message after the boundary|Synthetic/i);
-  expect(keys.length).toBeGreaterThanOrEqual(2);
-  expect(() => {
-    // React would have warned/errored on duplicate keys during the renders
-    // above; the absence of a crash plus distinct rendered rows is the
-    // observable contract here.
-  }).not.toThrow();
+  // Settle the stream so the snapshot persists, then assert DISTINCT ids in
+  // the persisted messages (CodeRabbit round 4: the text-count assertion
+  // could pass with duplicate ids).
+  act(() => stream!.onComplete());
+  await waitFor(() => {
+    const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { messages: { id: string }[] };
+    expect(persisted.messages).toHaveLength(3);
+    const ids = new Set(persisted.messages.map((m) => m.id));
+    expect(ids.size).toBe(3);
+    expect(ids.has(`msg-${Number.MAX_SAFE_INTEGER}`)).toBe(true);
+  });
 });
 
 // CodeRabbit round-3 follow-up (UZnn): the one-shot terminal reset must not
