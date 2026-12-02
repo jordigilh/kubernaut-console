@@ -59,12 +59,12 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
   });
 
   it.each([
-    [401, "forbidden"], [403, "forbidden"], [404, "missing"], [400, "missing"], [429, "unavailable"], [500, "unavailable"], [503, "unavailable"],
-  ] as const)("maps HTTP %i to %s", async (http, expected) => {
+    [401, "forbidden", "forbidden"], [403, "forbidden", "forbidden"], [404, "missing", "missing"], [400, "unavailable", "missing"], [429, "unavailable", "unavailable"], [500, "unavailable", "unavailable"], [503, "unavailable", "unavailable"],
+  ] as const)("maps HTTP %i to list=%s detail=%s (kubernaut#2752 taxonomy)", async (http, listExpected, detailExpected) => {
     const list = await adapterWith(http, {}).read.list();
     const detail = await adapterWith(http, {}).read.get("wf", "1.0.0");
-    expect(list.status).toBe(expected);
-    expect(detail.status).toBe(expected);
+    expect(list.status).toBe(listExpected);
+    expect(detail.status).toBe(detailExpected);
   });
 
   it("fails closed on network errors, non-JSON bodies and contract mismatches", async () => {

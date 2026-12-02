@@ -119,9 +119,13 @@ function provenance(envelope: ListEnvelope | DetailEnvelope): WorkflowReadProven
 }
 
 /** Map an HTTP failure to the honest read state; the console never retries or broadens automatically. */
-function errorResult(status: number): WorkflowListResult & WorkflowDetailResult {
+function errorResult(status: number, kind: "list" | "detail"): WorkflowListResult & WorkflowDetailResult {
   if (status === 401 || status === 403) return { status: "forbidden", message: `The workflow catalog read was denied (HTTP ${status}).` };
-  if (status === 404 || status === 400) return { status: "missing", message: status === 400 ? "The requested workflow reference is not valid." : "No workflow version matches the requested reference." };
+  // A malformed detail reference (bad/absent version) is an invalid reference:
+  // missing. A 400 on the list route is a bad request against the read itself
+  // (kubernaut#2752 rejects invalid paging params with RFC 7807), which is an
+  // unavailable read, not a missing record.
+  if (status === 404 || (status === 400 && kind === "detail")) return { status: "missing", message: status === 400 ? "The requested workflow reference is not valid." : "No workflow version matches the requested reference." };
   if (status === 429) return { status: "unavailable", message: "The workflow catalog read is rate limited; try again later." };
   return { status: "unavailable", message: `The workflow catalog read is not available (HTTP ${status || "network failure"}).` };
 }
@@ -146,7 +150,7 @@ export function createHttpWorkflowsReadAdapter(options?: { fetchImpl?: typeof fe
   return {
     async list() {
       const result = await fetchJson(fetchImpl, baseUrl);
-      if (!result.ok) return errorResult(result.status);
+      if (!result.ok) return errorResult(result.status, "list");
       const envelope = result.body as ListEnvelope;
       if (typeof envelope !== "object" || envelope === null || !Array.isArray(envelope.items)) {
         return { status: "unavailable", message: CONTRACT_MISMATCH };
@@ -165,7 +169,7 @@ export function createHttpWorkflowsReadAdapter(options?: { fetchImpl?: typeof fe
     async get(workflowId, version) {
       const url = `${baseUrl}/${encodeURIComponent(workflowId)}?version=${encodeURIComponent(version)}`;
       const result = await fetchJson(fetchImpl, url);
-      if (!result.ok) return errorResult(result.status);
+      if (!result.ok) return errorResult(result.status, "detail");
       const envelope = result.body as DetailEnvelope;
       const record = sanitizeRecord(envelope?.workflow);
       if (record === null || record.id !== workflowId || record.version !== version) {
