@@ -321,3 +321,35 @@ describe("UT-CONSOLE-163-002: approvals session affordances are wired", () => {
     expect(listCalls.length).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe("UT-CONSOLE-163-003: signed-out visitors on the chat route get a session surface", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the fence with a sign-in path when the chat slot is empty on /", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"] as const), message: "Sign-in is required to review approvals." },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Sign-in is required to review approvals/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
+    expect(screen.getByRole("button", { name: "Re-verify" })).toBeVisible();
+    expect(screen.queryByTestId(CHAT_LABEL)).not.toBeInTheDocument();
+  });
+
+  it("renders a verifying state on / while the chat is not mounted", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: { snapshot: { phase: "verifying" }, retry: () => {}, retryFence: () => {} },
+    });
+    expect(await screen.findByText(/Verifying your session/i)).toBeVisible();
+  });
+});

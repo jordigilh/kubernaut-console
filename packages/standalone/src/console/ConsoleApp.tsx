@@ -144,6 +144,11 @@ export function ConsoleApp({
         </div>
         {route === null ? (
           <ConsoleRouteNotFound />
+        ) : isChat && !chat ? (
+          // #163: the chat mounts only after App-level verification; a
+          // signed-out visitor on "/" still gets the session surface with
+          // its sign-in path instead of a blank console.
+          (approvals && <LiveApprovalsSessionState approvals={approvals} />)
         ) : (
           !isChat && (approvals && isApprovalsRoute(route.screenId)
             ? <LiveApprovalsRoute route={route} navigate={navigate} approvals={approvals} />
@@ -156,6 +161,41 @@ export function ConsoleApp({
 
 function isApprovalsRoute(screenId: string): boolean {
   return screenId === "approvals.inbox" || screenId === "approvals.review";
+}
+
+/**
+ * Session-state surface (verifying / retryable / fenced) shared by the
+ * approvals routes and the chat route while the chat is not mounted.
+ */
+function LiveApprovalsSessionState({ approvals }: { approvals: ApprovalsSessionProps }) {
+  const { snapshot } = approvals;
+  if (snapshot.phase === "verifying") {
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Verifying session">
+        <h1>Kubernaut console</h1>
+        <p>Verifying your session…</p>
+      </section>
+    );
+  }
+  if (snapshot.phase === "retryable") {
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Session verification unavailable">
+        <h1>Kubernaut console</h1>
+        <p role="alert">{snapshot.message}</p>
+        <button type="button" onClick={approvals.retry}>Retry verification</button>
+      </section>
+    );
+  }
+  return (
+    <section className="kn-console-screen" role="alert" aria-label="Session fenced">
+      <h1>Kubernaut console</h1>
+      <p>{"message" in snapshot ? snapshot.message : "The session must be re-verified."}</p>
+      <p>Sign in to continue; no data from a previous session is shown.</p>
+      <button type="button" onClick={approvals.retryFence}>Re-verify</button>
+      {"\u00a0"}
+      <a href="/oauth2/sign_in">Sign in</a>
+    </section>
+  );
 }
 
 /**
