@@ -1,6 +1,6 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "./ConsoleApp";
 
 const CHAT_LABEL = "chat-stub";
@@ -152,6 +152,37 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     expect(screen.getByRole("heading", { name: "Audit event", level: 1 })).toBeVisible();
     expect(screen.getByText(/Not live-ready/i)).toBeVisible();
     expect(screen.getByText(/eventId: event-lc-approval/)).toBeVisible();
+  });
+
+  it("wires a host-supplied live audit adapter through the renderer context (#114)", async () => {
+    window.history.replaceState(null, "", "/audit");
+    const auditAdapter = {
+      read: vi.fn(async () => ({
+        status: "ready" as const,
+        correlationId: "corr-live-1",
+        lifecycle: {
+          correlationId: "corr-live-1",
+          caseId: "case-live-1",
+          events: [{
+            id: "evt-live-1", caseId: "case-live-1", correlationId: "corr-live-1", version: "1.0",
+            time: "2026-02-01T09:10:00Z", phase: "Approval", category: "approval", action: "approval.decided", outcome: "approved",
+            actor: { kind: "human" as const, name: "live-operator" },
+          }],
+        },
+        completeness: "complete",
+        retention: "Minimum 90 days",
+        paging: "1 event on record",
+        hasMore: false,
+      })),
+    };
+    renderApp({ auditAdapter });
+    expect(screen.getByLabelText("Query by correlation ID")).toBeVisible();
+    expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-live-1" } });
+    await act(async () => {
+      screen.getByRole("button", { name: "Read lifecycle" }).click();
+    });
+    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible());
   });
 
   it("direct detail links show only the requested reference, never another record", () => {

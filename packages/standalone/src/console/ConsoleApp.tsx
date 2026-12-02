@@ -21,6 +21,7 @@ import {
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  type AuditLifecycleAdapter,
   type ChatSlot,
   type NavigationId,
   type Topology,
@@ -54,10 +55,13 @@ export function ConsoleApp({
   chat,
   access = CONSOLE_SECTIONS,
   topology = currentDeploymentTopology(),
+  auditAdapter,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
   topology?: Topology;
+  /** Host-supplied live kubernaut#2749 audit lifecycle read; absent ⇒ not-live-ready. */
+  auditAdapter?: AuditLifecycleAdapter;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -139,7 +143,7 @@ export function ConsoleApp({
           // Purpose-built screens registered for this ID render themselves
           // (still failing closed without a qualified read); everything else
           // keeps the honest not-live-ready state.
-          !isChat && (consoleScreenRenderers[route.screenId]?.(route) ?? <NotLiveReadyScreen route={route} />)
+          !isChat && (consoleScreenRenderers[route.screenId]?.(route, { auditAdapter }) ?? <NotLiveReadyScreen route={route} />)
         )}
       </div>
     </ConsoleShell>

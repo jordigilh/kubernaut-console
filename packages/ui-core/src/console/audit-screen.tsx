@@ -3,18 +3,20 @@
 // These screens render the remediation-lifecycle audit trail by correlation ID
 // (BR-AUDIT-005: signal → analysis → workflow selection → execution →
 // verification → notification, in the upstream lifecycle-phase vocabulary).
-// They are NOT live-ready: the typed, paged, redacted correlation-ID lifecycle
-// audit read is explicitly deferred upstream (kubernaut PR #2589 closing
-// #2564/#2565) and the trusted per-user capability source is #168. Without a
-// host-injected qualified read they render the honest not-live-ready state and
-// never mount fixture data.
+// The live read follows the frozen kubernaut#2749 contract (see audit-
+// adapter.ts); the separate audit-live.tsx containers own the query, paging
+// and exact-ID resolution and compose results into these seams. Without a
+// host-supplied qualified read these screens render the honest not-live-ready
+// state and never mount fixture data.
 //
 // FedRAMP AU-9: strictly read-only — no write, delete, edit, clear or export
 // affordance exists on this surface, and no automatic retry or refresh.
-// FedRAMP AC-6: a wired capability source without audit read access fails
-// closed; presentation visibility is never authorization.
+// FedRAMP AC-6: access is server-authoritative — the live containers let the
+// wired read's 403 SAR denial render forbidden; presentation visibility is
+// never authorization.
 // FedRAMP AU-3: actor (service vs human), initiator and reviewer are surfaced
-// separately per event; the acting human is shown for recorded decisions.
+// separately per event; the acting human (acting_user) is shown for recorded
+// decisions.
 
 import { useId, useState } from "react";
 import { groupAuditEventsByPhase } from "./audit-phases";

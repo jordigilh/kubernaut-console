@@ -1,0 +1,159 @@
+import { describe, expect, it, vi } from "vitest";
+import { createAuditLifecycleAdapter, type AuditLifecyclePageRead } from "./audit-adapter";
+
+const apiEvent = {
+  id: "evt-1",
+  version: "1.0",
+  time: "2026-02-01T09:10:00Z",
+  phase: "Approval",
+  category: "approval",
+  type: "approval.decided.event",
+  action: "approval.decided",
+  outcome: "approved",
+  actor: { kind: "human", name: "superseded-by-acting-user" },
+  acting_user: "operator-b",
+  initiator: "initiator-a",
+  reviewer: "operator-b",
+  reason: "Recorded rationale",
+  policy_ref: "approval-fixture",
+  resource: "checkout",
+  severity: "high",
+  cluster_id: "cluster-a",
+  namespace: "payments",
+  legal_hold: true,
+  retention_days: 365,
+};
+
+const apiPage = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  state: "ready",
+  correlation_id: "corr-1",
+  case_id: "case-1",
+  completeness: "complete",
+  truncated: false,
+  retention: { min_retention_days: 90, has_legal_hold: true },
+  paging: { total: 2, limit: 50, offset: 0, has_more: false, next_cursor: "" },
+  events: [apiEvent],
+  ...overrides,
+});
+
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+function adapterWith(fetchImpl: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>, getToken?: () => string) {
+  return createAuditLifecycleAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken });
+}
+
+describe("UT-CONSOLE-114-LIVE1: adapter maps the frozen kubernaut#2749 contract", () => {
+  it("maps a ready page onto the sanitized record seam with acting_user precedence", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(fetchImpl.mock.calls[0][0]).toBe("/api/v1/console/audit/lifecycle?correlation_id=corr-1&limit=50");
+    expect(read.status).toBe("ready");
+    expect(read.hasMore).toBe(false);
+    const event = read.lifecycle?.events[0];
+    expect(event).toMatchObject({
+      id: "evt-1",
+      caseId: "case-1",
+      correlationId: "corr-1",
+      version: "1.0",
+      time: "2026-02-01T09:10:00Z",
+      phase: "Approval",
+      category: "approval",
+      type: "approval.decided.event",
+      action: "approval.decided",
+      outcome: "approved",
+      actor: { kind: "human", name: "operator-b" },
+      initiator: "initiator-a",
+      reviewer: "operator-b",
+      reason: "Recorded rationale",
+      policy: "approval-fixture",
+      resource: "checkout",
+      severity: "high",
+      clusterId: "cluster-a",
+      namespace: "payments",
+      legalHold: true,
+      retentionDays: 365,
+    });
+    expect(read.completeness).toBe("complete");
+    expect(read.retention).toBe("Minimum 90 days, legal hold");
+    expect(read.paging).toBe("2 events on record");
+  });
+
+  it("carries cursor and bounded limit, and attaches a Bearer token only when supplied", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    await adapterWith(fetchImpl, () => "tok-1").read("corr-1", { cursor: "cur-2", limit: 500 });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("/api/v1/console/audit/lifecycle?correlation_id=corr-1&limit=50&cursor=cur-2");
+    expect(init.headers).toMatchObject({ Authorization: "Bearer tok-1" });
+    const fetchImpl2 = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    await adapterWith(fetchImpl2, () => "").read("corr-1", { limit: 200 });
+    const [, init2] = fetchImpl2.mock.calls[0];
+    expect((init2.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+
+  it.each([
+    ["successful-empty", "empty"],
+    ["partial", "partial"],
+    ["stale", "stale"],
+    ["unavailable", "unavailable"],
+  ])("maps contract state %s to read status %s", async (contractState, expected) => {
+    const fetchImpl = vi.fn(async () => jsonResponse(apiPage({ state: contractState })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe(expected);
+  });
+
+  it("maps paging continuation signals", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(apiPage({ state: "partial", paging: { total: 220, limit: 200, offset: 0, has_more: true, next_cursor: "cur-9" }, truncated: true })));
+    const read = await adapterWith(fetchImpl).read("corr-1", { limit: 200 });
+    expect(read.hasMore).toBe(true);
+    expect(read.nextCursor).toBe("cur-9");
+    expect(read.completeness).toBe("complete (truncated)");
+    expect(read.paging).toBe("220 events on record, more pages available");
+  });
+});
+
+describe("UT-CONSOLE-114-LIVE2: adapter fails closed on every ambiguity (AU-9/AC-6 honest states)", () => {
+  it("maps 403 to forbidden (SAR denial on the narrow grant)", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ state: "forbidden" }, 403));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read).toMatchObject({ status: "forbidden" });
+    expect(read.lifecycle).toBeUndefined();
+  });
+
+  it("maps 401 to forbidden with an authentication message", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ title: "Unauthorized" }, 401));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("forbidden");
+    expect(read.message).toMatch(/Authentication is required/);
+  });
+
+  it("maps the contract's state-only 404 to missing, and a non-contract 404 to unavailable", async () => {
+    const contract404 = vi.fn(async () => jsonResponse({ state: "missing" }, 404));
+    expect((await adapterWith(contract404).read("corr-1")).status).toBe("missing");
+    const endpoint404 = vi.fn(async () => new Response("<html>not found</html>", { status: 404, headers: { "content-type": "text/html" } }));
+    const read = await adapterWith(endpoint404).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toMatch(/not available in this deployment/);
+  });
+
+  it("maps a 400 problem envelope, 503, network failure and malformed bodies to unavailable", async () => {
+    const bad = vi.fn(async () => jsonResponse({ detail: "correlation_id must not be empty" }, 400));
+    expect((await adapterWith(bad).read("corr-1")).message).toMatch(/correlation_id must not be empty/);
+    const down = vi.fn(async () => jsonResponse({ state: "unavailable" }, 503));
+    expect((await adapterWith(down).read("corr-1")).message).toMatch(/HTTP 503/);
+    const unreachable = vi.fn(async () => { throw new TypeError("network"); });
+    expect((await adapterWith(unreachable).read("corr-1")).message).toMatch(/could not be reached/);
+    const unknownState = vi.fn(async () => jsonResponse(apiPage({ state: "surprise" })));
+    expect((await adapterWith(unknownState).read("corr-1")).message).toMatch(/unknown state/);
+    const malformedEvent = vi.fn(async () => jsonResponse(apiPage({ events: [{ id: "", time: "x", action: "y", outcome: "z" }] })));
+    expect((await adapterWith(malformedEvent).read("corr-1")).message).toMatch(/malformed/);
+    const nonJson = vi.fn(async () => new Response("nope", { status: 200, headers: { "content-type": "text/plain" } }));
+    expect((await adapterWith(nonJson).read("corr-1")).message).toMatch(/non-JSON/);
+  });
+
+  it("treats a service actor without acting_user as a service actor", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(apiPage({ events: [{ ...apiEvent, actor: { kind: "service", name: "svc" }, acting_user: undefined }] })));
+    const read: AuditLifecyclePageRead = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.lifecycle?.events[0].actor).toEqual({ kind: "service", name: "svc" });
+  });
+});
