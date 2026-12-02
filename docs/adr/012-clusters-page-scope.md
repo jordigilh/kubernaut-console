@@ -125,6 +125,16 @@ The host (`App.tsx`) wires the authenticated read once the kubernaut PR
 merges; until then no live read is attempted anywhere. Console↔AF validation
 runs jointly after that merge.
 
+**Wiring (landed after kubernaut#2753 merged):** `App.tsx` builds the reader
+with `createClustersRead({ getToken: () => authProvider.getToken() })` — the
+same reverse-proxy seam and auth boundary as the #114 audit adapter — and
+passes it to `ConsoleApp` as `clustersRead`. The wiring is unconditional and
+fail-closed: until a deployment serves the endpoint, reads render the honest
+unavailable state, never a fixture fallback. Cross-stack coverage:
+`e2e/console-foundation/clusters.production.spec.ts` (real app against
+contract-shaped mocked AF responses); deployed-stack validation is the live
+lane (#215).
+
 ## Consequences
 
 - The Clusters page is fixture-backed synthetic presentation until the
