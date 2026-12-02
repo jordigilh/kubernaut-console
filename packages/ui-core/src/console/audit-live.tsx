@@ -27,7 +27,9 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
   // Revision guard: only the latest in-flight read may apply its result.
   const revision = useRef(0);
   // Total from the last applied page — the frozen contract's drift signal.
-  const totalRef = useRef<number | undefined>();
+  const totalRef = useRef<number | undefined>(undefined);
+  // True while the rendered query is owned by the URL (vs a form submit).
+  const urlOwned = useRef(false);
 
   const load = useCallback(async (correlationId: string, cursor?: string) => {
     if (!adapter) return;
@@ -45,8 +47,16 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       const result = await adapter.read(correlationId, { cursor, limit: 200 });
       if (current !== revision.current) return;
       // A failed continuation keeps the already-loaded events and the prior
-      // page's continuation; only the error is surfaced (honest paging).
+      // page's continuation; only the error is surfaced (honest paging) —
+      // except an authorization failure or an authoritative not-found, which
+      // replace the read: denied records must stop being displayed (AC-6).
       if (cursor && !result.lifecycle) {
+        if (result.status === "forbidden" || result.status === "missing") {
+          setMoreError(undefined);
+          setPage(result);
+          setEvents([]);
+          return;
+        }
         setMoreError(result.message ?? "The next page could not be read.");
         return;
       }
@@ -78,12 +88,31 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
 
   // Deep link and history navigation: the URL's correlation is authoritative.
   // A changed ?correlation= resets the screen to that correlation — the URL
-  // and the rendered trail must never silently disagree.
+  // and the rendered trail must never silently disagree — and removing the
+  // URL's correlation invalidates any in-flight URL-owned read.
   const loadedFromUrl = useRef<string | null>(null);
   useEffect(() => {
     const correlationId = route.query.correlation;
-    if (!adapter || !correlationId || loadedFromUrl.current === correlationId) return;
+    if (!correlationId) {
+      if (urlOwned.current) {
+        // The URL no longer carries the query that owns the screen: retire it
+        // and invalidate its in-flight read so a late response cannot render
+        // records under a cleared URL. A form-submitted query is untouched.
+        urlOwned.current = false;
+        loadedFromUrl.current = null;
+        revision.current += 1;
+        // Syncing state with the browser URL is the intended effect use here.
+        setSubmitted(null);
+        setPage(undefined);
+        setEvents([]);
+        setMoreError(undefined);
+        setLoading(false);
+      }
+      return;
+    }
+    if (!adapter || loadedFromUrl.current === correlationId) return;
     loadedFromUrl.current = correlationId;
+    urlOwned.current = true;
     // Syncing state with the browser URL is the intended effect use here;
     // starting the fetch flips the loading flag synchronously.
     setSubmitted(correlationId);
@@ -99,13 +128,21 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
     event.preventDefault();
     const correlationId = input.trim();
     if (!correlationId) return;
+    urlOwned.current = false;
     setSubmitted(correlationId);
     void load(correlationId);
   };
 
+  // A supplied case filter must match the resolved case (screen-contracts:
+  // an invalid case filter cannot widen scope); a mismatch fails closed.
+  const caseMismatch = page?.lifecycle !== undefined
+    && route.query.case !== undefined && route.query.case !== ""
+    && route.query.case !== page.lifecycle.caseId;
   const read = submitted === null
     ? undefined
-    : loading
+    : caseMismatch
+      ? { status: "missing" as const, message: "The resolved lifecycle does not match the supplied case filter." }
+      : loading
       ? { status: "loading" as const }
       : page
         ? {
@@ -148,7 +185,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
   );
 }
 
-/** Typed event detail: resolves the exact event within the correlation's loaded lifecycle. */
+/** Typed event detail: resolves the exact event within the correlation's lifecycle. */
 export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; adapter?: AuditLifecycleAdapter }) {
   // Loading is the initial state whenever a correlation is deep-linked, so
   // the first render is honest without a synchronous setState in the effect.
@@ -162,21 +199,51 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
     // the previous event's record under the new URL: reset to loading first.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setRead({ status: "loading" });
-    adapter.read(route.query.correlation ?? "", { limit: 200 })
-      .then((page) => {
+    const eventId = route.params.eventId;
+    const correlationId = route.query.correlation;
+    // Follow next_cursor until the event resolves or the lifecycle is
+    // exhausted: an event the list loaded from any page must open. Failure
+    // states propagate as-is (denied is denied, unavailable is unavailable);
+    // paging drift stops the search rather than reporting a false missing;
+    // a supplied case filter that does not match fails closed.
+    (async () => {
+      let cursor: string | undefined;
+      let total: number | undefined;
+      // Bounded by the contract: 20,000-event scan bound / 200 per page.
+      for (let pageIndex = 0; pageIndex < 100; pageIndex += 1) {
+        const page = await adapter.read(correlationId, { limit: 200, cursor });
         if (!active) return;
-        // Exact-ID resolution within the loaded page only: an event that is
-        // not among the loaded records fails closed, never another record.
-        const event = page.lifecycle?.events.find((item) => item.id === route.params.eventId);
-        setRead(event
-          ? { ...page, status: page.hasMore === true && page.status !== "stale" ? "partial" : page.status, event }
-          : { status: "missing", message: "The event is not among the loaded records for this correlation ID." });
-      })
-      .catch(() => {
-        if (active) setRead({ status: "unavailable", message: "The audit lifecycle read did not complete." });
-      });
+        if (!page.lifecycle) {
+          // forbidden / unavailable / missing: propagate the honest state.
+          setRead(page);
+          return;
+        }
+        if (route.query.case !== undefined && route.query.case !== "" && route.query.case !== page.lifecycle.caseId) {
+          setRead({ status: "missing", message: "The resolved lifecycle does not match the supplied case filter." });
+          return;
+        }
+        const event = page.lifecycle.events.find((item) => item.id === eventId);
+        if (event) {
+          setRead({ ...page, status: page.hasMore === true && page.status !== "stale" ? "partial" : page.status, event });
+          return;
+        }
+        if (page.hasMore !== true || !page.nextCursor) {
+          setRead({ status: "missing", message: "The event is not among the records for this correlation ID." });
+          return;
+        }
+        if (total !== undefined && page.total !== undefined && page.total !== total) {
+          setRead({ status: "unavailable", message: "The record count changed while paging; restart the read to resolve the event." });
+          return;
+        }
+        total = page.total;
+        cursor = page.nextCursor;
+      }
+      setRead({ status: "unavailable", message: "The event could not be resolved within the paging bound." });
+    })().catch(() => {
+      if (active) setRead({ status: "unavailable", message: "The audit lifecycle read did not complete." });
+    });
     return () => { active = false; };
-  }, [adapter, route.query.correlation, route.params.eventId]);
+  }, [adapter, route.query.correlation, route.query.case, route.params.eventId]);
 
   if (!adapter) return <AuditEventScreen route={route} />;
   const correlation = route.query.correlation;

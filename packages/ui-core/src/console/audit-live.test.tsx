@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuditEventLiveScreen, AuditTrailLiveScreen } from "./audit-live";
 import type { AuditLifecycleAdapter, AuditLifecyclePageRead } from "./audit-adapter";
@@ -110,7 +110,34 @@ describe("UT-CONSOLE-114-LIVE4: live audit event detail container", () => {
     const adapter = adapterWith(async () => page());
     render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-other", "?correlation=corr-1")!} adapter={adapter} />);
     await waitFor(() => expect(screen.getByText(/Missing or out of scope/)).toBeVisible());
-    expect(screen.getByText(/not among the loaded records/)).toBeVisible();
+    expect(screen.getByText(/not among the records/)).toBeVisible();
+    expect(screen.queryByText(/Actor: operator-b/)).not.toBeInTheDocument();
+  });
+
+  it("resolves an event beyond the first lifecycle page by following the cursor", async () => {
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      return call === 1
+        ? page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: [event] } })
+        : page({ lifecycle: { correlationId: "corr-1", caseId: "case-1", events: [{ ...event, id: "evt-2", time: "2026-02-01T09:20:00Z" }] } });
+    });
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-2", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText("Event ID: evt-2")).toBeVisible());
+    expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { limit: 200, cursor: "cur-2" });
+  });
+
+  it("propagates a denied read instead of converting it to missing", async () => {
+    const adapter = adapterWith(async () => ({ status: "forbidden" as const, message: "denied" }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-1", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/Access denied/)).toBeVisible());
+    expect(screen.queryByText(/not among the records/)).not.toBeInTheDocument();
+  });
+
+  it("fails closed when the supplied case filter does not match the resolved case (detail)", async () => {
+    const adapter = adapterWith(async () => page());
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-1", "?correlation=corr-1&case=case-other")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/does not match the supplied case filter/)).toBeVisible());
     expect(screen.queryByText(/Actor: operator-b/)).not.toBeInTheDocument();
   });
 
@@ -167,6 +194,43 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
     await waitFor(() => expect(screen.getByText(/Unavailable/)).toBeVisible());
     expect(screen.getByText(/did not complete/)).toBeVisible();
+  });
+
+  it("invalidates a URL-owned read when the URL correlation is removed", async () => {
+    let resolveRead: ((value: AuditLifecyclePageRead) => void) | undefined;
+    const adapter = adapterWith(() => new Promise<AuditLifecyclePageRead>((resolve) => { resolveRead = resolve; }));
+    const { rerender } = render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} adapter={adapter} />);
+    // The URL correlation is removed while the read is still in flight.
+    rerender(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    expect(screen.getByRole("note")).toHaveTextContent(/Enter an exact correlation ID/);
+    // The late response must not render records under the cleared URL.
+    await act(async () => { resolveRead?.(page()); });
+    expect(screen.queryByText(/Event ID: evt-1/)).not.toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(/Enter an exact correlation ID/);
+  });
+
+  it("clears displayed records when a continuation is denied (AC-6)", async () => {
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      return call === 1
+        ? page({ hasMore: true, nextCursor: "cur-2" })
+        : { status: "forbidden" as const, message: "grant revoked mid-read" };
+    });
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByText(/Access denied/)).toBeVisible());
+    expect(screen.queryByText(/Event ID: evt-1/)).not.toBeInTheDocument();
+  });
+
+  it("fails closed when the supplied case filter does not match the resolved case (list)", async () => {
+    const adapter = adapterWith(async () => page());
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit", "?correlation=corr-1&case=case-other")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/does not match the supplied case filter/)).toBeVisible());
+    expect(screen.queryByText(/Event ID: evt-1/)).not.toBeInTheDocument();
   });
 
   it("keeps loaded events when a continuation rejects (same guarantee as in-band failure)", async () => {
