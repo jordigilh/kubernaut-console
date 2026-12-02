@@ -25,6 +25,7 @@ import {
   type Topology,
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
+import type { WorkflowsReadAdapter } from "@kubernaut/ui-core";
 
 /**
  * Presentation visibility only — never authorization (N03). The per-user
@@ -55,27 +56,29 @@ const SECTION_HREFS: Partial<Record<NavigationId, string>> = Object.fromEntries(
  * issues (#113 workflows; #112 clusters and #114 audit append their entries
  * here): adding a screen means adding one map entry, nothing else.
  */
-const SCREEN_RENDERERS: Partial<Record<ConsoleScreenId, (route: ConsoleRoute, onNavigate: (path: string) => void) => ReactNode>> = {
-  // #113: fixture-backed Workflows catalog — a clearly labeled synthetic
-  // presentation under the scoped amendment in
-  // docs/design/console/workflow-stage-5-fixtures.md, not a qualified live read.
-  "workflows.catalog": (route, onNavigate) => <WorkflowsPage route={route} onNavigate={onNavigate} />,
-  "workflows.detail": (route, onNavigate) => <WorkflowsPage route={route} onNavigate={onNavigate} />,
+const SCREEN_RENDERERS: Partial<Record<ConsoleScreenId, (route: ConsoleRoute, onNavigate: (path: string) => void, workflowsRead?: WorkflowsReadAdapter) => ReactNode>> = {
+  // #113: Workflows catalog reading the kubernaut#2751 REST contract; every
+  // read fails closed to its honest state until the endpoint is deployed.
+  "workflows.catalog": (route, onNavigate, workflowsRead) => <WorkflowsPage route={route} onNavigate={onNavigate} read={workflowsRead} />,
+  "workflows.detail": (route, onNavigate, workflowsRead) => <WorkflowsPage route={route} onNavigate={onNavigate} read={workflowsRead} />,
 };
 
-function renderScreen(route: ConsoleRoute, onNavigate: (path: string) => void): ReactNode {
+function renderScreen(route: ConsoleRoute, onNavigate: (path: string) => void, workflowsRead?: WorkflowsReadAdapter): ReactNode {
   const renderer = SCREEN_RENDERERS[route.screenId];
-  return renderer ? renderer(route, onNavigate) : <NotLiveReadyScreen route={route} />;
+  return renderer ? renderer(route, onNavigate, workflowsRead) : <NotLiveReadyScreen route={route} />;
 }
 
 export function ConsoleApp({
   chat,
   access = CONSOLE_SECTIONS,
   topology = currentDeploymentTopology(),
+  workflowsRead,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
   topology?: Topology;
+  /** Read adapter for the Workflows catalog (#113); defaults to the HTTP #2751 contract adapter. */
+  workflowsRead?: WorkflowsReadAdapter;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -154,7 +157,7 @@ export function ConsoleApp({
         {route === null ? (
           <ConsoleRouteNotFound />
         ) : (
-          !isChat && renderScreen(route, navigate)
+          !isChat && renderScreen(route, navigate, workflowsRead)
         )}
       </div>
     </ConsoleShell>

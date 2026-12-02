@@ -1,34 +1,28 @@
 // #113 Workflows catalog page — production route presentation.
 //
-// Renders the synthetic fixture catalog on the production routes
-// `workflows.catalog` and `workflows.detail` under the scoped amendment in
-// docs/design/console/workflow-stage-5-fixtures.md: a clearly labeled
-// synthetic presentation, never a qualified live read. Records render only
-// together with the authored fixture provenance and the persistent
-// not-live-ready notice; detail resolution is exact (ID + supplied non-empty
-// version) and fails closed with no name/latest/first-record fallback. No
-// Select/Run/parameter-edit or other operational control exists here.
+// Renders the workflow catalog on the production routes `workflows.catalog`
+// and `workflows.detail` by reading the kubernaut#2751 REST contract
+// (GET /api/v1/console/workflows[/{id}?version=]) through a read adapter.
+// Every read fails closed: absent/unknown references are missing (never
+// latest/first-record), denied reads are forbidden, contract mismatches and
+// source failures are unavailable, and records render only together with the
+// read's authoritative provenance. No Select/Run/parameter-edit or other
+// operational control exists here.
 
-import { useId, useRef, useState, type KeyboardEvent } from "react";
-import { ReadStatePanel } from "./foundation";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { ReadStatePanel, type ReadProvenance, type ReadStatus } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
-import { findWorkflow, workflowFixtures, type FixtureWorkflow } from "./workflow-fixtures";
 import { actionTypeSummaries, catalogRows, filterCatalogRows, type WorkflowCatalogRow } from "./workflows-catalog";
-// Production load path is the package exports entry
-// (@kubernaut/ui-core/styles/workflows-page.css, imported by the standalone
-// entry): vite lib mode extracts this component-local import into
-// dist/index.css without a JS-side import, which no consumer loads. Kept for
-// the vitest source-alias mode only.
+import { createHttpWorkflowsReadAdapter, type WorkflowsReadAdapter, type WorkflowRecord } from "./workflows-read";
 import "./workflows-page.css";
 
 export interface WorkflowsPageProps {
   route: ConsoleRoute;
   /** Host SPA navigation for ordinary unmodified link clicks; undefined keeps native anchor behavior. */
   onNavigate?: (path: string) => void;
+  /** Read adapter for the workflow catalog; defaults to the HTTP #2751 contract adapter. */
+  read?: WorkflowsReadAdapter;
 }
-
-const SYNTHETIC_NOTICE =
-  "Synthetic catalog preview — not live data. The authorized read-only catalog read is not yet qualified; no workflow can be selected, run or edited here.";
 
 function detailHref(row: Pick<WorkflowCatalogRow, "id" | "version">): string {
   return formatConsoleRoute("workflows.detail", { workflowId: row.id }, { version: row.version });
@@ -46,19 +40,61 @@ function linkClickHandler(onNavigate?: (path: string) => void) {
   };
 }
 
-function CatalogLink({ row, onNavigate }: { row: WorkflowCatalogRow; onNavigate?: (path: string) => void }) {
-  return (
-    <a
-      href={detailHref(row)}
-      onClick={linkClickHandler(onNavigate)}
-    >
-      Open workflow {row.id} version {row.version}
-    </a>
-  );
-}
-
 function FieldType({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Not recorded"}</p>;
+}
+
+function provenanceOf(read: { provenance?: ReadProvenance }): ReadProvenance | undefined {
+  return read.provenance;
+}
+
+type ListState =
+  | { status: "loading" }
+  | { status: ReadStatus; provenance?: ReadProvenance; message?: string; records: readonly WorkflowRecord[] };
+
+type DetailState =
+  | { status: "loading" }
+  | { status: ReadStatus; provenance?: ReadProvenance; message?: string; record?: WorkflowRecord };
+
+function useWorkflowsList(read: WorkflowsReadAdapter): ListState {
+  const [state, setState] = useState<ListState>({ status: "loading", records: [] });
+  useEffect(() => {
+    let active = true;
+    setState({ status: "loading", records: [] });
+    read.list().then((result) => {
+      if (!active) return;
+      if (result.status === "ready" || result.status === "partial" || result.status === "empty") {
+        setState({ status: result.status, provenance: result.provenance, records: result.records });
+      } else {
+        setState({ status: result.status, message: result.message, records: [] });
+      }
+    });
+    return () => { active = false; };
+  }, [read]);
+  return state;
+}
+
+function useWorkflowDetail(read: WorkflowsReadAdapter, workflowId: string, version: string): DetailState {
+  const [state, setState] = useState<DetailState>({ status: "loading" });
+  useEffect(() => {
+    let active = true;
+    // An absent/empty version never resolves to latest/first record.
+    if (!version) {
+      setState({ status: "missing", message: `No workflow version is recorded for workflowId: ${workflowId} (no version supplied).` });
+      return;
+    }
+    setState({ status: "loading" });
+    read.get(workflowId, version).then((result) => {
+      if (!active) return;
+      if (result.status === "ready") {
+        setState({ status: "ready", provenance: result.provenance, record: result.record });
+      } else {
+        setState({ status: result.status, message: result.message });
+      }
+    });
+    return () => { active = false; };
+  }, [read, workflowId, version]);
+  return state;
 }
 
 function CatalogTable({ rows, onNavigate }: { rows: readonly WorkflowCatalogRow[]; onNavigate?: (path: string) => void }) {
@@ -70,10 +106,9 @@ function CatalogTable({ rows, onNavigate }: { rows: readonly WorkflowCatalogRow[
             <th>Workflow</th>
             <th>Description</th>
             <th>Applicability</th>
-            <th>Category</th>
             <th>Status</th>
-            <th>Action types</th>
-            <th>Last updated</th>
+            <th>Action type</th>
+            <th>Created</th>
             <th>Action</th>
           </tr>
         </thead>
@@ -86,11 +121,10 @@ function CatalogTable({ rows, onNavigate }: { rows: readonly WorkflowCatalogRow[
               </th>
               <td>{row.description || "Not recorded"}</td>
               <td>{row.applicability || "Not recorded"}</td>
-              <td>{row.category || "Not recorded"}</td>
               <td>{row.status || "Not recorded"}</td>
-              <td>{row.actionTypeCount}</td>
-              <td>{row.lastUpdated || "Not recorded"}</td>
-              <td><CatalogLink row={row} onNavigate={onNavigate} /></td>
+              <td>{row.actionType ? row.actionType.name : "Not recorded"}</td>
+              <td>{row.createdAt || "Not recorded"}</td>
+              <td><a href={detailHref(row)} onClick={linkClickHandler(onNavigate)}>Open workflow {row.id} version {row.version}</a></td>
             </tr>
           ))}
         </tbody>
@@ -99,8 +133,11 @@ function CatalogTable({ rows, onNavigate }: { rows: readonly WorkflowCatalogRow[
   );
 }
 
-function ActionTypesTable({ workflows }: { workflows: readonly FixtureWorkflow[] }) {
+function ActionTypesTable({ workflows }: { workflows: readonly WorkflowRecord[] }) {
   const summaries = actionTypeSummaries(workflows);
+  if (summaries.length === 0) {
+    return <p>No action types are recorded in the loaded catalog page.</p>;
+  }
   return (
     <div className="kn-workflows-table-scroll">
       <table>
@@ -129,28 +166,25 @@ function ActionTypesTable({ workflows }: { workflows: readonly FixtureWorkflow[]
   );
 }
 
+/** Module-stable default: the read adapter is an effect dependency, so a per-render default would re-fetch forever. */
+const HTTP_WORKFLOWS_READ = createHttpWorkflowsReadAdapter();
+
 type TabId = "catalog" | "action-types";
 const TABS: readonly { id: TabId; label: string }[] = [
   { id: "catalog", label: "Workflows catalog" },
   { id: "action-types", label: "Action types" },
 ];
 
-function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
+function CatalogView({ read, onNavigate }: { read: WorkflowsReadAdapter; onNavigate?: (path: string) => void }) {
   const [tab, setTab] = useState<TabId>("catalog");
-  const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");
   const [text, setText] = useState("");
+  const result = useWorkflowsList(read);
   // WAI-ARIA tabs pattern: arrow keys move focus to the adjacent tab and
   // selection follows, so focus and aria-selected never diverge.
   const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
-  // In-scope records use the fixture's own uniqueness/scope rules; the page
-  // never invents a broader set.
-  const scoped = workflowFixtures.workflows.filter(
-    (item) => findWorkflow(workflowFixtures, workflowFixtures.sourceScope, item) === item,
-  );
-  const rows = catalogRows(scoped);
-  const filtered = filterCatalogRows(rows, { category, status, text });
-  const categories = [...new Set(rows.map((row) => row.category).filter(Boolean))] as string[];
+  const rows = catalogRows(result.records);
+  const filtered = filterCatalogRows(rows, { status, text });
   const statuses = [...new Set(rows.map((row) => row.status).filter(Boolean))] as string[];
   const headingId = useId();
 
@@ -164,9 +198,8 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
   }
 
   return (
-    <section className="kn-console-screen kn-workflows-page" aria-labelledby={headingId} data-fixture="true">
+    <section className="kn-console-screen kn-workflows-page" aria-labelledby={headingId}>
       <h1 id={headingId}>Workflows</h1>
-      <p role="note" className="kn-console-not-live-note">{SYNTHETIC_NOTICE}</p>
       <div role="tablist" aria-label="Workflow catalog views" onKeyDown={onTabKeyDown}>
         {TABS.map((entry) => (
           <button
@@ -186,26 +219,12 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
       </div>
       <ReadStatePanel
         label="Workflow catalog read"
-        state={{
-          // The read of the loaded synthetic set is ready (with provenance);
-          // only a loaded set with no records at all is a valid empty read.
-          // A filter that matches nothing is presented inside the ready view,
-          // never as an unavailable read.
-          status: rows.length === 0 ? "empty" : "ready",
-          provenance: { source: workflowFixtures.source, observedAt: workflowFixtures.observedAt },
-        }}
+        state={{ status: result.status, provenance: provenanceOf(result), message: result.message }}
       >
         <p>Loaded workflow versions: {rows.length}</p>
         {tab === "catalog" ? (
           <div id="kn-workflows-panel-catalog" role="tabpanel" aria-labelledby="kn-workflows-tab-catalog" tabIndex={0}>
             <form className="kn-workflows-filters" onSubmit={(event) => event.preventDefault()}>
-              <label>
-                Category
-                <select value={category} onChange={(event) => setCategory(event.target.value)}>
-                  <option value="">All categories</option>
-                  {categories.map((value) => <option key={value} value={value}>{value}</option>)}
-                </select>
-              </label>
               <label>
                 Status
                 <select value={status} onChange={(event) => setStatus(event.target.value)}>
@@ -214,7 +233,7 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
                 </select>
               </label>
               <label>
-                Filter by ID or name
+                Filter by ID, name or action type
                 <input type="search" value={text} onChange={(event) => setText(event.target.value)} />
               </label>
             </form>
@@ -226,8 +245,8 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
           </div>
         ) : (
           <div id="kn-workflows-panel-action-types" role="tabpanel" aria-labelledby="kn-workflows-tab-action-types" tabIndex={0}>
-            <p>Distinct supplied action types: {actionTypeSummaries(scoped).length}</p>
-            <ActionTypesTable workflows={scoped} />
+            <p>Distinct action types in the loaded catalog page: {actionTypeSummaries(result.records).length}</p>
+            <ActionTypesTable workflows={result.records} />
           </div>
         )}
       </ReadStatePanel>
@@ -235,31 +254,23 @@ function CatalogView({ onNavigate }: { onNavigate?: (path: string) => void }) {
   );
 }
 
-function DetailView({ route, onNavigate }: { route: ConsoleRoute; onNavigate?: (path: string) => void }) {
+function DetailView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; route: ConsoleRoute; onNavigate?: (path: string) => void }) {
   const workflowId = route.params.workflowId ?? "";
   // The version must be supplied in the query and non-empty; an absent, empty
   // or whitespace-only version never resolves to latest/first record.
   const version = (route.query.version ?? "").trim();
+  const result = useWorkflowDetail(read, workflowId, version);
   const headingId = useId();
-  const workflow = version
-    ? findWorkflow(workflowFixtures, workflowFixtures.sourceScope, { id: workflowId, version })
-    : undefined;
+  const workflow = result.status === "ready" ? result.record : undefined;
   return (
-    <section className="kn-console-screen kn-workflows-page" aria-labelledby={headingId} data-fixture="true">
+    <section className="kn-console-screen kn-workflows-page" aria-labelledby={headingId}>
       <a className="kn-workflows-back" href={formatConsoleRoute("workflows.catalog")} onClick={linkClickHandler(onNavigate)}>
         Back to catalog
       </a>
       <h1 id={headingId}>Workflow detail</h1>
-      <p role="note" className="kn-console-not-live-note">{SYNTHETIC_NOTICE}</p>
       <ReadStatePanel
         label="Workflow definition read"
-        state={workflow ? {
-          status: "ready",
-          provenance: { source: workflowFixtures.source, observedAt: workflowFixtures.observedAt },
-        } : {
-          status: "missing",
-          message: `No workflow version is recorded for workflowId: ${workflowId}${version ? ` with version ${version}` : " (no version supplied)"}.`,
-        }}
+        state={{ status: result.status, provenance: provenanceOf(result), message: result.message }}
       >
         {workflow && (
           <section>
@@ -269,25 +280,16 @@ function DetailView({ route, onNavigate }: { route: ConsoleRoute; onNavigate?: (
             <FieldType label="Name" value={workflow.name} />
             <FieldType label="Description" value={workflow.description} />
             <FieldType label="Applicability" value={workflow.applicability} />
-            <FieldType label="Action" value={workflow.action} />
-            <FieldType label="Engine" value={workflow.engine} />
-            <FieldType label="Placement" value={workflow.placement} />
-            <FieldType label="Schema" value={workflow.schema} />
-            <FieldType label="Preconditions" value={workflow.preconditions} />
-            <FieldType label="Category" value={workflow.category} />
             <FieldType label="Status" value={workflow.status} />
-            <FieldType label="Last updated" value={workflow.lastUpdated} />
-            {workflow.actionTypes && workflow.actionTypes.length > 0 ? (
+            <FieldType label="Created" value={workflow.createdAt} />
+            <FieldType label="Registered" value={workflow.registeredAt} />
+            {workflow.actionType ? (
               <>
-                <h2>Action types</h2>
-                <ul>
-                  {workflow.actionTypes.map((actionType) => (
-                    <li key={actionType.name}>{actionType.name}{actionType.description ? ` — ${actionType.description}` : ""}</li>
-                  ))}
-                </ul>
+                <h2>Action type</h2>
+                <p>{workflow.actionType.name}{workflow.actionType.description ? ` — ${workflow.actionType.description}` : ""}</p>
               </>
             ) : (
-              <p>Action types: Not recorded</p>
+              <p>Action type: Not recorded</p>
             )}
           </section>
         )}
@@ -296,9 +298,9 @@ function DetailView({ route, onNavigate }: { route: ConsoleRoute; onNavigate?: (
   );
 }
 
-/** Fixture-backed Workflows catalog page for the production routes (#113). */
-export function WorkflowsPage({ route, onNavigate }: WorkflowsPageProps) {
+/** Workflows catalog page for the production routes, reading the #2751 contract. */
+export function WorkflowsPage({ route, onNavigate, read = HTTP_WORKFLOWS_READ }: WorkflowsPageProps) {
   return route.screenId === "workflows.detail"
-    ? <DetailView route={route} onNavigate={onNavigate} />
-    : <CatalogView onNavigate={onNavigate} />;
+    ? <DetailView read={read} route={route} onNavigate={onNavigate} />
+    : <CatalogView read={read} onNavigate={onNavigate} />;
 }

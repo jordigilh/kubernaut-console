@@ -16,6 +16,60 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
         body: JSON.stringify({ backend_incarnation: "e2e-process" }),
       });
     });
+    // #113 / kubernaut#2751: contract-shaped workflow catalog reads, so the
+    // routed page exercises the real adapter against the settled wire shape.
+    await page.route("**/api/v1/console/workflows", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          state: "ready",
+          observedAt: "2026-12-01T12:00:00Z",
+          completeness: "complete",
+          items: [
+            {
+              id: "wf-a",
+              version: "2.3.1",
+              name: "Expand persistent volume claim",
+              description: "Resize the bound claim",
+              applicability: "StatefulSet with bound PVC",
+              status: "Active",
+              createdAt: "2026-01-01T00:00:00Z",
+              actionType: { name: "ExpandPersistentVolumeClaim", description: "Resize the bound claim" },
+            },
+            {
+              id: "wf-b",
+              version: "1.4.0",
+              name: "Graceful restart",
+              status: "Deprecated",
+              createdAt: "2026-01-01T00:00:00Z",
+              actionType: { name: "GracefulRestart" },
+            },
+          ],
+        }),
+      });
+    });
+    await page.route("**/api/v1/console/workflows/*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          state: "ready",
+          observedAt: "2026-12-01T12:00:00Z",
+          workflow: {
+            id: "wf-a",
+            version: "2.3.1",
+            name: "Expand persistent volume claim",
+            description: "Resize the bound claim",
+            applicability: "StatefulSet with bound PVC",
+            status: "Active",
+            createdAt: "2026-01-01T00:00:00Z",
+            registeredAt: "2026-01-02T00:00:00Z",
+            actionType: { name: "ExpandPersistentVolumeClaim", description: "Resize the bound claim" },
+          },
+        }),
+      });
+    });
   });
 
   test("welcome state has no critical accessibility violations", async ({
@@ -96,8 +150,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
     await expect(focused).toBeVisible();
   });
 
-  // #113: the routed Workflows catalog is fixture-backed synthetic
-  // presentation; it must still meet the same a11y bar as the chat page.
+  // #113: the routed Workflows catalog reads the #2751 contract through the
+  // real adapter (stubbed at the network layer); it must still meet the same
+  // a11y bar as the chat page.
   test("workflows catalog route has no critical accessibility violations", async ({
     page,
   }) => {
@@ -118,7 +173,7 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   test("workflows detail route has no critical accessibility violations", async ({
     page,
   }) => {
-    await page.goto("/workflows/wf-fixture-02?version=2.3.1");
+    await page.goto("/workflows/wf-a?version=2.3.1");
     await page.waitForLoadState("networkidle");
 
     const results = await new AxeBuilder({ page })
@@ -132,7 +187,7 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
     expect(critical).toHaveLength(0);
   });
 
-  test("workflows catalog route smoke: tabs, filters and detail navigation", async ({
+  test("workflows catalog route smoke: contract read, tabs, filters and detail navigation", async ({
     page,
   }) => {
     await page.goto("/workflows");
@@ -141,29 +196,40 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
     await expect(
       page.getByRole("heading", { name: "Workflows", level: 1 }),
     ).toBeVisible();
+    await expect(page.getByText(/Observed: 2026-12-01T12:00:00Z/)).toBeVisible();
     await expect(
-      page.getByText(/Synthetic catalog preview — not live data/i),
+      page.getByRole("link", { name: "Open workflow wf-a version 2.3.1" }),
     ).toBeVisible();
 
     await page.getByRole("tab", { name: "Action types" }).click();
     await expect(page.getByText("ExpandPersistentVolumeClaim")).toBeVisible();
 
     await page.getByRole("tab", { name: "Workflows catalog" }).click();
-    await page.getByLabel("Category").selectOption("Storage");
+    await page.getByLabel("Status").selectOption("Deprecated");
+    await expect(page.getByText("Graceful restart")).toBeVisible();
     await expect(
-      page.getByRole("link", {
-        name: "Open workflow wf-fixture-02 version 2.3.1",
-      }),
-    ).toBeVisible();
+      page.getByRole("link", { name: "Open workflow wf-a version 2.3.1" }),
+    ).toBeHidden();
 
+    await page.getByLabel("Status").selectOption("");
     await page
-      .getByRole("link", { name: "Open workflow wf-fixture-02 version 2.3.1" })
+      .getByRole("link", { name: "Open workflow wf-a version 2.3.1" })
       .click();
     await expect(
       page.getByRole("heading", { name: "Workflow detail", level: 1 }),
     ).toBeVisible();
     await expect(page.getByText(/Workflow version: 2.3.1/)).toBeVisible();
+    await expect(page.getByText(/Status: Active/)).toBeVisible();
     await expect(page.getByRole("link", { name: "Back to catalog" })).toBeVisible();
+  });
+
+  test("workflows detail fails closed for an unknown version", async ({ page }) => {
+    await page.goto("/workflows/wf-a?version=9.9.9");
+    await page.waitForLoadState("networkidle");
+    // The stub serves the 2.3.1 record for any detail request; the adapter
+    // must reject the version mismatch as missing, never substitute.
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(page.getByText(/Workflow version:/)).toBeHidden();
   });
 
   test("workflows catalog stylesheet is loaded (scroll wrapper and borders apply)", async ({

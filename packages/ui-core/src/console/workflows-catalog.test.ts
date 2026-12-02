@@ -1,81 +1,62 @@
 import { describe, expect, it } from "vitest";
 import { actionTypeSummaries, catalogRows, filterCatalogRows } from "./workflows-catalog";
-import { findWorkflow, workflowFixtures, type FixtureWorkflow } from "./workflow-fixtures";
+import type { WorkflowRecord } from "./workflows-read";
 
-const scoped = workflowFixtures.workflows.filter(
-  (item) => findWorkflow(workflowFixtures, workflowFixtures.sourceScope, item) === item,
-);
-const rows = catalogRows(scoped);
+const records: WorkflowRecord[] = [
+  { id: "wf-a", version: "2.3.1", name: "Expand persistent volume claim", description: "Resize", applicability: "StatefulSet with bound PVC", status: "Active", createdAt: "2026-01-01T00:00:00Z", actionType: { name: "ExpandPersistentVolumeClaim", description: "Resize the bound claim" } },
+  { id: "wf-b", version: "1.4.0", name: "Graceful restart", status: "Deprecated", createdAt: "2026-01-01T00:00:00Z", actionType: { name: "GracefulRestart" } },
+  { id: "wf-c", version: "1.0.0", name: "Legacy node drain", status: "Archived", registeredAt: "2026-02-01T00:00:00Z" },
+  { id: "wf-d", version: "3.0.0", name: "Increase memory limits", status: "Active", actionType: { name: "IncreaseMemoryLimits" } },
+  { id: "wf-e", version: "1.0.0", name: "Second expand variant", status: "Active", actionType: { name: "ExpandPersistentVolumeClaim" } },
+];
+
+const rows = catalogRows(records);
 
 describe("UT-CONSOLE-113-001: workflow catalog derivation", () => {
-  it("derives one row per in-scope workflow version with supplied fields only", () => {
-    expect(rows).toHaveLength(workflowFixtures.workflows.length);
-    const expand = rows.find((row) => row.id === "wf-fixture-02")!;
-    expect(expand).toMatchObject({ version: "2.3.1", category: "Storage", status: "Published", actionTypeCount: 2 });
-    // A workflow with no action types has a zero count, never a fabricated one.
-    expect(rows.find((row) => row.id === "wf-fixture-06")!.actionTypeCount).toBe(0);
-    // Contract-required fields surface even when unsupplied.
-    const legacy = rows.find((row) => row.id === "wf-fixture-01" && row.version === "1.0.0")!;
-    expect(legacy.description).toBe("Earlier synthetic definition");
-    expect(legacy.applicability).toBeUndefined();
+  it("derives one row per catalog record with supplied fields only", () => {
+    expect(rows).toHaveLength(records.length);
+    expect(rows[0]).toMatchObject({ id: "wf-a", version: "2.3.1", status: "Active", actionType: { name: "ExpandPersistentVolumeClaim" } });
+    // A record with no action type contributes none; absent fields stay absent.
+    expect(rows[2].actionType).toBeUndefined();
+    expect(rows[2].registeredAt).toBeUndefined();
   });
 
   it("summarizes distinct action types with their supplying workflow versions", () => {
-    const summaries = actionTypeSummaries(scoped);
-    const graceful = summaries.find((summary) => summary.name === "GracefulRestart")!;
-    expect(graceful.workflows).toEqual([{ id: "wf-fixture-03", version: "1.4.0" }]);
-    const expand = summaries.find((summary) => summary.name === "ExpandPersistentVolumeClaim")!;
+    const summaries = actionTypeSummaries(records);
+    expect(summaries.map((summary) => summary.name)).toEqual(["ExpandPersistentVolumeClaim", "GracefulRestart", "IncreaseMemoryLimits"]);
+    const expand = summaries[0];
     expect(expand.description).toBe("Resize the bound claim");
-    expect(summaries.find((summary) => summary.name === "IncreaseMemoryLimits")!.workflows).toHaveLength(1);
-  });
-
-  it("merges descriptions across workflows sharing an action type name", () => {
-    const shared: FixtureWorkflow[] = [
-      { sourceScope: "fixture-scope-a", id: "wf-a", version: "1.0.0", name: "A", actionTypes: [{ name: "Shared" }] },
-      { sourceScope: "fixture-scope-a", id: "wf-b", version: "1.0.0", name: "B", actionTypes: [{ name: "Shared", description: "Supplied later" }] },
-    ];
-    const [summary] = actionTypeSummaries(shared);
-    expect(summary.name).toBe("Shared");
-    expect(summary.description).toBe("Supplied later");
-    expect(summary.workflows).toEqual([{ id: "wf-a", version: "1.0.0" }, { id: "wf-b", version: "1.0.0" }]);
+    expect(expand.workflows).toEqual([{ id: "wf-a", version: "2.3.1" }, { id: "wf-e", version: "1.0.0" }]);
+    expect(summaries[1].description).toBeUndefined();
   });
 });
 
 describe("UT-CONSOLE-113-002: catalog filters narrow without ever broadening", () => {
-  it("filters by category, status and case-insensitive id/name text", () => {
-    expect(filterCatalogRows(rows, { category: "Storage" }).map((row) => row.id)).toEqual(["wf-fixture-02"]);
-    expect(filterCatalogRows(rows, { status: "Deprecated" }).map((row) => row.id)).toEqual(["wf-fixture-04"]);
-    expect(filterCatalogRows(rows, { text: "WF-FIXTURE-05" }).map((row) => row.id)).toEqual(["wf-fixture-05"]);
-    expect(filterCatalogRows(rows, { text: "graceful" }).map((row) => row.id)).toEqual(["wf-fixture-03"]);
-    expect(filterCatalogRows(rows, { category: "Workload", status: "Published" }).map((row) => row.id)).toEqual(["wf-fixture-03", "wf-fixture-05"]);
+  it("filters by status and case-insensitive id/name/action-type text", () => {
+    expect(filterCatalogRows(rows, { status: "Deprecated" }).map((row) => row.id)).toEqual(["wf-b"]);
+    expect(filterCatalogRows(rows, { text: "WF-A" }).map((row) => row.id)).toEqual(["wf-a"]);
+    expect(filterCatalogRows(rows, { text: "graceful" }).map((row) => row.id)).toEqual(["wf-b"]);
+    expect(filterCatalogRows(rows, { text: "expandpersistent" }).map((row) => row.id)).toEqual(["wf-a", "wf-e"]);
+    expect(filterCatalogRows(rows, { status: "Active", text: "expandpersistent" }).map((row) => row.id)).toEqual(["wf-a", "wf-e"]);
   });
 
   it("yields a valid empty result instead of broadening scope", () => {
     // ASVS V5 / FedRAMP AC-3/AC-4 analog: an unmatched filter never widens to
     // the unfiltered set or another record.
-    expect(filterCatalogRows(rows, { category: "No such category" })).toEqual([]);
-    expect(filterCatalogRows(rows, { status: "No such status" })).toEqual([]);
+    expect(filterCatalogRows(rows, { status: "Superseded" })).toEqual([]);
     expect(filterCatalogRows(rows, { text: "no-such-workflow" })).toEqual([]);
-    expect(filterCatalogRows(rows, { category: "Storage", text: "graceful" })).toEqual([]);
+    expect(filterCatalogRows(rows, { status: "Deprecated", text: "expandpersistent" })).toEqual([]);
   });
 
   it("ignores empty and whitespace-only filter values", () => {
-    for (const filters of [{ category: "" }, { category: "   " }, { status: "" }, { text: "  " }, {}]) {
+    for (const filters of [{ status: "" }, { status: "   " }, { text: "  " }, {}]) {
       expect(filterCatalogRows(rows, filters)).toHaveLength(rows.length);
     }
   });
 
   it("never mutates the input rows", () => {
     const before = JSON.stringify(rows);
-    filterCatalogRows(rows, { category: "Storage" });
+    filterCatalogRows(rows, { status: "Active" });
     expect(JSON.stringify(rows)).toBe(before);
-  });
-});
-
-describe("UT-CONSOLE-113-003: appended fixture records keep scope and uniqueness invariants", () => {
-  it("keeps every catalog record findable in the fixture scope (guards append-only fixture extension)", () => {
-    for (const workflow of workflowFixtures.workflows) {
-      expect(findWorkflow(workflowFixtures, workflowFixtures.sourceScope, workflow)).toBe(workflow as FixtureWorkflow);
-    }
   });
 });

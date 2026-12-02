@@ -85,17 +85,30 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     expect(focused).toHaveAccessibleName("Approvals");
   });
 
-  it("renders the #113 fixture-backed Workflows catalog with focus on the new route", async () => {
-    renderApp();
+  it("renders the #113 Workflows catalog reading the #2751 contract with focus on the new route", async () => {
+    const records: import("@kubernaut/ui-core").WorkflowRecord[] = [{ id: "wf-a", version: "2.3.1", name: "Expand persistent volume claim", status: "Active", actionType: { name: "ExpandPersistentVolumeClaim" } }];
+    const workflowsRead = {
+      list: async () => ({ status: "ready" as const, provenance: { source: "Kubernaut workflow catalog read", observedAt: "2026-12-01T12:00:00Z" }, records }),
+      get: async () => ({ status: "missing" as const }),
+    };
+    renderApp({ workflowsRead });
     await clickNav("Workflows");
-    expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
-    expect(screen.getByText(/Synthetic catalog preview — not live data/i)).toBeVisible();
-    expect(screen.getByText(/Source: Synthetic workflow fixture/)).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());
+    expect(screen.getByText(/Observed: 2026-12-01T12:00:00Z/)).toBeVisible();
     expect(screen.getByRole("tab", { name: "Action types" })).toBeVisible();
     const focused = document.activeElement as HTMLElement | null;
     expect(focused).not.toBeNull();
     expect(focused).toHaveAttribute("role", "group");
     expect(focused).toHaveAccessibleName("Workflows");
+  });
+
+  it("renders the honest unavailable state when the #2751 endpoint is not deployed", async () => {
+    const workflowsRead = { list: async () => ({ status: "unavailable" as const, message: "The workflow catalog read is not available (HTTP 404)." }), get: async () => ({ status: "unavailable" as const }) };
+    renderApp({ workflowsRead });
+    await clickNav("Workflows");
+    await waitFor(() => expect(screen.getByText(/Workflow catalog read: Unavailable/i)).toBeVisible());
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
   it("keeps a visible return path to the chat from console screens", async () => {
