@@ -44,9 +44,12 @@ Inventory, registry, policy, general audit, settings and overview require author
 
 The [Stage 5 workflow fixture wave](workflow-stage-5-fixtures.md) provides
 five isolated source-only synthetic views, not production routes or qualified
-live reads. The [scope fixture wave](scope-stage-5-fixtures.md) likewise covers
-Overview, Managed Resources and Clusters only as synthetic presentation.
-The [governance fixture wave](governance-stage-5-fixtures.md) covers Policies &
+live reads. The [scope fixture wave](scope-stage-5-fixtures.md) likewise
+covers Overview, Managed Resources and Clusters only as synthetic
+presentation — except that the Clusters registry screens are mounted at the
+production `/clusters` routes with synthetic labeling and fail-closed read
+states per #112 ([ADR-012](../../adr/012-clusters-page-scope.md), pending
+design-owner sign-off). The [governance fixture wave](governance-stage-5-fixtures.md) covers Policies &
 Audit and Administration as synthetic presentation only. Live contracts and
 acceptance for all Stage 5 screens remain open.
 
