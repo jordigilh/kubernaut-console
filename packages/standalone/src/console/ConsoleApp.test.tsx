@@ -218,3 +218,92 @@ describe("UT-CONSOLE-169-052: in-memory theme preview", () => {
     expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeVisible();
   });
 });
+
+describe("UT-CONSOLE-112-064: Clusters page behind the real app wiring", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the fleet registry presentation at /clusters with synthetic labeling", () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp({ topology: "fleet" });
+    expect(screen.getByRole("heading", { name: "Clusters", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText("Registry ID: cluster-fixture-a")).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(/Synthetic fixture — read-only/i);
+    expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+  });
+
+  it("renders the exact requested cluster on a direct detail link", () => {
+    window.history.replaceState(null, "", "/clusters/cluster-fixture-a");
+    renderApp({ topology: "fleet" });
+    expect(screen.getByRole("heading", { name: "Cluster context", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText("Registry ID: cluster-fixture-a")).toBeInTheDocument();
+  });
+
+  it("withholds registry content on a direct /clusters link under unknown topology", () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp(); // current production default: unknown topology
+    expect(screen.getByText(/Topology unknown; fleet registry unavailable\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Registry ID:|Synthetic scope fixture/)).not.toBeInTheDocument();
+    expect(screen.getByText("Topology unavailable")).toBeVisible();
+  });
+
+  it("routes list, detail and back through browser history (Back/Forward semantics)", async () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp({ topology: "fleet" });
+    await act(async () => {
+      screen.getByRole("button", { name: "Open cluster cluster-fixture-a" }).click();
+    });
+    expect(screen.getByRole("heading", { name: "Cluster context", level: 1 })).toBeInTheDocument();
+    await act(async () => {
+      window.history.back();
+    });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Clusters", level: 1 })).toBeInTheDocument());
+  });
+
+  it("routes the filtered-resources target to its honest not-live-ready destination", async () => {
+    window.history.replaceState(null, "", "/clusters/cluster-fixture-a");
+    renderApp({ topology: "fleet" });
+    await act(async () => {
+      screen.getByRole("button", { name: "Open resources for cluster-fixture-a" }).click();
+    });
+    expect(window.location.pathname + window.location.search).toBe("/resources?cluster=cluster-fixture-a");
+    expect(screen.getByRole("heading", { name: "Managed resources", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    // The honest dead-end echoes the requested cluster filter, never another record.
+    expect(screen.getByText(/Requested reference — filter cluster: cluster-fixture-a/)).toBeVisible();
+  });
+
+  it("keeps the chat mounted while showing the Clusters page (O01/O02)", () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp({ topology: "fleet" });
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
+  });
+
+  it("drives the Clusters page from a host-supplied live registry read", async () => {
+    window.history.replaceState(null, "", "/clusters");
+    const readClusters = vi.fn().mockResolvedValue({
+      status: "ready",
+      data: {
+        sourceScope: "fleet-cluster-registry", source: "fleet-cluster-registry",
+        observedAt: "2026-12-01T12:00:00Z", completeness: "complete",
+        clusters: [{ id: "spoke-a", sourceScope: "fleet-cluster-registry", classification: "environment=production" }],
+        resources: [], attention: [],
+      },
+    });
+    renderApp({ topology: "fleet", clustersRead: readClusters });
+    await waitFor(() => expect(screen.getByText("Registry ID: spoke-a")).toBeInTheDocument());
+    expect(screen.getByRole("note")).toHaveTextContent(/Registry read/i);
+    expect(screen.queryByText(/cluster-fixture-a/)).not.toBeInTheDocument();
+    expect(readClusters).toHaveBeenCalledWith({ kind: "list" });
+  });
+
+  it("keeps a failed live read fail-closed through the real wiring", async () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp({ topology: "fleet", clustersRead: vi.fn().mockResolvedValue({ status: "unavailable", message: "Fleet registry not wired in this deployment." }) });
+    await waitFor(() => expect(screen.getByText(/Fleet registry not wired/)).toBeInTheDocument());
+    expect(screen.queryByText(/Registry ID:|cluster-fixture-a/)).not.toBeInTheDocument();
+  });
+});

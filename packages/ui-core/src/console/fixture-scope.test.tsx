@@ -75,3 +75,30 @@ describe("scope fixture presentation", () => {
     expect(screen.getByText("Cluster filter: cluster-fixture-a")).toBeInTheDocument();
   });
 });
+
+describe("fixture scope navigation seam (#112)", () => {
+  it("delegates internal view buttons to the host instead of switching the local view", () => {
+    const onNavigate = vi.fn();
+    render(<FixtureScope topology="fleet" initialScreen={{ screen: "clusters.list" }} onNavigate={onNavigate} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open cluster cluster-fixture-a" }));
+    expect(onNavigate).toHaveBeenCalledWith({ screen: "clusters.detail", cluster: "cluster-fixture-a" });
+    // The seam does not switch the local fixture view; the host routes.
+    expect(screen.getByRole("heading", { name: "Clusters", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Cluster context" })).not.toBeInTheDocument();
+  });
+
+  it("delegates the overview and resource targets with their exact arguments", () => {
+    const onNavigate = vi.fn();
+    render(<FixtureScope topology="fleet" initialScreen={{ screen: "overview" }} onNavigate={onNavigate} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open managed resources" }));
+    expect(onNavigate).toHaveBeenCalledWith({ screen: "resources.list" });
+    fireEvent.click(screen.getByRole("button", { name: "Open clusters" }));
+    expect(onNavigate).toHaveBeenCalledWith({ screen: "clusters.list" });
+  });
+
+  it("keeps local view switching when no seam is supplied", () => {
+    render(<FixtureScope topology="fleet" initialScreen={{ screen: "clusters.list" }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open cluster cluster-fixture-a" }));
+    expect(screen.getByRole("heading", { name: "Cluster context", level: 1 })).toBeInTheDocument();
+  });
+});
