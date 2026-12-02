@@ -193,8 +193,9 @@ test.describe("Independent RAR approval review (#163)", () => {
     await expect(page.getByText("Live", { exact: true })).toBeVisible();
     await expect(page.getByText("Fixture data")).toHaveCount(0);
 
-    // Open the review.
+    // Open the review: the URL must follow (route is the single source of truth).
     await page.getByRole("button", { name: "Review rar-rr-e2e" }).click();
+    await expect(page).toHaveURL(/\/approvals\/review\/rar-rr-e2e$/);
     await expect(page.getByRole("heading", { name: "Review and decide" })).toBeVisible();
     // Exact workflow identity from the recorded snapshot; never the compact recommendation.
     await expect(page.getByText("wf-e2e-memory")).toBeVisible();
@@ -215,6 +216,12 @@ test.describe("Independent RAR approval review (#163)", () => {
     // Accepted via the authoritative reread: server-recorded attribution.
     await expect(page.getByText("Approved by op-e2e")).toBeVisible();
     await expect(page.getByText("Reason not returned by the read")).toBeVisible();
+
+    // Back to the inbox navigates the URL and re-renders the list.
+    await page.getByRole("button", { name: "← Back to Approvals" }).click();
+    await expect(page).toHaveURL(/\/approvals$/);
+    await expect(page.getByText("rar-rr-e2e")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Review and decide" })).toHaveCount(0);
   });
 
   test("a reload starts a fresh session: no prior draft, receipt or late read reappears", async ({ page }) => {
