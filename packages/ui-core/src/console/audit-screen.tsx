@@ -30,6 +30,8 @@ export interface AuditEventRecord {
   id: string; caseId: string; version: string; time: string;
   category: string; type?: string; action: string; outcome: string;
   actor: { kind: "service" | "human"; name: string }; initiator?: string; reviewer?: string;
+  /** The human on whose behalf a service actor acted (delegation lineage, AU-3). */
+  actingUser?: string;
   reason?: string; policy?: string; resource?: string;
   correlationId?: string; phase?: string;
   /** Optional context supplied by the qualified read (kubernaut#2749); never fabricated. */
@@ -79,6 +81,7 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     <Field label="Outcome" value={event.outcome} />
     <Field label="Actor kind" value={event.actor.kind} />
     <Field label="Actor" value={event.actor.name} />
+    <Field label="Acting user" value={event.actingUser} />
     <Field label="Case ID" value={event.caseId} />
     <Field label="Related resource" value={event.resource} />
     <Field label="Severity" value={event.severity} />

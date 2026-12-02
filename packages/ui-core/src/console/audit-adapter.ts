@@ -52,13 +52,19 @@ interface ApiAuditLifecyclePage {
   events?: unknown;
 }
 
+// Frozen-contract state vocabulary (kubernaut#2749, ConsoleStateEnvelope /
+// AuditLifecyclePage). 200 pages carry success | empty | partial; the
+// envelope-only states arrive with their HTTP status (403 forbidden, 404
+// not_found, 503 unavailable). stale is retained for vocabulary compatibility
+// only — the contract documents this read never emits it.
 const STATE_MAP: Record<string, AuditListRead["status"]> = {
-  ready: "ready",
-  "successful-empty": "empty",
+  success: "ready",
+  empty: "empty",
   partial: "partial",
   stale: "stale",
   unavailable: "unavailable",
   forbidden: "forbidden",
+  not_found: "missing",
   missing: "missing",
 };
 
@@ -76,12 +82,14 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   const action = string(api.action);
   const outcome = string(api.outcome);
   if (!id || !time || !action || !outcome) throw new Error("malformed event");
-  // acting_user (typed payload attribution, AU-3) takes precedence; the
-  // console renders it as the actor.
-  const actingUser = string(api.acting_user);
-  const actorKind = actingUser ? "human" : api.actor?.kind === "human" ? "human" : "service";
-  const actorName = actingUser ?? string(api.actor?.name);
-  if (!actorName) throw new Error("malformed actor");
+  // Frozen contract: actor.kind "human" ⟺ actor_type=user and actor.name IS
+  // the acting user identity. acting_user is payload lineage (acting_user/
+  // created_by/delegated_user) and is additionally set for service actors
+  // acting on a human's behalf — it is rendered as its own attribution field
+  // (AU-3), never merged into the actor identity.
+  const actorKind = api.actor?.kind === "human" ? "human" : api.actor?.kind === "service" ? "service" : undefined;
+  const actorName = string(api.actor?.name);
+  if (!actorKind || !actorName) throw new Error("malformed actor");
   return {
     id,
     caseId,
@@ -94,6 +102,7 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
     action,
     outcome,
     actor: { kind: actorKind, name: actorName },
+    actingUser: string(api.acting_user),
     initiator: optionalString(api.initiator),
     reviewer: optionalString(api.reviewer),
     reason: optionalString(api.reason),
@@ -155,11 +164,13 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
   };
 }
 
-/** Distinguish the contract's state-only 404 from an undeployed endpoint. */
+/** Distinguish the contract's state-only 404 envelope from an undeployed endpoint. */
 async function mapNotFound(response: Response): Promise<AuditLifecyclePageRead> {
   try {
     const body = (await response.json()) as ApiAuditLifecyclePage;
-    if (string(body.state) === "missing") return { status: "missing", message: "No lifecycle resolves for this correlation ID in scope." };
+    // Frozen contract: the shared ConsoleStateEnvelope carries state
+    // "not_found" — any other 404 body means the endpoint is not this read.
+    if (string(body.state) === "not_found") return { status: "missing", message: "No lifecycle resolves for this correlation ID in scope." };
   } catch {
     /* not JSON — fall through */
   }
