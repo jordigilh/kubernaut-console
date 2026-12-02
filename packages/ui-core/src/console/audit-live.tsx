@@ -26,6 +26,8 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
   const [moreError, setMoreError] = useState<string | undefined>();
   // Revision guard: only the latest in-flight read may apply its result.
   const revision = useRef(0);
+  // Total from the last applied page — the frozen contract's drift signal.
+  const totalRef = useRef<number | undefined>();
 
   const load = useCallback(async (correlationId: string, cursor?: string) => {
     if (!adapter) return;
@@ -48,6 +50,15 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         setMoreError(result.message ?? "The next page could not be read.");
         return;
       }
+      // Frozen-contract drift detection: pages are not snapshots — a changed
+      // total means events were appended and the offset page may skip or
+      // repeat records. A drifted page is never appended; the read must be
+      // restarted from the first page for an honest reconstruction.
+      if (cursor && result.total !== undefined && totalRef.current !== undefined && result.total !== totalRef.current) {
+        setMoreError("The record count changed while paging (events were appended); restart the read from the first page to reconstruct the lifecycle.");
+        return;
+      }
+      totalRef.current = result.total;
       setMoreError(undefined);
       setPage(result);
       setEvents((previous) => (cursor ? [...previous, ...(result.lifecycle?.events ?? [])] : result.lifecycle?.events ?? []));

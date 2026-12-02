@@ -23,6 +23,8 @@ export interface AuditLifecyclePageRead extends AuditListRead {
   hasMore?: boolean;
   /** Opaque continuation cursor; empty/absent on the last page. */
   nextCursor?: string;
+  /** Total events matching the correlation query — the drift signal across pages. */
+  total?: number;
 }
 
 export interface AuditLifecycleAdapterOptions {
@@ -161,6 +163,7 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
     paging: pagingText,
     hasMore: paging?.has_more === true,
     nextCursor: string(paging?.next_cursor),
+    total: typeof paging?.total === "number" ? paging.total : undefined,
   };
 }
 

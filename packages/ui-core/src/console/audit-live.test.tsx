@@ -220,6 +220,32 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     await waitFor(() => expect(screen.getByText("Event ID: evt-1")).toBeVisible());
   });
 
+  it("never appends a drifted page when the total changes while paging (frozen-contract drift signal)", async () => {
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      return page({
+        hasMore: call === 1,
+        nextCursor: call === 1 ? "cur-2" : undefined,
+        total: call === 1 ? 2 : 3,
+        lifecycle: {
+          correlationId: "corr-1",
+          caseId: "case-1",
+          events: call === 1 ? [event] : [{ ...event, id: "evt-drifted", time: "2026-02-01T09:30:00Z" }],
+        },
+      });
+    });
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByText(/record count changed while paging/)).toBeVisible());
+    // The drifted page is never appended: loaded events kept, drifted event absent.
+    expect(screen.getByText("Event ID: evt-1")).toBeVisible();
+    expect(screen.queryByText("Event ID: evt-drifted")).not.toBeInTheDocument();
+  });
+
   it("keeps a stale page stale even when more pages remain", async () => {
     const adapter = adapterWith(async () => page({ status: "stale", hasMore: true, nextCursor: "cur-2" }));
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
