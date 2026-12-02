@@ -353,3 +353,22 @@ describe("UT-CONSOLE-163-003: signed-out visitors on the chat route get a sessio
     expect(await screen.findByText(/Verifying your session/i)).toBeVisible();
   });
 });
+
+describe("UT-CONSOLE-163-004: an active session with an unmounted chat renders no false fence", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the preparing status without any fence or sign-in alert on /", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: activeApprovalsSession(),
+    });
+    expect(await screen.findByText(/Preparing the console/i)).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sign in to continue/i)).not.toBeInTheDocument();
+  });
+});

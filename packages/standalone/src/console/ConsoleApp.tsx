@@ -177,6 +177,16 @@ function LiveApprovalsSessionState({ approvals }: { approvals: ApprovalsSessionP
       </section>
     );
   }
+  if (snapshot.phase === "active") {
+    // The chat mounts on the effect tick after activation; never render a
+    // false fence for a verified session.
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Preparing console">
+        <h1>Kubernaut console</h1>
+        <p>Preparing the console…</p>
+      </section>
+    );
+  }
   if (snapshot.phase === "retryable") {
     return (
       <section className="kn-console-screen" role="status" aria-label="Session verification unavailable">
@@ -189,7 +199,7 @@ function LiveApprovalsSessionState({ approvals }: { approvals: ApprovalsSessionP
   return (
     <section className="kn-console-screen" role="alert" aria-label="Session fenced">
       <h1>Kubernaut console</h1>
-      <p>{"message" in snapshot ? snapshot.message : "The session must be re-verified."}</p>
+      <p>{snapshot.message}</p>
       <p>Sign in to continue; no data from a previous session is shown.</p>
       <button type="button" onClick={approvals.retryFence}>Re-verify</button>
       {"\u00a0"}
