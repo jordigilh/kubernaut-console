@@ -255,7 +255,6 @@ describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
     expect(createClustersRead({})).not.toBe(read);
     expect(read).toBe(read);
   });
-});
 
   it("applies one deadline across token acquisition and the read; a pending token leaves the page unavailable, not loading", async () => {
     const fetchImpl = vi.fn();
@@ -281,3 +280,4 @@ describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
     const result = await read({ kind: "list" });
     expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
   });
+});
