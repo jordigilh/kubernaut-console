@@ -27,6 +27,9 @@ export interface WorkflowRecord {
   name: string;
   description?: string;
   applicability?: string;
+  /** Stored inverse of applicability, when the CR supplies it. */
+  whenNotToUse?: string;
+  preconditions?: string;
   /** spec.actionType — exactly one per workflow. */
   actionType?: WorkflowActionType;
   status?: WorkflowStatus;
@@ -96,7 +99,7 @@ function sanitizeRecord(value: unknown): WorkflowRecord | null {
   if (!isRecord(value)) return null;
   const raw = value as Record<string, unknown>;
   const record: WorkflowRecord = { id: raw.id, version: raw.version, name: raw.name };
-  for (const field of ["description", "applicability", "createdAt", "registeredAt"] as const) {
+  for (const field of ["description", "applicability", "whenNotToUse", "preconditions", "createdAt", "registeredAt"] as const) {
     if (raw[field] === undefined || raw[field] === null) continue;
     if (typeof raw[field] !== "string") return null;
     (record as Record<string, unknown>)[field] = raw[field];
@@ -162,8 +165,10 @@ export function createHttpWorkflowsReadAdapter(options?: { fetchImpl?: typeof fe
         records.push(record);
       }
       if (records.length === 0) return { status: "empty", provenance: provenance(envelope), records };
-      // The server may honestly mark the page partial (bounded read).
-      const partial = envelope.state === "partial";
+      // The wire never emits state "partial" on a 200; partial completeness is
+      // carried in provenance.completeness (kubernaut#2752). Both signals map
+      // to the honest partial read state.
+      const partial = envelope.state === "partial" || envelope.completeness === "partial";
       return { status: partial ? "partial" : "ready", provenance: provenance(envelope), records };
     },
     async get(workflowId, version) {

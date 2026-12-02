@@ -43,6 +43,11 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
   it("marks a server-declared partial page as partial and an empty page as empty", async () => {
     const partial = await adapterWith(200, { state: "partial", observedAt: "t", items: [record] }).read.list();
     expect(partial.status).toBe("partial");
+    // The wire carries partial completeness in provenance.completeness, never
+    // in state (kubernaut#2752).
+    const partialByCompleteness = await adapterWith(200, { state: "ready", observedAt: "t", completeness: "partial", items: [record] }).read.list();
+    expect(partialByCompleteness.status).toBe("partial");
+    if (partialByCompleteness.status === "partial") expect(partialByCompleteness.provenance.completeness).toBe("partial");
     const empty = await adapterWith(200, { state: "ready", observedAt: "t", items: [] }).read.list();
     expect(empty.status).toBe("empty");
     expect(empty.records).toEqual([]);

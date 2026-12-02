@@ -156,6 +156,20 @@ describe("UT-CONSOLE-113-012: detail resolution is exact and fails closed", () =
     expect(screen.queryByText(/—/)).not.toBeInTheDocument();
   });
 
+  it("renders the stored whenNotToUse and preconditions fields when supplied", async () => {
+    const withGuardrails = { ...records[0], whenNotToUse: "Do not use during maintenance windows", preconditions: "PVC must be bound" };
+    render(<WorkflowsPage route={detailRoute("wf-a", "2.3.1")} read={readyAdapter({ get: { status: "ready", provenance: PROVENANCE, record: withGuardrails } })} />);
+    await waitFor(() => expect(screen.getByText("When not to use: Do not use during maintenance windows")).toBeInTheDocument());
+    expect(screen.getByText("Preconditions: PVC must be bound")).toBeInTheDocument();
+  });
+
+  it("surfaces incomplete page completeness honestly", async () => {
+    render(<WorkflowsPage route={catalogRoute} read={readyAdapter({ list: { status: "partial", provenance: { ...PROVENANCE, completeness: "partial" }, records } })} />);
+    await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());
+    expect(screen.getByText(/Loaded page completeness: partial/i)).toBeInTheDocument();
+    expect(screen.getByText(/Workflow catalog read: Partial/i)).toBeInTheDocument();
+  });
+
   it("renders not recorded for catalog cells the server omitted", async () => {
     render(<WorkflowsPage route={catalogRoute} read={readyAdapter({ list: { status: "ready", provenance: PROVENANCE, records: [{ id: "wf-bare", version: "1.0.0", name: "Bare record" }] } })} />);
     await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());

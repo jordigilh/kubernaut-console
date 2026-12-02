@@ -222,6 +222,9 @@ function CatalogView({ read, onNavigate }: { read: WorkflowsReadAdapter; onNavig
         state={{ status: result.status, provenance: provenanceOf(result), message: result.message }}
       >
         <p>Loaded workflow versions: {rows.length}</p>
+        {result.provenance?.completeness && result.provenance.completeness !== "complete" && (
+          <p>Loaded page completeness: {result.provenance.completeness}</p>
+        )}
         {tab === "catalog" ? (
           <div id="kn-workflows-panel-catalog" role="tabpanel" aria-labelledby="kn-workflows-tab-catalog" tabIndex={0}>
             <form className="kn-workflows-filters" onSubmit={(event) => event.preventDefault()}>
@@ -280,6 +283,8 @@ function DetailView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; r
             <FieldType label="Name" value={workflow.name} />
             <FieldType label="Description" value={workflow.description} />
             <FieldType label="Applicability" value={workflow.applicability} />
+            <FieldType label="When not to use" value={workflow.whenNotToUse} />
+            <FieldType label="Preconditions" value={workflow.preconditions} />
             <FieldType label="Status" value={workflow.status} />
             <FieldType label="Created" value={workflow.createdAt} />
             <FieldType label="Registered" value={workflow.registeredAt} />
