@@ -280,4 +280,59 @@ describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
     const result = await read({ kind: "list" });
     expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
   });
+
+  it("treats a token rejection at or past the deadline as unavailable, not forbidden", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({
+      getToken: () => new Promise<string>((_, reject) => setTimeout(() => reject(new Error("late rejection")), 50)),
+      fetchImpl,
+      timeoutMs: 30,
+    });
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("treats a synchronous token rejection past the deadline as unavailable", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn();
+      const read = createClustersRead({
+        getToken: () => {
+          vi.setSystemTime(Date.now() + 500);
+          return Promise.reject(new Error("overdue rejection"));
+        },
+        fetchImpl,
+        timeoutMs: 100,
+      });
+      const result = await read({ kind: "list" });
+      expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not fetch when synchronous token acquisition overruns the budget", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn();
+      const read = createClustersRead({
+        // The token resolves synchronously, but the clock has already moved
+        // past the budget: the elapsed check must gate the fetch even though
+        // the deadline timer callback has not run.
+        getToken: () => {
+          vi.setSystemTime(Date.now() + 500);
+          return "token-1";
+        },
+        fetchImpl,
+        timeoutMs: 100,
+      });
+      const result = await read({ kind: "list" });
+      expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

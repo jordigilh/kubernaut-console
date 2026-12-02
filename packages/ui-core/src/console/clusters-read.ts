@@ -275,34 +275,37 @@ export function createClustersRead({ getToken, fetchImpl = globalThis.fetch.bind
   return async (request) => {
     // One deadline across token acquisition and the delegated read: a
     // pending token provider must leave the page unavailable, not loading.
+    // Elapsed time, not only the timer flag, governs — a token that settles
+    // (or rejects) around the deadline, or a synchronous overrun past it,
+    // still fails closed without fetching.
     const startedAt = Date.now();
-    let timedOut = false;
-    const timeoutId = setTimeout(() => { timedOut = true; }, budget);
+    const overdue = () => Date.now() - startedAt >= budget;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timeoutId = setTimeout(() => resolve(null), budget);
+    });
     try {
       let token = "";
       if (getToken) {
-        let tokenTimer: ReturnType<typeof setTimeout> | undefined;
+        let acquired: string | null;
         try {
-          const acquired = await Promise.race([
-            Promise.resolve(getToken()),
-            new Promise<null>((resolve) => {
-              tokenTimer = setTimeout(() => resolve(null), budget + 5);
-            }),
-          ]);
-          if (acquired === null || timedOut) {
-            return outcome("unavailable", "Fleet registry read timed out.");
-          }
-          token = acquired;
+          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
         } catch {
           // Token acquisition sits inside the fail-closed boundary: a
           // rejecting provider never escapes the read as an unhandled
-          // rejection.
+          // rejection. A rejection at or past the deadline is a timeout,
+          // not an auth failure.
+          if (overdue()) {
+            return outcome("unavailable", "Fleet registry read timed out.");
+          }
           return outcome("forbidden", "Authentication is required for the fleet-registry read.");
-        } finally {
-          if (tokenTimer !== undefined) clearTimeout(tokenTimer);
         }
+        if (acquired === null || overdue()) {
+          return outcome("unavailable", "Fleet registry read timed out.");
+        }
+        token = acquired;
       }
-      if (timedOut) {
+      if (overdue()) {
         return outcome("unavailable", "Fleet registry read timed out.");
       }
       const authHeaders: Record<string, string> = {};
@@ -316,7 +319,7 @@ export function createClustersRead({ getToken, fetchImpl = globalThis.fetch.bind
         timeoutMs: remaining,
       });
     } finally {
-      clearTimeout(timeoutId);
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
     }
   };
 }
