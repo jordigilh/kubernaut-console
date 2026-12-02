@@ -31,7 +31,14 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
     if (!adapter) return;
     const current = ++revision.current;
     if (cursor) setLoadingMore(true);
-    else { setLoading(true); setMoreError(undefined); }
+    else {
+      // A fresh load supersedes any in-flight continuation: reset its flag so
+      // a superseded continuation's guarded finally cannot leave paging
+      // permanently disabled ("Loading…" deadlock).
+      setLoadingMore(false);
+      setLoading(true);
+      setMoreError(undefined);
+    }
     try {
       const result = await adapter.read(correlationId, { cursor, limit: 200 });
       if (current !== revision.current) return;

@@ -182,6 +182,44 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     expect(screen.getByRole("button", { name: "Load more events" })).toBeEnabled();
   });
 
+  it("recovers paging when a fresh load supersedes an in-flight continuation", async () => {
+    let call = 0;
+    const adapter = adapterWith(async (correlationId) => {
+      call += 1;
+      // Continuation hangs until superseded; the fresh read resolves with
+      // more pages so the recovered button is observable.
+      if (call === 2) return new Promise<AuditLifecyclePageRead>(() => {});
+      return page({
+        correlationId,
+        lifecycle: { correlationId, caseId: "case-1", events: [{ ...event, correlationId }] },
+        hasMore: true,
+        nextCursor: `cur-${call}`,
+      });
+    });
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    // The continuation is in flight: the button relabels to "Loading…" and disables.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Loading…" })).toBeDisabled());
+    // A fresh query supersedes the hanging continuation.
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-1")).toBeVisible());
+    // Paging must not be deadlocked by the superseded continuation.
+    expect(screen.getByRole("button", { name: "Load more events" })).toBeEnabled();
+  });
+
+  it("auto-reads a deep-linked correlation when the adapter arrives late", async () => {
+    const adapter = adapterWith(async () => page());
+    const { rerender } = render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} />);
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    rerender(<AuditTrailLiveScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(adapter.read).toHaveBeenCalledWith("corr-1", { limit: 200 }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-1")).toBeVisible());
+  });
+
   it("keeps a stale page stale even when more pages remain", async () => {
     const adapter = adapterWith(async () => page({ status: "stale", hasMore: true, nextCursor: "cur-2" }));
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
