@@ -2,6 +2,7 @@
 @import "@kubernaut/ui-core/styles/kubernaut-chat.css";
 @import "@kubernaut/ui-core/styles/approval-console.css";
 @import "@kubernaut/ui-core/styles/console-foundation.css";
+@import "@kubernaut/ui-core/styles/workflows-page.css";
 
 /* Console #169 production shell composition. */
 .kn-foundation-header-actions { margin-left: auto; }

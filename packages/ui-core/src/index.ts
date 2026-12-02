@@ -47,6 +47,12 @@ export { FixtureInvestigations } from "./console/fixture-investigations";
 export type { FixtureInvestigationsProps } from "./console/fixture-investigations";
 export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";
+// #113: production-route Workflows catalog presentation reading the
+// kubernaut#2751 REST contract.
+export { WorkflowsPage } from "./console/workflows-page";
+export type { WorkflowsPageProps } from "./console/workflows-page";
+export { createHttpWorkflowsReadAdapter, WORKFLOW_STATUS_VALUES } from "./console/workflows-read";
+export type { WorkflowsReadAdapter, WorkflowRecord, WorkflowListResult, WorkflowDetailResult, WorkflowActionType, WorkflowStatus, WorkflowReadProvenance } from "./console/workflows-read";
 export { FixtureScope } from "./console/fixture-scope";
 export type { FixtureScopeProps, FixtureScopeScreen } from "./console/fixture-scope";
 export { FixtureGovernance } from "./console/fixture-governance";
