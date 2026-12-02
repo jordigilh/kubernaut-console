@@ -51,7 +51,13 @@ production `/clusters` routes with synthetic labeling and fail-closed read
 states per #112 ([ADR-012](../../adr/012-clusters-page-scope.md), pending
 design-owner sign-off). The [governance fixture wave](governance-stage-5-fixtures.md) covers Policies &
 Audit and Administration as synthetic presentation only. Live contracts and
-acceptance for all Stage 5 screens remain open.
+acceptance for all Stage 5 screens remain open, with one scoped exception: the
+#113 Workflows catalog (`workflows.catalog` and `workflows.detail` only) is
+mounted on its production routes reading the kubernaut#2751 REST contract and
+failing closed to unavailable until that endpoint is deployed, under the terms
+recorded in
+[workflow-stage-5-fixtures.md](workflow-stage-5-fixtures.md#113-workflows-catalog-production-mount-scoped-amendment-rev-2);
+it authorizes no other fixture-backed or contract-backed mount.
 
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
 
