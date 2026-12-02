@@ -26,10 +26,12 @@ import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 /** Sanitized typed event record; no raw payload viewer (screen-contracts.md). */
 export interface AuditEventRecord {
   id: string; caseId: string; version: string; time: string;
-  category: string; action: string; outcome: string;
+  category: string; type?: string; action: string; outcome: string;
   actor: { kind: "service" | "human"; name: string }; initiator?: string; reviewer?: string;
   reason?: string; policy?: string; resource?: string;
   correlationId?: string; phase?: string;
+  /** Optional context supplied by the qualified read (kubernaut#2749); never fabricated. */
+  severity?: string; clusterId?: string; namespace?: string; legalHold?: boolean; retentionDays?: number;
 }
 
 /** One remediation lifecycle, reconstructed from audit traces by correlation ID. */
@@ -77,6 +79,11 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     <Field label="Actor" value={event.actor.name} />
     <Field label="Case ID" value={event.caseId} />
     <Field label="Related resource" value={event.resource} />
+    <Field label="Severity" value={event.severity} />
+    <Field label="Cluster" value={event.clusterId} />
+    <Field label="Namespace" value={event.namespace} />
+    <Field label="Legal hold" value={event.legalHold === undefined ? undefined : event.legalHold ? "Yes" : "No"} />
+    <Field label="Retention days" value={event.retentionDays === undefined ? undefined : String(event.retentionDays)} />
   </>;
 }
 
@@ -102,7 +109,7 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
     : { status: "forbidden", message: "The wired capability source does not include audit read access." };
   const lifecycle = hasDataStatus(state.status) ? read.lifecycle : undefined;
   const visibleEvents = lifecycle
-    ? lifecycle.events.filter((item) => (!outcome || item.outcome === outcome) && [item.id, item.version, item.time, item.category, item.action, item.actor.kind, item.actor.name, item.outcome, item.caseId, item.phase ?? "", item.correlationId ?? "", item.resource ?? ""].some((value) => value.toLowerCase().includes(search.toLowerCase())))
+    ? lifecycle.events.filter((item) => (!outcome || item.outcome === outcome) && [item.id, item.version, item.time, item.category, item.type ?? "", item.action, item.actor.kind, item.actor.name, item.outcome, item.caseId, item.phase ?? "", item.correlationId ?? "", item.resource ?? "", item.severity ?? "", item.clusterId ?? "", item.namespace ?? ""].some((value) => value.toLowerCase().includes(search.toLowerCase())))
     : undefined;
   const groups = visibleEvents ? groupAuditEventsByPhase(visibleEvents) : [];
   const caseFilter = route.query.case;

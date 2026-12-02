@@ -131,6 +131,35 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
     expect(screen.getByText("Correlation ID: corr-remediation-042")).toBeVisible();
   });
 
+  it("renders the optional qualified-read context honestly when supplied, Unknown when absent", () => {
+    render(
+      <AuditEventScreen
+        route={eventRoute}
+        read={{
+          status: "ready",
+          event: {
+            ...approvalEvent,
+            type: "approval.decided.event",
+            severity: "high",
+            clusterId: "fixture-cluster-a",
+            namespace: "payments",
+            legalHold: true,
+            retentionDays: 365,
+          },
+        }}
+        auditAccess
+      />,
+    );
+    expect(screen.getByText("Severity: high")).toBeVisible();
+    expect(screen.getByText("Cluster: fixture-cluster-a")).toBeVisible();
+    expect(screen.getByText("Namespace: payments")).toBeVisible();
+    expect(screen.getByText("Legal hold: Yes")).toBeVisible();
+    expect(screen.getByText("Retention days: 365")).toBeVisible();
+    render(<AuditEventScreen route={eventRoute} read={readyEventRead} auditAccess />);
+    expect(screen.getByText("Severity: Unknown")).toBeVisible();
+    expect(screen.getByText("Legal hold: Unknown")).toBeVisible();
+  });
+
   it("returns to the same scoped list, preserving the case filter", () => {
     render(<AuditEventScreen route={eventRoute} read={readyEventRead} auditAccess />);
     expect(screen.getByRole("link", { name: "Back to audit trail" })).toHaveAttribute("href", "/audit?case=case-lifecycle-1");
