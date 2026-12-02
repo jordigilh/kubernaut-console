@@ -258,6 +258,8 @@ export interface ClustersReadFactoryOptions {
   getToken?: () => Promise<string> | string;
   fetchImpl?: FetchFn;
   baseUrl?: string;
+  /** Total budget across token acquisition and the read; default 10s. */
+  timeoutMs?: number;
 }
 
 /**
@@ -268,25 +270,53 @@ export interface ClustersReadFactoryOptions {
  * upstream endpoint deploys, reads fail closed to an honest unavailable
  * state — never a fixture fallback.
  */
-export function createClustersRead({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "" }: ClustersReadFactoryOptions = {}): (request: FleetClustersRequest) => Promise<ClustersReadOutcome> {
+export function createClustersRead({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: ClustersReadFactoryOptions = {}): (request: FleetClustersRequest) => Promise<ClustersReadOutcome> {
+  const budget = Math.max(1, timeoutMs ?? DEFAULT_CLUSTERS_TIMEOUT_MS);
   return async (request) => {
-    // Token acquisition sits inside the fail-closed boundary: a rejecting
-    // provider never escapes the read as an unhandled rejection.
-    let token = "";
-    if (getToken) {
-      try {
-        token = await getToken();
-      } catch {
-        return outcome("forbidden", "Authentication is required for the fleet-registry read.");
+    // One deadline across token acquisition and the delegated read: a
+    // pending token provider must leave the page unavailable, not loading.
+    const startedAt = Date.now();
+    let timedOut = false;
+    const timeoutId = setTimeout(() => { timedOut = true; }, budget);
+    try {
+      let token = "";
+      if (getToken) {
+        let tokenTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const acquired = await Promise.race([
+            Promise.resolve(getToken()),
+            new Promise<null>((resolve) => {
+              tokenTimer = setTimeout(() => resolve(null), budget + 5);
+            }),
+          ]);
+          if (acquired === null || timedOut) {
+            return outcome("unavailable", "Fleet registry read timed out.");
+          }
+          token = acquired;
+        } catch {
+          // Token acquisition sits inside the fail-closed boundary: a
+          // rejecting provider never escapes the read as an unhandled
+          // rejection.
+          return outcome("forbidden", "Authentication is required for the fleet-registry read.");
+        } finally {
+          if (tokenTimer !== undefined) clearTimeout(tokenTimer);
+        }
       }
+      if (timedOut) {
+        return outcome("unavailable", "Fleet registry read timed out.");
+      }
+      const authHeaders: Record<string, string> = {};
+      if (token) authHeaders.Authorization = `Bearer ${token}`;
+      const remaining = Math.max(1, budget - (Date.now() - startedAt));
+      return readFleetClusters(request, {
+        fetchFn: (path, init) => fetchImpl(`${baseUrl}${path}`, {
+          ...(init as RequestInit),
+          headers: { ...((init as RequestInit | undefined)?.headers as Record<string, string>), ...authHeaders },
+        }),
+        timeoutMs: remaining,
+      });
+    } finally {
+      clearTimeout(timeoutId);
     }
-    const authHeaders: Record<string, string> = {};
-    if (token) authHeaders.Authorization = `Bearer ${token}`;
-    return readFleetClusters(request, {
-      fetchFn: (path, init) => fetchImpl(`${baseUrl}${path}`, {
-        ...(init as RequestInit),
-        headers: { ...((init as RequestInit | undefined)?.headers as Record<string, string>), ...authHeaders },
-      }),
-    });
   };
 }

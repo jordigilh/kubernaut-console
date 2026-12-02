@@ -256,3 +256,28 @@ describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
     expect(read).toBe(read);
   });
 });
+
+  it("applies one deadline across token acquisition and the read; a pending token leaves the page unavailable, not loading", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({
+      getToken: () => new Promise<string>(() => { /* never resolves */ }),
+      fetchImpl,
+      timeoutMs: 30,
+    });
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("caps the delegated read at the remaining budget after token acquisition", async () => {
+    const fetchImpl = vi.fn((_path: string, _init?: RequestInit) => new Promise<Response>(() => { /* hangs; the deadline must fire */ }));
+    const read = createClustersRead({
+      getToken: () => new Promise<string>((resolve) => setTimeout(() => resolve("token-1"), 40)),
+      fetchImpl,
+      timeoutMs: 60,
+    });
+    // The remaining budget after the 40ms token step is ~20ms; the hanging
+    // fetch must still fail closed to unavailable, not hang forever.
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+  });
