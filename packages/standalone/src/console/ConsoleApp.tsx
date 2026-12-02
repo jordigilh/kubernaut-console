@@ -5,27 +5,30 @@
 // mounted across route changes: a view change is not cancellation and must
 // not dispose operational owners (design-and-navigation.md, O01/O02). Every
 // non-chat screen renders its honest not-live-ready state until the upstream
-// read contracts close; nothing here presents fixture data as live.
+// read contracts close — through the purpose-built renderers registered in
+// consoleScreenRenderers (#113 workflows catalog; #114 audit screens; each
+// itself fails closed without a qualified host-injected read) or the default
+// fallback. Nothing here presents fixture data as live.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
   NotLiveReadyScreen,
-  WorkflowsPage,
+  consoleScreenRenderers,
   formatConsoleRoute,
   screenHeadings,
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  type AuditLifecycleAdapter,
   type ChatSlot,
   type ConsoleRoute,
-  type ConsoleScreenId,
   type NavigationId,
   type Topology,
+  type WorkflowsReadAdapter,
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
-import type { WorkflowsReadAdapter } from "@kubernaut/ui-core";
 
 /**
  * Presentation visibility only — never authorization (N03). The per-user
@@ -50,34 +53,19 @@ const SECTION_HREFS: Partial<Record<NavigationId, string>> = Object.fromEntries(
   ]),
 ) as Partial<Record<NavigationId, string>>;
 
-/**
- * Screen renderers for routes that have a presentation beyond the honest
- * not-live-ready state. This map is the append surface for screen-owning
- * issues (#113 workflows; #112 clusters and #114 audit append their entries
- * here): adding a screen means adding one map entry, nothing else.
- */
-const SCREEN_RENDERERS: Partial<Record<ConsoleScreenId, (route: ConsoleRoute, onNavigate: (path: string) => void, workflowsRead?: WorkflowsReadAdapter) => ReactNode>> = {
-  // #113: Workflows catalog reading the kubernaut#2751 REST contract; every
-  // read fails closed to its honest state until the endpoint is deployed.
-  "workflows.catalog": (route, onNavigate, workflowsRead) => <WorkflowsPage route={route} onNavigate={onNavigate} read={workflowsRead} />,
-  "workflows.detail": (route, onNavigate, workflowsRead) => <WorkflowsPage route={route} onNavigate={onNavigate} read={workflowsRead} />,
-};
-
-function renderScreen(route: ConsoleRoute, onNavigate: (path: string) => void, workflowsRead?: WorkflowsReadAdapter): ReactNode {
-  const renderer = SCREEN_RENDERERS[route.screenId];
-  return renderer ? renderer(route, onNavigate, workflowsRead) : <NotLiveReadyScreen route={route} />;
-}
-
 export function ConsoleApp({
   chat,
   access = CONSOLE_SECTIONS,
   topology = currentDeploymentTopology(),
+  auditAdapter,
   workflowsRead,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
   topology?: Topology;
-  /** Read adapter for the Workflows catalog (#113); defaults to the HTTP #2751 contract adapter. */
+  /** Host-supplied live kubernaut#2749 audit lifecycle read; absent ⇒ not-live-ready. */
+  auditAdapter?: AuditLifecycleAdapter;
+  /** Read adapter for the Workflows catalog (#113/kubernaut#2751); absent ⇒ the HTTP contract adapter. */
   workflowsRead?: WorkflowsReadAdapter;
 }) {
   const { route, location, navigate } = useConsoleRoute();
@@ -157,7 +145,10 @@ export function ConsoleApp({
         {route === null ? (
           <ConsoleRouteNotFound />
         ) : (
-          !isChat && renderScreen(route, navigate, workflowsRead)
+          // Purpose-built screens registered in consoleScreenRenderers render
+          // themselves (still failing closed without a qualified read);
+          // everything else keeps the honest not-live-ready state.
+          !isChat && (consoleScreenRenderers[route.screenId]?.(route, { auditAdapter, workflowsRead, onNavigate: navigate }) ?? <NotLiveReadyScreen route={route} />)
         )}
       </div>
     </ConsoleShell>

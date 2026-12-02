@@ -1,0 +1,202 @@
+// Audit/Compliance screens for the production console (#114).
+//
+// These screens render the remediation-lifecycle audit trail by correlation ID
+// (BR-AUDIT-005: signal → analysis → workflow selection → execution →
+// verification → notification, in the upstream lifecycle-phase vocabulary).
+// The live read follows the frozen kubernaut#2749 contract (see audit-
+// adapter.ts); the separate audit-live.tsx containers own the query, paging
+// and exact-ID resolution and compose results into these seams. Without a
+// host-supplied qualified read these screens render the honest not-live-ready
+// state and never mount fixture data.
+//
+// FedRAMP AU-9: strictly read-only — no write, delete, edit, clear or export
+// affordance exists on this surface, and no automatic retry or refresh.
+// FedRAMP AC-6: access is server-authoritative — the live containers let the
+// wired read's 403 SAR denial render forbidden; presentation visibility is
+// never authorization.
+// FedRAMP AU-3: actor (service vs human), initiator and reviewer are surfaced
+// separately per event; the acting human (acting_user) is shown for recorded
+// decisions.
+
+import { useId, useState } from "react";
+import { groupAuditEventsByPhase } from "./audit-phases";
+import { NotLiveReadyScreen } from "./console-screens";
+import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
+import { screenHeadings } from "./screen-content";
+import { formatConsoleRoute, type ConsoleRoute } from "./routes";
+
+/** Sanitized typed event record; no raw payload viewer (screen-contracts.md). */
+export interface AuditEventRecord {
+  id: string; caseId: string; version: string; time: string;
+  category: string; type?: string; action: string; outcome: string;
+  actor: { kind: "service" | "human"; name: string }; initiator?: string; reviewer?: string;
+  /** The human on whose behalf a service actor acted (delegation lineage, AU-3). */
+  actingUser?: string;
+  reason?: string; policy?: string; resource?: string;
+  correlationId?: string; phase?: string;
+  /** Optional context supplied by the qualified read (kubernaut#2749); never fabricated. */
+  severity?: string; clusterId?: string; namespace?: string; legalHold?: boolean; retentionDays?: number;
+}
+
+/** One remediation lifecycle, reconstructed from audit traces by correlation ID. */
+export interface AuditLifecycleRecord {
+  correlationId: string;
+  caseId: string;
+  events: readonly AuditEventRecord[];
+}
+
+/**
+ * Host-injected scoped read result for the audit list. Provenance limits are
+ * displayed honestly ("Unknown" when absent) and never fabricated.
+ */
+export interface AuditListRead extends ConsoleReadState {
+  lifecycle?: AuditLifecycleRecord;
+  /** The correlation ID the read was scoped to, echoed for verification. */
+  correlationId?: string;
+  completeness?: string;
+  retention?: string;
+  paging?: string;
+}
+
+/** Host-injected scoped read result for one typed event. */
+export interface AuditEventRead extends ConsoleReadState {
+  event?: AuditEventRecord;
+}
+
+const hasDataStatus = (status: ReadStatus) => status === "ready" || status === "partial" || status === "stale";
+
+function Field({ label, value }: { label: string; value?: string }) {
+  return <p>{label}: {value || "Unknown"}</p>;
+}
+
+function AuditEventFields({ event }: { event: AuditEventRecord }) {
+  return <>
+    <Field label="Event ID" value={event.id} />
+    <Field label="Event version" value={event.version} />
+    <Field label="Time" value={event.time} />
+    <Field label="Phase" value={event.phase} />
+    <Field label="Correlation ID" value={event.correlationId} />
+    <Field label="Category" value={event.category} />
+    <Field label="Action" value={event.action} />
+    <Field label="Outcome" value={event.outcome} />
+    <Field label="Actor kind" value={event.actor.kind} />
+    <Field label="Actor" value={event.actor.name} />
+    <Field label="Acting user" value={event.actingUser} />
+    <Field label="Case ID" value={event.caseId} />
+    <Field label="Related resource" value={event.resource} />
+    <Field label="Severity" value={event.severity} />
+    <Field label="Cluster" value={event.clusterId} />
+    <Field label="Namespace" value={event.namespace} />
+    <Field label="Legal hold" value={event.legalHold === undefined ? undefined : event.legalHold ? "Yes" : "No"} />
+    <Field label="Retention days" value={event.retentionDays === undefined ? undefined : String(event.retentionDays)} />
+  </>;
+}
+
+/** Scoped audit list: the lifecycle for one correlation ID, phase-grouped. */
+export function AuditTrailScreen({ route, read, auditAccess = false }: {
+  route: ConsoleRoute;
+  read?: AuditListRead;
+  /** AC-6: false (default) when a wired capability source lacks audit read access. */
+  auditAccess?: boolean;
+}) {
+  const headingId = useId();
+  // Loaded-page search/outcome filter (screen-contracts.md governance.audit):
+  // applies only to the loaded lifecycle events, visibly — never a silent
+  // truncation of the reconstructed trail.
+  const [search, setSearch] = useState("");
+  const [outcome, setOutcome] = useState("");
+  if (!read) return <NotLiveReadyScreen route={route} />;
+  const heading = screenHeadings[route.screenId] ?? "Audit trail";
+  // AC-6 least privilege: fail closed and withhold records when the wired
+  // capability source does not include audit read access.
+  const state: ConsoleReadState = auditAccess
+    ? read
+    : { status: "forbidden", message: "The wired capability source does not include audit read access." };
+  const lifecycle = hasDataStatus(state.status) ? read.lifecycle : undefined;
+  const visibleEvents = lifecycle
+    ? lifecycle.events.filter((item) => (!outcome || item.outcome === outcome) && [item.id, item.version, item.time, item.category, item.type ?? "", item.action, item.actor.kind, item.actor.name, item.outcome, item.caseId, item.phase ?? "", item.correlationId ?? "", item.resource ?? "", item.severity ?? "", item.clusterId ?? "", item.namespace ?? ""].some((value) => value.toLowerCase().includes(search.toLowerCase())))
+    : undefined;
+  const groups = visibleEvents ? groupAuditEventsByPhase(visibleEvents) : [];
+  const caseFilter = route.query.case;
+  return (
+    <section className="kn-console-screen" aria-labelledby={headingId} data-audit-screen="list">
+      <h1 id={headingId}>{heading}</h1>
+      <ReadStatePanel state={state} label={heading}>
+        {lifecycle ? (
+          <>
+            <Field label="Correlation ID" value={lifecycle.correlationId} />
+            <Field label="Case ID" value={lifecycle.caseId} />
+            <Field label="Completeness" value={read.completeness} />
+            <Field label="Retention" value={read.retention} />
+            <Field label="Paging" value={read.paging} />
+            {caseFilter !== undefined && caseFilter !== "" && <Field label="Case filter" value={caseFilter} />}
+            <label>Search loaded events <input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+            <label>Outcome <select value={outcome} onChange={(event) => setOutcome(event.target.value)}><option value="">All loaded outcomes</option>{Array.from(new Set((lifecycle?.events ?? []).map((event) => event.outcome))).map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            {groups.map((group) => (
+              <section key={group.phase} className="kn-audit-phase" aria-label={`${group.phase} events`}>
+                <h2>{group.phase}</h2>
+                <ul>
+                  {group.events.map((event) => (
+                    <li key={event.id}>
+                      <AuditEventFields event={event} />
+                      <a href={formatConsoleRoute("audit.event", { eventId: event.id }, route.query)}>
+                        Open event {event.id}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))}
+            {groups.length === 0 && <p>{lifecycle.events.length === 0 ? "No recorded events for this correlation ID." : "No matching loaded events."}</p>}
+          </>
+        ) : null}
+      </ReadStatePanel>
+      {hasDataStatus(state.status) && !lifecycle && (
+        <p className="kn-console-requested-reference">
+          No lifecycle resolved{read.correlationId ? ` for correlation ID: ${read.correlationId}` : " for the requested correlation ID"}.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Typed event detail with sanitized attribution; returns to the same scoped list. */
+export function AuditEventScreen({ route, read, auditAccess = false }: {
+  route: ConsoleRoute;
+  read?: AuditEventRead;
+  /** AC-6: false (default) when a wired capability source lacks audit read access. */
+  auditAccess?: boolean;
+}) {
+  const headingId = useId();
+  if (!read) return <NotLiveReadyScreen route={route} />;
+  const heading = screenHeadings[route.screenId] ?? "Audit event";
+  const state: ConsoleReadState = auditAccess
+    ? read
+    : { status: "forbidden", message: "The wired capability source does not include audit read access." };
+  const hasData = hasDataStatus(state.status);
+  const event = hasData ? read.event : undefined;
+  const caseFilter = route.query.case;
+  return (
+    <section className="kn-console-screen" aria-labelledby={headingId} data-audit-screen="event">
+      <h1 id={headingId}>{heading}</h1>
+      <ReadStatePanel state={state} label={heading}>
+        {event ? (
+          <>
+            <a href={formatConsoleRoute("governance.audit", {}, route.query)}>Back to audit trail</a>
+            <AuditEventFields event={event} />
+            <Field label="Initiator" value={event.initiator} />
+            <Field label="Reviewer" value={event.reviewer} />
+            {event.reason && <Field label="Reason" value={event.reason} />}
+            {event.policy && <Field label="Policy" value={event.policy} />}
+          </>
+        ) : null}
+      </ReadStatePanel>
+      {hasData && !event && (
+        <p className="kn-console-requested-reference">
+          Requested reference — eventId: {route.params.eventId}
+          {caseFilter ? ` · filter case: ${caseFilter}` : ""}
+        </p>
+      )}
+    </section>
+  );
+}
