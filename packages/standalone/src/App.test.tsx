@@ -7,14 +7,45 @@ type KubernautChatProps = {
   authProvider: object;
 };
 
-const { mockKubernautChat } = vi.hoisted(() => ({
-  mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
-}));
+const { mockKubernautChat, MockApprovalsSessionManager } = vi.hoisted(() => {
+  // Stable reference: useSyncExternalStore re-renders on every getSnapshot
+  // identity change, so the snapshot must be a constant.
+  const snapshot = {
+    phase: "active",
+    reviewer: { displayName: "Dev User", principal: "mock:dev-user", role: "reviewer" },
+    generation: "test-generation",
+    adapter: {
+      source: "live",
+      list: () => Promise.resolve({ status: "empty", observedAt: "2026-12-02T00:00:00Z" }),
+      read: () => Promise.resolve({ status: "unavailable", message: "not read in this test" }),
+      retryEvidence: () => Promise.resolve({ status: "unavailable", message: "not read in this test" }),
+      decide: () => Promise.resolve({ status: "unknown", message: "not decided in this test" }),
+    },
+    reverifyNote: null,
+  };
+  class MockApprovalsSessionManager {
+    start(): void {}
+    dispose(): void {}
+    retry(): void {}
+    retryFence(): void {}
+    subscribe(): () => void {
+      return () => {};
+    }
+    // #163: chat-gate tests need an immediately-active approvals session so
+    // the chat mounts exactly as it did before session gating.
+    getSnapshot() {
+      return snapshot;
+    }
+  }
+  return { mockKubernautChat: vi.fn((_props: KubernautChatProps) => null), MockApprovalsSessionManager };
+});
 
 vi.mock("@kubernaut/ui-core", () => ({
   KubernautChat: mockKubernautChat,
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
   clearConsoleSessionState,
+  ApprovalsSessionManager: MockApprovalsSessionManager,
+  createSingleFlightAuthProvider: (provider: unknown) => provider,
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,

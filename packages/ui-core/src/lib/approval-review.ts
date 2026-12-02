@@ -1,8 +1,12 @@
-// Fixture-only approval review model.
+// Approval review model: fixture adapter (#163 pre-slice) and the shared
+// types the live name-based RAR adapter (approval-live.ts) implements.
 //
-// This deliberately does not import the MCP client. The live RAR evidence and
-// conditional-decision contracts (#2564/#2565) are still open, so this adapter
-// is safe for component development and cannot submit an operational decision.
+// The live contract (kubernaut PR #2589) is name-based: the RAR name is the
+// canonical identity, no reviewer-facing UID exists, and the server enforces
+// pending/deadline/permission checks on the conditional decision write. The
+// browser never asserts decision attribution: the wire `decided_by` is a
+// deployment-variable server derivation (CEL mapping / preferred_username /
+// sub), never this console's principal key.
 
 export type ApprovalDecision = "Approved" | "Rejected";
 
@@ -17,9 +21,10 @@ export type ApprovalReadState<T> =
   | { status: "loading" }
   | { status: "ready"; data: T; observedAt: string }
   | { status: "empty"; observedAt: string }
-  | { status: "partial"; data: T; missingFields: readonly string[]; observedAt: string }
+  | { status: "partial"; data: T; missingFields: readonly string[]; observedAt: string; message?: string }
   | { status: "stale"; data: T; observedAt: string; staleSince: string }
   | { status: "unavailable"; message: string; previous?: T }
+  | { status: "fenced"; reason: "transport" | "session"; message: string; previous?: T }
   | { status: "forbidden"; message: string }
   | { status: "missing"; message: string };
 
@@ -29,8 +34,10 @@ export type ApprovalDataState<T> = Extract<
 >;
 
 export interface ApprovalActor {
-  displayName: string;
-  principal: string;
+  /** Display name; null means not supplied. Never identity proof. */
+  displayName: string | null;
+  /** Trusted principal (fixture: configured; live: host-verified iss+sub). Null = not supplied (e.g. terminal decision without recorded decided_by). */
+  principal: string | null;
   role: "initiator" | "reviewer" | "service";
 }
 
@@ -48,7 +55,7 @@ export interface ApprovalSource {
 export interface ApprovalWorkflowReference {
   id: string;
   version: string;
-  displayName: string;
+  displayName: string | null;
   rationale: string | null;
   parameters: Readonly<Record<string, string>> | null;
 }
@@ -78,6 +85,36 @@ export interface ApprovalEvidenceItem {
   redacted: boolean;
 }
 
+/**
+ * Bounded, server-resolved parent projection (live contract). This is the
+ * only related-evidence surface that landed upstream: typed, redacted,
+ * RAR-scoped, with explicit state and truncation. It is deliberately NOT
+ * forced into the item-list shape.
+ */
+export interface ApprovalParentEvidenceProjection {
+  parentRequestId: string | null;
+  overallPhase: string | null;
+  target: ApprovalTarget;
+  source: ApprovalSource;
+  approvalRequiredBy: string | null;
+  decision: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  expired: boolean | null;
+}
+
+export interface ApprovalParentEvidence {
+  kind: "parent-evidence";
+  state: "complete" | "partial" | "missing" | "unavailable";
+  /** Names the fields dropped by server-side truncation (partial state only). */
+  missingFields: readonly string[];
+  projection: ApprovalParentEvidenceProjection | null;
+}
+
+export type ApprovalRelatedEvidence =
+  | { kind: "items"; data: readonly ApprovalEvidenceItem[] }
+  | ApprovalParentEvidence;
+
 export interface ApprovalDecisionState {
   status: ApprovalLifecycleStatus;
   decision: ApprovalDecision | null;
@@ -95,10 +132,17 @@ export interface ApprovalListItem {
   createdAt: string | null;
   deadline: string | null;
   status: ApprovalLifecycleStatus;
+  /** Workflow-selection confidence (0–1) as supplied by the list read; null = not supplied. */
+  workflowConfidence: number | null;
+  /** Optional RCA confidence (0–1); null = not supplied or unknown. */
+  rcaConfidence: number | null;
+  /** Qualitative level of the workflow-selection confidence, when supplied. */
+  confidenceLevel: string | null;
 }
 
 export interface ApprovalReview {
   id: string;
+  /** Null for the live name-based contract: the RAR name is canonical and no reviewer-facing UID exists. */
   uid: string | null;
   parentRequestId: string | null;
   target: ApprovalTarget;
@@ -107,6 +151,8 @@ export interface ApprovalReview {
   reviewer: ApprovalActor | null;
   createdAt: string | null;
   deadline: string | null;
+  /** Server-authoritative expiry flag (live: always present; fixture: derived from the fixture clock). */
+  expired: boolean;
   approvalRationale: string | null;
   investigationSummary: string | null;
   workflow: ApprovalWorkflowReference | null;
@@ -121,39 +167,55 @@ export interface ApprovalReview {
   /** Qualitative level of the workflow-selection confidence. */
   confidenceLevel: string | null;
   reviewedContentVersion: string;
-  relatedEvidence: ApprovalReadState<readonly ApprovalEvidenceItem[]>;
+  relatedEvidence: ApprovalReadState<ApprovalRelatedEvidence>;
   decision: ApprovalDecisionState;
 }
 
 export interface ApprovalDecisionInput {
   requestId: string;
-  requestUid: string;
+  /** Fixture binding only; null for the live name-based contract. */
+  requestUid: string | null;
   decision: ApprovalDecision;
   reason: string;
+  /** Display-only reviewed-content fingerprint; never sent on the live wire. */
   reviewedContentVersion: string;
   reviewer: ApprovalActor;
 }
 
 export interface ApprovalDecisionSnapshot {
   requestId: string;
-  requestUid: string;
+  requestUid: string | null;
   target: ApprovalTarget;
   source: ApprovalSource;
   deadline: string | null;
   reviewer: ApprovalActor;
   reason: string;
   reviewedContentVersion: string;
+  /** Read-state observation time frozen at confirmation time. */
+  observedAt: string;
 }
 
-export interface ApprovalDecisionReceipt {
+export interface ApprovalFixtureDecisionReceipt {
+  source: "fixture";
   requestId: string;
-  requestUid: string;
+  requestUid: string | null;
   decision: ApprovalDecision;
   actor: ApprovalActor;
   reason: string;
   decidedAt: string;
-  source: "fixture";
 }
+
+export interface ApprovalLiveDecisionReceipt {
+  source: "live";
+  requestId: string;
+  requestUid: null;
+  decision: ApprovalDecision;
+  /** Server-recorded attribution; null when the read does not supply decided_by. Never browser-asserted. */
+  decidedBy: string | null;
+  decidedAt: string | null;
+}
+
+export type ApprovalDecisionReceipt = ApprovalFixtureDecisionReceipt | ApprovalLiveDecisionReceipt;
 
 export type ApprovalDecisionResult =
   | { status: "accepted"; receipt: ApprovalDecisionReceipt }
@@ -161,21 +223,27 @@ export type ApprovalDecisionResult =
   | { status: "expired"; message: string }
   | { status: "stale"; message: string }
   | { status: "forbidden"; message: string }
-  | { status: "unknown"; message: string };
+  | { status: "authentication-required"; message: string }
+  | { status: "unknown"; message: string }
+  | { status: "unknown-blocked"; message: string };
 
 export interface ApprovalReviewAdapter {
+  /** Which contract this adapter speaks; drives copy, filters and guards. */
+  source: "fixture" | "live";
+  /** Live only: fired on auth-rejection observations so the host can fence the session. */
+  onAuthLost?: () => void;
   /** Optional decision clock; adapters without one use the browser clock. */
   now?: () => number;
   list(): Promise<ApprovalReadState<readonly ApprovalListItem[]>>;
   read(requestId: string): Promise<ApprovalReadState<ApprovalReview>>;
-  retryEvidence(requestId: string): Promise<ApprovalReadState<readonly ApprovalEvidenceItem[]>>;
+  retryEvidence(requestId: string): Promise<ApprovalReadState<ApprovalRelatedEvidence>>;
   decide(input: ApprovalDecisionInput): Promise<ApprovalDecisionResult>;
 }
 
 export interface ApprovalFixtureAdapterOptions {
   listState?: ApprovalReadState<readonly ApprovalListItem[]>;
   reviewStates?: Partial<Record<string, ApprovalReadState<ApprovalReview>>>;
-  evidenceStates?: Partial<Record<string, ApprovalReadState<readonly ApprovalEvidenceItem[]>>>;
+  evidenceStates?: Partial<Record<string, ApprovalReadState<ApprovalRelatedEvidence>>>;
   /** Defaults to the historical fixture observation time for deterministic preview decisions. */
   now?: () => number;
   decide?: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>;
@@ -251,6 +319,17 @@ const FIXTURE_EVIDENCE: Record<string, readonly ApprovalEvidenceItem[]> = {
   ],
 };
 
+function fixtureEvidenceState(items: readonly ApprovalEvidenceItem[]): ApprovalRelatedEvidence {
+  return { kind: "items", data: items };
+}
+
+/** A pending fixture review is expired when its recorded deadline passed the fixture clock. */
+function fixtureExpired(deadline: string | null, now: number): boolean {
+  if (!deadline) return false;
+  const time = Date.parse(deadline);
+  return Number.isFinite(time) && time <= now;
+}
+
 const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
   "rar-demo-01": {
     id: "rar-demo-01",
@@ -262,6 +341,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     reviewer: null,
     createdAt: "2026-10-31T13:46:00Z",
     deadline: "2026-10-31T14:21:00Z",
+    expired: false,
     approvalRationale: "The production namespace requires human approval under the recorded policy decision.",
     investigationSummary: "The recorded investigation reports OOMKilled restarts and memory pressure in checkout-api.",
     workflowConfidence: 0.94,
@@ -277,7 +357,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     reviewedContentVersion: "rar-demo-01/review-v1",
     relatedEvidence: {
       status: "ready",
-      data: FIXTURE_EVIDENCE["rar-demo-01"],
+      data: fixtureEvidenceState(FIXTURE_EVIDENCE["rar-demo-01"]),
       observedAt: OBSERVED_AT,
     },
     decision: {
@@ -298,6 +378,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     reviewer: null,
     createdAt: "2026-10-31T13:58:00Z",
     deadline: "2026-10-31T14:13:00Z",
+    expired: false,
     approvalRationale: "A reviewed Git change respects the target's Argo CD desired-state path. A direct live patch could be reconciled away.",
     investigationSummary: "The operator continues to OOM after an earlier memory increase. The investigation reassesses the mechanism using current observations and prior outcomes.",
     // Low RCA confidence paired with high workflow-selection confidence: the
@@ -335,6 +416,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     reviewer: null,
     createdAt: "2026-10-31T13:59:00Z",
     deadline: "2026-10-31T14:27:00Z",
+    expired: false,
     approvalRationale: "Recorded evidence describes a database workload incident.",
     investigationSummary: "Exact remediation and parameter detail is not supplied in this fixture read.",
     // RCA confidence not supplied by this read: unknown, not zero.
@@ -351,8 +433,8 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     reviewedContentVersion: "rar-demo-03/review-v1",
     relatedEvidence: {
       status: "partial",
-      data: FIXTURE_EVIDENCE["rar-demo-03"],
-      missingFields: ["relatedEvidence[0].id"],
+      data: fixtureEvidenceState(FIXTURE_EVIDENCE["rar-demo-03"]),
+      missingFields: ["relatedEvidence.data[0].id"],
       observedAt: OBSERVED_AT,
     },
     decision: {
@@ -373,6 +455,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     reviewer: null,
     createdAt: "2026-10-31T14:01:00Z",
     deadline: "2026-10-31T14:29:00Z",
+    expired: false,
     approvalRationale: "The recorded policy requires a human decision for this change.",
     investigationSummary: "The recorded investigation connects the search-api errors to a recent configuration change with an explicitly recorded low RCA certainty.",
     workflow: {
@@ -389,6 +472,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     reviewedContentVersion: "rar-demo-04/review-v1",
     relatedEvidence: {
       status: "empty",
+      data: fixtureEvidenceState([]),
       observedAt: OBSERVED_AT,
     },
     decision: {
@@ -410,6 +494,9 @@ const FIXTURE_LIST: readonly ApprovalListItem[] = Object.values(FIXTURE_REVIEWS)
   createdAt: review.createdAt,
   deadline: review.deadline,
   status: review.decision.status,
+  workflowConfidence: review.workflowConfidence,
+  rcaConfidence: review.rcaConfidence,
+  confidenceLevel: review.confidenceLevel,
 }));
 
 function isDataState<T>(state: ApprovalReadState<T>): state is ApprovalDataState<T> {
@@ -428,25 +515,32 @@ function copyReview(review: ApprovalReview): ApprovalReview {
   };
 }
 
-function makeDefaultReviewStates(): Map<string, ApprovalReadState<ApprovalReview>> {
+function makeDefaultReviewStates(now: () => number): Map<string, ApprovalReadState<ApprovalReview>> {
   return new Map(
-    Object.entries(FIXTURE_REVIEWS).map(([requestId, review]) => [
-      requestId,
-      { status: "ready", data: copyReview(review), observedAt: OBSERVED_AT } satisfies ApprovalReadState<ApprovalReview>,
-    ]),
+    Object.entries(FIXTURE_REVIEWS).map(([requestId, review]) => {
+      const data = copyReview(review);
+      data.expired = fixtureExpired(review.deadline, now());
+      const status = data.expired && data.decision.status === "pending" ? "expired" : data.decision.status;
+      data.decision = { ...data.decision, status };
+      return [
+        requestId,
+        { status: "ready", data, observedAt: OBSERVED_AT } satisfies ApprovalReadState<ApprovalReview>,
+      ];
+    }),
   );
 }
 
-function makeDefaultEvidenceStates(): Map<string, ApprovalReadState<readonly ApprovalEvidenceItem[]>> {
+function makeDefaultEvidenceStates(): Map<string, ApprovalReadState<ApprovalRelatedEvidence>> {
   return new Map([
-    ["rar-demo-01", { status: "ready", data: FIXTURE_EVIDENCE["rar-demo-01"], observedAt: OBSERVED_AT }],
+    ["rar-demo-01", { status: "ready", data: fixtureEvidenceState(FIXTURE_EVIDENCE["rar-demo-01"]), observedAt: OBSERVED_AT }],
     ["rar-demo-02", { status: "unavailable", message: "Related evidence is unavailable. The loaded RAR context remains reviewable." }],
-    ["rar-demo-03", { status: "partial", data: FIXTURE_EVIDENCE["rar-demo-03"], missingFields: ["relatedEvidence[0].id"], observedAt: OBSERVED_AT }],
+    ["rar-demo-03", { status: "partial", data: fixtureEvidenceState(FIXTURE_EVIDENCE["rar-demo-03"]), missingFields: ["relatedEvidence.data[0].id"], observedAt: OBSERVED_AT }],
   ]);
 }
 
 export function createApprovalFixtureAdapter(options: ApprovalFixtureAdapterOptions = {}): ApprovalReviewAdapter {
-  const reviewStates = makeDefaultReviewStates();
+  const configuredNow = options.now ?? (() => DEFAULT_FIXTURE_NOW);
+  const reviewStates = makeDefaultReviewStates(configuredNow);
   const evidenceStates = makeDefaultEvidenceStates();
 
   for (const [requestId, state] of Object.entries(options.reviewStates ?? {})) {
@@ -457,10 +551,10 @@ export function createApprovalFixtureAdapter(options: ApprovalFixtureAdapterOpti
   }
 
   const configuredListState = options.listState;
-  const configuredNow = options.now ?? (() => DEFAULT_FIXTURE_NOW);
   const configuredDecision = options.decide;
 
   return {
+    source: "fixture",
     now: configuredNow,
     async list() {
       if (configuredListState) return configuredListState;
@@ -484,13 +578,13 @@ export function createApprovalFixtureAdapter(options: ApprovalFixtureAdapterOpti
       const current = evidenceStates.get(requestId) ?? {
         status: "missing",
         message: `Related evidence for ${requestId} was not found in the fixture scope.`,
-      } satisfies ApprovalReadState<readonly ApprovalEvidenceItem[]>;
+      } satisfies ApprovalReadState<ApprovalRelatedEvidence>;
 
       if (current.status !== "unavailable") return current;
 
-      const recovered: ApprovalReadState<readonly ApprovalEvidenceItem[]> = {
+      const recovered: ApprovalReadState<ApprovalRelatedEvidence> = {
         status: "ready",
-        data: FIXTURE_EVIDENCE[requestId] ?? [],
+        data: fixtureEvidenceState(FIXTURE_EVIDENCE[requestId] ?? []),
         observedAt: OBSERVED_AT,
       };
       evidenceStates.set(requestId, recovered);
@@ -515,7 +609,7 @@ export function createApprovalFixtureAdapter(options: ApprovalFixtureAdapterOpti
       if (current.data.decision.status !== "pending") {
         return { status: "conflict", message: "This fixture request was already decided elsewhere." };
       }
-      if (current.data.uid !== input.requestUid) {
+      if (input.requestUid !== null && current.data.uid !== null && current.data.uid !== input.requestUid) {
         return { status: "stale", message: "The RAR identity is stale. Re-read before deciding." };
       }
       if (current.data.reviewedContentVersion !== input.reviewedContentVersion) {
@@ -530,14 +624,14 @@ export function createApprovalFixtureAdapter(options: ApprovalFixtureAdapterOpti
       }
 
       const decidedAt = new Date().toISOString();
-      const receipt: ApprovalDecisionReceipt = {
+      const receipt: ApprovalFixtureDecisionReceipt = {
+        source: "fixture",
         requestId: input.requestId,
         requestUid: input.requestUid,
         decision: input.decision,
         actor: input.reviewer,
         reason: input.reason,
         decidedAt,
-        source: "fixture",
       };
       const nextReview: ApprovalReview = {
         ...current.data,
@@ -558,6 +652,11 @@ export function createApprovalFixtureAdapter(options: ApprovalFixtureAdapterOpti
 
 export function formatUnknown(value: string | null | undefined): string {
   return value?.trim() ? value : "Unknown";
+}
+
+/** Renders a value this read does not supply, distinct from an empty value. */
+export function formatNotSupplied(value: string | null | undefined): string {
+  return value?.trim() ? value : "Not supplied by this read";
 }
 
 /**
@@ -586,7 +685,7 @@ export function formatTarget(target: ApprovalTarget): string {
 export function formatApprovalTimestamp(value: string | null | undefined): string {
   if (!value) return "Unknown";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "Unknown";
+  if (isNaN(date.getTime())) return "Unknown";
   return new Intl.DateTimeFormat("en-US", {
     dateStyle: "medium",
     timeStyle: "short",

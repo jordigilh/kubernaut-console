@@ -66,9 +66,12 @@ export {
   formatApprovalTimestamp,
   formatConfidenceLevel,
   formatConfidenceScore,
+  formatNotSupplied,
   formatTarget,
   formatUnknown,
 } from "./lib/approval-review";
+export { createApprovalLiveAdapter, normalizeDisplayName } from "./lib/approval-live";
+export { ApprovalsSessionManager, createSingleFlightAuthProvider } from "./lib/approvals-session";
 
 // Types
 export type {
@@ -102,10 +105,24 @@ export type {
   ApprovalFixtureAdapterOptions,
   ApprovalLifecycleStatus,
   ApprovalListItem,
+  ApprovalParentEvidence,
+  ApprovalParentEvidenceProjection,
   ApprovalReadState,
+  ApprovalRelatedEvidence,
   ApprovalReview,
   ApprovalReviewAdapter,
   ApprovalSource,
   ApprovalTarget,
   ApprovalWorkflowReference,
 } from "./lib/approval-review";
+export type {
+  ApprovalLiveAdapterOptions,
+  ApprovalLiveCall,
+} from "./lib/approval-live";
+export type {
+  ApprovalsFenceCause,
+  ApprovalsSessionOptions,
+  ApprovalsSessionSnapshot,
+  ApprovalsSessionUser,
+} from "./lib/approvals-session";
+export type { ScopedMcpClientOptions } from "./lib/scoped-mcp-client";

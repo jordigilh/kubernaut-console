@@ -1,8 +1,12 @@
 import { KubernautChat, ErrorBoundary, clearConsoleSessionState } from "@kubernaut/ui-core";
+import {
+  ApprovalsSessionManager,
+  createSingleFlightAuthProvider,
+} from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 // Console #168: reload cannot bind previously stored chat data to this page's
 // newly verified principal. Clear it once per document, before React renders.
@@ -24,6 +28,12 @@ let storageReady = clearUnboundState();
 const authProvider = import.meta.env.VITE_LIVE_E2E_TOKEN
   ? new LiveE2EAuthProvider()
   : new ProxyAuthProvider();
+
+// #163: single-flight wrapper, constructed once so its reference is stable —
+// the chat keys its lifecycle on provider identity. Concurrent getUser()
+// callers (chat mount, approvals verification) share one in-flight promise,
+// so neither is spuriously superseded.
+const sharedAuthProvider = createSingleFlightAuthProvider(authProvider);
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
@@ -51,6 +61,35 @@ function App() {
     [],
   );
 
+  // #163: the approvals session manager owns App-level verification (mount +
+  // auth lifecycle notifications), the live RAR adapter and its fences.
+  const session = useMemo(
+    () =>
+      new ApprovalsSessionManager({
+        provider: sharedAuthProvider,
+        requireBackendIncarnation: config.requireBackendIncarnation,
+      }),
+    [config.requireBackendIncarnation],
+  );
+  useEffect(() => {
+    session.start();
+    return () => session.dispose();
+  }, [session]);
+  const snapshot = useSyncExternalStore(
+    (listener) => session.subscribe(listener),
+    () => session.getSnapshot(),
+  );
+
+  // The chat mounts only after App-level verification succeeds (#163): a
+  // dead session renders the approvals fence before the chat's own
+  // redirect can race it. Once mounted, the chat stays mounted — its own
+  // pipeline remains the sole owner of document-level auth handling, and an
+  // approvals-session fence never disposes it.
+  const [chatMounted, setChatMounted] = useState(false);
+  useEffect(() => {
+    if (snapshot.phase === "active") setChatMounted(true);
+  }, [snapshot.phase]);
+
   if (!ready) {
     return <div role="alert">Unable to clear session storage. <button onClick={() => { storageReady = clearUnboundState(); setReady(storageReady); }}>Retry</button></div>;
   }
@@ -60,13 +99,22 @@ function App() {
   // transport and session behavior unchanged (no iframe, no second
   // transport). A view change is not cancellation, so the chat is hidden
   // rather than unmounted on other routes.
-  const chat = (
+  const chat = chatMounted ? (
     <ErrorBoundary>
-      <KubernautChat authProvider={authProvider} config={config} />
+      <KubernautChat authProvider={sharedAuthProvider} config={config} />
     </ErrorBoundary>
-  );
+  ) : null;
 
-  return <ConsoleApp chat={chat} />;
+  return (
+    <ConsoleApp
+      chat={chat}
+      approvals={{
+        snapshot,
+        retry: () => session.retry(),
+        retryFence: () => session.retryFence(),
+      }}
+    />
+  );
 }
 
 export default App;

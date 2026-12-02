@@ -218,14 +218,17 @@ describe("ApprovalReviewPage decision boundaries", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
   });
 
-  it("does not enable decisions when the server-issued RAR UID is unknown", async () => {
+  it("decides by trusted principal, not a browser-facing RAR UID (#163 name-based contract)", async () => {
     const review = await readFixtureReview("rar-demo-02");
     review.uid = "  ";
     const adapter = adapterWithReview(review);
 
     renderReview(adapter, review.id);
-    expect(await screen.findByText(/server-issued RAR UID is unknown/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    // No UID guard and no UID-based guard message: eligibility is the
+    // reviewer principal, exact workflow identity, deadline and pending state.
+    expect(screen.queryByText(/server-issued RAR UID is unknown/i)).not.toBeInTheDocument();
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    expect(approve).toBeEnabled();
   });
 
   it("does not enable decisions when the deadline was already past at read observation", async () => {
@@ -585,5 +588,252 @@ describe("ApprovalReviewPage scope fencing", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.getByLabelText("Decision reason")).toHaveValue("");
     expect(screen.queryByText("Reviewer-scoped draft.")).not.toBeInTheDocument();
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// #163: live name-based contract behaviors
+// ────────────────────────────────────────────────────────────────────────────
+
+function liveReview(overrides: Partial<ApprovalReview> = {}): ApprovalReview {
+  return {
+    id: "rar-rr-1",
+    uid: null,
+    parentRequestId: "rr-1",
+    target: { kind: "Deployment", name: "checkout-api", namespace: "payments" },
+    source: { clusterId: "spoke-a", environment: "prometheus" },
+    submitter: null,
+    reviewer: null,
+    createdAt: null,
+    deadline: "2027-01-01T00:00:00Z",
+    expired: false,
+    approvalRationale: "Policy requires human approval",
+    investigationSummary: "Investigated",
+    workflow: { id: "wf-1", version: "1.0.0", displayName: null, rationale: null, parameters: null },
+    workflowConfidence: 0.9,
+    rcaConfidence: 0.4,
+    confidenceLevel: "High",
+    reviewedContentVersion: "live-fingerprint",
+    relatedEvidence: {
+      status: "ready",
+      data: {
+        kind: "parent-evidence",
+        state: "complete",
+        missingFields: [],
+        projection: {
+          parentRequestId: "rr-1",
+          overallPhase: "AwaitingApproval",
+          target: { kind: "Deployment", name: "checkout-api", namespace: "payments" },
+          source: { clusterId: "spoke-a", environment: "prometheus" },
+          approvalRequiredBy: "2027-01-01T00:00:00Z",
+          decision: null,
+          decidedBy: null,
+          decidedAt: null,
+          expired: false,
+        },
+      },
+      observedAt: "2026-12-02T00:00:00Z",
+    },
+    decision: { status: "pending", decision: null, actor: null, reason: null, decidedAt: null },
+    ...overrides,
+  };
+}
+
+function liveAdapter(options: {
+  review?: ApprovalReview;
+  decide?: (input: { requestId: string; decision: "Approved" | "Rejected"; reason: string }) => Promise<ApprovalDecisionResult>;
+  onAuthLost?: () => void;
+} = {}): ApprovalReviewAdapter {
+  const review = options.review ?? liveReview();
+  const reviewState: ApprovalReadState<ApprovalReview> = { status: "ready", data: review, observedAt: "2026-12-02T00:00:00Z" };
+  return {
+    source: "live",
+    now: () => Date.parse("2026-12-02T00:00:00Z"),
+    onAuthLost: options.onAuthLost,
+    list: async () => ({ status: "ready", data: [], observedAt: "2026-12-02T00:00:00Z" }),
+    read: async () => reviewState,
+    retryEvidence: async () => review.relatedEvidence,
+    decide: options.decide ?? (async () => ({ status: "unknown", message: "not scripted" })),
+  };
+}
+
+const LIVE_REVIEWER: ApprovalActor = { displayName: null, principal: "iss\u0000sub-op-b", role: "reviewer" };
+
+describe("ApprovalReviewPage live contract (#163)", () => {
+  it("renders no RAR UID row and decides without a browser-facing UID", async () => {
+    renderReview(liveAdapter(), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByRole("heading", { name: "Review and decide" })).toBeInTheDocument();
+    expect(screen.queryByText("RAR UID")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
+  it("decides with a null display name (principal-only reviewer identity)", async () => {
+    renderReview(liveAdapter(), "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+    expect(screen.queryByText(/non-blank reviewer identity/i)).not.toBeInTheDocument();
+  });
+
+  it("blocks decisions on the server-authoritative expired flag even with a future deadline", async () => {
+    renderReview(liveAdapter({ review: liveReview({ expired: true }) }), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/The server marks this approval as expired/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  });
+
+  it("keeps a no-deadline RAR decidable with a muted note (the server enforces its own deadline)", async () => {
+    renderReview(liveAdapter({ review: liveReview({ deadline: null }) }), "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    expect(screen.getByRole("note")).toHaveTextContent(/No deadline recorded; the server enforces its own deadline/i);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
+  it("renders live confirmation copy and never claims no live decision is submitted", async () => {
+    const decide = vi.fn(async () => ({
+      status: "accepted" as const,
+      receipt: {
+        source: "live" as const,
+        requestId: "rar-rr-1",
+        requestUid: null,
+        decision: "Approved" as const,
+        decidedBy: "op-a",
+        decidedAt: "2026-12-02T00:01:00Z",
+      },
+    }));
+    renderReview(liveAdapter({ decide }), "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Justified." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/before this decision is recorded/i);
+    expect(screen.getByText(/This submits the recorded decision/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No live decision is submitted/i)).not.toBeInTheDocument();
+    // The confirmation ledger shows the observed read time.
+    expect(screen.getByText("Reviewed at")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    expect(await screen.findByText(/Approved by op-a/i)).toBeInTheDocument();
+    // Live attribution renders the server record, and the reason is honest
+    // about not being returned by the read.
+    expect(screen.getByText(/Reason not returned by the read/i)).toBeInTheDocument();
+  });
+
+  it("blocks a new decision after an unknown outcome until a user-initiated re-read", async () => {
+    let decided = false;
+    const decide = vi.fn(async () => {
+      decided = true;
+      return { status: "unknown" as const, message: "The decision outcome is unresolved." };
+    });
+    const adapter = liveAdapter({ decide });
+    renderReview(adapter, "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Justified." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    expect(decided).toBe(true);
+    // The automatic reconciliation reread re-renders the review but keeps the
+    // decision form blocked: no replay without a user-initiated fresh read.
+    expect(await screen.findByTestId("approval-decision-outcome")).toHaveAttribute("data-outcome", "unknown");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    // The user explicitly re-reads; the fresh eligible read lifts the block.
+    fireEvent.click(screen.getByRole("button", { name: "Re-read current review" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+  });
+
+  it("renders an authentication-required outcome when the decision write hits an auth rejection", async () => {
+    const decide = vi.fn(async () => ({
+      status: "authentication-required" as const,
+      message: "The decision could not be submitted because the session must be re-authenticated.",
+    }));
+    renderReview(liveAdapter({ decide }), "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Justified." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    const outcome = await screen.findByTestId("approval-decision-outcome");
+    expect(outcome).toHaveAttribute("data-outcome", "authentication-required");
+    expect(outcome).toHaveTextContent(/Sign-in required/i);
+  });
+
+  it("renders fenced read states with distinct recovery copy", async () => {
+    const adapter: ApprovalReviewAdapter = {
+      ...liveAdapter(),
+      read: async () => ({ status: "fenced", reason: "session", message: "The approvals session was fenced." }),
+    };
+    renderReview(adapter, "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/fenced until the session is re-verified/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Re-verify and retry/i })).toBeInTheDocument();
+  });
+
+  it("renders the parent-evidence projection in the related evidence panel", async () => {
+    renderReview(liveAdapter(), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByTestId("approval-parent-evidence")).toBeInTheDocument();
+    expect(screen.getByText("Signal source")).toBeInTheDocument();
+  });
+});
+
+describe("ApprovalReviewPage live guard matrix (#163)", () => {
+  it("blocks on an invalid supplied deadline with an explicit alert", async () => {
+    renderReview(liveAdapter({ review: liveReview({ deadline: "not-a-date" }) }), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/recorded approval deadline is invalid/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  });
+
+  it("blocks on a past supplied deadline even when the server has not expired it", async () => {
+    renderReview(liveAdapter({ review: liveReview({ deadline: "2026-01-01T00:00:00Z" }) }), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/recorded approval deadline has passed/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  });
+
+  it("names the disagreement when the server expiry flag contradicts a future deadline", async () => {
+    renderReview(liveAdapter({ review: liveReview({ expired: true }) }), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/server's expiry flag is authoritative/i)).toBeInTheDocument();
+  });
+
+  it("renders a decided-elsewhere review without a decision form", async () => {
+    renderReview(
+      liveAdapter({
+        review: liveReview({
+          decision: { status: "decided-elsewhere", decision: null, actor: { displayName: "op-a", principal: null, role: "reviewer" }, reason: null, decidedAt: "2026-12-02T00:00:00Z" },
+        }),
+      }),
+      "rar-rr-1",
+      LIVE_REVIEWER,
+    );
+    expect(await screen.findAllByText("Decided elsewhere")).not.toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
+  it("renders fenced related evidence with its previous projection retained", async () => {
+    const review = liveReview();
+    review.relatedEvidence = {
+      status: "fenced",
+      reason: "session",
+      message: "The approvals session was fenced.",
+      previous: { kind: "parent-evidence", state: "complete", missingFields: [], projection: null },
+    };
+    renderReview(liveAdapter({ review }), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/fenced until the session is re-verified/i)).toBeInTheDocument();
+  });
+
+  it("renders stale and empty evidence states without gating decisions", async () => {
+    const stale = liveReview();
+    stale.relatedEvidence = {
+      status: "stale",
+      data: { kind: "parent-evidence", state: "complete", missingFields: [], projection: null },
+      observedAt: "2026-12-02T00:00:00Z",
+      staleSince: "2026-12-02T01:00:00Z",
+    };
+    renderReview(liveAdapter({ review: stale }), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/Evidence is stale/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
+  it("keeps the decision blocked while the read is not fresh enough (partial without workflow confidence)", async () => {
+    const review = liveReview();
+    const adapter: ApprovalReviewAdapter = {
+      ...liveAdapter({ review }),
+      read: async () => ({ status: "partial", data: { ...review, workflowConfidence: Number.NaN }, missingFields: ["workflowConfidence"], observedAt: "2026-12-02T00:00:00Z" }),
+    };
+    renderReview(adapter, "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/not fresh enough for a decision/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
   });
 });

@@ -9,6 +9,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  ApprovalsPage,
+  ApprovalReviewPage,
   ConsoleShell,
   ConsoleRouteNotFound,
   NotLiveReadyScreen,
@@ -17,11 +19,20 @@ import {
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  type ApprovalsSessionSnapshot,
   type ChatSlot,
+  type ConsoleRoute,
   type NavigationId,
   type Topology,
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
+
+/** Live approvals session surface handed down by the host (#163). */
+export interface ApprovalsSessionProps {
+  snapshot: ApprovalsSessionSnapshot;
+  retry: () => void;
+  retryFence: () => void;
+}
 
 /**
  * Presentation visibility only — never authorization (N03). The per-user
@@ -50,10 +61,12 @@ export function ConsoleApp({
   chat,
   access = CONSOLE_SECTIONS,
   topology = currentDeploymentTopology(),
+  approvals,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
   topology?: Topology;
+  approvals?: ApprovalsSessionProps;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -132,9 +145,92 @@ export function ConsoleApp({
         {route === null ? (
           <ConsoleRouteNotFound />
         ) : (
-          !isChat && <NotLiveReadyScreen route={route} />
+          !isChat && (approvals && isApprovalsRoute(route.screenId)
+            ? <LiveApprovalsRoute route={route} approvals={approvals} />
+            : <NotLiveReadyScreen route={route} />)
         )}
       </div>
     </ConsoleShell>
+  );
+}
+
+function isApprovalsRoute(screenId: string): boolean {
+  return screenId === "approvals.inbox" || screenId === "approvals.review";
+}
+
+/**
+ * #163: the live independent RAR review. The React key carries the trusted
+ * session generation, so a generation change (re-auth, sid rotation,
+ * reviewer change) remounts the pages with a fresh adapter and fences all
+ * prior in-memory state — review data, reason drafts and decision receipts
+ * from a prior session cannot appear. Everything is in-memory only.
+ */
+function LiveApprovalsRoute({ route, approvals }: { route: ConsoleRoute; approvals: ApprovalsSessionProps }) {
+  const { snapshot } = approvals;
+  const [reviewRequestId, setReviewRequestId] = useState<string | null>(
+    route.screenId === "approvals.review" ? (route.params.requestId ?? null) : null,
+  );
+  const [refresh, setRefresh] = useState(0);
+
+  // A direct link to /approvals/review/:requestId navigates the review page;
+  // returning to the inbox re-lists.
+  useEffect(() => {
+    setReviewRequestId(route.screenId === "approvals.review" ? (route.params.requestId ?? null) : null);
+  }, [route.screenId, route.params.requestId]);
+
+  if (snapshot.phase === "verifying") {
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Verifying session">
+        <h1>Approvals</h1>
+        <p>Verifying your session before approval requests are read…</p>
+      </section>
+    );
+  }
+  if (snapshot.phase === "retryable") {
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Session verification unavailable">
+        <h1>Approvals</h1>
+        <p role="alert">{snapshot.message}</p>
+        <button type="button" onClick={approvals.retry}>Retry verification</button>
+      </section>
+    );
+  }
+  if (snapshot.phase === "fenced") {
+    return (
+      <section className="kn-console-screen" role="alert" aria-label="Approvals session fenced">
+        <h1>Approvals</h1>
+        <p>{snapshot.message}</p>
+        <p>
+          The approvals session is fenced until it is re-verified. Your place is preserved;
+          no approval data from the previous session is shown.
+        </p>
+        <button type="button" onClick={approvals.retryFence}>Re-verify</button>
+        {"\u00a0"}
+        <a href="/oauth2/sign_in">Sign in</a>
+      </section>
+    );
+  }
+
+  const back = () => {
+    setReviewRequestId(null);
+    setRefresh((value) => value + 1);
+  };
+
+  // The generation key remounts the pages on every session change.
+  return reviewRequestId ? (
+    <ApprovalReviewPage
+      key={`review-${snapshot.generation}`}
+      adapter={snapshot.adapter}
+      reviewer={snapshot.reviewer}
+      requestId={reviewRequestId}
+      onBack={back}
+    />
+  ) : (
+    <ApprovalsPage
+      key={`inbox-${snapshot.generation}`}
+      adapter={snapshot.adapter}
+      onOpenRequest={setReviewRequestId}
+      refreshToken={refresh}
+    />
   );
 }

@@ -26,14 +26,34 @@ export function ApprovalReadStatePanel<T>({ state, label, onRetry, children }: P
     );
   }
 
-  if (state.status === "unavailable" || state.status === "forbidden" || state.status === "missing") {
+  if (state.status === "unavailable" || state.status === "missing") {
     return (
       <div className="kn-approval-read-state" data-read-state={state.status} role="alert">
-        <strong>{state.status === "forbidden" ? `${label} access is not authorized` : state.status === "missing" ? `${label} was not found` : `${label} is unavailable`}</strong>
+        <strong>{state.status === "missing" ? `${label} was not found` : `${label} is unavailable`}</strong>
         <p>{state.message}</p>
         {onRetry && (
           <button type="button" onClick={onRetry}>
             Retry {label}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (state.status === "forbidden" || state.status === "fenced") {
+    const title = state.status === "forbidden"
+      ? `${label} access is not authorized`
+      : state.reason === "transport"
+        ? `${label} was fenced by a transport limit`
+        : `${label} is fenced until the session is re-verified`;
+    return (
+      <div className="kn-approval-read-state" data-read-state={state.status} role="alert">
+        <strong>{title}</strong>
+        <p>{state.message}</p>
+        {state.previous !== undefined && children}
+        {onRetry && (
+          <button type="button" onClick={onRetry}>
+            {state.status === "fenced" ? "Re-verify and retry" : `Retry ${label}`}
           </button>
         )}
       </div>
@@ -47,7 +67,7 @@ export function ApprovalReadStatePanel<T>({ state, label, onRetry, children }: P
           <strong>{state.status === "partial" ? `${label} is partial` : `${label} is stale`}</strong>
           <p>
             {state.status === "partial"
-              ? `Missing fields: ${state.missingFields.join(", ")}.`
+              ? state.message ?? (state.missingFields.length > 0 ? `Missing fields: ${state.missingFields.join(", ")}.` : "Some fields were not supplied by this read.")
               : `Observed at ${state.observedAt}; stale since ${state.staleSince}.`}
           </p>
         </div>
