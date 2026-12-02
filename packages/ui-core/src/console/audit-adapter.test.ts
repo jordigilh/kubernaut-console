@@ -173,4 +173,11 @@ describe("UT-CONSOLE-114-LIVE2: adapter fails closed on every ambiguity (AU-9/AC
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.retention).toBe("Legal hold");
   });
+
+  it("fails closed when the token provider rejects instead of escaping read()", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const read = await adapterWith(fetchImpl, () => { throw new Error("auth provider down"); }).read("corr-1");
+    expect(read).toMatchObject({ status: "forbidden", message: /Authentication is required/ });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });

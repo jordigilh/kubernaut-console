@@ -31,7 +31,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
     if (!adapter) return;
     const current = ++revision.current;
     if (cursor) setLoadingMore(true);
-    else setLoading(true);
+    else { setLoading(true); setMoreError(undefined); }
     try {
       const result = await adapter.read(correlationId, { cursor, limit: 200 });
       if (current !== revision.current) return;
@@ -45,7 +45,11 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       setPage(result);
       setEvents((previous) => (cursor ? [...previous, ...(result.lifecycle?.events ?? [])] : result.lifecycle?.events ?? []));
     } catch {
-      if (current === revision.current) setPage({ status: "unavailable", message: "The audit lifecycle read did not complete." });
+      if (current !== revision.current) return;
+      // A rejected continuation must not discard the loaded events either:
+      // the same honest-paging guarantee as the in-band failure path.
+      if (cursor) setMoreError("The next page could not be read.");
+      else setPage({ status: "unavailable", message: "The audit lifecycle read did not complete." });
     } finally {
       if (current === revision.current) {
         if (cursor) setLoadingMore(false);
@@ -67,10 +71,9 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
     setSubmitted(correlationId);
     setInput(correlationId);
     void load(correlationId);
-    // `adapter`/`load` are deliberately excluded: they are stable across
-    // renders, and this effect must only react to URL correlation changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route.query.correlation]);
+    // `load` is memoized on `adapter`; a late-arriving adapter re-runs this
+    // effect and reads the URL correlation.
+  }, [route.query.correlation, adapter, load]);
 
   if (!adapter) return <AuditTrailScreen route={route} />;
 
@@ -115,7 +118,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
           <AuditTrailScreen route={{ ...route, query: { ...route.query, correlation: submitted } }} read={read} auditAccess />
           {page?.hasMore === true && page.lifecycle && (
             <>
-              <button type="button" className="kn-audit-load-more" onClick={() => void load(submitted, page.nextCursor)} disabled={loadingMore || !page.nextCursor}>
+              <button type="button" className="kn-audit-load-more" onClick={() => void load(submitted, page.nextCursor)} disabled={loading || loadingMore || !page.nextCursor}>
                 {loadingMore ? "Loading…" : "Load more events"}
               </button>
               {moreError && <p role="alert" className="kn-audit-more-error">{moreError} Loaded events are kept; retry the continuation.</p>}

@@ -122,7 +122,9 @@ describe("UT-CONSOLE-114-LIVE4: live audit event detail container", () => {
     expect(screen.queryByText("Actor: operator-b")).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/Missing or out of scope/)).toBeVisible());
   });
+});
 
+describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures", () => {
   it("follows a changed ?correlation= in the URL instead of keeping the old trail", async () => {
     let readCount = 0;
     const adapter = adapterWith(async (correlationId) => {
@@ -165,6 +167,19 @@ describe("UT-CONSOLE-114-LIVE4: live audit event detail container", () => {
     fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
     await waitFor(() => expect(screen.getByText(/Unavailable/)).toBeVisible());
     expect(screen.getByText(/did not complete/)).toBeVisible();
+  });
+
+  it("keeps loaded events when a continuation rejects (same guarantee as in-band failure)", async () => {
+    let call = 0;
+    const adapter = { read: vi.fn(async () => { call += 1; if (call === 1) return page({ hasMore: true, nextCursor: "cur-2" }); throw new Error("cursor read failed"); }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByText(/next page could not be read/)).toBeVisible());
+    expect(screen.getByText("Event ID: evt-1")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Load more events" })).toBeEnabled();
   });
 
   it("keeps a stale page stale even when more pages remain", async () => {

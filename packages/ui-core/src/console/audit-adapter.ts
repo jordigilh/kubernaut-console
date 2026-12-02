@@ -174,7 +174,16 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
       query.set("limit", String(limit));
       if (options?.cursor) query.set("cursor", options.cursor);
       const headers: Record<string, string> = { Accept: "application/json" };
-      const token = getToken ? await getToken() : "";
+      // Token acquisition sits inside the fail-closed boundary: a rejecting
+      // provider never escapes read() as an unhandled rejection.
+      let token = "";
+      if (getToken) {
+        try {
+          token = await getToken();
+        } catch {
+          return { status: "forbidden", message: "Authentication is required for the audit lifecycle read." };
+        }
+      }
       if (token) headers.Authorization = `Bearer ${token}`;
       let response: Response;
       try {
