@@ -103,7 +103,7 @@ function sanitizeActionType(value: unknown): WorkflowActionType | null | undefin
 /** Whitelist projection: only known contract fields survive; anything malformed fails the whole response. */
 function sanitizeRecord(value: unknown): WorkflowRecord | null {
   if (!isRecord(value)) return null;
-  const raw = value as Record<string, unknown>;
+  const raw = value as unknown as Record<string, unknown>;
   // Required fields come from the narrowed record; optional fields project
   // through the whitelist below.
   const record: WorkflowRecord = { id: value.id, version: value.version, name: value.name };
