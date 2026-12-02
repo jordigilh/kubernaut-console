@@ -110,7 +110,7 @@ function sanitizeRecord(value: unknown): WorkflowRecord | null {
   for (const field of ["description", "applicability", "whenNotToUse", "preconditions", "createdAt", "registeredAt"] as const) {
     if (raw[field] === undefined || raw[field] === null) continue;
     if (typeof raw[field] !== "string") return null;
-    (record as Record<string, unknown>)[field] = raw[field];
+    record[field] = raw[field];
   }
   if (raw.status !== undefined && raw.status !== null) {
     if (typeof raw.status !== "string" || !(WORKFLOW_STATUS_VALUES as readonly string[]).includes(raw.status)) return null;

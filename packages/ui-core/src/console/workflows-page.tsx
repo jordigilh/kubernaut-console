@@ -13,7 +13,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { actionTypeSummaries, catalogRows, filterCatalogRows, type WorkflowCatalogRow } from "./workflows-catalog";
-import { createHttpWorkflowsReadAdapter, type WorkflowsReadAdapter, type WorkflowReadProvenance, type WorkflowRecord } from "./workflows-read";
+import { createHttpWorkflowsReadAdapter, type WorkflowsReadAdapter, type WorkflowDetailResult, type WorkflowListResult, type WorkflowReadProvenance, type WorkflowRecord } from "./workflows-read";
 import "./workflows-page.css";
 
 export interface WorkflowsPageProps {
@@ -61,10 +61,6 @@ function FieldType({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Not recorded"}</p>;
 }
 
-function provenanceOf(read: { provenance?: WorkflowReadProvenance }): WorkflowReadProvenance | undefined {
-  return read.provenance;
-}
-
 type ListState =
   | { status: "loading" }
   | { status: "ready" | "partial" | "empty"; provenance?: WorkflowReadProvenance; records: readonly WorkflowRecord[] }
@@ -75,18 +71,32 @@ type DetailState =
   | { status: "ready"; provenance?: WorkflowReadProvenance; record: WorkflowRecord }
   | { status: "forbidden" | "missing" | "unavailable"; message?: string };
 
+/** Narrow the wire result into the page state with explicit variant mapping. */
+function listStateOf(result: WorkflowListResult): ListState {
+  switch (result.status) {
+    case "ready":
+    case "partial":
+    case "empty":
+      return { status: result.status, provenance: result.provenance, records: result.records };
+    default:
+      return { status: result.status, message: result.message, records: [] };
+  }
+}
+
+function detailStateOf(result: WorkflowDetailResult): DetailState {
+  if (result.status === "ready") {
+    return { status: "ready", provenance: result.provenance, record: result.record };
+  }
+  return { status: result.status, message: result.message };
+}
+
 function useWorkflowsList(read: WorkflowsReadAdapter): ListState {
-  const [state, setState] = useState<ListState>({ status: "loading", records: [] });
+  const [state, setState] = useState<ListState>({ status: "loading" });
   useEffect(() => {
     let active = true;
-    setState({ status: "loading", records: [] });
+    setState({ status: "loading" });
     read.list().then((result) => {
-      if (!active) return;
-      if (result.status === "ready" || result.status === "partial" || result.status === "empty") {
-        setState({ status: result.status, provenance: result.provenance, records: result.records });
-      } else {
-        setState({ status: result.status, message: result.message, records: [] });
-      }
+      if (active) setState(listStateOf(result));
     });
     return () => { active = false; };
   }, [read]);
@@ -99,12 +109,7 @@ function useWorkflowDetail(read: WorkflowsReadAdapter, workflowId: string): Deta
     let active = true;
     setState({ status: "loading" });
     read.get(workflowId).then((result) => {
-      if (!active) return;
-      if (result.status === "ready") {
-        setState({ status: "ready", provenance: result.provenance, record: result.record });
-      } else {
-        setState({ status: result.status, message: result.message });
-      }
+      if (active) setState(detailStateOf(result));
     });
     return () => { active = false; };
   }, [read, workflowId]);
@@ -199,7 +204,11 @@ function CatalogView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; 
   // WAI-ARIA tabs pattern: arrow keys move focus to the adjacent tab and
   // selection follows, so focus and aria-selected never diverge.
   const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
-  const rows = catalogRows(result.records);
+  // Narrow before accessing variant-specific fields: only data states carry
+  // records/provenance, only error states carry a message.
+  const dataResult = result.status === "ready" || result.status === "partial" || result.status === "empty" ? result : undefined;
+  const message = result.status === "forbidden" || result.status === "missing" || result.status === "unavailable" ? result.message : undefined;
+  const rows = dataResult ? catalogRows(dataResult.records) : [];
   const filtered = filterCatalogRows(rows, { status, text });
   const statuses = [...new Set(rows.map((row) => row.status).filter(Boolean))] as string[];
   const headingId = useId();
@@ -240,11 +249,11 @@ function CatalogView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; 
       )}
       <ReadStatePanel
         label="Workflow catalog read"
-        state={{ status: result.status, provenance: provenanceOf(result), message: result.message }}
+        state={{ status: result.status, provenance: dataResult?.provenance, message }}
       >
         <p>Loaded workflow versions: {rows.length}</p>
-        {result.provenance?.completeness && result.provenance.completeness !== "complete" && (
-          <p>Loaded page completeness: {result.provenance.completeness}</p>
+        {dataResult?.provenance?.completeness && dataResult.provenance.completeness !== "complete" && (
+          <p>Loaded page completeness: {dataResult.provenance.completeness}</p>
         )}        {tab === "catalog" ? (
           <div id="kn-workflows-panel-catalog" role="tabpanel" aria-labelledby="kn-workflows-tab-catalog" tabIndex={0}>
             <form className="kn-workflows-filters" onSubmit={(event) => event.preventDefault()}>
@@ -268,8 +277,8 @@ function CatalogView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; 
           </div>
         ) : (
           <div id="kn-workflows-panel-action-types" role="tabpanel" aria-labelledby="kn-workflows-tab-action-types" tabIndex={0}>
-            <p>Distinct action types in the loaded catalog page: {actionTypeSummaries(result.records).length}</p>
-            <ActionTypesTable workflows={result.records} />
+            <p>Distinct action types in the loaded catalog page: {dataResult ? actionTypeSummaries(dataResult.records).length : 0}</p>
+            {dataResult && <ActionTypesTable workflows={dataResult.records} />}
           </div>
         )}
       </ReadStatePanel>
@@ -286,7 +295,10 @@ function DetailView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; r
   // Catalog filters carried on the detail link are restored on Back.
   const backHref = catalogHref({ status: route.query.status ?? "", text: route.query.text ?? "" });
   const headingId = useId();
-  const workflow = result.status === "ready" ? result.record : undefined;
+  // Narrow before accessing variant-specific fields.
+  const ready = result.status === "ready" ? result : undefined;
+  const workflow = ready?.record;
+  const message = result.status === "forbidden" || result.status === "missing" || result.status === "unavailable" ? result.message : undefined;
   return (
     <section className="kn-console-screen kn-workflows-page" aria-labelledby={headingId}>
       <a className="kn-workflows-back" href={backHref} onClick={linkClickHandler(onNavigate)}>
@@ -295,7 +307,7 @@ function DetailView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; r
       <h1 id={headingId}>Workflow detail</h1>
       <ReadStatePanel
         label="Workflow definition read"
-        state={{ status: result.status, provenance: provenanceOf(result), message: result.message }}
+        state={{ status: result.status, provenance: ready?.provenance, message }}
       >
         {workflow && (
           <section>
