@@ -12,10 +12,13 @@ const records: WorkflowRecord[] = [
 
 const PROVENANCE = { source: "Kubernaut workflow catalog read", observedAt: "2026-12-01T12:00:00Z" };
 
-function readyAdapter(overrides?: Partial<Record<"list" | "get", ReturnType<WorkflowsReadAdapter["list"]> | ReturnType<WorkflowsReadAdapter["get"]>>>): WorkflowsReadAdapter {
+type ListResult = Awaited<ReturnType<WorkflowsReadAdapter["list"]>>;
+type GetResult = Awaited<ReturnType<WorkflowsReadAdapter["get"]>>;
+
+function readyAdapter(overrides?: { list?: ListResult; get?: GetResult }): WorkflowsReadAdapter {
   return {
-    list: overrides?.list ? async () => overrides!.list as ReturnType<WorkflowsReadAdapter["list"]> : async () => ({ status: "ready" as const, provenance: PROVENANCE, records }),
-    get: overrides?.get ? async () => overrides!.get as ReturnType<WorkflowsReadAdapter["get"]> : async () => ({ status: "ready" as const, provenance: PROVENANCE, record: records[0] }),
+    list: async () => overrides?.list ?? { status: "ready" as const, provenance: PROVENANCE, records },
+    get: async () => overrides?.get ?? { status: "ready" as const, provenance: PROVENANCE, record: records[0] },
   };
 }
 
@@ -228,5 +231,32 @@ describe("UT-CONSOLE-113-013: catalog list read states", () => {
     render(<WorkflowsPage route={catalogRoute} read={readyAdapter({ list: { status: "empty", provenance: PROVENANCE, records: [] } })} />);
     await waitFor(() => expect(screen.getByText(/No results/i)).toBeInTheDocument());
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    // A successful empty read still shows its authoritative provenance.
+    expect(screen.getByText(/Source: Kubernaut workflow catalog read · Observed: 2026-12-01T12:00:00Z/)).toBeInTheDocument();
+  });
+
+  it("preserves catalog filters through detail navigation and Back", async () => {
+    const onNavigate = vi.fn();
+    const { rerender } = render(<WorkflowsPage route={catalogRoute} read={readyAdapter()} onNavigate={onNavigate} />);
+    await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "Deprecated" } });
+    // The detail link carries the active filters...
+    const link = screen.getByRole("link", { name: "Open workflow wf-b version 1.4.0" });
+    expect(link).toHaveAttribute("href", "/workflows/wf-b?status=Deprecated");
+    fireEvent.click(link);
+    expect(onNavigate).toHaveBeenCalledWith("/workflows/wf-b?status=Deprecated");
+    // ...and Back restores the filtered catalog.
+    const detailWithFilters: ConsoleRoute = { screenId: "workflows.detail", params: { workflowId: "wf-b" }, query: { status: "Deprecated" } };
+    rerender(<WorkflowsPage route={detailWithFilters} read={readyAdapter({ get: { status: "ready", provenance: PROVENANCE, record: records[1] } })} onNavigate={onNavigate} />);
+    await waitFor(() => expect(screen.getByText("Workflow version: 1.4.0")).toBeInTheDocument());
+    const back = screen.getByRole("link", { name: "Back to catalog" });
+    expect(back).toHaveAttribute("href", "/workflows?status=Deprecated");
+    fireEvent.click(back);
+    expect(onNavigate).toHaveBeenCalledWith("/workflows?status=Deprecated");
+    const catalogWithFilters: ConsoleRoute = { screenId: "workflows.catalog", params: {}, query: { status: "Deprecated" } };
+    rerender(<WorkflowsPage route={catalogWithFilters} read={readyAdapter()} onNavigate={onNavigate} />);
+    await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());
+    expect(screen.getByLabelText("Status")).toHaveValue("Deprecated");
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2);
   });
 });

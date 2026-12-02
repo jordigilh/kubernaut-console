@@ -16,9 +16,10 @@ describe("UT-CONSOLE-113-001: workflow catalog derivation", () => {
   it("derives one row per catalog record with supplied fields only", () => {
     expect(rows).toHaveLength(records.length);
     expect(rows[0]).toMatchObject({ id: "wf-a", version: "2.3.1", status: "Active", actionType: { name: "ExpandPersistentVolumeClaim" } });
-    // A record with no action type contributes none; absent fields stay absent.
+    // A record with no action type contributes none; fields absent from the
+    // row contract never appear on the row.
     expect(rows[2].actionType).toBeUndefined();
-    expect(rows[2].registeredAt).toBeUndefined();
+    expect("registeredAt" in rows[2]).toBe(false);
   });
 
   it("summarizes distinct action types with their supplying workflow versions", () => {

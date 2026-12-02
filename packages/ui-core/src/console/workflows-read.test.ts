@@ -49,7 +49,7 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
     expect(partialByCompleteness.status).toBe("partial");
     if (partialByCompleteness.status === "partial") expect(partialByCompleteness.provenance.completeness).toBe("partial");
     const empty = await adapterWith(200, { state: "ready", observedAt: "t", items: [] }).read.list();
-    expect(empty.status).toBe("empty");
+    if (empty.status !== "empty") throw new Error("expected empty");
     expect(empty.records).toEqual([]);
   });
 

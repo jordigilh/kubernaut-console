@@ -10,10 +10,10 @@
 // operational control exists here.
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ReadStatePanel, type ReadProvenance, type ReadStatus } from "./foundation";
+import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { actionTypeSummaries, catalogRows, filterCatalogRows, type WorkflowCatalogRow } from "./workflows-catalog";
-import { createHttpWorkflowsReadAdapter, type WorkflowsReadAdapter, type WorkflowRecord } from "./workflows-read";
+import { createHttpWorkflowsReadAdapter, type WorkflowsReadAdapter, type WorkflowReadProvenance, type WorkflowRecord } from "./workflows-read";
 import "./workflows-page.css";
 
 export interface WorkflowsPageProps {
@@ -26,6 +26,23 @@ export interface WorkflowsPageProps {
 
 function detailHref(row: Pick<WorkflowCatalogRow, "id">): string {
   return formatConsoleRoute("workflows.detail", { workflowId: row.id });
+}
+
+/** Catalog filters carried through detail navigation so Back restores them. */
+interface CatalogFilterState { status: string; text: string }
+
+function detailHrefWithFilters(row: Pick<WorkflowCatalogRow, "id">, filters: CatalogFilterState): string {
+  return formatConsoleRoute("workflows.detail", { workflowId: row.id }, {
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.text ? { text: filters.text } : {}),
+  });
+}
+
+function catalogHref(filters: CatalogFilterState): string {
+  return formatConsoleRoute("workflows.catalog", {}, {
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.text ? { text: filters.text } : {}),
+  });
 }
 
 /** Ordinary unmodified-click SPA navigation, mirroring the shell's link handling. */
@@ -44,17 +61,19 @@ function FieldType({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Not recorded"}</p>;
 }
 
-function provenanceOf(read: { provenance?: ReadProvenance }): ReadProvenance | undefined {
+function provenanceOf(read: { provenance?: WorkflowReadProvenance }): WorkflowReadProvenance | undefined {
   return read.provenance;
 }
 
 type ListState =
   | { status: "loading" }
-  | { status: ReadStatus; provenance?: ReadProvenance; message?: string; records: readonly WorkflowRecord[] };
+  | { status: "ready" | "partial" | "empty"; provenance?: WorkflowReadProvenance; records: readonly WorkflowRecord[] }
+  | { status: "forbidden" | "missing" | "unavailable"; message?: string; records: readonly [] };
 
 type DetailState =
   | { status: "loading" }
-  | { status: ReadStatus; provenance?: ReadProvenance; message?: string; record?: WorkflowRecord };
+  | { status: "ready"; provenance?: WorkflowReadProvenance; record: WorkflowRecord }
+  | { status: "forbidden" | "missing" | "unavailable"; message?: string };
 
 function useWorkflowsList(read: WorkflowsReadAdapter): ListState {
   const [state, setState] = useState<ListState>({ status: "loading", records: [] });
@@ -92,7 +111,7 @@ function useWorkflowDetail(read: WorkflowsReadAdapter, workflowId: string): Deta
   return state;
 }
 
-function CatalogTable({ rows, onNavigate }: { rows: readonly WorkflowCatalogRow[]; onNavigate?: (path: string) => void }) {
+function CatalogTable({ rows, onNavigate, detailHref }: { rows: readonly WorkflowCatalogRow[]; onNavigate?: (path: string) => void; detailHref: (row: Pick<WorkflowCatalogRow, "id">) => string }) {
   return (
     <div className="kn-workflows-table-scroll">
       <table>
@@ -170,10 +189,12 @@ const TABS: readonly { id: TabId; label: string }[] = [
   { id: "action-types", label: "Action types" },
 ];
 
-function CatalogView({ read, onNavigate }: { read: WorkflowsReadAdapter; onNavigate?: (path: string) => void }) {
+function CatalogView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; route: ConsoleRoute; onNavigate?: (path: string) => void }) {
+  // Filters are part of the address: they initialize from the route query and
+  // ride along on detail links so Back returns to the same filtered catalog.
   const [tab, setTab] = useState<TabId>("catalog");
-  const [status, setStatus] = useState("");
-  const [text, setText] = useState("");
+  const [status, setStatus] = useState(route.query.status ?? "");
+  const [text, setText] = useState(route.query.text ?? "");
   const result = useWorkflowsList(read);
   // WAI-ARIA tabs pattern: arrow keys move focus to the adjacent tab and
   // selection follows, so focus and aria-selected never diverge.
@@ -212,6 +233,11 @@ function CatalogView({ read, onNavigate }: { read: WorkflowsReadAdapter; onNavig
           </button>
         ))}
       </div>
+      {/* A successful empty read still carries its authoritative provenance;
+          the shared panel hides it for the empty state, so render it here. */}
+      {result.status === "empty" && result.provenance && (
+        <p>Source: {result.provenance.source || "Unknown"} · Observed: {result.provenance.observedAt || "Unknown"}{result.provenance.completeness ? ` · Completeness: ${result.provenance.completeness}` : ""}</p>
+      )}
       <ReadStatePanel
         label="Workflow catalog read"
         state={{ status: result.status, provenance: provenanceOf(result), message: result.message }}
@@ -219,8 +245,7 @@ function CatalogView({ read, onNavigate }: { read: WorkflowsReadAdapter; onNavig
         <p>Loaded workflow versions: {rows.length}</p>
         {result.provenance?.completeness && result.provenance.completeness !== "complete" && (
           <p>Loaded page completeness: {result.provenance.completeness}</p>
-        )}
-        {tab === "catalog" ? (
+        )}        {tab === "catalog" ? (
           <div id="kn-workflows-panel-catalog" role="tabpanel" aria-labelledby="kn-workflows-tab-catalog" tabIndex={0}>
             <form className="kn-workflows-filters" onSubmit={(event) => event.preventDefault()}>
               <label>
@@ -236,7 +261,7 @@ function CatalogView({ read, onNavigate }: { read: WorkflowsReadAdapter; onNavig
               </label>
             </form>
             {filtered.length > 0 ? (
-              <CatalogTable rows={filtered} onNavigate={onNavigate} />
+              <CatalogTable rows={filtered} onNavigate={onNavigate} detailHref={(row) => detailHrefWithFilters(row, { status, text })} />
             ) : (
               <p>No workflow versions match the current filters.</p>
             )}
@@ -254,14 +279,17 @@ function CatalogView({ read, onNavigate }: { read: WorkflowsReadAdapter; onNavig
 
 function DetailView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; route: ConsoleRoute; onNavigate?: (path: string) => void }) {
   // The id is the exact content-hash reference; the version is read from the
-  // record, never resolved by name/latest/first-record.
+  // record, never resolved by name/latest/first-record. The caller keys this
+  // component by workflowId so a changed reference remounts with fresh state.
   const workflowId = route.params.workflowId ?? "";
   const result = useWorkflowDetail(read, workflowId);
+  // Catalog filters carried on the detail link are restored on Back.
+  const backHref = catalogHref({ status: route.query.status ?? "", text: route.query.text ?? "" });
   const headingId = useId();
   const workflow = result.status === "ready" ? result.record : undefined;
   return (
     <section className="kn-console-screen kn-workflows-page" aria-labelledby={headingId}>
-      <a className="kn-workflows-back" href={formatConsoleRoute("workflows.catalog")} onClick={linkClickHandler(onNavigate)}>
+      <a className="kn-workflows-back" href={backHref} onClick={linkClickHandler(onNavigate)}>
         Back to catalog
       </a>
       <h1 id={headingId}>Workflow detail</h1>
@@ -299,7 +327,9 @@ function DetailView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; r
 
 /** Workflows catalog page for the production routes, reading the #2751 contract. */
 export function WorkflowsPage({ route, onNavigate, read = HTTP_WORKFLOWS_READ }: WorkflowsPageProps) {
+  // Keying the detail view by workflowId remounts it (resetting read state)
+  // when the reference changes; the catalog view keeps its filter state.
   return route.screenId === "workflows.detail"
-    ? <DetailView read={read} route={route} onNavigate={onNavigate} />
-    : <CatalogView read={read} onNavigate={onNavigate} />;
+    ? <DetailView key={route.params.workflowId} read={read} route={route} onNavigate={onNavigate} />
+    : <CatalogView read={read} route={route} onNavigate={onNavigate} />;
 }

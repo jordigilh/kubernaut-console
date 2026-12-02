@@ -91,7 +91,7 @@ function isRecord(value: unknown): value is WorkflowRecord {
     && typeof record.name === "string" && record.name !== "";
 }
 
-function sanitizeActionType(value: unknown): WorkflowActionType | undefined {
+function sanitizeActionType(value: unknown): WorkflowActionType | null | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "object") return null;
   const actionType = value as Record<string, unknown>;
@@ -104,7 +104,9 @@ function sanitizeActionType(value: unknown): WorkflowActionType | undefined {
 function sanitizeRecord(value: unknown): WorkflowRecord | null {
   if (!isRecord(value)) return null;
   const raw = value as Record<string, unknown>;
-  const record: WorkflowRecord = { id: raw.id, version: raw.version, name: raw.name };
+  // Required fields come from the narrowed record; optional fields project
+  // through the whitelist below.
+  const record: WorkflowRecord = { id: value.id, version: value.version, name: value.name };
   for (const field of ["description", "applicability", "whenNotToUse", "preconditions", "createdAt", "registeredAt"] as const) {
     if (raw[field] === undefined || raw[field] === null) continue;
     if (typeof raw[field] !== "string") return null;
@@ -183,7 +185,12 @@ export function createHttpWorkflowsReadAdapter(options?: { fetchImpl?: typeof fe
       if (!result.ok) return errorResult(result.status, "detail");
       const envelope = result.body as DetailEnvelope;
       const record = sanitizeRecord(envelope?.workflow);
-      if (record === null || record.id !== workflowId) {
+      // A malformed envelope is a contract mismatch (unavailable), never a
+      // missing record; only a valid record for a different id is missing.
+      if (record === null) {
+        return { status: "unavailable", message: CONTRACT_MISMATCH };
+      }
+      if (record.id !== workflowId) {
         return { status: "missing", message: "No workflow matches the requested reference." };
       }
       return { status: "ready", provenance: provenance(envelope), record };

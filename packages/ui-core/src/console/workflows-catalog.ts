@@ -85,7 +85,8 @@ export function filterCatalogRows(
  * with no stored action type contributes nothing.
  */
 export function actionTypeSummaries(workflows: readonly CatalogWorkflow[]): readonly ActionTypeSummary[] {
-  const summaries = new Map<string, ActionTypeSummary>();
+  // Mutable internal builder; the returned ActionTypeSummary stays readonly.
+  const summaries = new Map<string, ActionTypeSummary & { workflows: { id: string; version: string }[] }>();
   for (const workflow of workflows) {
     const actionType = workflow.actionType;
     if (!actionType) continue;
