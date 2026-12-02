@@ -23,6 +23,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
   const [loadingMore, setLoadingMore] = useState(false);
   const [page, setPage] = useState<AuditLifecyclePageRead | undefined>();
   const [events, setEvents] = useState<readonly AuditEventRecord[]>([]);
+  const [moreError, setMoreError] = useState<string | undefined>();
   // Revision guard: only the latest in-flight read may apply its result.
   const revision = useRef(0);
 
@@ -34,8 +35,17 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
     try {
       const result = await adapter.read(correlationId, { cursor, limit: 200 });
       if (current !== revision.current) return;
+      // A failed continuation keeps the already-loaded events and the prior
+      // page's continuation; only the error is surfaced (honest paging).
+      if (cursor && !result.lifecycle) {
+        setMoreError(result.message ?? "The next page could not be read.");
+        return;
+      }
+      setMoreError(undefined);
       setPage(result);
       setEvents((previous) => (cursor ? [...previous, ...(result.lifecycle?.events ?? [])] : result.lifecycle?.events ?? []));
+    } catch {
+      if (current === revision.current) setPage({ status: "unavailable", message: "The audit lifecycle read did not complete." });
     } finally {
       if (current === revision.current) {
         if (cursor) setLoadingMore(false);
@@ -44,17 +54,23 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
     }
   }, [adapter]);
 
-  // Deep link: read the seeded correlation once on mount.
+  // Deep link and history navigation: the URL's correlation is authoritative.
+  // A changed ?correlation= resets the screen to that correlation — the URL
+  // and the rendered trail must never silently disagree.
+  const loadedFromUrl = useRef<string | null>(null);
   useEffect(() => {
     const correlationId = route.query.correlation;
-    if (!adapter || !correlationId) return;
-    // Starting the fetch flips the loading flag synchronously; that is the
-    // intended mount-read pattern, not a cascading render.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (!adapter || !correlationId || loadedFromUrl.current === correlationId) return;
+    loadedFromUrl.current = correlationId;
+    // Syncing state with the browser URL is the intended effect use here;
+    // starting the fetch flips the loading flag synchronously.
+    setSubmitted(correlationId);
+    setInput(correlationId);
     void load(correlationId);
-    // Mount-only: the query form drives every later read.
+    // `adapter`/`load` are deliberately excluded: they are stable across
+    // renders, and this effect must only react to URL correlation changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [route.query.correlation]);
 
   if (!adapter) return <AuditTrailScreen route={route} />;
 
@@ -73,7 +89,9 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       : page
         ? {
             ...page,
-            status: page.hasMore === true ? ("partial" as const) : page.status,
+            // Staleness is the more specific honest signal: a stale page with
+            // more pages stays stale rather than being coerced to partial.
+            status: page.hasMore === true && page.status !== "stale" ? ("partial" as const) : page.status,
             lifecycle: page.lifecycle ? { ...page.lifecycle, events } : undefined,
           }
         : { status: "unavailable" as const, message: "The audit lifecycle read did not complete." };
@@ -96,9 +114,12 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         <>
           <AuditTrailScreen route={{ ...route, query: { ...route.query, correlation: submitted } }} read={read} auditAccess />
           {page?.hasMore === true && page.lifecycle && (
-            <button type="button" className="kn-audit-load-more" onClick={() => void load(submitted, page.nextCursor)} disabled={loadingMore || !page.nextCursor}>
-              {loadingMore ? "Loading…" : "Load more events"}
-            </button>
+            <>
+              <button type="button" className="kn-audit-load-more" onClick={() => void load(submitted, page.nextCursor)} disabled={loadingMore || !page.nextCursor}>
+                {loadingMore ? "Loading…" : "Load more events"}
+              </button>
+              {moreError && <p role="alert" className="kn-audit-more-error">{moreError} Loaded events are kept; retry the continuation.</p>}
+            </>
           )}
         </>
       )}
@@ -116,6 +137,10 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
   useEffect(() => {
     if (!adapter || !route.query.correlation) return;
     let active = true;
+    // A changed event reference or correlation must never transiently render
+    // the previous event's record under the new URL: reset to loading first.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRead({ status: "loading" });
     adapter.read(route.query.correlation ?? "", { limit: 200 })
       .then((page) => {
         if (!active) return;
@@ -123,7 +148,7 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         // not among the loaded records fails closed, never another record.
         const event = page.lifecycle?.events.find((item) => item.id === route.params.eventId);
         setRead(event
-          ? { ...page, status: page.hasMore === true ? "partial" : page.status, event }
+          ? { ...page, status: page.hasMore === true && page.status !== "stale" ? "partial" : page.status, event }
           : { status: "missing", message: "The event is not among the loaded records for this correlation ID." });
       })
       .catch(() => {

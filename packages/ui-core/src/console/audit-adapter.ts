@@ -45,7 +45,7 @@ interface ApiAuditEvent {
 }
 
 interface ApiAuditLifecyclePage {
-  state?: unknown; correlation_id?: unknown; case_id?: unknown;
+  state?: unknown; correlation_id?: unknown; case_id?: unknown; message?: unknown;
   completeness?: unknown; truncated?: unknown;
   retention?: { min_retention_days?: unknown; has_legal_hold?: unknown };
   paging?: { total?: unknown; limit?: unknown; offset?: unknown; has_more?: unknown; next_cursor?: unknown };
@@ -111,6 +111,17 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
   const state = string(body.state);
   const status = state !== undefined ? STATE_MAP[state] : undefined;
   if (status === undefined) return unavailable("The audit lifecycle read returned an unknown state.");
+  // State-only outcomes (contract): no records or provenance accompany them,
+  // and they must keep their honest label rather than fail shape validation.
+  if (status === "forbidden" || status === "unavailable" || status === "missing") {
+    return {
+      status,
+      message: string(body.message)
+        ?? (status === "forbidden" ? "The wired capability source does not include audit read access."
+          : status === "missing" ? "No lifecycle resolves for this correlation ID in scope."
+            : "The audit lifecycle read is unavailable."),
+    };
+  }
   const correlationId = string(body.correlation_id);
   const caseId = string(body.case_id);
   if (!Array.isArray(body.events) || !correlationId || !caseId) return unavailable("The audit lifecycle read returned a malformed page.");
@@ -125,7 +136,9 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
   const retention = body.retention;
   const retentionText = retention && typeof retention.min_retention_days === "number"
     ? `Minimum ${retention.min_retention_days} days${retention.has_legal_hold === true ? ", legal hold" : ""}`
-    : "Unknown";
+    : retention?.has_legal_hold === true
+      ? "Legal hold"
+      : "Unknown";
   const paging = body.paging;
   const pagingText = paging && typeof paging.total === "number"
     ? `${paging.total} event${paging.total === 1 ? "" : "s"} on record${paging.has_more === true ? ", more pages available" : ""}`

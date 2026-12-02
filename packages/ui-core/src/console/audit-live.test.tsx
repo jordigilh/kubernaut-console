@@ -113,4 +113,67 @@ describe("UT-CONSOLE-114-LIVE4: live audit event detail container", () => {
     expect(screen.getByText(/not among the loaded records/)).toBeVisible();
     expect(screen.queryByText(/Actor: operator-b/)).not.toBeInTheDocument();
   });
+
+  it("never renders the previous event's record under a new event URL (fail-closed navigation)", async () => {
+    const adapter = adapterWith(async () => page());
+    const { rerender } = render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-1", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText("Actor: operator-b")).toBeVisible());
+    rerender(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-2", "?correlation=corr-1")!} adapter={adapter} />);
+    expect(screen.queryByText("Actor: operator-b")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/Missing or out of scope/)).toBeVisible());
+  });
+
+  it("follows a changed ?correlation= in the URL instead of keeping the old trail", async () => {
+    let readCount = 0;
+    const adapter = adapterWith(async (correlationId) => {
+      readCount += 1;
+      return page({
+        correlationId,
+        lifecycle: { correlationId, caseId: "case-1", events: [{ ...event, correlationId }] },
+      });
+    });
+    const { rerender } = render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText("Event ID: evt-1")).toBeVisible());
+    rerender(<AuditTrailLiveScreen route={parseConsoleRoute("/audit", "?correlation=corr-2")!} adapter={adapter} />);
+    await waitFor(() => expect(adapter.read).toHaveBeenLastCalledWith("corr-2", { limit: 200 }));
+    await waitFor(() => expect(screen.getAllByText("Correlation ID: corr-2").length).toBeGreaterThan(0));
+    expect(readCount).toBe(2);
+  });
+
+  it("keeps loaded events and surfaces the error when a continuation fails", async () => {
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      return call === 1
+        ? page({ hasMore: true, nextCursor: "cur-expired" })
+        : { status: "unavailable", message: "The cursor has expired." };
+    });
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByText(/cursor has expired/)).toBeVisible());
+    expect(screen.getByText("Event ID: evt-1")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Load more events" })).toBeEnabled();
+  });
+
+  it("renders an unavailable state when the adapter itself rejects", async () => {
+    const adapter = { read: vi.fn(async () => { throw new Error("boom"); }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText(/Unavailable/)).toBeVisible());
+    expect(screen.getByText(/did not complete/)).toBeVisible();
+  });
+
+  it("keeps a stale page stale even when more pages remain", async () => {
+    const adapter = adapterWith(async () => page({ status: "stale", hasMore: true, nextCursor: "cur-2" }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-1")).toBeVisible());
+    expect(screen.getByText(/Stale/)).toBeVisible();
+    expect(screen.queryByText(/Partial/)).not.toBeInTheDocument();
+  });
 });

@@ -152,8 +152,25 @@ describe("UT-CONSOLE-114-LIVE2: adapter fails closed on every ambiguity (AU-9/AC
   });
 
   it("treats a service actor without acting_user as a service actor", async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse(apiPage({ events: [{ ...apiEvent, actor: { kind: "service", name: "svc" }, acting_user: undefined }] })));
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ events: [{ ...apiEvent, actor: { kind: "service", name: "svc" }, acting_user: undefined }] })));
     const read: AuditLifecyclePageRead = await adapterWith(fetchImpl).read("corr-1");
     expect(read.lifecycle?.events[0].actor).toEqual({ kind: "service", name: "svc" });
+  });
+
+  it("keeps in-band state-only outcomes honest on a 200 (AC-6 label preserved)", async () => {
+    const forbidden = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "forbidden", message: "SAR denial" }));
+    const forbiddenRead = await adapterWith(forbidden).read("corr-1");
+    expect(forbiddenRead).toMatchObject({ status: "forbidden", message: "SAR denial" });
+    expect(forbiddenRead.lifecycle).toBeUndefined();
+    const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "missing" }));
+    expect((await adapterWith(missing).read("corr-1")).status).toBe("missing");
+    const down = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "unavailable" }));
+    expect((await adapterWith(down).read("corr-1")).status).toBe("unavailable");
+  });
+
+  it("renders a legal hold without numeric retention days", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ retention: { has_legal_hold: true } })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.retention).toBe("Legal hold");
   });
 });
