@@ -173,7 +173,7 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   test("workflows detail route has no critical accessibility violations", async ({
     page,
   }) => {
-    await page.goto("/workflows/wf-a?version=2.3.1");
+    await page.goto("/workflows/wf-a");
     await page.waitForLoadState("networkidle");
 
     const results = await new AxeBuilder({ page })
@@ -223,11 +223,11 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
     await expect(page.getByRole("link", { name: "Back to catalog" })).toBeVisible();
   });
 
-  test("workflows detail fails closed for an unknown version", async ({ page }) => {
-    await page.goto("/workflows/wf-a?version=9.9.9");
+  test("workflows detail fails closed for an unknown id", async ({ page }) => {
+    await page.goto("/workflows/wf-unknown");
     await page.waitForLoadState("networkidle");
-    // The stub serves the 2.3.1 record for any detail request; the adapter
-    // must reject the version mismatch as missing, never substitute.
+    // The stub serves the wf-a record for any detail request; the adapter
+    // must reject the id mismatch as missing, never substitute.
     await expect(page.getByRole("alert")).toBeVisible();
     await expect(page.getByText(/Workflow version:/)).toBeHidden();
   });

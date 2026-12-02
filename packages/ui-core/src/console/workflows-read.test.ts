@@ -53,13 +53,13 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
     expect(empty.records).toEqual([]);
   });
 
-  it("reads the detail envelope and echoes only the exact requested id+version", async () => {
+  it("reads the detail envelope and echoes only the exact requested id", async () => {
     const { read } = adapterWith(200, { state: "ready", observedAt: "2026-12-01T12:00:00Z", workflow: record });
-    const ok = await read.get(record.id, "2.3.1");
+    const ok = await read.get(record.id);
     expect(ok.status).toBe("ready");
     if (ok.status === "ready") expect(ok.record).toEqual(record);
-    // A response for a different version than requested is missing, never substituted.
-    const mismatched = await read.get(record.id, "9.9.9");
+    // A response for a different id than requested is missing, never substituted.
+    const mismatched = await read.get("wf-other");
     expect(mismatched).toMatchObject({ status: "missing" });
   });
 
@@ -67,7 +67,7 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
     [401, "forbidden", "forbidden"], [403, "forbidden", "forbidden"], [404, "missing", "missing"], [400, "unavailable", "missing"], [429, "unavailable", "unavailable"], [500, "unavailable", "unavailable"], [503, "unavailable", "unavailable"],
   ] as const)("maps HTTP %i to list=%s detail=%s (kubernaut#2752 taxonomy)", async (http, listExpected, detailExpected) => {
     const list = await adapterWith(http, {}).read.list();
-    const detail = await adapterWith(http, {}).read.get("wf", "1.0.0");
+    const detail = await adapterWith(http, {}).read.get("wf");
     expect(list.status).toBe(listExpected);
     expect(detail.status).toBe(detailExpected);
   });
@@ -81,7 +81,7 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
       const result = await adapterWith(200, body).read.list();
       expect(result.status).toBe("unavailable");
     }
-    expect((await adapterWith(200, { workflow: { ...record, version: "other" } }).read.get(record.id, record.version)).status).toBe("missing");
+    expect((await adapterWith(200, { workflow: { ...record, id: "wf-other" } }).read.get(record.id)).status).toBe("missing");
   });
 
   it("treats a null actionType as absent, never as a mismatch", async () => {
@@ -91,11 +91,11 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
     expect(result.records[0].actionType).toBeUndefined();
   });
 
-  it("sends exact-version detail requests with encoded references and same-origin credentials", async () => {
+  it("sends id-only detail requests with encoded references and same-origin credentials", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ state: "ready", workflow: record }), { status: 200 })) as unknown as typeof fetch;
-    await createHttpWorkflowsReadAdapter({ fetchImpl }).get("wf/odd id", "1.0.0");
+    await createHttpWorkflowsReadAdapter({ fetchImpl }).get("wf/odd id");
     expect(fetchImpl).toHaveBeenCalledWith(
-      "/api/v1/console/workflows/wf%2Fodd%20id?version=1.0.0",
+      "/api/v1/console/workflows/wf%2Fodd%20id",
       expect.objectContaining({ credentials: "same-origin", headers: expect.objectContaining({ Accept: "application/json" }) }),
     );
   });

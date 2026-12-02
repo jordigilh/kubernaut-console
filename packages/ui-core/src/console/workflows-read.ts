@@ -56,8 +56,14 @@ export type WorkflowDetailResult =
 /** Read-only catalog access; the page never mutates anything. */
 export interface WorkflowsReadAdapter {
   list(): Promise<WorkflowListResult>;
-  /** Exact id+version resolution; absent/unknown version must be missing, never latest. */
-  get(workflowId: string, version: string): Promise<WorkflowDetailResult>;
+  /**
+   * Resolve one workflow by its exact content-hash id. The id is 1:1 with the
+   * version under the content-hash identity model (maintainer decision,
+   * 2026-12-02: clean deployments, no back-compat surface), so the version is
+   * read from the record, not supplied by the caller. Unknown id = missing,
+   * never latest/first-record.
+   */
+  get(workflowId: string): Promise<WorkflowDetailResult>;
 }
 
 interface ListEnvelope {
@@ -171,14 +177,14 @@ export function createHttpWorkflowsReadAdapter(options?: { fetchImpl?: typeof fe
       const partial = envelope.state === "partial" || envelope.completeness === "partial";
       return { status: partial ? "partial" : "ready", provenance: provenance(envelope), records };
     },
-    async get(workflowId, version) {
-      const url = `${baseUrl}/${encodeURIComponent(workflowId)}?version=${encodeURIComponent(version)}`;
+    async get(workflowId) {
+      const url = `${baseUrl}/${encodeURIComponent(workflowId)}`;
       const result = await fetchJson(fetchImpl, url);
       if (!result.ok) return errorResult(result.status, "detail");
       const envelope = result.body as DetailEnvelope;
       const record = sanitizeRecord(envelope?.workflow);
-      if (record === null || record.id !== workflowId || record.version !== version) {
-        return { status: "missing", message: "No workflow version matches the requested reference." };
+      if (record === null || record.id !== workflowId) {
+        return { status: "missing", message: "No workflow matches the requested reference." };
       }
       return { status: "ready", provenance: provenance(envelope), record };
     },

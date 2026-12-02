@@ -24,8 +24,8 @@ export interface WorkflowsPageProps {
   read?: WorkflowsReadAdapter;
 }
 
-function detailHref(row: Pick<WorkflowCatalogRow, "id" | "version">): string {
-  return formatConsoleRoute("workflows.detail", { workflowId: row.id }, { version: row.version });
+function detailHref(row: Pick<WorkflowCatalogRow, "id">): string {
+  return formatConsoleRoute("workflows.detail", { workflowId: row.id });
 }
 
 /** Ordinary unmodified-click SPA navigation, mirroring the shell's link handling. */
@@ -74,17 +74,12 @@ function useWorkflowsList(read: WorkflowsReadAdapter): ListState {
   return state;
 }
 
-function useWorkflowDetail(read: WorkflowsReadAdapter, workflowId: string, version: string): DetailState {
+function useWorkflowDetail(read: WorkflowsReadAdapter, workflowId: string): DetailState {
   const [state, setState] = useState<DetailState>({ status: "loading" });
   useEffect(() => {
     let active = true;
-    // An absent/empty version never resolves to latest/first record.
-    if (!version) {
-      setState({ status: "missing", message: `No workflow version is recorded for workflowId: ${workflowId} (no version supplied).` });
-      return;
-    }
     setState({ status: "loading" });
-    read.get(workflowId, version).then((result) => {
+    read.get(workflowId).then((result) => {
       if (!active) return;
       if (result.status === "ready") {
         setState({ status: "ready", provenance: result.provenance, record: result.record });
@@ -93,7 +88,7 @@ function useWorkflowDetail(read: WorkflowsReadAdapter, workflowId: string, versi
       }
     });
     return () => { active = false; };
-  }, [read, workflowId, version]);
+  }, [read, workflowId]);
   return state;
 }
 
@@ -258,11 +253,10 @@ function CatalogView({ read, onNavigate }: { read: WorkflowsReadAdapter; onNavig
 }
 
 function DetailView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; route: ConsoleRoute; onNavigate?: (path: string) => void }) {
+  // The id is the exact content-hash reference; the version is read from the
+  // record, never resolved by name/latest/first-record.
   const workflowId = route.params.workflowId ?? "";
-  // The version must be supplied in the query and non-empty; an absent, empty
-  // or whitespace-only version never resolves to latest/first record.
-  const version = (route.query.version ?? "").trim();
-  const result = useWorkflowDetail(read, workflowId, version);
+  const result = useWorkflowDetail(read, workflowId);
   const headingId = useId();
   const workflow = result.status === "ready" ? result.record : undefined;
   return (

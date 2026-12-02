@@ -20,8 +20,8 @@ function readyAdapter(overrides?: Partial<Record<"list" | "get", ReturnType<Work
 }
 
 const catalogRoute: ConsoleRoute = { screenId: "workflows.catalog", params: {}, query: {} };
-function detailRoute(workflowId: string, version?: string): ConsoleRoute {
-  return { screenId: "workflows.detail", params: { workflowId }, query: version === undefined ? {} : { version } };
+function detailRoute(workflowId: string): ConsoleRoute {
+  return { screenId: "workflows.detail", params: { workflowId }, query: {} };
 }
 
 // Record/provenance content that must never render in a fail-closed state.
@@ -123,9 +123,9 @@ describe("UT-CONSOLE-113-011: catalog tabs and filters", () => {
     render(<WorkflowsPage route={catalogRoute} read={readyAdapter()} onNavigate={onNavigate} />);
     await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());
     const link = screen.getByRole("link", { name: "Open workflow wf-a version 2.3.1" });
-    expect(link).toHaveAttribute("href", "/workflows/wf-a?version=2.3.1");
+    expect(link).toHaveAttribute("href", "/workflows/wf-a");
     fireEvent.click(link);
-    expect(onNavigate).toHaveBeenCalledWith("/workflows/wf-a?version=2.3.1");
+    expect(onNavigate).toHaveBeenCalledWith("/workflows/wf-a");
     fireEvent.click(link, { metaKey: true });
     expect(onNavigate).toHaveBeenCalledTimes(1);
   });
@@ -135,7 +135,7 @@ describe("UT-CONSOLE-113-012: detail resolution is exact and fails closed", () =
   afterEach(cleanup);
 
   it("renders only supplied fields for an exact ID and version", async () => {
-    render(<WorkflowsPage route={detailRoute("wf-a", "2.3.1")} read={readyAdapter()} />);
+    render(<WorkflowsPage route={detailRoute("wf-a")} read={readyAdapter()} />);
     await waitFor(() => expect(screen.getByText("Workflow version: 2.3.1")).toBeInTheDocument());
     expect(screen.getByText("Status: Active")).toBeInTheDocument();
     expect(screen.getByText("Created: 2026-01-01T00:00:00Z")).toBeInTheDocument();
@@ -145,20 +145,20 @@ describe("UT-CONSOLE-113-012: detail resolution is exact and fails closed", () =
   });
 
   it("renders not recorded for absent action type and registered timestamp", async () => {
-    render(<WorkflowsPage route={detailRoute("wf-c", "1.0.0")} read={readyAdapter({ get: { status: "ready", provenance: PROVENANCE, record: records[2] } })} />);
+    render(<WorkflowsPage route={detailRoute("wf-c")} read={readyAdapter({ get: { status: "ready", provenance: PROVENANCE, record: records[2] } })} />);
     await waitFor(() => expect(screen.getByText("Action type: Not recorded")).toBeInTheDocument());
     expect(screen.getByText("Registered: Not recorded")).toBeInTheDocument();
   });
 
   it("renders an action type without a description as its name alone", async () => {
-    render(<WorkflowsPage route={detailRoute("wf-b", "1.4.0")} read={readyAdapter({ get: { status: "ready", provenance: PROVENANCE, record: records[1] } })} />);
+    render(<WorkflowsPage route={detailRoute("wf-b")} read={readyAdapter({ get: { status: "ready", provenance: PROVENANCE, record: records[1] } })} />);
     await waitFor(() => expect(screen.getByText("GracefulRestart")).toBeInTheDocument());
     expect(screen.queryByText(/—/)).not.toBeInTheDocument();
   });
 
   it("renders the stored whenNotToUse and preconditions fields when supplied", async () => {
     const withGuardrails = { ...records[0], whenNotToUse: "Do not use during maintenance windows", preconditions: "PVC must be bound" };
-    render(<WorkflowsPage route={detailRoute("wf-a", "2.3.1")} read={readyAdapter({ get: { status: "ready", provenance: PROVENANCE, record: withGuardrails } })} />);
+    render(<WorkflowsPage route={detailRoute("wf-a")} read={readyAdapter({ get: { status: "ready", provenance: PROVENANCE, record: withGuardrails } })} />);
     await waitFor(() => expect(screen.getByText("When not to use: Do not use during maintenance windows")).toBeInTheDocument());
     expect(screen.getByText("Preconditions: PVC must be bound")).toBeInTheDocument();
   });
@@ -179,7 +179,7 @@ describe("UT-CONSOLE-113-012: detail resolution is exact and fails closed", () =
 
   it("places Back to catalog above the title and keeps modified clicks native", async () => {
     const onNavigate = vi.fn();
-    render(<WorkflowsPage route={detailRoute("wf-a", "2.3.1")} read={readyAdapter()} onNavigate={onNavigate} />);
+    render(<WorkflowsPage route={detailRoute("wf-a")} read={readyAdapter()} onNavigate={onNavigate} />);
     await waitFor(() => expect(screen.getByText("Workflow version: 2.3.1")).toBeInTheDocument());
     const back = screen.getByRole("link", { name: "Back to catalog" });
     const heading = screen.getByRole("heading", { name: "Workflow detail", level: 1 });
@@ -192,32 +192,20 @@ describe("UT-CONSOLE-113-012: detail resolution is exact and fails closed", () =
   });
 
   it.each([
-    ["absent version", detailRoute("wf-a")],
-    ["empty version", detailRoute("wf-a", "")],
-    ["whitespace version", detailRoute("wf-a", "   ")],
-  ])("fails closed for %s without reading anything", async (_name, route) => {
-    const read = { list: vi.fn(), get: vi.fn() } as unknown as WorkflowsReadAdapter;
-    render(<WorkflowsPage route={route} read={read} />);
-    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
-    // ASVS V5 / FedRAMP AC-3/AC-4 analog: no record, provenance or field from
-    // any other workflow version is rendered, and nothing is fetched.
-    expect(screen.queryByText(ANY_RECORD)).not.toBeInTheDocument();
-    expect(read.get).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["unknown version", { status: "missing" as const, message: "No workflow version matches the requested reference." }],
+    ["unknown workflow id", { status: "missing" as const, message: "No workflow matches the requested reference." }],
     ["denied read", { status: "forbidden" as const, message: "The workflow catalog read was denied (HTTP 403)." }],
     ["unavailable read", { status: "unavailable" as const, message: "The workflow catalog read is not available (HTTP 503)." }],
   ])("withholds records and provenance for %s", async (_name, result) => {
-    render(<WorkflowsPage route={detailRoute("wf-z", "9.9.9")} read={readyAdapter({ get: result })} />);
+    render(<WorkflowsPage route={detailRoute("wf-z")} read={readyAdapter({ get: result })} />);
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    // ASVS V5 / FedRAMP AC-3/AC-4 analog: no record, provenance or field from
+    // any other workflow is rendered.
     expect(screen.queryByText(ANY_RECORD)).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to catalog" })).toBeInTheDocument();
   });
 
   it("echoes only the requested reference, never another record", async () => {
-    render(<WorkflowsPage route={detailRoute("wf-z", "1.2.3")} read={readyAdapter({ get: { status: "missing", message: "No workflow version matches the requested reference." } })} />);
+    render(<WorkflowsPage route={detailRoute("wf-z")} read={readyAdapter({ get: { status: "missing", message: "No workflow matches the requested reference." } })} />);
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
     expect(screen.queryByText(/wf-a|wf-b|wf-c/)).not.toBeInTheDocument();
   });
