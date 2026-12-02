@@ -8,7 +8,7 @@ const port = Number(process.env.CONSOLE_PRODUCTION_PORT || 43873);
 
 export default defineConfig({
   testDir: "./e2e/console-foundation",
-  testMatch: "**/chat-memory.production.spec.ts",
+  testMatch: "**/*.production.spec.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
