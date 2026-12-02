@@ -480,7 +480,6 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     reviewedContentVersion: "rar-demo-04/review-v1",
     relatedEvidence: {
       status: "empty",
-      data: fixtureEvidenceState([]),
       observedAt: OBSERVED_AT,
     },
     decision: {

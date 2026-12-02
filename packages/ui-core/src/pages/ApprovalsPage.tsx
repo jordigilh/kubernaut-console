@@ -84,10 +84,10 @@ export function ApprovalsPage({ adapter, onOpenRequest, refreshToken = 0 }: Prop
   const rows = readState.data.filter((item) => {
     if (statusFilter === "pending" && item.status !== "pending") return false;
     if (!normalizedQuery) return true;
-    // Live search covers only fields the compact list DTO supplies; the
-    // fixture preview keeps its full field set.
+    // Live search covers only fields the compact list DTO supplies (the
+    // namespace is the RAR's own identity context, also displayed).
     const haystack = isLive
-      ? [item.id, item.parentRequestId, renderStatus(item.status)]
+      ? [item.id, item.namespace, item.parentRequestId, renderStatus(item.status)]
       : [
           item.id,
           item.parentRequestId,
@@ -126,7 +126,7 @@ export function ApprovalsPage({ adapter, onOpenRequest, refreshToken = 0 }: Prop
                 type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={isLive ? "Request, parent request or status" : "Request, target, source or submitter"}
+                placeholder={isLive ? "Request, namespace, parent request or status" : "Request, target, source or submitter"}
               />
             </label>
             <label>

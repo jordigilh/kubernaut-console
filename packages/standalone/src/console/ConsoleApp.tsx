@@ -146,7 +146,7 @@ export function ConsoleApp({
           <ConsoleRouteNotFound />
         ) : (
           !isChat && (approvals && isApprovalsRoute(route.screenId)
-            ? <LiveApprovalsRoute route={route} approvals={approvals} />
+            ? <LiveApprovalsRoute route={route} navigate={navigate} approvals={approvals} />
             : <NotLiveReadyScreen route={route} />)
         )}
       </div>
@@ -159,27 +159,36 @@ function isApprovalsRoute(screenId: string): boolean {
 }
 
 /**
- * #163: the live independent RAR review. The React key carries the trusted
- * session generation, so a generation change (re-auth, sid rotation,
- * reviewer change) remounts the pages with a fresh adapter and fences all
- * prior in-memory state — review data, reason drafts and decision receipts
- * from a prior session cannot appear. Everything is in-memory only.
+ * #163: the live independent RAR review. The route is the single source of
+ * truth for inbox vs review (normal browser Back/Forward and reload
+ * semantics); the React key carries the trusted session generation, so a
+ * generation change (re-auth, sid rotation, reviewer change) remounts the
+ * pages with a fresh adapter and fences all prior in-memory state — review
+ * data, reason drafts and decision receipts from a prior session cannot
+ * appear. Everything is in-memory only.
  */
-function LiveApprovalsRoute({ route, approvals }: { route: ConsoleRoute; approvals: ApprovalsSessionProps }) {
+function LiveApprovalsRoute({
+  route,
+  navigate,
+  approvals,
+}: {
+  route: ConsoleRoute;
+  navigate: (path: string) => void;
+  approvals: ApprovalsSessionProps;
+}) {
   const { snapshot } = approvals;
-  const [reviewRequestId, setReviewRequestId] = useState<string | null>(
-    route.screenId === "approvals.review" ? (route.params.requestId ?? null) : null,
-  );
   const [refresh, setRefresh] = useState(0);
+  const reviewRequestId = route.screenId === "approvals.review" ? (route.params.requestId ?? null) : null;
 
-  // A direct link to /approvals/review/:requestId navigates the review page;
-  // returning to the inbox re-lists.
-  useEffect(() => {
-    setReviewRequestId(route.screenId === "approvals.review" ? (route.params.requestId ?? null) : null);
-  }, [route.screenId, route.params.requestId]);
+  const openRequest = (requestId: string) => {
+    navigate(formatConsoleRoute("approvals.review", { requestId }));
+  };
+  const back = () => {
+    setRefresh((value) => value + 1);
+    navigate(formatConsoleRoute("approvals.inbox"));
+  };
 
-  if (snapshot.phase === "verifying") {
-    return (
+  if (snapshot.phase === "verifying") {    return (
       <section className="kn-console-screen" role="status" aria-label="Verifying session">
         <h1>Approvals</h1>
         <p>Verifying your session before approval requests are read…</p>
@@ -211,11 +220,6 @@ function LiveApprovalsRoute({ route, approvals }: { route: ConsoleRoute; approva
     );
   }
 
-  const back = () => {
-    setReviewRequestId(null);
-    setRefresh((value) => value + 1);
-  };
-
   // The generation key remounts the pages on every session change.
   return reviewRequestId ? (
     <ApprovalReviewPage
@@ -229,7 +233,7 @@ function LiveApprovalsRoute({ route, approvals }: { route: ConsoleRoute; approva
     <ApprovalsPage
       key={`inbox-${snapshot.generation}`}
       adapter={snapshot.adapter}
-      onOpenRequest={setReviewRequestId}
+      onOpenRequest={openRequest}
       refreshToken={refresh}
     />
   );

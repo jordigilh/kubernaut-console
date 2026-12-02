@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "./ConsoleApp";
 
 const CHAT_LABEL = "chat-stub";
@@ -170,7 +170,7 @@ describe("UT-CONSOLE-169-052: in-memory theme preview", () => {
 // #163: live approvals routing
 // ────────────────────────────────────────────────────────────────────────────
 
-function liveApprovalsAdapter() {
+function liveApprovalsAdapter(): import("@kubernaut/ui-core").ApprovalReviewAdapter {
   return {
     source: "live" as const,
     now: () => Date.parse("2026-12-02T00:00:00Z"),
@@ -179,6 +179,7 @@ function liveApprovalsAdapter() {
       data: [
         {
           id: "rar-rr-1",
+          namespace: "kubernaut-system",
           parentRequestId: "rr-1",
           target: { kind: null, name: null, namespace: null },
           source: { clusterId: null, environment: null },
@@ -199,11 +200,11 @@ function liveApprovalsAdapter() {
   };
 }
 
-function activeApprovalsSession(adapter = liveApprovalsAdapter()) {
+function activeApprovalsSession(adapter: import("@kubernaut/ui-core").ApprovalReviewAdapter = liveApprovalsAdapter()): import("./ConsoleApp").ApprovalsSessionProps {
   return {
     snapshot: {
-      phase: "active" as const,
-      reviewer: { displayName: "Op B", principal: "iss\u0000sub-op-b", role: "reviewer" as const },
+      phase: "active",
+      reviewer: { displayName: "Op B", principal: "iss\u0000sub-op-b", role: "reviewer" },
       generation: "gen-1",
       adapter,
       reverifyNote: null,

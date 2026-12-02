@@ -116,7 +116,7 @@ function liveItem(overrides: Partial<import("../lib/approval-review").ApprovalLi
   };
 }
 
-function liveListAdapter(state: ApprovalReadState<readonly import("../lib/approval-review").ApprovalListItem[]>) {
+function liveListAdapter(state: ApprovalReadState<readonly import("../lib/approval-review").ApprovalListItem[]>): import("../lib/approval-review").ApprovalReviewAdapter {
   return {
     source: "live",
     list: async () => state,

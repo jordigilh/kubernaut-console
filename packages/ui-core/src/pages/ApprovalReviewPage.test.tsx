@@ -414,7 +414,7 @@ describe("ApprovalReviewPage scope fencing", () => {
 
   it("ignores evidence from an earlier visit after navigating A to B to A", async () => {
     const base = createApprovalFixtureAdapter();
-    const evidence = deferred<ApprovalReadState<readonly import("../lib/approval-review").ApprovalEvidenceItem[]>>();
+    const evidence = deferred<ApprovalReadState<import("../lib/approval-review").ApprovalRelatedEvidence>>();
     const adapter: ApprovalReviewAdapter = { ...base, retryEvidence: vi.fn(() => evidence.promise) };
     const page = (id: string) => <ApprovalReviewPage adapter={adapter} requestId={id} reviewer={FIXTURE_REVIEWER} onBack={vi.fn()} />;
     const view = render(page("rar-demo-02"));
@@ -424,7 +424,7 @@ describe("ApprovalReviewPage scope fencing", () => {
     await screen.findByText("StatefulSet/orders-db");
     view.rerender(page("rar-demo-02"));
     await screen.findByText("Deployment/demo-operator");
-    await act(async () => evidence.resolve({ status: "ready", observedAt: "2026-10-31T14:00:00Z", data: [{ id: "old", occurredAt: null, category: "fixture", summary: "Evidence from the previous visit", actor: null, redacted: false }] }));
+    await act(async () => evidence.resolve({ status: "ready", observedAt: "2026-10-31T14:00:00Z", data: { kind: "items", data: [{ id: "old", occurredAt: null, category: "fixture", summary: "Evidence from the previous visit", actor: null, redacted: false }] } }));
     expect(screen.queryByText(/Evidence from the previous visit/)).not.toBeInTheDocument();
     expect(screen.getByText("Related evidence is unavailable", { selector: "strong" })).toBeInTheDocument();
   });
@@ -516,10 +516,10 @@ describe("ApprovalReviewPage scope fencing", () => {
 
   it("ignores late evidence after request scope changes", async () => {
     const base = createApprovalFixtureAdapter();
-    const evidence = deferred<ApprovalReadState<readonly []>>();
+    const evidence = deferred<ApprovalReadState<import("../lib/approval-review").ApprovalRelatedEvidence>>();
     const adapter: ApprovalReviewAdapter = {
       ...base,
-      retryEvidence: vi.fn(() => evidence.promise as Promise<ApprovalReadState<readonly import("../lib/approval-review").ApprovalEvidenceItem[]>>),
+      retryEvidence: vi.fn(() => evidence.promise),
     };
     const view = renderReview(adapter, "rar-demo-02");
 
@@ -534,7 +534,7 @@ describe("ApprovalReviewPage scope fencing", () => {
       />,
     );
     expect(await screen.findByText("StatefulSet/orders-db")).toBeInTheDocument();
-    await act(async () => evidence.resolve({ status: "ready", data: [], observedAt: "2026-10-31T14:00:00Z" }));
+    await act(async () => evidence.resolve({ status: "ready", data: { kind: "items", data: [] }, observedAt: "2026-10-31T14:00:00Z" }));
     expect(screen.queryByTestId("approval-evidence-evt-demo-02")).not.toBeInTheDocument();
     expect(screen.getByText(/event identifier is not supplied/i)).toBeInTheDocument();
   });
@@ -598,6 +598,7 @@ describe("ApprovalReviewPage scope fencing", () => {
 function liveReview(overrides: Partial<ApprovalReview> = {}): ApprovalReview {
   return {
     id: "rar-rr-1",
+    requestNamespace: "kubernaut-system",
     uid: null,
     parentRequestId: "rr-1",
     target: { kind: "Deployment", name: "checkout-api", namespace: "payments" },

@@ -106,12 +106,13 @@ describe("scoped client approvals extensions (#163)", () => {
     // The reply dispatch is the next fetch invocation after the SSE response.
     let toolsCallSeen = false;
     const wrappedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const body = read(init);
+      const body = read(init) as { id?: number | string; method?: string };
+      const isReplyDispatch = body.method === undefined && body.id === "srv-1";
       if (body.method === "tools/call" && !toolsCallSeen) {
         toolsCallSeen = true;
         return fetchFn(input, init);
       }
-      if (toolsCallSeen && body.method === "ping" || body.id === "srv-1") {
+      if (isReplyDispatch) {
         return new Response("denied", { status: 401, statusText: "Unauthorized" });
       }
       return fetchFn(input, init);
@@ -120,7 +121,7 @@ describe("scoped client approvals extensions (#163)", () => {
       authMode: "proxy",
       fetchFn: wrappedFetch,
       onBackendIncarnation: () => {},
-      onServerDispatchError: (error, info) => dispatchErrors.push({ error, info }),
+      onServerDispatchError: (error: { code: number; message: string } | undefined, info) => dispatchErrors.push({ error: error ?? { code: -1, message: "unknown" }, info }),
     });
     const pending = client.call("kubernaut_list_approval_requests", {});
     await vi.runAllTimersAsync();
@@ -130,7 +131,7 @@ describe("scoped client approvals extensions (#163)", () => {
     expect(result.result).toEqual({ ok: true });
     // The channel carried the genuine 401 with both request ids.
     expect(dispatchErrors).toHaveLength(1);
-    expect(dispatchErrors[0].error.code).toBe(401);
+    expect(dispatchErrors[0].error?.code).toBe(401);
     expect(dispatchErrors[0].info.requestId).toBe("srv-1");
     expect(typeof dispatchErrors[0].info.enclosingRequestId).toBe("number");
   });

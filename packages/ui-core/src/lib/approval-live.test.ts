@@ -66,7 +66,7 @@ describe("approval-live list mapping", () => {
         { name: "rar-b", namespace: "ns", decision: "Approved", remediation_request: "rr-b", workflow_confidence: 0.7 },
       ],
       count: 2,
-    })) as unknown as ApprovalLiveCall;
+    })) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const state = await adapter.list();
@@ -100,7 +100,7 @@ describe("approval-live list mapping", () => {
         { name: "rar-x", decision: "DeprecatedValue", remediation_request: "rr-x", workflow_confidence: 0.5 },
       ],
       count: 2,
-    })) as unknown as ApprovalLiveCall;
+    })) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const state = await adapter.list();
@@ -114,7 +114,7 @@ describe("approval-live list mapping", () => {
 
 describe("approval-live read mapping", () => {
   it("surfaces the RAR's own namespace in the detail read without borrowing it as target scope", async () => {
-    const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
     if (state.status !== "ready") throw new Error("expected ready");
     expect(state.data.requestNamespace).toBe("kubernaut-system");
@@ -123,7 +123,7 @@ describe("approval-live read mapping", () => {
   });
 
   it("maps the detail read with unknowns explicit and a display-only fingerprint", async () => {
-    const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const state = await adapter.read("rar-rr-1");
@@ -145,7 +145,7 @@ describe("approval-live read mapping", () => {
   });
 
   it("downgrades to partial only for missing workflowConfidence (notSupplied partition)", async () => {
-    const call = vi.fn(async () => toolResult(pendingDetailDto({ workflow_confidence: undefined }))) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => toolResult(pendingDetailDto({ workflow_confidence: undefined }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const state = await adapter.read("rar-rr-1");
@@ -158,7 +158,7 @@ describe("approval-live read mapping", () => {
     const call = vi.fn(async () => toolResult(pendingDetailDto({
       parent_evidence: { state: "unavailable", complete: false },
       rca_confidence: undefined,
-    }))) as unknown as ApprovalLiveCall;
+    }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const state = await adapter.read("rar-rr-1");
@@ -172,7 +172,7 @@ describe("approval-live read mapping", () => {
   it("marks truncated parent evidence partial with a named missing field", async () => {
     const call = vi.fn(async () => toolResult(pendingDetailDto({
       parent_evidence: { state: "complete", complete: false, truncated: true },
-    }))) as unknown as ApprovalLiveCall;
+    }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const state = await adapter.read("rar-rr-1");
@@ -187,7 +187,7 @@ describe("approval-live read mapping", () => {
   });
 
   it("maps an unknown-name read to unavailable, never guessed as missing", async () => {
-    const call = vi.fn(async () => errorResult(-1, "some unclassified backend error")) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => errorResult(-1, "some unclassified backend error")) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const state = await adapter.read("rar-nope");
@@ -211,7 +211,7 @@ describe("approval-live read/list error classification (verified markers only)",
   for (const { name, result, expected, authLost } of cases) {
     it(`classifies ${name} as ${expected}`, async () => {
       const onAuthLost = vi.fn();
-      const call = vi.fn(async () => result) as unknown as ApprovalLiveCall;
+      const call = vi.fn(async () => result) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
       const adapter = createApprovalLiveAdapter({ call, onAuthLost });
 
       const state = await adapter.read("rar-a");
@@ -224,7 +224,7 @@ describe("approval-live read/list error classification (verified markers only)",
   }
 
   it("does not treat a 'permission denied' substring as a prefix match", async () => {
-    const call = vi.fn(async () => errorResult(-32000, "tool failed: not permission denied at all")) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => errorResult(-32000, "tool failed: not permission denied at all")) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
     const state = await adapter.read("rar-a");
     expect(state.status).toBe("unavailable");
@@ -235,7 +235,7 @@ describe("approval-live decide classification and acceptance", () => {
   it("accepts on decision-only identity with server-recorded attribution", async () => {
     const call = vi.fn()
       .mockResolvedValueOnce(toolResult({ status: "Approved", message: "ok" }))
-      .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Approved", decided_by: "op-a", decided_at: "2026-12-02T10:00:00Z" }))) as unknown as ApprovalLiveCall;
+      .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Approved", decided_by: "op-a", decided_at: "2026-12-02T10:00:00Z" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const result = await adapter.decide(decisionInput("rar-rr-1"));
@@ -256,7 +256,7 @@ describe("approval-live decide classification and acceptance", () => {
   it("sends only the name-based wire contract (never an override)", async () => {
     const call = vi.fn()
       .mockResolvedValueOnce(toolResult({ status: "Approved" }))
-      .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Approved", decided_by: "op-a" }))) as unknown as ApprovalLiveCall;
+      .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Approved", decided_by: "op-a" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
     await adapter.decide(decisionInput("rar-rr-1"));
     const approveArgs = call.mock.calls[0];
@@ -267,7 +267,7 @@ describe("approval-live decide classification and acceptance", () => {
   it("conflicts when the reread records a different terminal decision", async () => {
     const call = vi.fn()
       .mockResolvedValueOnce(toolResult({ status: "Rejected" }))
-      .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Rejected", decided_by: "someone-else" }))) as unknown as ApprovalLiveCall;
+      .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Rejected", decided_by: "someone-else" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const result = await adapter.decide(decisionInput("rar-rr-1"));
@@ -277,7 +277,7 @@ describe("approval-live decide classification and acceptance", () => {
   it("returns unknown when the reread is still pending (no replay)", async () => {
     const call = vi.fn()
       .mockResolvedValueOnce(toolResult({ status: "Approved" }))
-      .mockResolvedValueOnce(toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall;
+      .mockResolvedValueOnce(toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const result = await adapter.decide(decisionInput("rar-rr-1"));
@@ -287,7 +287,7 @@ describe("approval-live decide classification and acceptance", () => {
   it("returns unknown-blocked when the post-write reread is a non-data state", async () => {
     const call = vi.fn()
       .mockResolvedValueOnce(toolResult({ status: "Approved" }))
-      .mockResolvedValueOnce(errorResult(-1, "boom")) as unknown as ApprovalLiveCall;
+      .mockResolvedValueOnce(errorResult(-1, "boom")) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const result = await adapter.decide(decisionInput("rar-rr-1"));
@@ -311,14 +311,14 @@ describe("approval-live decide classification and acceptance", () => {
       // request still pending, so the outcome stays unresolved-but-known.
       const call = vi.fn()
         .mockResolvedValueOnce(result)
-        .mockResolvedValueOnce(toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall;
+        .mockResolvedValueOnce(toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
       const adapter = createApprovalLiveAdapter({ call, onAuthLost });
 
       const decision = await adapter.decide(decisionInput("rar-rr-1"));
       expect(decision.status).toBe(expected);
       // Only verified-marker failures short-circuit; every other path either
       // rereads or refuses to replay. No second kubernaut_approve call.
-      const approveCalls = call.mock.calls.filter(([tool]) => tool === "kubernaut_approve");
+      const approveCalls = call.mock.calls.filter((entry: unknown[]) => entry[0] === "kubernaut_approve");
       expect(approveCalls).toHaveLength(1);
       expect(onAuthLost).toHaveBeenCalledTimes(authLost ? 1 : 0);
     });
@@ -327,7 +327,7 @@ describe("approval-live decide classification and acceptance", () => {
 
 describe("approval-live retryEvidence", () => {
   it("re-calls the detail read and projects the parent evidence", async () => {
-    const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
     const state = await adapter.retryEvidence("rar-rr-1");
@@ -363,21 +363,21 @@ describe("approval-live helpers", () => {
 
 describe("approval-live transport exceptions and evidence projection", () => {
   it("maps a transport exception on list to unavailable", async () => {
-    const call = vi.fn(async () => { throw new Error("network down"); }) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => { throw new Error("network down"); }) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
     const state = await adapter.list();
     expect(state.status).toBe("unavailable");
   });
 
   it("maps a transport exception on read to unavailable", async () => {
-    const call = vi.fn(async () => { throw new Error("network down"); }) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => { throw new Error("network down"); }) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
     const state = await adapter.read("rar-a");
     expect(state.status).toBe("unavailable");
   });
 
   it("treats a thrown decide call as an unresolved write (may have committed; the failed reread blocks)", async () => {
-    const call = vi.fn(async () => { throw new Error("aborted mid-flight"); }) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => { throw new Error("aborted mid-flight"); }) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
     const result = await adapter.decide(decisionInput("rar-rr-1"));
     expect(result.status).toBe("unknown-blocked");
@@ -385,17 +385,17 @@ describe("approval-live transport exceptions and evidence projection", () => {
   });
 
   it("projects fenced and forbidden rereads through retryEvidence", async () => {
-    const fenced = vi.fn(async () => errorResult(-1, "MCP client invalidated")) as unknown as ApprovalLiveCall;
+    const fenced = vi.fn(async () => errorResult(-1, "MCP client invalidated")) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const fencedState = await createApprovalLiveAdapter({ call: fenced }).retryEvidence("rar-a");
     expect(fencedState.status).toBe("fenced");
 
-    const forbidden = vi.fn(async () => errorResult(-32000, "permission denied: no evidence grant")) as unknown as ApprovalLiveCall;
+    const forbidden = vi.fn(async () => errorResult(-32000, "permission denied: no evidence grant")) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const forbiddenState = await createApprovalLiveAdapter({ call: forbidden }).retryEvidence("rar-a");
     expect(forbiddenState.status).toBe("forbidden");
   });
 
   it("maps a missing parent evidence state to missing", async () => {
-    const call = vi.fn(async () => toolResult(pendingDetailDto({ parent_evidence: { state: "missing", complete: false } }))) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => toolResult(pendingDetailDto({ parent_evidence: { state: "missing", complete: false } }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
     expect(state.status).toBe("ready");
     if (state.status !== "ready") return;
@@ -403,7 +403,7 @@ describe("approval-live transport exceptions and evidence projection", () => {
   });
 
   it("maps an unavailable parent evidence state to unavailable without gating the read", async () => {
-    const call = vi.fn(async () => toolResult(pendingDetailDto({ parent_evidence: { state: "unavailable", complete: false } }))) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => toolResult(pendingDetailDto({ parent_evidence: { state: "unavailable", complete: false } }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
     expect(state.status).toBe("ready");
     if (state.status !== "ready") return;
@@ -414,12 +414,12 @@ describe("approval-live transport exceptions and evidence projection", () => {
 describe("approval-live wire edge cases", () => {
   it("treats empty and absent wire decisions as pending, and unknown terminals as decided-elsewhere", async () => {
     for (const decision of ["", undefined, null]) {
-      const call = vi.fn(async () => toolResult(pendingDetailDto({ decision }))) as unknown as ApprovalLiveCall;
+      const call = vi.fn(async () => toolResult(pendingDetailDto({ decision }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
       const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
       if (state.status !== "ready") throw new Error("expected ready");
       expect(state.data.decision.status).toBe("pending");
     }
-    const call = vi.fn(async () => toolResult(pendingDetailDto({ decision: "Deprecated" }))) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => toolResult(pendingDetailDto({ decision: "Deprecated" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
     if (state.status !== "ready") throw new Error("expected ready");
     expect(state.data.decision.status).toBe("decided-elsewhere");
@@ -430,7 +430,7 @@ describe("approval-live wire edge cases", () => {
     const call = vi.fn(async () => toolResult(pendingDetailDto({
       workflow: { workflowId: "wf-plain", version: "2.0.0" },
       recommended_workflow: { name: "never-use-this", version: "9.9.9" },
-    }))) as unknown as ApprovalLiveCall;
+    }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
     if (state.status !== "ready") throw new Error("expected ready");
     expect(state.data.workflow).toMatchObject({ id: "wf-plain", version: "2.0.0", displayName: null });
@@ -438,7 +438,7 @@ describe("approval-live wire edge cases", () => {
 
   it("rejects a workflow snapshot without an exact id/version pair", async () => {
     for (const workflow of [{ version: "1.0.0" }, { workflowId: "wf-x" }, null]) {
-      const call = vi.fn(async () => toolResult(pendingDetailDto({ workflow }))) as unknown as ApprovalLiveCall;
+      const call = vi.fn(async () => toolResult(pendingDetailDto({ workflow }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
       const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
       if (state.status !== "ready") throw new Error("expected ready");
       expect(state.data.workflow).toBeNull();
@@ -446,14 +446,14 @@ describe("approval-live wire edge cases", () => {
   });
 
   it("falls back to the parent projection for the parent request id when the DTO omits it", async () => {
-    const call = vi.fn(async () => toolResult(pendingDetailDto({ remediation_request: undefined }))) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => toolResult(pendingDetailDto({ remediation_request: undefined }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
     if (state.status !== "ready") throw new Error("expected ready");
     expect(state.data.parentRequestId).toBe("rr-1");
   });
 
   it("maps an unreadable tool payload to unavailable", async () => {
-    const call = vi.fn(async () => ({ result: { content: [{ type: "text", text: "not-json" }] } })) as unknown as ApprovalLiveCall;
+    const call = vi.fn(async () => ({ result: { content: [{ type: "text", text: "not-json" }] } })) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const list = await createApprovalLiveAdapter({ call }).list();
     expect(list.status).toBe("unavailable");
     const read = await createApprovalLiveAdapter({ call }).read("rar-a");
@@ -464,7 +464,7 @@ describe("approval-live wire edge cases", () => {
     const call = vi.fn(async () => toolResult({
       approval_requests: [null, 42, { decision: "Pending" }, { name: "rar-ok", decision: "Pending" }],
       count: 4,
-    })) as unknown as ApprovalLiveCall;
+    })) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const state = await createApprovalLiveAdapter({ call }).list();
     if (state.status !== "ready") throw new Error("expected ready");
     expect(state.data).toHaveLength(1);

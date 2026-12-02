@@ -50,6 +50,11 @@ const FENCE_TRANSPORT_MARKER = "exceeds the configured size limit";
 
 type WireError = { code: number; message: string };
 
+/** Message accessor that narrows read states actually carrying a message. */
+function readStateMessage(state: ApprovalReadState<unknown>): string {
+  return "message" in state && typeof state.message === "string" ? state.message : "an unreadable response";
+}
+
 function isErrorResult(result: McpResult): result is { error: WireError } & McpResult {
   return Boolean(result.error && typeof result.error.code === "number" && typeof result.error.message === "string");
 }
@@ -71,11 +76,10 @@ function observeAuthLoss(error: WireError, onAuthLost?: () => void): void {
   if (isAuthRejection(error)) onAuthLost?.();
 }
 
-interface ReadErrorClassification {
-  status: "forbidden" | "fenced" | "unavailable";
-  reason?: "transport" | "session";
-  message: string;
-}
+type ReadErrorClassification =
+  | { status: "forbidden"; message: string }
+  | { status: "unavailable"; message: string }
+  | { status: "fenced"; reason: "transport" | "session"; message: string };
 
 function classifyReadError(error: WireError, onAuthLost?: () => void): ReadErrorClassification {
   if (error.message.toLowerCase().startsWith(PERMISSION_DENIED_PREFIX)) {
@@ -421,12 +425,12 @@ async function reconcileByRead(
     return { status: "unknown", message: "The decision outcome is unresolved: the server still records this request as pending." };
   }
   if (reread.status === "fenced") {
-    return { status: "unknown-blocked", message: `The decision outcome is unresolved and the session was fenced: ${reread.message}` };
+    return { status: "unknown-blocked", message: `The decision outcome is unresolved and the session was fenced: ${readStateMessage(reread)}` };
   }
   if (reread.status === "missing") {
     return { status: "unknown-blocked", message: "The decision outcome is unresolved — the request could not be re-read. Re-read to reconcile." };
   }
-  return { status: "unknown-blocked", message: `The decision outcome is unresolved — the request could not be re-read: ${reread.message}` };
+  return { status: "unknown-blocked", message: `The decision outcome is unresolved — the request could not be re-read: ${readStateMessage(reread)}` };
 }
 
 export function createApprovalLiveAdapter(options: ApprovalLiveAdapterOptions): ApprovalReviewAdapter {
@@ -488,7 +492,7 @@ export function createApprovalLiveAdapter(options: ApprovalLiveAdapterOptions): 
       }
       if (state.status === "fenced") return { status: "fenced", reason: state.reason, message: state.message };
       if (state.status === "forbidden") return { status: "forbidden", message: state.message };
-      return { status: "unavailable", message: state.message };
+      return { status: "unavailable", message: readStateMessage(state) };
     },
 
     async decide(input: ApprovalDecisionInput): Promise<ApprovalDecisionResult> {
