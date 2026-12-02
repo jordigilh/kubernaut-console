@@ -168,7 +168,10 @@ export function ApprovalsPage({ adapter, onOpenRequest, refreshToken = 0 }: Prop
                     <tr key={item.id}>
                       <td>
                         <strong>{item.id}</strong>
-                        <small>{item.parentRequestId ? `Parent: ${item.parentRequestId}` : "Parent request not supplied by this read"}</small>
+                        <small>
+                          {item.namespace ? `Namespace: ${item.namespace}` : "Namespace not supplied by this read"}
+                          {item.parentRequestId ? ` · Parent: ${item.parentRequestId}` : " · Parent not supplied by this read"}
+                        </small>
                       </td>
                       <td>
                         {isLive ? formatNotSupplied(item.target.name) : formatTarget(item.target)}

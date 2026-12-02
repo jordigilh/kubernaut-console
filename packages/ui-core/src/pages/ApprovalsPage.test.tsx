@@ -101,6 +101,7 @@ describe("ApprovalsPage read failure boundaries", () => {
 function liveItem(overrides: Partial<import("../lib/approval-review").ApprovalListItem> = {}): import("../lib/approval-review").ApprovalListItem {
   return {
     id: "rar-live-1",
+    namespace: "kubernaut-system",
     parentRequestId: "rr-live-1",
     target: { kind: null, name: null, namespace: null },
     source: { clusterId: null, environment: null },
@@ -130,7 +131,7 @@ describe("ApprovalsPage live inbox (#163)", () => {
     renderApprovals(liveListAdapter({ status: "ready", data: [liveItem()], observedAt: "2026-12-02T00:00:00Z" }));
     expect(await screen.findByRole("heading", { name: "Approval requests" })).toBeInTheDocument();
     expect(screen.getByText("rar-live-1")).toBeInTheDocument();
-    expect(screen.getByText("Parent: rr-live-1")).toBeInTheDocument();
+    expect(screen.getByText(/Namespace: kubernaut-system · Parent: rr-live-1/)).toBeInTheDocument();
     expect(screen.getByText("Live", { exact: true })).toBeInTheDocument();
     expect(screen.queryByText("Fixture data")).not.toBeInTheDocument();
 

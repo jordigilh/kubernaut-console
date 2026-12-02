@@ -125,6 +125,8 @@ export interface ApprovalDecisionState {
 
 export interface ApprovalListItem {
   id: string;
+  /** The RAR object's own server-injected namespace — canonical identity context, never target scope. */
+  namespace: string | null;
   parentRequestId: string | null;
   target: ApprovalTarget;
   source: ApprovalSource;
@@ -142,6 +144,8 @@ export interface ApprovalListItem {
 
 export interface ApprovalReview {
   id: string;
+  /** The RAR object's own server-injected namespace — canonical identity context, never target scope. */
+  requestNamespace: string | null;
   /** Null for the live name-based contract: the RAR name is canonical and no reviewer-facing UID exists. */
   uid: string | null;
   parentRequestId: string | null;
@@ -333,6 +337,7 @@ function fixtureExpired(deadline: string | null, now: number): boolean {
 const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
   "rar-demo-01": {
     id: "rar-demo-01",
+    requestNamespace: "demo-namespace",
     uid: "rar-demo-01-uid",
     parentRequestId: "rr-demo-01",
     target: { kind: "Deployment", name: "checkout-api", namespace: "payments" },
@@ -370,6 +375,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
   },
   "rar-demo-02": {
     id: "rar-demo-02",
+    requestNamespace: "demo-namespace",
     uid: "rar-demo-02-uid",
     parentRequestId: "rr-demo-02",
     target: { kind: "Deployment", name: "demo-operator", namespace: "demo-operator" },
@@ -408,6 +414,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
   },
   "rar-demo-03": {
     id: "rar-demo-03",
+    requestNamespace: "demo-namespace",
     uid: "rar-demo-03-uid",
     parentRequestId: "rr-demo-03",
     target: { kind: "StatefulSet", name: "orders-db", namespace: "orders" },
@@ -447,6 +454,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
   },
   "rar-demo-04": {
     id: "rar-demo-04",
+    requestNamespace: "demo-namespace",
     uid: "rar-demo-04-uid",
     parentRequestId: "rr-demo-04",
     target: { kind: "Deployment", name: "search-api", namespace: "search" },
@@ -487,6 +495,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
 
 const FIXTURE_LIST: readonly ApprovalListItem[] = Object.values(FIXTURE_REVIEWS).map((review) => ({
   id: review.id,
+  namespace: "demo-namespace",
   parentRequestId: review.parentRequestId,
   target: review.target,
   source: review.source,
@@ -506,6 +515,7 @@ function isDataState<T>(state: ApprovalReadState<T>): state is ApprovalDataState
 function copyReview(review: ApprovalReview): ApprovalReview {
   return {
     ...review,
+    requestNamespace: "demo-namespace",
     target: { ...review.target },
     source: { ...review.source },
     workflow: review.workflow

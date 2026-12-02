@@ -76,6 +76,8 @@ describe("approval-live list mapping", () => {
     const [a, b] = state.data;
     expect(a.id).toBe("rar-a");
     expect(a.status).toBe("pending");
+    // The RAR's own namespace is surfaced as identity context, never target scope.
+    expect(a.namespace).toBe("ns");
     expect(a.parentRequestId).toBe("rr-a");
     expect(a.deadline).toBe("2027-01-01T00:00:00Z");
     expect(a.workflowConfidence).toBe(0.8);
@@ -111,6 +113,15 @@ describe("approval-live list mapping", () => {
 });
 
 describe("approval-live read mapping", () => {
+  it("surfaces the RAR's own namespace in the detail read without borrowing it as target scope", async () => {
+    const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall;
+    const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
+    if (state.status !== "ready") throw new Error("expected ready");
+    expect(state.data.requestNamespace).toBe("kubernaut-system");
+    // Target scope still comes only from the parent projection.
+    expect(state.data.target.namespace).toBe("payments");
+  });
+
   it("maps the detail read with unknowns explicit and a display-only fingerprint", async () => {
     const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall;
     const adapter = createApprovalLiveAdapter({ call });

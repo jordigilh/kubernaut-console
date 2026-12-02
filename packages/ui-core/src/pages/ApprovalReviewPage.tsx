@@ -531,6 +531,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
       <ApprovalReadStatePanel state={currentReviewState} label="RAR review">
         <dl className="kn-approval-ledger" aria-label="Recorded request ledger">
           <div><dt>Request</dt><dd>{review.id}</dd></div>
+          <div><dt>Request namespace</dt><dd>{isLive ? formatNotSupplied(review.requestNamespace) : formatUnknown(review.requestNamespace)}</dd></div>
           {!isLive && <div><dt>RAR UID</dt><dd>{formatUnknown(review.uid)}</dd></div>}
           <div><dt>Parent request</dt><dd>{isLive ? formatNotSupplied(review.parentRequestId) : formatUnknown(review.parentRequestId)}</dd></div>
           <div><dt>Recorded target</dt><dd>{isLive ? formatNotSupplied(review.target.kind && review.target.name ? formatTarget(review.target) : null) : formatTarget(review.target)}</dd></div>

@@ -278,10 +278,6 @@ describe("ApprovalsSessionManager notification dispatch and fence retry", () => 
   it("re-verifies on a non-signout notification, including an undefined storage-fallback payload", async () => {
     const { provider, getUser, resolve } = deferredProvider();
     const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false });
-    // Capture the notification callback the manager subscribes with.
-    let notification: ((value?: { action?: "signout-started" }) => void) | undefined;
-    const originalSubscribe = manager.subscribe.bind(manager);
-    void originalSubscribe;
     manager.start();
     resolve(user());
     await settle();
@@ -297,7 +293,6 @@ describe("ApprovalsSessionManager notification dispatch and fence retry", () => 
     });
     await settle();
     expect(getUser).toHaveBeenCalledTimes(2);
-    void notification;
     manager.dispose();
   });
 
@@ -535,6 +530,30 @@ describe("ApprovalsSessionManager partial-lift and note branches", () => {
     const cleared = manager.getSnapshot();
     if (cleared.phase !== "active") throw new Error("expected active");
     expect(cleared.reverifyNote).toBeNull();
+    manager.dispose();
+  });
+});
+
+describe("ApprovalsSessionManager restart after dispose on an established session", () => {
+  it("recreates the client and adapter when restarted after dispose", async () => {
+    const { provider, resolve } = deferredProvider();
+    const { factory } = scriptedClient([{}]);
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false, createClient: factory });
+    manager.start();
+    resolve(user());
+    await settle();
+    const first = manager.getSnapshot();
+    if (first.phase !== "active") throw new Error("expected active");
+
+    manager.dispose();
+    manager.start();
+    resolve(user());
+    await settle();
+    const second = manager.getSnapshot();
+    if (second.phase !== "active") throw new Error("expected active after restart");
+    // The restarted session publishes a fresh adapter over a recreated
+    // client — never the adapter bound to the disposed client.
+    expect(second.adapter).not.toBe(first.adapter);
     manager.dispose();
   });
 });

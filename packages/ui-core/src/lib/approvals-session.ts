@@ -143,10 +143,16 @@ export class ApprovalsSessionManager {
   start(): void {
     if (this.unsubscribeNotifications || this.disposed) {
       if (this.disposed) {
-        // StrictMode remount: the first mount's cleanup disposed this
-        // instance; a fresh start re-arms it rather than staying dead.
+        // StrictMode remount or restart: the first mount's cleanup disposed
+        // this instance; a fresh start re-arms it rather than staying dead.
+        // The disposed client is gone, so the generation must be
+        // re-established — otherwise the next verification would publish an
+        // adapter bound to the invalidated client.
         this.disposed = false;
         this.unsubscribeNotifications = null;
+        this.generation = null;
+        this.user = null;
+        this.activeAdapter = null;
       } else {
         return;
       }

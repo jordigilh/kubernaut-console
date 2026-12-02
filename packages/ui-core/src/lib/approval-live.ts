@@ -165,8 +165,9 @@ function mapList(dto: Record<string, unknown>): ApprovalReadState<readonly Appro
     const requiredBy = asString(record.required_by);
     items.push({
       id: name,
-      // The compact list DTO does not supply target/source/submitter; the
-      // review read does. Never inferred here (no compact-DTO enrichment).
+      // The RAR's own server-injected namespace: canonical identity
+      // context, deliberately not projected into target scope (G4).
+      namespace: asNullableString(record.namespace),
       parentRequestId: asString(record.remediation_request),
       target: NOT_SUPPLIED_TARGET,
       source: NOT_SUPPLIED_SOURCE,
@@ -327,6 +328,7 @@ function mapReview(name: string, dto: Record<string, unknown>): ApprovalReview {
 
   return {
     id: name,
+    requestNamespace: asNullableString(dto.namespace),
     uid: null,
     parentRequestId: asString(dto.remediation_request) ?? parentProjection?.parentRequestId ?? null,
     // Target/source come only from the bounded server-resolved parent
