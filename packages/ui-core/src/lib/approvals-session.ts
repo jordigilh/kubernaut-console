@@ -153,6 +153,10 @@ export class ApprovalsSessionManager {
         this.generation = null;
         this.user = null;
         this.activeAdapter = null;
+        // The old snapshot may claim "active" with the now-disposed adapter:
+        // reset it so any getSnapshot() read before the fresh verification
+        // completes sees the verifying state instead of a dead session.
+        this.snapshot = { phase: "verifying" };
       } else {
         return;
       }

@@ -557,3 +557,25 @@ describe("ApprovalsSessionManager restart after dispose on an established sessio
     manager.dispose();
   });
 });
+
+describe("ApprovalsSessionManager restart window snapshot", () => {
+  it("reports verifying synchronously after dispose+start, never the disposed adapter", async () => {
+    const { provider, resolve } = deferredProvider();
+    const { factory } = scriptedClient([{}]);
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false, createClient: factory });
+    manager.start();
+    resolve(user());
+    await settle();
+    if (manager.getSnapshot().phase !== "active") throw new Error("expected active");
+
+    manager.dispose();
+    manager.start();
+    // Before the restarted verification resolves, the snapshot must not
+    // publish the disposed session's adapter.
+    expect(manager.getSnapshot().phase).toBe("verifying");
+    resolve(user());
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("active");
+    manager.dispose();
+  });
+});

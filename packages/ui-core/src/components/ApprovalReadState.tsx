@@ -50,7 +50,7 @@ export function ApprovalReadStatePanel<T>({ state, label, onRetry, children }: P
       <div className="kn-approval-read-state" data-read-state={state.status} role="alert">
         <strong>{title}</strong>
         <p>{state.message}</p>
-        {state.previous !== undefined && children}
+        {state.status === "fenced" && state.previous !== undefined && children}
         {onRetry && (
           <button type="button" onClick={onRetry}>
             {state.status === "fenced" ? "Re-verify and retry" : `Retry ${label}`}
