@@ -252,3 +252,41 @@ export const emptyClustersReadData: ScopeFixtureData = {
   sourceScope: "fleet-cluster-registry-read", source: "", observedAt: undefined, completeness: "",
   clusters: [], resources: [], attention: [],
 };
+
+export interface ClustersReadFactoryOptions {
+  /** Host auth boundary; an empty token omits the Authorization header. */
+  getToken?: () => Promise<string> | string;
+  fetchImpl?: FetchFn;
+  baseUrl?: string;
+}
+
+/**
+ * Host wiring factory for the #112 Clusters page: wraps readFleetClusters
+ * with the host auth seam (Bearer token when the deployment uses one;
+ * oauth2-proxy mode injects headers instead) and returns a referentially
+ * stable reader suitable for ClustersPage's readClusters prop. Until the
+ * upstream endpoint deploys, reads fail closed to an honest unavailable
+ * state — never a fixture fallback.
+ */
+export function createClustersRead({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "" }: ClustersReadFactoryOptions = {}): (request: FleetClustersRequest) => Promise<ClustersReadOutcome> {
+  return async (request) => {
+    // Token acquisition sits inside the fail-closed boundary: a rejecting
+    // provider never escapes the read as an unhandled rejection.
+    let token = "";
+    if (getToken) {
+      try {
+        token = await getToken();
+      } catch {
+        return outcome("forbidden", "Authentication is required for the fleet-registry read.");
+      }
+    }
+    const authHeaders: Record<string, string> = {};
+    if (token) authHeaders.Authorization = `Bearer ${token}`;
+    return readFleetClusters(request, {
+      fetchFn: (path, init) => fetchImpl(`${baseUrl}${path}`, {
+        ...(init as RequestInit),
+        headers: { ...((init as RequestInit | undefined)?.headers as Record<string, string>), ...authHeaders },
+      }),
+    });
+  };
+}

@@ -7,7 +7,7 @@
 // becomes ready.
 
 import { describe, expect, it, vi } from "vitest";
-import { CLUSTERS_LIST_PATH, readFleetClusters } from "./clusters-read";
+import { CLUSTERS_LIST_PATH, createClustersRead, readFleetClusters } from "./clusters-read";
 
 function jsonResponse(status: number, body: unknown) {
   return { status, json: async () => body };
@@ -212,5 +212,47 @@ describe("UT-CONSOLE-112-072: strict wire validation (no fabricated readiness)",
     // A present non-array items value is invalid; only omission is legal.
     const badItems = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, items: "nope" })) });
     expect(badItems.status).toBe("unavailable");
+  });
+});
+
+describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
+  it("injects the Bearer token through the host auth seam and maps the typed response", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(ok(listEnvelope));
+    const read = createClustersRead({ getToken: () => "token-1", fetchImpl });
+    const result = await read({ kind: "list" });
+    expect(result.status).toBe("ready");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(CLUSTERS_LIST_PATH);
+    expect((init as RequestInit).headers).toMatchObject({ Authorization: "Bearer token-1", Accept: "application/json" });
+  });
+
+  it("omits the Authorization header for an empty token (oauth2-proxy mode)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(ok(listEnvelope));
+    const read = createClustersRead({ getToken: () => "", fetchImpl });
+    await read({ kind: "list" });
+    const [, init] = fetchImpl.mock.calls[0];
+    expect((init as RequestInit).headers).not.toHaveProperty("Authorization");
+  });
+
+  it("keeps a rejecting auth provider inside the fail-closed boundary", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({ getToken: () => { throw new Error("no session"); }, fetchImpl });
+    await expect(read({ kind: "list" })).resolves.toEqual({ status: "forbidden", message: "Authentication is required for the fleet-registry read." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("prefixes the baseUrl and delegates the typed error mapping", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(403, { state: "forbidden", message: "Capability not granted." }));
+    const read = createClustersRead({ fetchImpl, baseUrl: "/proxy" });
+    const result = await read({ kind: "detail", clusterId: "spoke-a" });
+    expect(result).toEqual({ status: "forbidden", message: "Capability not granted." });
+    expect(fetchImpl.mock.calls[0][0]).toBe(`/proxy${CLUSTERS_LIST_PATH}/spoke-a`);
+  });
+
+  it("returns a referentially stable reader", () => {
+    const read = createClustersRead({});
+    expect(createClustersRead({})).not.toBe(read);
+    expect(read).toBe(read);
   });
 });

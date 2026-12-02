@@ -18,6 +18,8 @@ vi.mock("@kubernaut/ui-core", () => ({
   // #114: the App-level audit adapter is a pass-through no-op for these
   // chat-gate tests (no read happens without a query).
   createAuditLifecycleAdapter: () => ({ read: async () => ({ status: "unavailable" as const }) }),
+  // #112: same for the App-level clusters reader (no read happens at "/").
+  createClustersRead: () => async () => ({ status: "unavailable" as const }),
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},

@@ -40,8 +40,8 @@ export { NotLiveReadyScreen, ConsoleRouteNotFound } from "./console/console-scre
 export type { ChatSlot } from "./console/console-screens";
 export { ClustersPage } from "./console/clusters-page";
 export type { ClustersPageProps } from "./console/clusters-page";
-export { readFleetClusters, CLUSTERS_LIST_PATH, emptyClustersReadData } from "./console/clusters-read";
-export type { ClustersReadOutcome, FleetClustersRequest } from "./console/clusters-read";
+export { readFleetClusters, createClustersRead, CLUSTERS_LIST_PATH, emptyClustersReadData } from "./console/clusters-read";
+export type { ClustersReadOutcome, ClustersReadFactoryOptions, FleetClustersRequest } from "./console/clusters-read";
 export { screenHeadings, screenReadinessReasons } from "./console/screen-content";
 export { FixtureInvestigations } from "./console/fixture-investigations";
 export type { FixtureInvestigationsProps } from "./console/fixture-investigations";
