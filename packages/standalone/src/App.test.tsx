@@ -7,8 +7,9 @@ type KubernautChatProps = {
   authProvider: object;
 };
 
-const { mockKubernautChat } = vi.hoisted(() => ({
+const { mockKubernautChat, wiringOptions } = vi.hoisted(() => ({
   mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
+  wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown },
 }));
 
 vi.mock("@kubernaut/ui-core", () => ({
@@ -16,10 +17,17 @@ vi.mock("@kubernaut/ui-core", () => ({
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
   clearConsoleSessionState,
   // #114: the App-level audit adapter is a pass-through no-op for these
-  // chat-gate tests (no read happens without a query).
-  createAuditLifecycleAdapter: () => ({ read: async () => ({ status: "unavailable" as const }) }),
-  // #112: same for the App-level clusters reader (no read happens at "/").
-  createClustersRead: () => async () => ({ status: "unavailable" as const }),
+  // chat-gate tests (no read happens without a query). #112: same for the
+  // clusters reader. Both capture their construction options so a test can
+  // pin the shared auth seam.
+  createAuditLifecycleAdapter: (options: unknown) => {
+    wiringOptions.audit = options;
+    return { read: async () => ({ status: "unavailable" as const }) };
+  },
+  createClustersRead: (options: unknown) => {
+    wiringOptions.clusters = options;
+    return async () => ({ status: "unavailable" as const });
+  },
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},
@@ -64,6 +72,8 @@ async function renderAppWithToken(token: string) {
 describe("App auth-provider selection", () => {
   beforeEach(() => {
     mockKubernautChat.mockClear();
+    wiringOptions.audit = undefined;
+    wiringOptions.clusters = undefined;
   });
 
   afterEach(() => {
@@ -134,5 +144,16 @@ describe("App auth-provider selection", () => {
 
     expect(provider).toBeInstanceOf(LiveE2EAuthProvider);
     expect(provider).not.toBeInstanceOf(ProxyAuthProvider);
+  });
+
+  it("UT-CONSOLE-112-065: hands both live console reads the App auth seam (#112/#114)", async () => {
+    await renderAppWithToken("live-e2e-token");
+    // The audit lifecycle read (#114) and the fleet-registry read (#112) are
+    // both constructed with the App's auth provider getToken; each arrow must
+    // resolve to the live provider's token (no second auth boundary).
+    expect(wiringOptions.audit).toBeDefined();
+    expect(wiringOptions.clusters).toBeDefined();
+    await expect((wiringOptions.audit as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
+    await expect((wiringOptions.clusters as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
   });
 });
