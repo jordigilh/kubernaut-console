@@ -60,6 +60,30 @@ test("the policies hub links the live reads and states the approval gap honestly
   await expect(page.getByText(/no upstream approval-policy read surface exists yet/i)).toBeVisible();
 });
 
+test("a served deploymentMode flips the topology gate and issues the live read", async ({ page }) => {
+  // #226: a chart-templated runtime config carrying deploymentMode reaches
+  // the browser before the app boots; the local mode reads the hub directly.
+  await page.addInitScript(() => {
+    window.__KUBERNAUT_CONFIG__ = { deploymentMode: "local" };
+  });
+  await page.route(`**${RESOURCES_API}?*`, (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      state: "success",
+      observed_at: "2026-12-02T12:00:00Z",
+      freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" },
+      completeness: "complete",
+      items: [{
+        id: "res-e2e-a", cluster_id: "local", group: "apps", version: "v1", kind: "Deployment",
+        name: "api", namespace: "prod",
+        scope: { included: true, resource_label: "true", namespace_label: "true", source: "resource-label", cluster_scoped: false },
+      }],
+    }) }));
+  await page.goto("/resources");
+  await expect(page.getByText("Resource ID: res-e2e-a")).toBeVisible();
+  // Local mode hides the unnecessary cluster filter line (N04/design contract).
+  await expect(page.getByText(/Cluster filter:/)).toHaveCount(0);
+});
+
 test("a direct-linked resource detail without a cluster context fails closed", async ({ page }) => {
   const requests: string[] = [];
   await page.route("**/api/**", async (route) => {
