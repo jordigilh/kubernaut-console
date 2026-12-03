@@ -53,10 +53,12 @@ design-owner sign-off). The [governance fixture wave](governance-stage-5-fixture
 Audit and Administration as synthetic presentation only. Live contracts and
 acceptance for all Stage 5 screens remain open, with one scoped exception: the
 #113 Workflows catalog (`workflows.catalog` and `workflows.detail` only) is
-mounted on its production routes reading the kubernaut#2751 REST contract and
-failing closed to unavailable until that endpoint is deployed, under the terms
-recorded in
-[workflow-stage-5-fixtures.md](workflow-stage-5-fixtures.md#113-workflows-catalog-production-mount-scoped-amendment-rev-2);
+mounted on its production routes reading the kubernaut#2751 REST contract
+(merged upstream as kubernaut#2752) through the host auth seam
+(`createWorkflowsRead`, the same reverse-proxy seam as the #114/#112 reads),
+failing closed to unavailable or forbidden where the endpoint or capability
+is absent, under the terms recorded in
+[workflow-stage-5-fixtures.md](workflow-stage-5-fixtures.md#113-workflows-catalog-production-mount-scoped-amendment-rev-3);
 it authorizes no other fixture-backed or contract-backed mount. Two further
 scoped exceptions follow the same terms: the #172 Managed Resources routes
 (`resources.list`/`resources.detail` only) mount reading the kubernaut#2584

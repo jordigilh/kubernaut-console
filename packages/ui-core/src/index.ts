@@ -51,8 +51,8 @@ export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fix
 // kubernaut#2751 REST contract.
 export { WorkflowsPage } from "./console/workflows-page";
 export type { WorkflowsPageProps } from "./console/workflows-page";
-export { createHttpWorkflowsReadAdapter, WORKFLOW_STATUS_VALUES } from "./console/workflows-read";
-export type { WorkflowsReadAdapter, WorkflowRecord, WorkflowListResult, WorkflowDetailResult, WorkflowActionType, WorkflowStatus, WorkflowReadProvenance } from "./console/workflows-read";
+export { createHttpWorkflowsReadAdapter, createWorkflowsRead, WORKFLOW_STATUS_VALUES } from "./console/workflows-read";
+export type { WorkflowsReadAdapter, WorkflowsReadFactoryOptions, WorkflowRecord, WorkflowListResult, WorkflowDetailResult, WorkflowActionType, WorkflowStatus, WorkflowReadProvenance } from "./console/workflows-read";
 export { FixtureScope } from "./console/fixture-scope";
 export type { FixtureScopeProps, FixtureScopeScreen } from "./console/fixture-scope";
 // #172: production-route Managed Resources presentation reading the
