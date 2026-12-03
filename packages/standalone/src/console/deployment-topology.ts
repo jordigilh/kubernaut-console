@@ -4,10 +4,13 @@
 // authoritative fleet mode, not a cluster count. Local omits Clusters; a
 // one-cluster fleet remains fleet; unknown never silently becomes local.
 //
-// No authoritative deployment-mode source is wired into the browser yet
-// (identity/session work is #168; the serving charts own deployment mode),
-// so the current input is intentionally absent and the result fails closed
-// to "unknown".
+// #226: the authoritative input is the chart-templated runtime config
+// (`/runtime-config.js`, served by the deploying chart's nginx ConfigMap —
+// see kubernaut-operator#702 for the templating contract). Only the exact
+// strings "fleet" and "local" are meaningful; an absent, unrecognized or
+// malformed value fails closed to "unknown". There is deliberately no
+// browser-side derivation and no console UI toggle for this: the serving
+// deployment owns the mode.
 
 import type { Topology } from "@kubernaut/ui-core";
 
@@ -18,7 +21,19 @@ export function deploymentTopology(mode: DeploymentMode | null | undefined): Top
   return mode === "fleet" || mode === "local" ? mode : "unknown";
 }
 
-/** Current host input: no authoritative mode source yet, so unknown (never local). */
+/** The chart-templated runtime-config window global (see App.tsx's loader). */
+declare global {
+  interface Window {
+    __KUBERNAUT_CONFIG__?: { enableRawThinking?: boolean; deploymentMode?: string };
+  }
+}
+
+/**
+ * Current host input: the chart-templated `deploymentMode` field, validated
+ * strictly. Unset or unrecognized values keep the honest fail-closed
+ * "unknown" — never a silent local default.
+ */
 export function currentDeploymentTopology(): Topology {
-  return deploymentTopology(undefined);
+  const mode = typeof window === "undefined" ? undefined : window.__KUBERNAUT_CONFIG__?.deploymentMode;
+  return deploymentTopology(mode === "fleet" || mode === "local" ? mode : undefined);
 }

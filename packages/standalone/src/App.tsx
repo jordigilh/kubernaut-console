@@ -71,12 +71,15 @@ const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.get
 // templated from their own values at install/upgrade time, no image rebuild
 // needed, same mechanism already used for apiFrontend.url -- or, for local
 // dev/non-chart deploys, the static fallback in public/runtime-config.js.
+// #226: the chart-templated `deploymentMode` field ("fleet" | "local") is the
+// authoritative topology input (kubernaut-operator#702 carries the templating
+// contract); absent or unrecognized stays the fail-closed "unknown".
 // Deliberately loaded as an external file rather than an inline <script>
 // block: this app's CSP is `script-src 'self'` with no 'unsafe-inline', so
 // an inline script would be blocked.
 declare global {
   interface Window {
-    __KUBERNAUT_CONFIG__?: { enableRawThinking?: boolean };
+    __KUBERNAUT_CONFIG__?: { enableRawThinking?: boolean; deploymentMode?: string };
   }
 }
 
