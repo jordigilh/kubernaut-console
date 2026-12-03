@@ -8,6 +8,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { InvestigationsPage } from "./investigations-page";
 import { createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE } from "./investigations-read";
 import type { InvestigationsReadService } from "./investigations-page";
@@ -225,9 +226,30 @@ describe("UT-CONSOLE-171-012: clearly-separated fallback", () => {
 
   it("composes the host wiring factory over a call seam", async () => {
     const call = vi.fn().mockResolvedValue({ result: { content: [{ type: "text", text: JSON.stringify({ remediations: [], count: 0 }) }] } });
-    const service = createInvestigationsReadService({ call });
-    const list = await service.readList();
+    const composed = createInvestigationsReadService({ call });
+    const list = await composed.readList();
     expect(list.status).toBe("empty");
     expect(call).toHaveBeenCalledWith("kubernaut_list_remediations", {});
+  });
+
+  it("clears loaded investigation data when sign-out starts in another tab", async () => {
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service()} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    notifyAuthLifecycleChanged("signout-started");
+    // Loaded rows and provenance are gone immediately; the pending read (if
+    // any) cannot repopulate them.
+    await waitFor(() => expect(screen.queryByText(/Loaded cases:/)).not.toBeInTheDocument());
+    expect(screen.queryByText(/Source: kubernaut_list_remediations/)).not.toBeInTheDocument();
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+  });
+
+  it("voids an in-flight read that resolves after a cross-tab sign-out", async () => {
+    const pending = deferredList();
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service(pending.promise)} />);
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    notifyAuthLifecycleChanged("signout-started");
+    pending.resolve(readyList);
+    await waitFor(() => expect(screen.getByText("Investigation: Loading")).toBeVisible());
+    expect(screen.queryByText(/Loaded cases:/)).not.toBeInTheDocument();
   });
 });

@@ -86,6 +86,22 @@ describe("UT-CONSOLE-171-001: list wire mapping", () => {
     expect(result.rows?.[0]).toEqual({ id: "rr-blank", namespace: null, phase: "", targetKind: null, targetName: null });
   });
 
+  it("maps an empty-string phase and an absent phase key to the explicit not-yet-recorded value", async () => {
+    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [{ id: "rr-absent", namespace: "ns", phase: undefined }, { id: "rr-blank", namespace: "ns", phase: "" }], count: 2 })) });
+    const result = await read.readList();
+    expect(result.status).toBe("ready");
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows?.[0]?.phase).toBe("");
+    expect(result.rows?.[1]?.phase).toBe("");
+  });
+
+  it("still excludes a present non-string phase as structurally malformed", async () => {
+    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [{ id: "rr-null-phase", namespace: "ns", phase: null }], count: 1 })) });
+    const result = await read.readList();
+    expect(result.status).toBe("partial");
+    expect(result.message).toContain("1 case was excluded");
+  });
+
   it("names a single excluded row in the singular", async () => {
     const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [{ phase: "Investigating" }], count: 1 })) });
     const result = await read.readList();

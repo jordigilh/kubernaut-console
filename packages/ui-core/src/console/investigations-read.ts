@@ -175,16 +175,20 @@ function wireRow(item: unknown): InvestigationCaseRow | null {
   if (!isRecord(item)) return null;
   const id = item.id;
   if (typeof id !== "string" || id.trim() === "") return null;
-  // phase must be a string (possibly ""): a non-string phase is structural
-  // malformation, an unrecognized string value renders verbatim.
-  if (typeof item.phase !== "string") return null;
+  // An absent phase key is a legitimate not-yet-reconciled record (upstream
+  // OverallPhase is omitempty on the CRD and the summary DTO may omit it);
+  // it renders as the explicit "Not yet recorded" marker. A present
+  // non-string phase is structural malformation. An unrecognized-but-string
+  // phase renders verbatim as server-authoritative data.
+  const phase = item.phase === undefined ? "" : item.phase;
+  if (typeof phase !== "string") return null;
   if (item.namespace !== undefined && item.namespace !== null && typeof item.namespace !== "string") return null;
   if (item.kind !== undefined && item.kind !== null && typeof item.kind !== "string") return null;
   if (item.target !== undefined && item.target !== null && typeof item.target !== "string") return null;
   return {
     id,
     namespace: asNullableString(item.namespace),
-    phase: item.phase,
+    phase,
     targetKind: asNullableString(item.kind),
     targetName: asNullableString(item.target),
   };

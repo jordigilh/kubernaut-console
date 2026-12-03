@@ -17,11 +17,12 @@
 // design-owner sign-off request (ADR-012 pattern); if ownership rejects it,
 // the fallback swaps to NotLiveReadyScreen.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ConsoleReadState } from "./foundation";
 import { screenHeadings } from "./screen-content";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { FixtureInvestigations } from "./fixture-investigations";
+import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   INVESTIGATIONS_UPSTREAM_ISSUE,
   type InvestigationCaseRead,
@@ -80,12 +81,24 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
   // automatic replay.
   const [retryNonce, setRetryNonce] = useState(0);
 
+  // Cross-tab sign-out fence: a signout-started notification from another
+  // tab clears the loaded rows/record immediately and voids any in-flight
+  // read, so already-loaded investigation data does not stay visible after
+  // the session ended elsewhere. The next navigation refetches through the
+  // session manager, which fails reads closed until a revalidate.
+  const signedOut = useRef(false);
+
   useEffect(() => {
     if (!readInvestigations) return;
     let cancelled = false;
+    // Each effect run (route change, retry) starts from the current auth
+    // state — the previous run's pending read is cancelled by this effect's
+    // own cleanup — so the one-way signedOut latch only needs to void
+    // outcomes of reads in flight when the sign-out arrived.
+    signedOut.current = false;
     const request: LiveRequest = isCase ? { kind: "case", caseId: caseId ?? "" } : { kind: "list" };
     const apply = (read: InvestigationsListRead | InvestigationCaseRead | null) => {
-      if (!cancelled) setLive({ request, read });
+      if (!cancelled && !signedOut.current) setLive({ request, read });
     };
     if (isCase) {
       apply(null);
@@ -102,6 +115,19 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
       cancelled = true;
     };
   }, [readInvestigations, isCase, caseId, retryNonce]);
+
+  useEffect(() => {
+    if (!readInvestigations) return;
+    return subscribeAuthLifecycleNotifications((notification) => {
+      if (notification?.action === "signout-started") {
+        signedOut.current = true;
+        // Clear the loaded data and void the pending read; a later route
+        // change or retry refetches through the fenced session (forbidden),
+        // never repopulating post-signout data.
+        setLive(null);
+      }
+    });
+  }, [readInvestigations]);
 
   if (!readInvestigations) {
     // Clearly-separated runtime fallback (kubernaut#2757): synthetic-labeled,

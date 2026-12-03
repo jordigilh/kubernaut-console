@@ -29,6 +29,18 @@ import type { PolicyScopeReadOutcome, PolicyScopeRequest } from "./policy-scope-
 import { PoliciesHubScreen } from "./policies-hub";
 import type { NavigationId, Topology } from "./registry";
 
+/**
+ * Browser-navigation fallback for registry consumers that supply the live
+ * investigations read but no SPA navigate callback: a full document load is
+ * correct (if slower) navigation, unlike a silent no-op that would strand
+ * the user on click.
+ */
+function browserInvestigationsNavigate(path: string): void {
+  if (typeof window !== "undefined" && typeof window.location !== "undefined") {
+    window.location.assign(path);
+  }
+}
+
 export interface ConsoleScreenContext {
   /** Live kubernaut#2749 correlation-ID lifecycle read; absent ⇒ not-live-ready. */
   auditAdapter?: AuditLifecycleAdapter;
@@ -60,6 +72,12 @@ export interface ConsoleScreenContext {
     /** Live kubernaut#2584 policy-scope read; absent ⇒ not-live-ready. */
     readPolicyScope?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
   };
+  /** #171 Investigations live reads; absent ⇒ the synthetic-labeled fallback. */
+  investigations?: {
+    read: InvestigationsReadService;
+    /** Host SPA navigation (useConsoleRoute.navigate). */
+    onNavigate?: (path: string) => void;
+  };
 }
 
 export type ConsoleScreenRenderer = (route: ConsoleRoute, context?: ConsoleScreenContext) => ReactNode;
@@ -75,7 +93,6 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // until the host wires the live kubernaut#2750 read; always fail-closed.
   "clusters.list": (route, context) => context?.clusters && <ClustersPage route={route} topology={context.clusters.topology} access={context.clusters.access} navigate={context.clusters.navigate} readClusters={context.clusters.readClusters} />,
   "clusters.detail": (route, context) => context?.clusters && <ClustersPage route={route} topology={context.clusters.topology} access={context.clusters.access} navigate={context.clusters.navigate} readClusters={context.clusters.readClusters} />,
-<<<<<<< HEAD
   // #172: Managed Resources reading the kubernaut#2584 contract; every read
   // fails closed to its honest state until the endpoint is deployed. Without
   // a host-injected read the honest not-live-ready fallback renders.
@@ -89,6 +106,6 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   "policies.scope": (route, context) => context?.policyScope?.readPolicyScope && <PolicyScopePage route={route} topology={context.policyScope.topology} access={context.policyScope.access} navigate={context.policyScope.navigate} readPolicyScope={context.policyScope.readPolicyScope} />,
   // #171: recorded investigations reading the landed kubernaut MCP reads;
   // without the host service the synthetic-labeled fallback mounts.
-  "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? (() => undefined)} readInvestigations={context?.investigations?.read} />,
-  "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? (() => undefined)} readInvestigations={context?.investigations?.read} />,
+  "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
+  "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
 };
