@@ -16,6 +16,60 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
         body: JSON.stringify({ backend_incarnation: "e2e-process" }),
       });
     });
+    // #113 / kubernaut#2751: contract-shaped workflow catalog reads, so the
+    // routed page exercises the real adapter against the settled wire shape.
+    await page.route("**/api/v1/console/workflows", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          state: "ready",
+          observedAt: "2026-12-01T12:00:00Z",
+          completeness: "complete",
+          items: [
+            {
+              id: "wf-a",
+              version: "2.3.1",
+              name: "Expand persistent volume claim",
+              description: "Resize the bound claim",
+              applicability: "StatefulSet with bound PVC",
+              status: "Active",
+              createdAt: "2026-01-01T00:00:00Z",
+              actionType: { name: "ExpandPersistentVolumeClaim", description: "Resize the bound claim" },
+            },
+            {
+              id: "wf-b",
+              version: "1.4.0",
+              name: "Graceful restart",
+              status: "Deprecated",
+              createdAt: "2026-01-01T00:00:00Z",
+              actionType: { name: "GracefulRestart" },
+            },
+          ],
+        }),
+      });
+    });
+    await page.route("**/api/v1/console/workflows/*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          state: "ready",
+          observedAt: "2026-12-01T12:00:00Z",
+          workflow: {
+            id: "wf-a",
+            version: "2.3.1",
+            name: "Expand persistent volume claim",
+            description: "Resize the bound claim",
+            applicability: "StatefulSet with bound PVC",
+            status: "Active",
+            createdAt: "2026-01-01T00:00:00Z",
+            registeredAt: "2026-01-02T00:00:00Z",
+            actionType: { name: "ExpandPersistentVolumeClaim", description: "Resize the bound claim" },
+          },
+        }),
+      });
+    });
   });
 
   test("welcome state has no critical accessibility violations", async ({
@@ -94,5 +148,103 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
 
     const focused = page.locator(":focus");
     await expect(focused).toBeVisible();
+  });
+
+  // #113: the routed Workflows catalog reads the #2751 contract through the
+  // real adapter (stubbed at the network layer); it must still meet the same
+  // a11y bar as the chat page.
+  test("workflows catalog route has no critical accessibility violations", async ({
+    page,
+  }) => {
+    await page.goto("/workflows");
+    await page.waitForLoadState("networkidle");
+
+    const results = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+      .exclude(".pf-chatbot__messagebox") // mounted-hidden chat, same as welcome state
+      .analyze();
+
+    const critical = results.violations.filter(
+      (v) => v.impact === "critical" || v.impact === "serious",
+    );
+    expect(critical).toHaveLength(0);
+  });
+
+  test("workflows detail route has no critical accessibility violations", async ({
+    page,
+  }) => {
+    await page.goto("/workflows/wf-a");
+    await page.waitForLoadState("networkidle");
+
+    const results = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+      .exclude(".pf-chatbot__messagebox")
+      .analyze();
+
+    const critical = results.violations.filter(
+      (v) => v.impact === "critical" || v.impact === "serious",
+    );
+    expect(critical).toHaveLength(0);
+  });
+
+  test("workflows catalog route smoke: contract read, tabs, filters and detail navigation", async ({
+    page,
+  }) => {
+    await page.goto("/workflows");
+    await page.waitForLoadState("networkidle");
+
+    await expect(
+      page.getByRole("heading", { name: "Workflows", level: 1 }),
+    ).toBeVisible();
+    await expect(page.getByText(/Observed: 2026-12-01T12:00:00Z/)).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Open workflow wf-a version 2.3.1" }),
+    ).toBeVisible();
+
+    await page.getByRole("tab", { name: "Action types" }).click();
+    await expect(page.getByText("ExpandPersistentVolumeClaim")).toBeVisible();
+
+    await page.getByRole("tab", { name: "Workflows catalog" }).click();
+    await page.getByLabel("Status").selectOption("Deprecated");
+    await expect(page.getByText("Graceful restart")).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Open workflow wf-a version 2.3.1" }),
+    ).toBeHidden();
+
+    await page.getByLabel("Status").selectOption("");
+    await page
+      .getByRole("link", { name: "Open workflow wf-a version 2.3.1" })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Workflow detail", level: 1 }),
+    ).toBeVisible();
+    await expect(page.getByText(/Workflow version: 2.3.1/)).toBeVisible();
+    await expect(page.getByText(/Status: Active/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back to catalog" })).toBeVisible();
+  });
+
+  test("workflows detail fails closed for an unknown id", async ({ page }) => {
+    await page.goto("/workflows/wf-unknown");
+    await page.waitForLoadState("networkidle");
+    // The stub serves the wf-a record for any detail request; the adapter
+    // must reject the id mismatch as missing, never substitute.
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(page.getByText(/Workflow version:/)).toBeHidden();
+  });
+
+  test("workflows catalog stylesheet is loaded (scroll wrapper and borders apply)", async ({
+    page,
+  }) => {
+    await page.goto("/workflows");
+    await page.waitForLoadState("networkidle");
+
+    // Guards the package-exports stylesheet wiring: a regression that drops
+    // workflows-page.css from the standalone bundle leaves the wide catalog
+    // table able to overflow the route container undetected by axe.
+    const wrapper = page.locator(".kn-workflows-table-scroll").first();
+    await expect(wrapper).toBeVisible();
+    await expect(wrapper).toHaveCSS("overflow-x", "auto");
+    const firstHeader = page.getByRole("table").first().getByRole("columnheader").first();
+    await expect(firstHeader).toHaveCSS("border-top-width", "1px");
   });
 });

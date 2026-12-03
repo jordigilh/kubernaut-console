@@ -7,7 +7,7 @@ type KubernautChatProps = {
   authProvider: object;
 };
 
-const { mockKubernautChat, MockApprovalsSessionManager } = vi.hoisted(() => {
+const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoisted(() => {
   // Stable reference: useSyncExternalStore re-renders on every getSnapshot
   // identity change, so the snapshot must be a constant.
   const snapshot = {
@@ -37,7 +37,11 @@ const { mockKubernautChat, MockApprovalsSessionManager } = vi.hoisted(() => {
       return snapshot;
     }
   }
-  return { mockKubernautChat: vi.fn((_props: KubernautChatProps) => null), MockApprovalsSessionManager };
+  return {
+    mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
+    MockApprovalsSessionManager,
+    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown },
+  };
 });
 
 vi.mock("@kubernaut/ui-core", () => ({
@@ -46,11 +50,26 @@ vi.mock("@kubernaut/ui-core", () => ({
   clearConsoleSessionState,
   ApprovalsSessionManager: MockApprovalsSessionManager,
   createSingleFlightAuthProvider: (provider: unknown) => provider,
+  // #114: the App-level audit adapter is a pass-through no-op for these
+  // chat-gate tests (no read happens without a query). #112: same for the
+  // clusters reader. Both capture their construction options so a test can
+  // pin the shared auth seam.
+  createAuditLifecycleAdapter: (options: unknown) => {
+    wiringOptions.audit = options;
+    return { read: async () => ({ status: "unavailable" as const }) };
+  },
+  createClustersRead: (options: unknown) => {
+    wiringOptions.clusters = options;
+    return async () => ({ status: "unavailable" as const });
+  },
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
+  consoleScreenRenderers: {},
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConsoleRouteNotFound: () => null,
   NotLiveReadyScreen: () => null,
+  // #113: the Workflows catalog renderer must exist for ConsoleApp's import.
+  WorkflowsPage: () => null,
   formatConsoleRoute: () => "/",
   sectionForScreen: () => undefined,
   sectionScreens: {
@@ -87,6 +106,8 @@ async function renderAppWithToken(token: string) {
 describe("App auth-provider selection", () => {
   beforeEach(() => {
     mockKubernautChat.mockClear();
+    wiringOptions.audit = undefined;
+    wiringOptions.clusters = undefined;
   });
 
   afterEach(() => {
@@ -157,5 +178,16 @@ describe("App auth-provider selection", () => {
 
     expect(provider).toBeInstanceOf(LiveE2EAuthProvider);
     expect(provider).not.toBeInstanceOf(ProxyAuthProvider);
+  });
+
+  it("UT-CONSOLE-112-065: hands both live console reads the App auth seam (#112/#114)", async () => {
+    await renderAppWithToken("live-e2e-token");
+    // The audit lifecycle read (#114) and the fleet-registry read (#112) are
+    // both constructed with the App's auth provider getToken; each arrow must
+    // resolve to the live provider's token (no second auth boundary).
+    expect(wiringOptions.audit).toBeDefined();
+    expect(wiringOptions.clusters).toBeDefined();
+    await expect((wiringOptions.audit as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
+    await expect((wiringOptions.clusters as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
   });
 });

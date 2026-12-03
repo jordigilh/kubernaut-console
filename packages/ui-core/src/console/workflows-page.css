@@ -1,0 +1,73 @@
+/* #113 Workflows catalog page — production route styles.
+   Scoped under .kn-workflows-page; complements the shared foundation
+   stylesheet (console-foundation.css) already loaded by the standalone
+   entry. Fixture-wave styles (fixture-workflows.css) are intentionally not
+   reused: this page is not the isolated fixture preview. */
+
+.kn-workflows-page .kn-workflows-back {
+  display: inline-block;
+  margin-bottom: 0.5rem;
+}
+
+.kn-workflows-page [role="tablist"] {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.kn-workflows-page [role="tab"] {
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-bottom: none;
+  border-radius: 4px 4px 0 0;
+  padding: 0.375rem 0.75rem;
+  background: transparent;
+  cursor: pointer;
+}
+
+.kn-workflows-page [role="tab"][aria-selected="true"] {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.kn-workflows-page .kn-workflows-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.kn-workflows-page .kn-workflows-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.kn-workflows-page .kn-workflows-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.kn-workflows-page table {
+  border-collapse: collapse;
+  min-width: 720px;
+  width: 100%;
+}
+
+.kn-workflows-page th,
+.kn-workflows-page td {
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  padding: 0.375rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.kn-workflows-page tbody th small,
+.kn-workflows-page tbody td small {
+  display: block;
+}
+
+/* Each supplying workflow renders as its own line in the cell. */
+.kn-workflows-page .kn-workflows-action-type-workflows span {
+  display: block;
+}

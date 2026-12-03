@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -28,6 +28,19 @@ let storageReady = clearUnboundState();
 const authProvider = import.meta.env.VITE_LIVE_E2E_TOKEN
   ? new LiveE2EAuthProvider()
   : new ProxyAuthProvider();
+
+// #114 / kubernaut#2749: live correlation-ID lifecycle audit read through the
+// same console reverse-proxy seam. Same-origin; the auth provider supplies a
+// Bearer token when the deployment uses one (oauth2-proxy mode injects
+// headers instead). Until the upstream endpoint deploys, reads fail closed to
+// an honest unavailable state.
+const auditAdapter = createAuditLifecycleAdapter({ getToken: () => authProvider.getToken() });
+
+// #112 / kubernaut#2750 (merged as kubernaut#2753): live fleet-registry read
+// through the same console reverse-proxy seam and auth boundary. Until a
+// deployment serves the endpoint, reads fail closed to an honest unavailable
+// state — never a fixture fallback.
+const clustersRead = createClustersRead({ getToken: () => authProvider.getToken() });
 
 // #163: single-flight wrapper, constructed once so its reference is stable —
 // the chat keys its lifecycle on provider identity. Concurrent getUser()
@@ -81,10 +94,10 @@ function App() {
   );
 
   // The chat mounts only after App-level verification succeeds (#163): a
-  // dead session renders the approvals fence before the chat's own
-  // redirect can race it. Once mounted, the chat stays mounted — its own
-  // pipeline remains the sole owner of document-level auth handling, and an
-  // approvals-session fence never disposes it.
+  // dead session renders the session surface with its sign-in path before
+  // the chat's own redirect can race it. Once mounted, the chat stays
+  // mounted — its own pipeline remains the sole owner of document-level
+  // auth handling, and an approvals-session fence never disposes it.
   const [chatMounted, setChatMounted] = useState(false);
   useEffect(() => {
     if (snapshot.phase === "active") setChatMounted(true);
@@ -108,6 +121,8 @@ function App() {
   return (
     <ConsoleApp
       chat={chat}
+      auditAdapter={auditAdapter}
+      clustersRead={clustersRead}
       approvals={{
         snapshot,
         retry: () => session.retry(),
