@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { currentDeploymentTopology, deploymentTopology } from "./deployment-topology";
 
 function setRuntimeConfig(config: Record<string, unknown> | undefined) {
