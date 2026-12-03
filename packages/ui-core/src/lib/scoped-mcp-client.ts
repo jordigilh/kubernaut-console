@@ -4,6 +4,21 @@ import { parseMcpResponse, parseScopedMcpMessage, readScopedMessages, type Scope
 type TransportOptions = Pick<McpClientOptions, "baseUrl"> & {
   fetchFn?: typeof fetch;
   onServerRequest?: (request: ScopedMcpServerRequest) => McpResult | Promise<McpResult>;
+  /**
+   * Backend-incarnation fencing, mirroring McpClient.observeResponse and
+   * scoped to CLIENT-INITIATED exchanges (initialize,
+   * notifications/initialized, tools/call). Server-request reply dispatches
+   * never gate: they observe only when a valid header is present.
+   */
+  requireBackendIncarnation?: boolean;
+  onBackendIncarnation?: (incarnation: string | null) => void;
+  /**
+   * Best-effort channel for genuine reply-dispatch transport failures (HTTP
+   * non-2xx with the status preserved, fetch/timeout errors). Never fails or
+   * gates the enclosing read. Fence artifacts, client aborts and pre-POST
+   * configuration failures are suppressed.
+   */
+  onServerDispatchError?: (error: McpResult["error"], info: { requestId: string | number; enclosingRequestId: number }) => void;
 };
 
 /** Explicit transport mechanics only; neither mode verifies a host identity. */
@@ -50,6 +65,9 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
   const getToken = authMode === "bearer" ? options.getToken : undefined;
   const fetchFn = options?.fetchFn ?? globalThis.fetch.bind(globalThis);
   const onServerRequest = options?.onServerRequest;
+  const requireBackendIncarnation = options?.requireBackendIncarnation === true;
+  const onBackendIncarnation = options?.onBackendIncarnation;
+  const onServerDispatchError = options?.onServerDispatchError;
   const validProxyTarget = authMode !== "proxy" || isSameOriginProxyTarget(url);
   const controller = new AbortController();
   let active = true;
@@ -58,6 +76,46 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
   let initialized = false;
   let initializing: Promise<McpResult | null> | undefined;
   let sessionEpoch = 0;
+  let backendIncarnation: string | undefined;
+
+  function isValidIncarnationHeader(value: string | null): value is string {
+    return typeof value === "string" && value.length > 0;
+  }
+
+  /**
+   * Mirrors McpClient.observeResponse for client-initiated exchanges: a
+   * missing header under requirement fails the request with a null callback;
+   * a differing valid incarnation fails the request after the change
+   * callback; otherwise the observation is seeded/reported and the request
+   * proceeds.
+   */
+  function observeIncarnation(response: Response): McpResult | undefined {
+    if (!onBackendIncarnation && !requireBackendIncarnation) return undefined;
+    const incarnation = response.headers.get("x-kubernaut-backend-incarnation");
+    if (requireBackendIncarnation && !isValidIncarnationHeader(incarnation)) {
+      onBackendIncarnation?.(null);
+      return { error: { code: -1, message: "Backend incarnation header is missing or invalid" } };
+    }
+    if (isValidIncarnationHeader(incarnation)) {
+      // Reply-dispatch responses reach here too but never gate: the gate
+      // above only runs for client-initiated exchanges whose callers pass
+      // through send(); dispatch callers use observeIncarnationPassive.
+      if (backendIncarnation !== undefined && backendIncarnation !== incarnation) {
+        onBackendIncarnation?.(incarnation);
+        return { error: { code: -1, message: "MCP request belongs to a superseded backend incarnation" } };
+      }
+      backendIncarnation = incarnation;
+      onBackendIncarnation?.(incarnation);
+    }
+    return undefined;
+  }
+
+  /** Reply dispatches observe a valid header but never gate on it. */
+  function observeIncarnationPassive(response: Response): void {
+    if (!onBackendIncarnation) return;
+    const incarnation = response.headers.get("x-kubernaut-backend-incarnation");
+    if (isValidIncarnationHeader(incarnation)) onBackendIncarnation(incarnation);
+  }
 
   function transportError(): McpResult | undefined {
     if ((authMode !== "proxy" && authMode !== "bearer") || (authMode === "bearer" && typeof getToken !== "function")) {
@@ -132,10 +190,12 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
     result: McpResult,
     epoch: number,
     responseSession?: string,
-  ): Promise<McpResult | undefined> {
+  ): Promise<{ genuine?: McpResult["error"] }> {
     const sentSession = responseSession ?? sessionId;
     const headers = await buildHeaders(epoch, sentSession);
-    if (!("Content-Type" in headers)) return headers;
+    // Pre-POST configuration/token failures never occurred on the wire:
+    // suppressed from the channel (the enclosing read reports its own state).
+    if (!("Content-Type" in headers)) return {};
     const body = result.error
       ? { jsonrpc: "2.0", id: request.id, error: result.error }
       : { jsonrpc: "2.0", id: request.id, result: result.result === undefined ? {} : result.result };
@@ -148,15 +208,16 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
         body: JSON.stringify(body),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
       }));
-      if (response === STOPPED) return invalidated();
+      if (response === STOPPED) return {};
+      observeIncarnationPassive(response);
       const responseFence = fenceError(epoch);
-      if (responseFence) return responseFence;
-      if (!response.ok) return { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
-      return undefined;
+      if (responseFence) return {};
+      if (!response.ok) return { genuine: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
+      return {};
     } catch (error) {
       const failureFence = fenceError(epoch);
-      if (failureFence) return failureFence;
-      return { error: { code: -1, message: error instanceof Error ? error.message : "MCP response dispatch failed" } };
+      if (failureFence) return {};
+      return { genuine: { code: -1, message: error instanceof Error ? error.message : "MCP response dispatch failed" } };
     }
   }
 
@@ -178,7 +239,7 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
 
     type FrameOutcome = { kind: "response" | "failure"; value: McpResult };
 
-    const consumeMessages = async (messages: unknown[]): Promise<FrameOutcome | undefined> => {
+    const consumeMessages = async (messages: unknown[], expectedId: number): Promise<FrameOutcome | undefined> => {
       let outcome: FrameOutcome | undefined;
       for (const message of messages) {
         const parsed = parseScopedMcpMessage(message);
@@ -203,8 +264,14 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
           }
           const callbackFence = fenceError(epoch);
           if (callbackFence) return { kind: "failure", value: callbackFence };
-          const dispatchError = await sendServerResponse(parsed.envelope, requestResult, epoch, responseSession);
-          if (dispatchError) return { kind: "failure", value: dispatchError };
+          const dispatchOutcome = await sendServerResponse(parsed.envelope, requestResult, epoch, responseSession);
+          // A reply-dispatch failure NEVER fails or gates the enclosing read:
+          // genuine transport failures are reported on the dedicated
+          // best-effort channel (correlated by both request ids); fence
+          // artifacts and aborts are suppressed entirely.
+          if (dispatchOutcome.genuine && onServerDispatchError) {
+            onServerDispatchError(dispatchOutcome.genuine, { requestId: parsed.envelope.id, enclosingRequestId: expectedId });
+          }
           continue;
         }
         if (responseSeen) return { kind: "failure", value: invalidScopedResponse() };
@@ -215,14 +282,14 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
       return outcome;
     };
 
-    const consumeCompleteBody = async (text: string): Promise<McpResult> => {
+    const consumeCompleteBody = async (text: string, expectedId: number): Promise<McpResult> => {
       const bodyFence = fenceError(epoch);
       if (bodyFence) return bodyFence;
       if (encoder.encode(text).byteLength > MAX_SCOPED_RESPONSE_BYTES) {
         return { error: { code: -1, message: "MCP response exceeds the configured size limit" } };
       }
       try {
-        const outcome = await consumeMessages(readScopedMessages(text));
+        const outcome = await consumeMessages(readScopedMessages(text), expectedId);
         return outcome?.kind === "response" ? outcome.value : invalidScopedResponse();
       } catch {
         return invalidScopedResponse();
@@ -233,7 +300,7 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
     if (!reader) {
       const text = await whileActive(response.text());
       if (text === STOPPED) return invalidated();
-      return consumeCompleteBody(text);
+      return consumeCompleteBody(text, expectedId);
     }
     let streamDone = false;
     let readerCancelled = false;
@@ -263,13 +330,13 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
       return match && match.index !== undefined ? { index: match.index, length: match[0].length } : undefined;
     };
 
-    const consumeFrame = async (frame: string): Promise<FrameOutcome | undefined> => {
+    const consumeFrame = async (frame: string, expectedId: number): Promise<FrameOutcome | undefined> => {
       if (encoder.encode(frame).byteLength > MAX_SCOPED_SSE_EVENT_BYTES) {
         return { kind: "failure", value: { error: { code: -1, message: "MCP SSE event exceeds the configured size limit" } } };
       }
       const messages = parseEvent(frame);
       if (!messages) return { kind: "failure", value: invalidScopedResponse() };
-      return consumeMessages(messages);
+      return consumeMessages(messages, expectedId);
     };
 
     try {
@@ -291,7 +358,7 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
             if (!boundary) break;
             const frame = buffer.slice(0, boundary.index);
             buffer = buffer.slice(boundary.index + boundary.length);
-            const outcome = await consumeFrame(frame);
+            const outcome = await consumeFrame(frame, expectedId);
             if (outcome?.kind === "failure") return outcome.value;
             if (outcome?.kind === "response") pendingResponse = outcome.value;
           }
@@ -311,14 +378,14 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
           buffer += decoder.decode();
           if (isSse) {
             if (buffer.trim()) {
-              const outcome = await consumeFrame(buffer);
+              const outcome = await consumeFrame(buffer, expectedId);
               if (outcome?.kind === "failure") return outcome.value;
               if (outcome?.kind === "response") return outcome.value;
             }
             return invalidScopedResponse();
           }
           const body = buffer;
-          return consumeCompleteBody(body);
+          return consumeCompleteBody(body, expectedId);
         }
       }
     } finally {
@@ -356,6 +423,9 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
       if (response === STOPPED) return invalidated();
       const responseFence = fenceError(epoch);
       if (responseFence) return responseFence;
+      // Client-initiated exchange: the incarnation gate applies here.
+      const incarnationError = observeIncarnation(response);
+      if (incarnationError) return incarnationError;
       if (!response.ok) return { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
 
       const nextSession = response.headers.get("mcp-session-id") ?? undefined;
@@ -419,7 +489,7 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
   }
 
   return {
-    async call(name: string, args: Record<string, string>): Promise<McpResult> {
+    async call(name: string, args: Record<string, unknown>): Promise<McpResult> {
       const capturedArgs = { ...args };
       const epoch = sessionEpoch;
       const initError = await ensureInitialized();

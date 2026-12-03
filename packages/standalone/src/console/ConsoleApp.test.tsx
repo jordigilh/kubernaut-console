@@ -216,7 +216,6 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     renderApp();
     expect(screen.getByRole("heading", { name: "Review remediation" })).toBeVisible();
     expect(screen.getByText(/requestId: rar-9/)).toBeVisible();
-    expect(screen.getByText(/kubernaut#2564/)).toBeVisible();
   });
 
   it("renders exact query filters without widening", () => {
@@ -331,5 +330,210 @@ describe("UT-CONSOLE-112-064: Clusters page behind the real app wiring", () => {
     renderApp({ topology: "fleet", clustersRead: vi.fn().mockResolvedValue({ status: "unavailable", message: "Fleet registry not wired in this deployment." }) });
     await waitFor(() => expect(screen.getByText(/Fleet registry not wired/)).toBeInTheDocument());
     expect(screen.queryByText(/Registry ID:|cluster-fixture-a/)).not.toBeInTheDocument();
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+
+function liveApprovalsAdapter(): import("@kubernaut/ui-core").ApprovalReviewAdapter {
+  return {
+    source: "live" as const,
+    now: () => Date.parse("2026-12-02T00:00:00Z"),
+    list: async () => ({
+      status: "ready" as const,
+      data: [
+        {
+          id: "rar-rr-1",
+          namespace: "kubernaut-system",
+          parentRequestId: "rr-1",
+          target: { kind: null, name: null, namespace: null },
+          source: { clusterId: null, environment: null },
+          submitter: null,
+          createdAt: null,
+          deadline: "2027-01-01T00:00:00Z",
+          status: "pending" as const,
+          workflowConfidence: 0.9,
+          rcaConfidence: null,
+          confidenceLevel: "High",
+        },
+      ],
+      observedAt: "2026-12-02T00:00:00Z",
+    }),
+    read: async () => ({ status: "unavailable" as const, message: "not scripted" }),
+    retryEvidence: async () => ({ status: "unavailable" as const, message: "not scripted" }),
+    decide: async () => ({ status: "unknown" as const, message: "not scripted" }),
+  };
+}
+
+function activeApprovalsSession(adapter: import("@kubernaut/ui-core").ApprovalReviewAdapter = liveApprovalsAdapter()): import("./ConsoleApp").ApprovalsSessionProps {
+  return {
+    snapshot: {
+      phase: "active",
+      reviewer: { displayName: "Op B", principal: "iss\u0000sub-op-b", role: "reviewer" },
+      generation: "gen-1",
+      adapter,
+      reverifyNote: null,
+    },
+    retry: () => {},
+    retryFence: () => {},
+  };
+}
+
+describe("UT-CONSOLE-163-001: approvals screens route to the live session", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the live inbox from the active session without a fixture badge", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    renderApp({ approvals: activeApprovalsSession() });
+    expect(await screen.findByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+    expect(await screen.findByText("rar-rr-1")).toBeVisible();
+    expect(screen.getByText("Live")).toBeVisible();
+    expect(screen.queryByText("Fixture data")).not.toBeInTheDocument();
+    // The compact list DTO supplies none of these: honest not-supplied markers.
+    expect(screen.getAllByText("Not supplied by this read").length).toBeGreaterThan(0);
+  });
+
+  it("renders the fence in place of approvals content when the session is fenced", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    renderApp({
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"]), message: "Sign-in is required to review approvals." },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Sign-in is required to review approvals/i)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Re-verify" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
+  });
+
+  it("renders a verifying state before the session is established", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    renderApp({
+      approvals: {
+        snapshot: { phase: "verifying" },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Verifying your session/i)).toBeVisible();
+  });
+
+  it("renders the live review page for a direct /approvals/review link", async () => {
+    window.history.replaceState(null, "", "/approvals/review/rar-rr-1");
+    const adapter = liveApprovalsAdapter();
+    renderApp({ approvals: activeApprovalsSession(adapter) });
+    // The review read is not scripted to succeed: the honest unavailable
+    // state renders, proving the route reached the live review page.
+    expect(await screen.findByText(/approval request rar-rr-1/i)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-163-002: approvals session affordances are wired", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("wires the retryable state's retry control", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    const retry = vi.fn();
+    renderApp({
+      approvals: {
+        snapshot: { phase: "retryable", message: "Your identity could not be verified. Retry to continue." },
+        retry,
+        retryFence: () => {},
+      },
+    });
+    const button = await screen.findByRole("button", { name: "Retry verification" });
+    await act(async () => { button.click(); });
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("wires the fence's re-verify control", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    const retryFence = vi.fn();
+    renderApp({
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"] as const), message: "Sign-in is required." },
+        retry: () => {},
+        retryFence,
+      },
+    });
+    const button = await screen.findByRole("button", { name: "Re-verify" });
+    await act(async () => { button.click(); });
+    expect(retryFence).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns from the review page to a refreshed inbox", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    const listCalls: number[] = [];
+    const adapter = liveApprovalsAdapter();
+    const originalList = adapter.list.bind(adapter);
+    adapter.list = async () => {
+      listCalls.push(listCalls.length);
+      return originalList();
+    };
+    renderApp({ approvals: activeApprovalsSession(adapter) });
+    await screen.findByText("rar-rr-1");
+    await act(async () => { screen.getByRole("button", { name: "Review rar-rr-1" }).click(); });
+    await screen.findAllByText(/approval request rar-rr-1/i);
+    await act(async () => { screen.getByRole("button", { name: "← Back to Approvals" }).click(); });
+    await screen.findByText("rar-rr-1");
+    expect(listCalls.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("UT-CONSOLE-163-003: signed-out visitors on the chat route get a session surface", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the fence with a sign-in path when the chat slot is empty on /", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"] as const), message: "Sign-in is required to review approvals." },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Sign-in is required to review approvals/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
+    expect(screen.getByRole("button", { name: "Re-verify" })).toBeVisible();
+    expect(screen.queryByTestId(CHAT_LABEL)).not.toBeInTheDocument();
+  });
+
+  it("renders a verifying state on / while the chat is not mounted", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: { snapshot: { phase: "verifying" }, retry: () => {}, retryFence: () => {} },
+    });
+    expect(await screen.findByText(/Verifying your session/i)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-163-004: an active session with an unmounted chat renders no false fence", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the preparing status without any fence or sign-in alert on /", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: activeApprovalsSession(),
+    });
+    expect(await screen.findByText(/Preparing the console/i)).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sign in to continue/i)).not.toBeInTheDocument();
   });
 });

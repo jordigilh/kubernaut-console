@@ -161,6 +161,10 @@ describe("ApprovalConsole fixture journey", () => {
             data: [
               {
                 id: "rar-pending",
+                namespace: "demo-namespace",
+                workflowConfidence: 0.9,
+                rcaConfidence: null,
+                confidenceLevel: "High",
                 parentRequestId: "rr-pending",
                 target: { kind: "Deployment", name: "pending-api", namespace: "payments" },
                 source: { clusterId: "spoke-a", environment: "Production" },
@@ -171,6 +175,10 @@ describe("ApprovalConsole fixture journey", () => {
               },
               {
                 id: "rar-approved",
+                namespace: "demo-namespace",
+                workflowConfidence: 0.9,
+                rcaConfidence: null,
+                confidenceLevel: "High",
                 parentRequestId: "rr-approved",
                 target: { kind: "Deployment", name: "approved-api", namespace: "payments" },
                 source: { clusterId: "spoke-a", environment: "Production" },

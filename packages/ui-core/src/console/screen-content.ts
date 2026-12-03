@@ -31,10 +31,13 @@ export const screenHeadings: Readonly<Record<string, string>> = {
   "settings.access": "Settings detail",
 };
 
-/** Pending upstream contract per screen group, from the readiness register. */
+/**
+ * Pending upstream contract per screen group, from the readiness register.
+ * The approvals screens (#163) render live via the landed name-based RAR
+ * contract (kubernaut PR #2589); typed/paged/redacted audit-event evidence
+ * remains deferred upstream, so no approvals entry is listed here.
+ */
 export const screenReadinessReasons: Readonly<Record<string, string>> = {
-  "approvals.inbox": "Independent approval discovery needs the upstream RAR list and evidence-projection contracts (kubernaut#2565).",
-  "approvals.review": "Independent review and decisions need the upstream decision-consistency contract (kubernaut#2564) and RAR evidence projection (kubernaut#2565).",
   "investigations.list": "Recorded investigation reads are not yet qualified; typed case reads remain a gated contract.",
   "investigations.case": "Recorded case lifecycle reads are not yet qualified; no workspace relationship is supplied.",
   "investigations.workspace": "The interactive investigation workspace integration is tracked separately (#170); source-parity gates G1–G5 remain open.",
@@ -56,5 +59,5 @@ export const screenReadinessReasons: Readonly<Record<string, string>> = {
   "administration": "Effective platform and access context reads are not yet qualified.",
   "settings.console": "Console settings detail is presentation-only in this phase; persistence is a separate host contract.",
   "settings.platform": "Authorized sanitized effective-configuration reads are not yet qualified.",
-  "settings.access": "A trusted identity/capability source is not yet wired (#168).",
+  "settings.access": "A trusted capability/access source is not yet wired (#168); the approvals identity-verification seam is wired via the host provider.",
 };

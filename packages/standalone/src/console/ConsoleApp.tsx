@@ -6,8 +6,9 @@
 // not dispose operational owners (design-and-navigation.md, O01/O02). Every
 // non-chat screen either renders through a purpose-built renderer registered
 // in consoleScreenRenderers (#113 workflows catalog; #114 audit screens; #112
-// Clusters; #172 Managed Resources; #173 policies hub and scope policy) or
-// keeps the honest not-live-ready fallback. Each renderer itself fails
+// Clusters; #172 Managed Resources; #173 policies hub and scope policy), the
+// #163 approvals screens route through the host's live approvals session, or
+// the honest not-live-ready fallback. Each renderer itself fails
 // closed to its honest not-live-ready/unavailable state without a qualified
 // host-injected read. Nothing here presents fixture data as live.
 
@@ -22,9 +23,13 @@ import {
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  ApprovalsPage,
+  ApprovalReviewPage,
+  type ApprovalsSessionSnapshot,
   type AuditLifecycleAdapter,
   type ChatSlot,
   type ClustersReadOutcome,
+  type ConsoleRoute,
   type FleetClustersRequest,
   type NavigationId,
   type PolicyScopeReadOutcome,
@@ -68,6 +73,7 @@ export function ConsoleApp({
   clustersRead,
   resourcesRead,
   policyScopeRead,
+  approvals,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
@@ -82,6 +88,8 @@ export function ConsoleApp({
   resourcesRead?: (request: ResourcesRequest) => Promise<ResourcesReadOutcome>;
   /** Host-supplied live kubernaut#2584 policy-scope read (#173); absent ⇒ not-live-ready. */
   policyScopeRead?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
+  /** Live approvals session surface handed down by the host (#163). */
+  approvals?: ApprovalsSessionProps;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -159,20 +167,167 @@ export function ConsoleApp({
         </div>
         {route === null ? (
           <ConsoleRouteNotFound />
+        ) : isChat && !chat ? (
+          // #163: the chat mounts only after App-level verification; a
+          // signed-out visitor on "/" still gets the session surface with
+          // its sign-in path instead of a blank console.
+          (approvals && <LiveApprovalsSessionState approvals={approvals} />)
         ) : (
           // Purpose-built screens registered in consoleScreenRenderers render
           // themselves (still failing closed without a qualified read);
-          // everything else keeps the honest not-live-ready state.
-          !isChat && (consoleScreenRenderers[route.screenId]?.(route, {
-            auditAdapter,
-            workflowsRead,
-            onNavigate: navigate,
-            clusters: { topology, access, navigate, readClusters: clustersRead },
-            resources: { topology, access, navigate, readResources: resourcesRead },
-            policyScope: { topology, access, navigate, readPolicyScope: policyScopeRead },
-          }) ?? <NotLiveReadyScreen route={route} />)
+          // everything else keeps the honest not-live-ready state. The #163
+          // approvals screens route through the live approvals session.
+          !isChat && (approvals && isApprovalsRoute(route.screenId)
+            ? <LiveApprovalsRoute route={route} navigate={navigate} approvals={approvals} />
+            : (consoleScreenRenderers[route.screenId]?.(route, {
+                auditAdapter,
+                workflowsRead,
+                onNavigate: navigate,
+                clusters: { topology, access, navigate, readClusters: clustersRead },
+                resources: { topology, access, navigate, readResources: resourcesRead },
+                policyScope: { topology, access, navigate, readPolicyScope: policyScopeRead },
+              }) ?? <NotLiveReadyScreen route={route} />))
         )}
       </div>
     </ConsoleShell>
+  );
+}
+
+
+/** Live approvals session surface handed down by the host (#163). */
+export interface ApprovalsSessionProps {
+  snapshot: ApprovalsSessionSnapshot;
+  retry: () => void;
+  retryFence: () => void;
+}
+
+function isApprovalsRoute(screenId: string): boolean {
+  return screenId === "approvals.inbox" || screenId === "approvals.review";
+}
+
+/**
+ * Session-state surface (verifying / retryable / fenced) shared by the
+ * approvals routes and the chat route while the chat is not mounted.
+ */
+function LiveApprovalsSessionState({ approvals }: { approvals: ApprovalsSessionProps }) {
+  const { snapshot } = approvals;
+  if (snapshot.phase === "verifying") {
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Verifying session">
+        <h1>Kubernaut console</h1>
+        <p>Verifying your session…</p>
+      </section>
+    );
+  }
+  if (snapshot.phase === "active") {
+    // The chat mounts on the effect tick after activation; never render a
+    // false fence for a verified session.
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Preparing console">
+        <h1>Kubernaut console</h1>
+        <p>Preparing the console…</p>
+      </section>
+    );
+  }
+  if (snapshot.phase === "retryable") {
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Session verification unavailable">
+        <h1>Kubernaut console</h1>
+        <p role="alert">{snapshot.message}</p>
+        <button type="button" onClick={approvals.retry}>Retry verification</button>
+      </section>
+    );
+  }
+  return (
+    <section className="kn-console-screen" role="alert" aria-label="Session fenced">
+      <h1>Kubernaut console</h1>
+      <p>{snapshot.message}</p>
+      <p>Sign in to continue; no data from a previous session is shown.</p>
+      <button type="button" onClick={approvals.retryFence}>Re-verify</button>
+      {"\u00a0"}
+      <a href="/oauth2/sign_in">Sign in</a>
+    </section>
+  );
+}
+
+/**
+ * #163: the live independent RAR review. The route is the single source of
+ * truth for inbox vs review (normal browser Back/Forward and reload
+ * semantics); the React key carries the trusted session generation, so a
+ * generation change (re-auth, sid rotation, reviewer change) remounts the
+ * pages with a fresh adapter and fences all prior in-memory state — review
+ * data, reason drafts and decision receipts from a prior session cannot
+ * appear. Everything is in-memory only.
+ */
+function LiveApprovalsRoute({
+  route,
+  navigate,
+  approvals,
+}: {
+  route: ConsoleRoute;
+  navigate: (path: string) => void;
+  approvals: ApprovalsSessionProps;
+}) {
+  const { snapshot } = approvals;
+  const [refresh, setRefresh] = useState(0);
+  const reviewRequestId = route.screenId === "approvals.review" ? (route.params.requestId ?? null) : null;
+
+  const openRequest = (requestId: string) => {
+    navigate(formatConsoleRoute("approvals.review", { requestId }));
+  };
+  const back = () => {
+    setRefresh((value) => value + 1);
+    navigate(formatConsoleRoute("approvals.inbox"));
+  };
+
+  if (snapshot.phase === "verifying") {
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Verifying session">
+        <h1>Approvals</h1>
+        <p>Verifying your session before approval requests are read…</p>
+      </section>
+    );
+  }
+  if (snapshot.phase === "retryable") {
+    return (
+      <section className="kn-console-screen" role="status" aria-label="Session verification unavailable">
+        <h1>Approvals</h1>
+        <p role="alert">{snapshot.message}</p>
+        <button type="button" onClick={approvals.retry}>Retry verification</button>
+      </section>
+    );
+  }
+  if (snapshot.phase === "fenced") {
+    return (
+      <section className="kn-console-screen" role="alert" aria-label="Approvals session fenced">
+        <h1>Approvals</h1>
+        <p>{snapshot.message}</p>
+        <p>
+          The approvals session is fenced until it is re-verified. Your place is preserved;
+          no approval data from the previous session is shown.
+        </p>
+        <button type="button" onClick={approvals.retryFence}>Re-verify</button>
+        {"\u00a0"}
+        <a href="/oauth2/sign_in">Sign in</a>
+      </section>
+    );
+  }
+
+  // The generation key remounts the pages on every session change.
+  return reviewRequestId ? (
+    <ApprovalReviewPage
+      key={`review-${snapshot.generation}`}
+      adapter={snapshot.adapter}
+      reviewer={snapshot.reviewer}
+      requestId={reviewRequestId}
+      onBack={back}
+    />
+  ) : (
+    <ApprovalsPage
+      key={`inbox-${snapshot.generation}`}
+      adapter={snapshot.adapter}
+      onOpenRequest={openRequest}
+      refreshToken={refresh}
+    />
   );
 }
