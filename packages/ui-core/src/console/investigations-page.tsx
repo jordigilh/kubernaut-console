@@ -60,8 +60,8 @@ function PhaseValue({ phase }: { phase: string }) {
   return <>{phase.trim() ? phase : "Not yet recorded"}</>;
 }
 
-function NotSupplied({ what }: { what: string }) {
-  return <p className="kn-inv-not-supplied">{what}: not supplied by this read ({INVESTIGATIONS_UPSTREAM_ISSUE}).</p>;
+function NotSupplied({ what, issue = INVESTIGATIONS_UPSTREAM_ISSUE }: { what: string; issue?: string }) {
+  return <p className="kn-inv-not-supplied">{what}: not supplied by this read ({issue}).</p>;
 }
 
 function liveReadState(read: InvestigationsListRead | InvestigationCaseRead | null): ConsoleReadState {
@@ -165,7 +165,10 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
               <p>RCA target: {caseRead.record.targetKind && caseRead.record.targetName ? `${caseRead.record.targetKind}/${caseRead.record.targetName}` : caseRead.record.targetKind ?? caseRead.record.targetName ?? "Not supplied"}</p>
               <NotSupplied what="Original alert scope" />
               <NotSupplied what="Recorded lifecycle history and attribution" />
-              <NotSupplied what="Related records" />
+              {/* RAR-scoped related-record projection: cut from kubernaut#2757's
+                  slice (no bounded read path); tracked via the #2565/#2589
+                  follow-ups, not #2757. */}
+              <NotSupplied what="Related records" issue="kubernaut#2565/#2589 follow-ups" />
               <p role="note">No verified existing-workspace relationship is supplied by this read; no workspace can be opened.</p>
             </div>
           ) : null

@@ -121,6 +121,9 @@ describe("UT-CONSOLE-171-011: live case presentation", () => {
     expect(screen.getByText("Server-selected namespace: kubernaut-system")).toBeVisible();
     expect(screen.getByText(/^Original alert scope: not supplied by this read/)).toBeVisible();
     expect(screen.getByText(/^Recorded lifecycle history and attribution: not supplied by this read/)).toBeVisible();
+    // The related-records marker is keyed to the #2565/#2589 follow-ups, not
+    // kubernaut#2757 (cut from that slice by its adversarial review).
+    expect(screen.getByText(/^Related records: not supplied by this read \(kubernaut#2565\/#2589 follow-ups\)/)).toBeVisible();
     expect(screen.getByText(/No verified existing-workspace relationship is supplied/)).toBeVisible();
     expect(screen.queryByRole("button", { name: /Open existing workspace/ })).not.toBeInTheDocument();
   });
