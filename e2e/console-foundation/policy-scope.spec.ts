@@ -57,7 +57,7 @@ test("renders server-derived precedence and provenance from the frozen contract"
   await expect(page.getByText("Namespace inheritance: Unknown — namespace label invalid")).toBeVisible();
   // The threshold arrives as the PolicyThreshold object; its value renders.
   await expect(page.getByText(/Current threshold: 0.85 \(source: runtime-config\)/)).toBeVisible();
-  expect(page.getByText(/Current revision: sha256:0{64}/)).toBeVisible();
+  await expect(page.getByText(/Current revision: sha256:0{64}/)).toBeVisible();
   await expect(page.getByText(/Policy hash: sha256:abc/)).toBeVisible();
   await expect(page.getByText(/Decision: manual-review/)).toBeVisible();
   await expect(page.getByText("Source: policy-scope read · Observed: 2026-12-02T12:00:00Z")).toBeVisible();

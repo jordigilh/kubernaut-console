@@ -15,7 +15,7 @@
 // route (one transport, normal Back semantics), never the raw uri-reference.
 
 import { useEffect, useRef, useState } from "react";
-import { ReadStatePanel } from "./foundation";
+import { ReadStatePanel, type ReadStatus } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord } from "./resources-read";
@@ -95,7 +95,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   // mechanism; "Load more" is user-initiated and appends the next page. A
   // failed follow-up keeps loaded items, keeps the last known cursor for an
   // explicit retry, and states the failure honestly.
-  const [appended, setAppended] = useState<PolicyScopeItemRecord[] | null>(null);
+  const [appended, setAppended] = useState<{ items: readonly PolicyScopeItemRecord[]; status: ReadStatus; freshness: { state: string; asOf: string }; completeness: string }[] | null>(null);
   const [appendCursor, setAppendCursor] = useState<string | undefined>(undefined);
   const [appendFailed, setAppendFailed] = useState(false);
   const [appending, setAppending] = useState(false);
@@ -109,7 +109,8 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   const fetchEpochRef = useRef(0);
   useEffect(() => {
     fetchEpochRef.current += 1;
-  }, [requestKey, retryNonce]);
+    // A new generation also invalidates any in-flight append's busy state.
+  }, [requestKey, retryNonce, readPolicyScope]);
 
   // An outcome is only usable for the request that produced it: during the
   // render between a route change and its effect, the previous request's
@@ -127,6 +128,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
       setAppended(null);
       setAppendCursor(undefined);
       setAppendFailed(false);
+      setAppending(false);
       return;
     }
     let cancelled = false;
@@ -134,6 +136,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
     setAppended(null);
     setAppendCursor(undefined);
     setAppendFailed(false);
+    setAppending(false);
     readPolicyScope(readRequest).then((outcome) => {
       if (!cancelled) setLive({ key: requestKey, outcome });
     }).catch(() => {
@@ -146,7 +149,24 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   }, [readPolicyScope, requestKey, retryNonce]);
 
   const data = outcome?.data;
-  const items = data !== undefined ? appended === null ? data.items : [...data.items, ...appended] : undefined;
+  // Combined list state across the first page and every appended page: any
+  // displayed page that is partial or stale shows the corresponding honest
+  // state; freshness/completeness combine worst-of across pages.
+  const combined = data !== undefined
+    ? (() => {
+      const pages: readonly { status: ReadStatus; freshness: { state: string; asOf: string }; completeness: string }[] =
+        [{ status: outcome!.status, freshness: data.freshness, completeness: data.completeness }, ...(appended ?? [])];
+      const anyPartial = pages.some((page) => page.status === "partial" || page.completeness === "partial");
+      const anyStale = pages.some((page) => page.status === "stale" || page.freshness.state === "stale");
+      const status: ReadStatus = anyPartial ? "partial" : anyStale ? "stale" : outcome!.status === "empty" ? "empty" : "ready";
+      return {
+        status,
+        freshness: { state: anyStale ? "stale" : data.freshness.state, asOf: data.freshness.asOf },
+        completeness: anyPartial ? "partial" : data.completeness,
+      };
+    })()
+    : undefined;
+  const items = data !== undefined ? appended === null ? data.items : [...data.items, ...appended.flatMap((page) => page.items)] : undefined;
   const nextCursor = appended === null ? (outcome?.nextCursor) : appendCursor;
 
   const loadMore = async () => {
@@ -165,10 +185,10 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
       const outcome = await readPolicyScope({ clusterId: readRequest.clusterId, cursor: nextCursor });
       if (fetchEpochRef.current !== startEpoch) return; // route changed under the append
       const data = outcome.data;
-      // A successful page — including an honestly-empty one — appends and
-      // takes the page's own cursor.
+      // A successful page — including an honestly-empty one — appends with
+      // its own read metadata and takes the page's own cursor.
       if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty") && data !== undefined) {
-        setAppended((previous) => [...(previous ?? []), ...data.items]);
+        setAppended((previous) => [...(previous ?? []), { items: data.items, status: outcome.status, freshness: data.freshness, completeness: data.completeness }]);
         setAppendCursor(outcome.nextCursor);
         return;
       }
@@ -176,7 +196,9 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
     } catch {
       if (fetchEpochRef.current === startEpoch) failClosed();
     } finally {
-      setAppending(false);
+      // Only the current generation may clear the busy state: an older
+      // append's finalizer must not clear a newer one's.
+      if (fetchEpochRef.current === startEpoch) setAppending(false);
     }
   };
 
@@ -187,20 +209,20 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   const hubPath = formatConsoleRoute("governance.policies");
   const inventoryHref = (item: PolicyScopeItemRecord) => formatConsoleRoute("resources.detail", { resourceId: item.resource.id }, { cluster: item.resource.clusterId });
 
-  return <div className="kn-console-policy-scope" data-read-state={current.status}>
+  return <div className="kn-console-policy-scope" data-read-state={combined?.status ?? current.status}>
     <header><h1>Scope policy</h1><p>Server-effective inclusion/exclusion precedence and provenance, supplied by the policy-scope read — not computed here.</p></header>
     <p><a href={hubPath} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(hubPath); } }}>Back to policies</a></p>
-    {filter !== undefined && request.clusterId !== undefined && <p>Cluster filter: {filter}</p>}
+    {filter !== undefined && request.clusterId === filter && <p>Cluster filter: {filter}</p>}
     <ReadStatePanel
       label="Policy-scope read"
       state={{
-        status: current.status,
+        status: combined?.status ?? current.status,
         provenance: data !== undefined ? { source: "policy-scope read", observedAt: data.observedAt } : undefined,
         message: current.message,
       }}
       onRetry={current.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
     >
-      {data !== undefined && <p>Freshness: {data.freshness.state} (as of {data.freshness.asOf}) · Completeness: {data.completeness}</p>}
+      {combined !== undefined && <p>Freshness: {combined.freshness.state} (as of {combined.freshness.asOf}) · Completeness: {combined.completeness}</p>}
       {data !== undefined && <ul className="kn-console-policy-scope-list">
         {(items ?? []).map((item) => <li key={item.id}>
           <section><h2>Effective scope</h2><PolicyFields item={item} /></section>

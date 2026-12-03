@@ -141,7 +141,7 @@ describe("UT-CONSOLE-172-021: topology and cluster-filter gates", () => {
   it("fails closed a direct-linked detail without a cluster context, issuing no request", async () => {
     const readResources = vi.fn();
     renderPage("/resources/res-1", { topology: "fleet", readResources });
-    expect(screen.getByText(/A cluster filter is required for the managed-resource read./)).toBeInTheDocument();
+    expect(screen.getByText(/A cluster context is required for the managed-resource read./)).toBeInTheDocument();
     expect(readResources).not.toHaveBeenCalled();
     expect(screen.queryByText(/Resource ID:/)).not.toBeInTheDocument();
   });
@@ -238,6 +238,33 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     expect(screen.getByText("api")).toBeInTheDocument();
   });
 
+  it("shows the honest combined state when a later cursor page is partial or stale", async () => {
+    const partialPage: ResourcesReadOutcome = {
+      status: "partial",
+      data: { kind: "list", resources: [listRecord("res-4", "cache")], observedAt: "2026-12-02T13:00:00Z", freshness: { state: "fresh", asOf: "2026-12-02T13:00:00Z" }, completeness: "partial" },
+    };
+    const readResources = vi.fn()
+      .mockResolvedValueOnce(readyList())
+      .mockResolvedValueOnce(partialPage);
+    renderPage("/resources", { readResources });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    await waitFor(() => expect(screen.getByText("cache")).toBeInTheDocument());
+    // Any displayed partial page shows the partial state and completeness.
+    expect(screen.getByText(/Partial/)).toBeInTheDocument();
+    expect(screen.getByText(/Completeness: partial/)).toBeInTheDocument();
+  });
+
+  it("fails closed a local-topology direct detail link without a cluster context", async () => {
+    const readResources = vi.fn();
+    renderPage("/resources/res-1", { readResources });
+    expect(screen.getByText(/A cluster context is required for the managed-resource read\./)).toBeInTheDocument();
+    expect(readResources).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Resource ID:/)).not.toBeInTheDocument();
+  });
+
   it("does not bleed a late append into a different cluster context", async () => {
     const navigate = vi.fn();
     const routeA = parseConsoleRoute("/resources", "?cluster=spoke-a");
@@ -255,17 +282,16 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     });
     // Route changes to another cluster while the append is in flight.
     view.rerender(<ResourcesPage route={routeB} topology="fleet" access={access} navigate={navigate} readResources={readResources} />);
-    await act(async () => {
-      resolveAppend?.(listPage([{ ...listRecord("res-1", "api"), id: "res-9", name: "stale-bleed" }]));
-    });
-    // spoke-a's late page must not appear under spoke-b's list.
+    // spoke-a's late page must not appear under spoke-b's list (the append
+    // is still pending here — it is resolved only after returning to A).
     expect(screen.queryByText("stale-bleed")).not.toBeInTheDocument();
     expect(readResources).toHaveBeenNthCalledWith(2, { kind: "list", clusterId: "spoke-a", cursor: "1" });
     expect(readResources).toHaveBeenLastCalledWith({ kind: "list", clusterId: "spoke-b" });
-    // And returning to spoke-a (A→B→A) before the append resolves must not
-    // resurrect the stale page either: the fetch epoch, not the route key,
-    // governs the guard.
-    view.rerender(<ResourcesPage route={routeA} topology="fleet" access={access} navigate={navigate} readResources={readResources} />);
+    // A→B→A: back to the identical request key the append started under,
+    // with a fresh first page loaded, and only then the stale append
+    // resolves. The epoch guard (not the request key) must discard it.
+    view.rerender(<ResourcesPage route={routeA} topology="fleet" access={access} navigate={navigate} readResources={vi.fn().mockResolvedValue(readyList())} />);
+    await waitFor(() => expect(screen.getByText("api")).toBeInTheDocument());
     await act(async () => {
       resolveAppend?.(listPage([{ ...listRecord("res-1", "api"), id: "res-9", name: "stale-bleed" }]));
     });

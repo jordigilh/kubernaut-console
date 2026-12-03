@@ -66,10 +66,10 @@ the other live reads. The scope page presents server-derived
 inclusion/exclusion precedence and provenance (label validity including
 `invalid`/`absent`, scope source, cluster-scoped flag), keeps current policy
 metadata separate from bounded historical evaluations, and pages only through
-the server-issued cursor; the hub links the live scope and audit reads and
-states the approval-policy gap honestly inline. The same topology/cluster
-gate and fail-closed read-state discipline as #172 applies; there is no
-fixture fallback on these routes. `policies.approval`, `administration`,
+the server-issued cursor. The scope page applies the same topology/cluster
+gate and fail-closed read-state discipline as #172; the hub itself mounts
+with the policies context and no topology or cluster gate (it links reads,
+it does not perform one). There is no fixture fallback on these routes. `policies.approval`, `administration`,
 `settings.console`, `settings.platform` and `settings.access` remain
 preview-only and unmounted: no upstream approval-policy, effective-config or
 trusted-identity read surface exists (#164 checklist, #168). Deployed-stack

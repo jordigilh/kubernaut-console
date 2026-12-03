@@ -67,7 +67,7 @@ test("a direct-linked resource detail without a cluster context fails closed", a
     await fulfill(route, 200, { state: "success" });
   });
   await page.goto(`/resources/res-e2e-a`);
-  await expect(page.getByText(/Topology unknown|cluster filter is required/)).toBeVisible();
+  await expect(page.getByText(/Topology unknown|cluster context is required/)).toBeVisible();
   await expect(page.getByText(/Resource ID:/)).toHaveCount(0);
   expect(requests.filter((url) => url.includes(RESOURCES_API) || url.includes(POLICY_SCOPE_API))).toHaveLength(0);
 });

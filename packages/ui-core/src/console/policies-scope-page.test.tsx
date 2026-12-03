@@ -228,7 +228,7 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     // Route changes to another cluster while the append is in flight.
     view.rerender(<PolicyScopePage route={routeB} topology="fleet" access={access} navigate={navigate} readPolicyScope={readPolicyScope} />);
     await act(async () => {
-      resolveAppend?.(readyScope({ data: { ...readyScope().data!, items: [{ ...readyScope().data!.items[0], id: "stale-bleed" }] } }));
+      resolveAppend?.(readyScope({ data: { ...readyScope().data!, items: [{ ...readyScope().data!.items[0], id: "stale-bleed", resource: { ...readyScope().data!.items[0].resource, id: "stale-bleed" } }] } }));
     });
     // spoke-a's late page must not appear under spoke-b's list.
     expect(screen.queryByText(/Resource ID: stale-bleed/)).not.toBeInTheDocument();

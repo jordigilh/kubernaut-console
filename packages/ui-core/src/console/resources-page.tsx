@@ -17,7 +17,7 @@
 // absent record is indistinguishable on purpose.
 
 import { useEffect, useRef, useState } from "react";
-import { ReadStatePanel } from "./foundation";
+import { ReadStatePanel, type ReadStatus } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord, ManagedScopeRecord, ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
@@ -78,21 +78,37 @@ function ScopeFields({ resource }: { resource: ManagedResourceRecord }) {
 
 /**
  * Resolves the cluster_id a read may send, or the honest reason it may not.
- * `local` only when the authoritative topology is local; `unknown` and
- * fleet-without-filter never issue a request.
+ * Lists: `local` only when the authoritative topology is local; `unknown` and
+ * fleet-without-filter never issue a request. Detail reads always require the
+ * explicit `?cluster=` context — a direct-linked detail without one has
+ * nothing valid to send and fails closed in every topology, never defaulting
+ * to `local`.
  */
-function clusterForRead(topology: Topology, filter: string | undefined): { clusterId?: string; reason?: string } {
+function clusterForRead(topology: Topology, filter: string | undefined, detail: boolean): { clusterId?: string; reason?: string } {
+  if (filter !== undefined && filter.trim() === "") filter = undefined;
+  if (detail) {
+    if (filter === undefined) return { reason: "A cluster context is required for the managed-resource read." };
+    return { clusterId: filter };
+  }
   if (topology === "local") return { clusterId: "local" };
   if (topology === "unknown") return { reason: "Topology unknown; the managed-resource read is not available." };
-  if (filter === undefined || filter.trim() === "") return { reason: "A cluster filter is required for the managed-resource read." };
+  if (filter === undefined) return { reason: "A cluster filter is required for the managed-resource read." };
   return { clusterId: filter };
+}
+
+/** One appended cursor page with its own read metadata (honest per-page state). */
+interface AppendedPage {
+  resources: readonly ManagedResourceRecord[];
+  status: ReadStatus;
+  freshness: { state: string; asOf: string };
+  completeness: string;
 }
 
 export function ResourcesPage({ route, topology, access, navigate, readResources }: ResourcesPageProps) {
   const detail = route.screenId === "resources.detail";
   const resourceId = detail ? route.params.resourceId : undefined;
   const filter = route.query.cluster;
-  const request = clusterForRead(topology, filter);
+  const request = clusterForRead(topology, filter, detail);
   const readRequest: ResourcesRequest | null = request.clusterId === undefined
     ? null
     : detail
@@ -109,7 +125,7 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   // mechanism; "Load more" is user-initiated and appends the next page. A
   // failed follow-up keeps loaded pages, keeps the last known cursor for an
   // explicit retry, and states the failure honestly.
-  const [appended, setAppended] = useState<ManagedResourceRecord[] | null>(null);
+  const [appended, setAppended] = useState<AppendedPage[] | null>(null);
   // The follow-up cursor is distinct from an exhausted one: a failed next
   // page keeps it so the user can retry, never silently.
   const [appendCursor, setAppendCursor] = useState<string | undefined>(undefined);
@@ -125,7 +141,8 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   const fetchEpochRef = useRef(0);
   useEffect(() => {
     fetchEpochRef.current += 1;
-  }, [requestKey, retryNonce]);
+    // A new generation also invalidates any in-flight append's busy state.
+  }, [requestKey, retryNonce, readResources]);
 
   // An outcome is only usable for the request that produced it: during the
   // render between a route change and its effect, the previous request's
@@ -143,6 +160,7 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
       setAppended(null);
       setAppendCursor(undefined);
       setAppendFailed(false);
+      setAppending(false);
       return;
     }
     let cancelled = false;
@@ -150,6 +168,7 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
     setAppended(null);
     setAppendCursor(undefined);
     setAppendFailed(false);
+    setAppending(false);
     readResources(readRequest).then((outcome) => {
       if (!cancelled) setLive({ key: requestKey, outcome });
     }).catch(() => {
@@ -164,8 +183,25 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
 
   const listData = outcome?.data?.kind === "list" ? outcome.data : undefined;
   const record = outcome?.data?.kind === "detail" ? outcome.data.record : undefined;
+  // Combined list state across the first page and every appended page: any
+  // displayed page that is partial or stale shows the corresponding honest
+  // state; freshness/completeness combine worst-of across pages.
+  const combined = listData !== undefined
+    ? (() => {
+      const pages: readonly { status: ReadStatus; freshness: { state: string; asOf: string }; completeness: string }[] =
+        [{ status: outcome!.status, freshness: listData.freshness, completeness: listData.completeness }, ...(appended ?? [])];
+      const anyPartial = pages.some((page) => page.status === "partial" || page.completeness === "partial");
+      const anyStale = pages.some((page) => page.status === "stale" || page.freshness.state === "stale");
+      const status: ReadStatus = anyPartial ? "partial" : anyStale ? "stale" : outcome!.status === "empty" ? "empty" : "ready";
+      return {
+        status,
+        freshness: { state: anyStale ? "stale" : listData.freshness.state, asOf: listData.freshness.asOf },
+        completeness: anyPartial ? "partial" : listData.completeness,
+      };
+    })()
+    : undefined;
   const resources = listData !== undefined
-    ? appended === null ? listData.resources : [...listData.resources, ...appended]
+    ? appended === null ? listData.resources : [...listData.resources, ...appended.flatMap((page) => page.resources)]
     : undefined;
   const nextCursor = appended === null
     ? outcome?.nextCursor
@@ -189,9 +225,10 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
       if (fetchEpochRef.current !== startEpoch) return; // route changed under the append
       const data = outcome.data;
       // A successful page — including an honestly-empty one (records can be
-      // deleted between pages) — appends and takes the page's own cursor.
+      // deleted between pages) — appends with its own read metadata and
+      // takes the page's own cursor.
       if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty") && data?.kind === "list") {
-        setAppended((previous) => [...(previous ?? []), ...data.resources]);
+        setAppended((previous) => [...(previous ?? []), { resources: data.resources, status: outcome.status, freshness: data.freshness, completeness: data.completeness }]);
         setAppendCursor(outcome.nextCursor);
         return;
       }
@@ -199,7 +236,9 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
     } catch {
       if (fetchEpochRef.current === startEpoch) failClosed();
     } finally {
-      setAppending(false);
+      // Only the current generation may clear the busy state: an older
+      // append's finalizer must not clear a newer one's.
+      if (fetchEpochRef.current === startEpoch) setAppending(false);
     }
   };
 
@@ -207,20 +246,20 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
     return <ReadStatePanel label="Managed resources read" state={{ status: "forbidden", message: "The managed-resources area is not available." }} />;
   }
 
-  return <div className="kn-console-resources" data-read-state={current.status}>
+  return <div className="kn-console-resources" data-read-state={combined?.status ?? current.status}>
     <header><h1>{detail ? "Resource detail" : "Managed resources"}</h1><p>Authorized managed-resource identity and effective scope, including recorded exclusions; not every Kubernetes object.</p></header>
     {!detail && filter !== undefined && request.clusterId === filter && <p>Cluster filter: {filter}</p>}
     {detail && <p><a href={listHref(filter)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(listHref(filter)); } }}>Back to managed resources{filter !== undefined && request.clusterId === filter ? ` (${filter})` : ""}</a></p>}
     <ReadStatePanel
       label="Managed-resource read"
       state={{
-        status: current.status,
+        status: combined?.status ?? current.status,
         provenance: listData !== undefined ? { source: "managed-resource inventory read", observedAt: listData.observedAt } : undefined,
         message: current.message,
       }}
       onRetry={current.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
     >
-      {listData !== undefined && <p>Freshness: {listData.freshness.state} (as of {listData.freshness.asOf}) · Completeness: {listData.completeness}</p>}
+      {combined !== undefined && <p>Freshness: {combined.freshness.state} (as of {combined.freshness.asOf}) · Completeness: {combined.completeness}</p>}
       {listData !== undefined && <ul className="kn-console-resources-list">
         {(resources ?? []).map((item) => <li key={item.id}>
           <h2>{item.name}</h2>
