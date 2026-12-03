@@ -100,11 +100,12 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
     );
   });
 
-  it("UT-CONSOLE-113-032: merges injected headers over the fixed Accept/credentials pair, never replacing them", async () => {
+  it("UT-CONSOLE-113-032: merges injected headers with the fixed pair; the fixed contract headers win", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ state: "ready", items: [record] }), { status: 200 })) as unknown as typeof fetch;
-    await createHttpWorkflowsReadAdapter({ fetchImpl, headers: { Authorization: "Bearer token-1" } }).list();
+    await createHttpWorkflowsReadAdapter({ fetchImpl, headers: { Authorization: "Bearer token-1", Accept: "text/html" } }).list();
     const init = fetchImpl.mock.calls[0][1] as RequestInit;
-    // The auth seam merges with the contract headers; both must survive.
+    // The auth seam adds Authorization, but a caller cannot replace the
+    // fixed contract headers.
     expect(init.headers).toMatchObject({ Accept: "application/json", Authorization: "Bearer token-1" });
     expect(init.credentials).toBe("same-origin");
   });
@@ -134,6 +135,27 @@ describe("UT-CONSOLE-113-020: HTTP adapter maps the #2751 contract honestly", ()
       expect(result.provenance.completeness).toBe("complete");
       expect(result.records).toEqual([record]);
     }
+  });
+
+  it("UT-CONSOLE-113-034: keeps the truncation signal on an empty page carrying a cursor (upstream never emits this; schema permits it)", async () => {
+    const { read } = adapterWith(200, { state: "ready", observedAt: "t", completeness: "complete", nextCursor: "cursor-1", items: [] });
+    const result = await read.list();
+    // Never a plain empty that hides remaining records.
+    expect(result).toMatchObject({ status: "partial", records: [] });
+  });
+
+  it("UT-CONSOLE-113-035: a 200 body that is not valid JSON is an invalid response, not an HTTP 200 failure", async () => {
+    const notJson = vi.fn(async () => new Response("<html>", { status: 200 })) as unknown as typeof fetch;
+    const result = await createHttpWorkflowsReadAdapter({ fetchImpl: notJson }).list();
+    expect(result).toEqual({ status: "unavailable", message: "The workflow catalog read returned an invalid response." });
+  });
+
+  it("UT-CONSOLE-113-036: a deadline abort during body parsing is an honest timeout", async () => {
+    // The fetch resolves, but the body never parses before the deadline.
+    const hangingBody = { ok: true, status: 200, json: () => new Promise<never>(() => { /* never resolves */ }) } as unknown as Response;
+    const fetchImpl = vi.fn(async () => hangingBody) as unknown as typeof fetch;
+    const result = await createHttpWorkflowsReadAdapter({ fetchImpl, timeoutMs: 20 }).list();
+    expect(result).toEqual({ status: "unavailable", message: "The workflow catalog read timed out." });
   });
 });
 
@@ -178,6 +200,15 @@ describe("UT-CONSOLE-113-031: host wiring factory (createWorkflowsRead)", () => 
     const result = await read.get(record.id);
     expect(result.status).toBe("ready");
     expect((fetchImpl.mock.calls[0] as [string])[0]).toBe(`/proxy/api/v1/console/workflows/${record.id}`);
+  });
+
+  it("injects the Bearer token on detail reads too, not only the list", async () => {
+    const fetchImpl = vi.fn(async () => ok(detailEnvelope)) as unknown as typeof fetch;
+    const read = createWorkflowsRead({ getToken: () => "token-1", fetchImpl });
+    const result = await read.get(record.id);
+    expect(result.status).toBe("ready");
+    const [, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(init.headers).toMatchObject({ Authorization: "Bearer token-1", Accept: "application/json" });
   });
 
   it("returns a referentially stable reader", () => {
