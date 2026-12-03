@@ -54,16 +54,19 @@ test.beforeEach(({ page }) => {
 });
 
 test("renders the live workflow catalog through the wired read seam (oauth2-proxy shape)", async ({ page }) => {
+  let requestArrivals = 0;
   let observedAuthorization: string | undefined;
   await page.route(`**${API}`, (route) => {
+    requestArrivals += 1;
     observedAuthorization = route.request().headers().authorization;
     return fulfill(route, 200, contractList());
   });
   await page.goto("/workflows");
   await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
-  // The request reached the route mock through the live createWorkflowsRead
-  // seam (the module default would also fetch, but only the App-wired seam
-  // exists here); in proxy mode the app sets no Authorization header.
+  // The request arrived through the live createWorkflowsRead seam (only the
+  // App-wired reader issues this fetch), and in proxy mode the app sets no
+  // Authorization header it never had a token for.
+  expect(requestArrivals).toBeGreaterThan(0);
   expect(observedAuthorization).toBeUndefined();
   // Records render only with the read's authoritative provenance.
   await expect(page.getByText(/Source: Kubernaut workflow catalog read · Observed: 2026-12-02T12:00:00Z/)).toBeVisible();

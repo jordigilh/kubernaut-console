@@ -146,7 +146,7 @@ function errorResult(status: number, kind: "list" | "detail"): WorkflowListResul
 interface HttpWorkflowsReadAdapterOptions {
   fetchImpl?: typeof fetch;
   baseUrl?: string;
-  /** Extra headers merged over the fixed Accept/credentials pair (host auth-seam injection point; never replaces them). */
+  /** Extra headers merged with the fixed Accept/credentials pair (host auth-seam injection point); the fixed headers always win. */
   headers?: Record<string, string>;
   /** Per-read deadline; a read aborted past it fails closed as an honest timeout, not a network failure. */
   timeoutMs?: number;
@@ -165,7 +165,7 @@ async function fetchJson(
   url: string,
   headers: Record<string, string> | undefined,
   timeoutMs: number | undefined,
-): Promise<{ ok: true; body: unknown } | { ok: false; status: number; timedOut?: boolean }> {
+): Promise<{ ok: true; body: unknown } | { ok: false; status: number; timedOut?: boolean; invalidBody?: boolean }> {
   const controller = new AbortController();
   const budget = timeoutMs === undefined ? undefined : Math.max(1, timeoutMs);
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -180,7 +180,9 @@ async function fetchJson(
   try {
     let response: Response;
     const init: RequestInit = {
-      headers: { Accept: "application/json", ...headers },
+      // The fixed contract headers win over any injected header: the auth
+      // seam can add Authorization but never replace Accept/credentials.
+      headers: { ...headers, Accept: "application/json" },
       credentials: "same-origin",
       signal: controller.signal,
     };
@@ -194,7 +196,10 @@ async function fetchJson(
       const body = await (deadline ? Promise.race([response.json(), deadline]) : response.json());
       return { ok: true, body };
     } catch {
-      return { ok: false, status: response.status, timedOut };
+      if (timedOut) return { ok: false, status: response.status, timedOut };
+      // A 200 body that is not valid JSON is an invalid response, not a
+      // "HTTP 200" failure of the read itself.
+      return { ok: false, status: response.status, invalidBody: true };
     }
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
@@ -206,9 +211,12 @@ export function createHttpWorkflowsReadAdapter(options?: HttpWorkflowsReadAdapte
   const baseUrl = options?.baseUrl ?? "/api/v1/console/workflows";
   const headers = options?.headers;
   const timeoutMs = options?.timeoutMs;
-  /** A deadline abort is an honest timeout, never the generic network-failure message. */
-  const failed = (result: { ok: false; status: number; timedOut?: boolean }, kind: "list" | "detail") =>
-    result.timedOut ? { status: "unavailable" as const, message: WORKFLOWS_TIMEOUT_MESSAGE } : errorResult(result.status, kind);
+  /** A deadline abort is an honest timeout; a non-JSON 200 is an invalid response; anything else keeps the typed error mapping. */
+  const failed = (result: { ok: false; status: number; timedOut?: boolean; invalidBody?: boolean }, kind: "list" | "detail") => {
+    if (result.timedOut) return { status: "unavailable" as const, message: WORKFLOWS_TIMEOUT_MESSAGE };
+    if (result.invalidBody) return { status: "unavailable" as const, message: "The workflow catalog read returned an invalid response." };
+    return errorResult(result.status, kind);
+  };
   return {
     async list() {
       const result = await fetchJson(fetchImpl, baseUrl, headers, timeoutMs);
@@ -235,7 +243,12 @@ export function createHttpWorkflowsReadAdapter(options?: HttpWorkflowsReadAdapte
         if (record === null) return { status: "unavailable", message: CONTRACT_MISMATCH };
         records.push(record);
       }
-      if (records.length === 0) return { status: "empty", provenance: provenance(envelope), records };
+      // Upstream never emits a cursor on an empty page (NextCursor is set
+      // only when end < len(items) with offset < end, kubernaut#2752), but
+      // the schema does not forbid it; if it ever happens, the truncation
+      // signal survives — a partial read of an empty loaded slice, never a
+      // plain empty that hides remaining records.
+      if (records.length === 0 && !truncated) return { status: "empty", provenance: provenance(envelope), records };
       // The wire never emits state "partial" on a 200; partial completeness is
       // carried in provenance.completeness (kubernaut#2752), and a bounded
       // page with more records remaining carries nextCursor. All three
