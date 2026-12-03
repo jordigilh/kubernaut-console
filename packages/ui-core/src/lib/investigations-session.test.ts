@@ -49,14 +49,37 @@ describe("UT-CONSOLE-171-020: transport ownership", () => {
     expect(clients[0].call).toHaveBeenCalledTimes(2);
   });
 
-  it("retires the old client lazily on a revalidate notification", async () => {
+  it("retires the old client lazily on a revalidate notification, aborting reads still in flight at the next call", async () => {
     const { manager, clients, notify } = harness();
     await manager.call("tool", {});
-    notify(undefined);
-    // An in-flight read may still be running on the old client: it is not killed.
+    // A well-formed revalidate carries no action field.
+    notify({});
+    // At the notification moment nothing is invalidated: a read in flight on
+    // the old client continues. The retirement is lazy, not free — the next
+    // call swaps the client, and any read still in flight on the retired
+    // client at that point is aborted by its invalidate() and resolves as an
+    // honest unavailable.
     expect(clients).toHaveLength(1);
     expect(clients[0].invalidate).not.toHaveBeenCalled();
-    // The next call dispatches on a fresh client and retires the old one.
+    await manager.call("tool", {});
+    expect(clients).toHaveLength(2);
+    expect(clients[0].invalidate).toHaveBeenCalled();
+    expect(clients[1].call).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores malformed cross-tab payloads and keeps the sign-out fence", async () => {
+    const { manager, notify } = harness();
+    notify({ action: "signout-started" });
+    // A garbage storage payload surfaces as undefined: not a revalidate.
+    notify(undefined);
+    const stillFenced = await manager.call("tool", {});
+    expect(stillFenced.error?.code).toBe(401);
+  });
+
+  it("retires at the next call on an explicit retireNow (auth-loss observation)", async () => {
+    const { manager, clients } = harness();
+    await manager.call("tool", {});
+    manager.retireNow();
     await manager.call("tool", {});
     expect(clients).toHaveLength(2);
     expect(clients[0].invalidate).toHaveBeenCalled();
@@ -71,8 +94,8 @@ describe("UT-CONSOLE-171-020: transport ownership", () => {
     const fenced = await manager.call("tool", {});
     expect(fenced).toEqual({ error: { code: 401, message: "Authentication is required for investigation reads." } });
     expect(clients[0].call).toHaveBeenCalledTimes(1);
-    // A revalidate lifts the fence at the next call, on a fresh client.
-    notify(undefined);
+    // A well-formed revalidate lifts the fence at the next call, on a fresh client.
+    notify({});
     const reopened = await manager.call("tool", {});
     expect(reopened).toEqual({ result: { ok: "client-1" } });
     expect(clients).toHaveLength(2);

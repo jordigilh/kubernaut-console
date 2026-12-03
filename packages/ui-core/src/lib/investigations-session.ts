@@ -15,7 +15,6 @@
 // adopted — the scoped client's expired-session re-handshake on a later
 // explicit call is the accepted fallback for a read-only surface. If a future
 // write surface lands here, revisit both decisions.
-
 import { subscribeAuthLifecycleNotifications } from "./auth-notifications";
 import { createScopedMcpClient } from "./scoped-mcp-client";
 import type { McpResult } from "./mcp-client";
@@ -60,14 +59,26 @@ export class InvestigationsSessionManager {
         this.fenced = true;
         return;
       }
-      // Any other auth transition (revalidate) retires the client lazily:
-      // the chat fires revalidate on every startup when its pipeline turns
-      // ready, so invalidating immediately would kill in-flight reads that
-      // began under the same auth state. The next call dispatches on a fresh
-      // client; a fenced session stays fenced until a revalidate lifts it.
+      // A malformed or non-auth-shaped cross-tab payload arrives as
+      // undefined: it is not a revalidate and must not lift the sign-out
+      // fence. Only a well-formed revalidate notification proceeds.
+      if (notification === undefined) return;
+      // A well-formed revalidate retires the client lazily: the chat fires
+      // revalidate on every startup when its pipeline turns ready, so
+      // invalidating immediately would kill in-flight reads that began
+      // under the same auth state. Note the retirement is lazy, not free:
+      // a read still in flight on the retired client when the NEXT call
+      // swaps it is aborted by that client's invalidate() and resolves as
+      // an honest unavailable — its real outcome is discarded, never
+      // rendered as data.
       this.retireBeforeNextCall = true;
       this.fenced = false;
     });
+  }
+
+  /** Retires the client at the next call without waiting for a notification. */
+  retireNow(): void {
+    this.retireBeforeNextCall = true;
   }
 
   private retireBeforeNextCall = false;

@@ -135,6 +135,15 @@ describe("UT-CONSOLE-171-011: live case presentation", () => {
     expect(screen.queryByText(/RR ID:/)).not.toBeInTheDocument();
   });
 
+  it("renders a case literally named list without colliding with the list sentinel", async () => {
+    const named: InvestigationsReadService = {
+      readList: () => Promise.resolve(readyList),
+      readCase: (id) => Promise.resolve({ status: "ready", record: { id, namespace: "kubernaut-system", phase: "Investigating", targetKind: null, targetName: null }, provenance: { source: "s", observedAt: "t" } }),
+    };
+    render(<InvestigationsPage route={caseRoute("list")} navigate={() => undefined} readInvestigations={named} />);
+    expect(await screen.findByText("RR ID: list")).toBeVisible();
+  });
+
   it("keeps the scoped back link to the list", async () => {
     const navigate = vi.fn();
     render(<InvestigationsPage route={caseRoute("rr-1")} navigate={navigate} readInvestigations={service()} />);

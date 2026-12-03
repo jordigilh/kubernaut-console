@@ -45,9 +45,10 @@ export interface InvestigationsPageProps {
   readInvestigations?: InvestigationsReadService;
 }
 
-type ListState = { request: "list"; read: InvestigationsListRead | null };
-type CaseState = { request: string; read: InvestigationCaseRead | null };
-type LiveState = (ListState | CaseState) | null;
+// The request key is a discriminated shape, not an overloaded string: a
+// case literally named "list" must never collide with the list sentinel.
+type LiveRequest = { kind: "list" } | { kind: "case"; caseId: string };
+type LiveState = { request: LiveRequest; read: InvestigationsListRead | InvestigationCaseRead | null } | null;
 
 function caseRoute(caseId: string): string {
   return formatConsoleRoute("investigations.case", { caseId });
@@ -82,19 +83,19 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
   useEffect(() => {
     if (!readInvestigations) return;
     let cancelled = false;
+    const request: LiveRequest = isCase ? { kind: "case", caseId: caseId ?? "" } : { kind: "list" };
+    const apply = (read: InvestigationsListRead | InvestigationCaseRead | null) => {
+      if (!cancelled) setLive({ request, read });
+    };
     if (isCase) {
-      setLive({ request: caseId ?? "", read: null });
-      readInvestigations.readCase(caseId ?? "").then((read) => {
-        if (!cancelled) setLive({ request: caseId ?? "", read });
-      }).catch(() => {
-        if (!cancelled) setLive({ request: caseId ?? "", read: { status: "unavailable", message: "The recorded-case read failed." } });
+      apply(null);
+      readInvestigations.readCase(caseId ?? "").then(apply).catch(() => {
+        apply({ status: "unavailable", message: "The recorded-case read failed." });
       });
     } else {
-      setLive({ request: "list", read: null });
-      readInvestigations.readList().then((read) => {
-        if (!cancelled) setLive({ request: "list", read });
-      }).catch(() => {
-        if (!cancelled) setLive({ request: "list", read: { status: "unavailable", message: "The recorded-investigations read failed." } });
+      apply(null);
+      readInvestigations.readList().then(apply).catch(() => {
+        apply({ status: "unavailable", message: "The recorded-investigations read failed." });
       });
     }
     return () => {
@@ -125,8 +126,9 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
   // render between a route change and its effect, the previous request's
   // outcome renders as loading — never as plausible data for the new route.
   const sameRequest = live !== null
-    && ((isCase && live.request !== "list" && live.request === (caseId ?? ""))
-      || (!isCase && live.request === "list"));
+    && (isCase
+      ? live.request.kind === "case" && live.request.caseId === (caseId ?? "")
+      : live.request.kind === "list");
   const current = sameRequest ? live.read : null;
   const state = liveReadState(current);
   // Narrow the union: only the list read carries rows.

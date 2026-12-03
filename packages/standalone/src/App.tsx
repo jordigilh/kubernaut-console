@@ -72,7 +72,12 @@ const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.get
 // (case lifecycle/attribution, paging, workspace relationship) are tracked in
 // kubernaut#2757.
 const investigationsSession = createInvestigationsSession();
-const investigationsRead = createInvestigationsReadService({ call: investigationsSession.call });
+// An authentication-rejection observation retires the scoped client at the
+// next call, so the dead MCP session is not re-handshaked on every read.
+const investigationsRead = createInvestigationsReadService({
+  call: investigationsSession.call,
+  onAuthLost: () => investigationsSession.retireNow(),
+});
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
