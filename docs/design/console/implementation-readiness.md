@@ -68,7 +68,8 @@ managed-resource inventory contract, and the #173 `governance.policies` hub
 and `policies.scope` routes mount reading the kubernaut#2584 policy-scope
 contract; the read-bearing screens fail closed to their honest
 unavailable/missing states until those endpoints deploy (the hub links the
-reads and applies no gate of its own)
+reads and applies no read or topology gate of its own, while the policies
+access gate still applies)
 ([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
 [governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
 `overview`, `policies.approval`, `administration` and the settings screens

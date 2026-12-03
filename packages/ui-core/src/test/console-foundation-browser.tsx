@@ -46,17 +46,28 @@ const livePolicyScopeRead = createPolicyScopeRead();
 function viewForScreen(screenId: string): string {
   if (screenId.startsWith("resources.")) return "resources";
   if (screenId === "policies.scope") return "policy-scope";
-  // The hub is the scope page's return destination.
-  return "policies-hub";
+  if (screenId === "governance.policies") return "policies-hub";
+  // The audit screens are live in the production app but not mounted in
+  // this harness; the hub's audit link lands on an explicit placeholder
+  // instead of a wrong view.
+  return "not-mounted";
 }
 function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "policies-hub" }) {
   const cluster = params.get("cluster") ?? undefined;
   const resourceId = params.get("resourceId");
-  const path = screen === "resources"
-    ? resourceId === null
-      ? formatConsoleRoute("resources.list", {}, cluster === undefined ? {} : { cluster })
-      : formatConsoleRoute("resources.detail", { resourceId }, cluster === undefined ? {} : { cluster })
-    : formatConsoleRoute("policies.scope", {}, cluster === undefined ? {} : { cluster });
+  // A malformed resourceId (empty, ".", "..") fails closed to not-found —
+  // formatConsoleRoute rejects those references and the harness must not
+  // crash on them.
+  let path: string;
+  try {
+    path = screen === "resources"
+      ? resourceId === null
+        ? formatConsoleRoute("resources.list", {}, cluster === undefined ? {} : { cluster })
+        : formatConsoleRoute("resources.detail", { resourceId }, cluster === undefined ? {} : { cluster })
+      : formatConsoleRoute("policies.scope", {}, cluster === undefined ? {} : { cluster });
+  } catch {
+    return <main><h1>Route not found</h1></main>;
+  }
   const [pathname, search] = path.split("?");
   const route = parseConsoleRoute(pathname, search === undefined ? undefined : `?${search}`);
   if (route === null) return <main><h1>Route not found</h1></main>;
@@ -78,6 +89,9 @@ function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "poli
     const hubRoute = parseConsoleRoute("/policies");
     if (hubRoute === null) return <main><h1>Route not found</h1></main>;
     return <PoliciesHubScreen route={hubRoute} access={["policies"]} navigate={navigate} />;
+  }
+  if (screen === "not-mounted") {
+    return <main><h1>Not mounted in this harness</h1><p>The audit screens are live in the production app but are not part of this source-only fixture entry.</p></main>;
   }
   return screen === "resources"
     ? <ResourcesPage route={route} topology={topology} access={["resources"]} navigate={navigate} readResources={liveResourcesRead} />
