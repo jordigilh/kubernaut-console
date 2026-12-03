@@ -19,6 +19,8 @@ import type { WorkflowsReadAdapter } from "./workflows-read";
 import { AuditEventLiveScreen, AuditTrailLiveScreen } from "./audit-live";
 import { WorkflowsPage } from "./workflows-page";
 import { ClustersPage } from "./clusters-page";
+import { InvestigationsPage } from "./investigations-page";
+import type { InvestigationsReadService } from "./investigations-page";
 import type { ClustersReadOutcome, FleetClustersRequest } from "./clusters-read";
 import { ResourcesPage } from "./resources-page";
 import type { ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
@@ -26,6 +28,18 @@ import { PolicyScopePage } from "./policies-scope-page";
 import type { PolicyScopeReadOutcome, PolicyScopeRequest } from "./policy-scope-read";
 import { PoliciesHubScreen } from "./policies-hub";
 import type { NavigationId, Topology } from "./registry";
+
+/**
+ * Browser-navigation fallback for registry consumers that supply the live
+ * investigations read but no SPA navigate callback: a full document load is
+ * correct (if slower) navigation, unlike a silent no-op that would strand
+ * the user on click.
+ */
+function browserInvestigationsNavigate(path: string): void {
+  if (typeof window !== "undefined" && typeof window.location !== "undefined") {
+    window.location.assign(path);
+  }
+}
 
 export interface ConsoleScreenContext {
   /** Live kubernaut#2749 correlation-ID lifecycle read; absent ⇒ not-live-ready. */
@@ -58,6 +72,12 @@ export interface ConsoleScreenContext {
     /** Live kubernaut#2584 policy-scope read; absent ⇒ not-live-ready. */
     readPolicyScope?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
   };
+  /** #171 Investigations live reads; absent ⇒ the synthetic-labeled fallback. */
+  investigations?: {
+    read: InvestigationsReadService;
+    /** Host SPA navigation (useConsoleRoute.navigate). */
+    onNavigate?: (path: string) => void;
+  };
 }
 
 export type ConsoleScreenRenderer = (route: ConsoleRoute, context?: ConsoleScreenContext) => ReactNode;
@@ -84,4 +104,8 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // host-injected read.
   "governance.policies": (route, context) => context?.policyScope && <PoliciesHubScreen route={route} access={context.policyScope.access} navigate={context.policyScope.navigate} />,
   "policies.scope": (route, context) => context?.policyScope?.readPolicyScope && <PolicyScopePage route={route} topology={context.policyScope.topology} access={context.policyScope.access} navigate={context.policyScope.navigate} readPolicyScope={context.policyScope.readPolicyScope} />,
+  // #171: recorded investigations reading the landed kubernaut MCP reads;
+  // without the host service the synthetic-labeled fallback mounts.
+  "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
+  "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
 };

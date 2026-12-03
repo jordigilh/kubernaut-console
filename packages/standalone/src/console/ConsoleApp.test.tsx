@@ -146,7 +146,9 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
   it("restores the chat on browser Back", async () => {
     renderApp();
     await clickNav("Investigations");
-    expect(screen.getByRole("heading", { name: "Recorded remediation cases" })).toBeVisible();
+    // #171: without a wired live read the route mounts the synthetic-labeled
+    // fallback preview; its fixture heading stands in for the screen.
+    expect(screen.getByRole("heading", { name: "Recorded investigations" })).toBeVisible();
     await act(async () => {
       window.history.back();
     });

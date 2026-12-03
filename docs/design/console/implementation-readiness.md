@@ -76,6 +76,34 @@ access gate still applies)
 keep the honest not-live-ready fallback; no fixture data is presented as live
 on any production route.
 
+### #171 Investigations production mount: scoped amendment (rev 1, pending design-owner sign-off)
+
+The #171 work wires the Investigations production routes (`investigations.list`
+and `investigations.case` only) to the landed kubernaut typed MCP reads
+(`kubernaut_list_remediations` / `kubernaut_get_remediation`) through a
+scoped same-origin MCP client, with the honesty rules recorded in
+[investigation-stage-4-matrix.md](investigation-stage-4-matrix.md) and
+`docs/tests/171/IMPLEMENTATION_PLAN.md`: loaded page never a total, verbatim
+server phases, explicit not-supplied markers for alert scope and lifecycle
+joins, exact-identity case reads, no workspace affordance, and fail-closed
+read states. Missing surfaces (typed case lifecycle/attribution read, RR-list
+provenance/paging, verified workspace relationship) are tracked in
+[kubernaut#2757](https://github.com/jordigilh/kubernaut/issues/2757).
+
+When a host does not supply the live read, the routes mount the Stage 4
+`FixtureInvestigations` synthetic preview as a **clearly-separated runtime
+fallback**: synthetic-labeled, fail-closed, upstream-issue linked, never
+presented as live-ready. This fallback mount is authorized by the #171
+dispatch directive quoted in that work's PR description ("If a needed surface
+does not exist: do not fake it … keep fixtures as a clearly-separated runtime
+fallback with the issue linked, and land that state") and reconciles with the
+"synthetic screens are presentation evidence only" boundary through that
+labeling; it is recorded here **pending design-owner sign-off** (ADR-012
+pattern). The standalone host wires the live read unconditionally, so the
+fallback is reachable only for hosts that do not. If design ownership rejects
+the sign-off, the fallback swaps to the honest not-live-ready state — a
+one-line change in `investigations-page.tsx`.
+
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
 
 Select an explicitly authorized implementation slice, register its actual requirement/test mappings and resolve applicable contracts before wiring live actions. Source-only frontend components/tests may use clearly separated typed fixtures while upstream contracts are unresolved, but must not be presented as live-ready. Real-device/virtual-keyboard/AT, alternate-browser, cross-user and deployed acceptance need their own evidence.

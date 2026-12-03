@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead, createInvestigationsReadService, createInvestigationsSession } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -64,6 +64,20 @@ const resourcesRead = createManagedResourcesRead({ getToken: () => authProvider.
 
 // #173 / kubernaut#2584: live policy-scope read through the same seam.
 const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.getToken() });
+
+// #171: recorded-investigation reads (kubernaut_list_remediations /
+// kubernaut_get_remediation) over the scoped same-origin MCP seam. The
+// session manager owns the client and fences it on sign-out; reads fail
+// closed to their honest states — never a fixture fallback. Missing surfaces
+// (case lifecycle/attribution, paging, workspace relationship) are tracked in
+// kubernaut#2757.
+const investigationsSession = createInvestigationsSession();
+// An authentication-rejection observation retires the scoped client at the
+// next call, so the dead MCP session is not re-handshaked on every read.
+const investigationsRead = createInvestigationsReadService({
+  call: investigationsSession.call,
+  onAuthLost: () => investigationsSession.retireNow(),
+});
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
@@ -146,6 +160,7 @@ function App() {
       workflowsRead={workflowsRead}
       resourcesRead={resourcesRead}
       policyScopeRead={policyScopeRead}
+      investigationsRead={investigationsRead}
       approvals={{
         snapshot,
         retry: () => session.retry(),
