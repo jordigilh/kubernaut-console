@@ -80,7 +80,7 @@ test("renders the live recorded-investigations list with honest paging and unkno
 });
 
 test("drills in to the exact recorded case and states what is not supplied", async ({ page }) => {
-  await page.route("**/mcp", mcpHandler((name, args) => (name === "kubernaut_get_remediation" ? casePayload : listPayload)));
+  await page.route("**/mcp", mcpHandler((name) => (name === "kubernaut_get_remediation" ? casePayload : listPayload)));
   await page.goto("/investigations/case/rr-e2e-a");
   await expect(page.getByRole("heading", { name: "Recorded case", level: 1 })).toBeVisible();
   await expect(page.getByText("RR ID: rr-e2e-a")).toBeVisible();
