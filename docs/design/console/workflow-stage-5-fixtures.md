@@ -63,7 +63,8 @@ must assert:
   latest/first-record), 401/403 are forbidden, contract mismatches and source
   failures are unavailable, and no read retries or broadens automatically;
   a deadline abort (token acquisition or the read itself) is an honest
-  timeout, never a hang or a network-failure mislabel;- records render only together with the read's authoritative provenance
+  timeout, never a hang or a network-failure mislabel;
+- records render only together with the read's authoritative provenance
   (observed-at, completeness when supplied); authoritative timestamps
   (createdAt, registeredAt) display verbatim and are never refreshed;
 - a list page carrying `nextCursor` (more records remain beyond the response

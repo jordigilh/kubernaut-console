@@ -48,9 +48,12 @@ const contractDetail = (overrides: Record<string, unknown> = {}): Record<string,
 const fulfill = (route: Route, status: number, body: unknown) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
-test.beforeEach(({ page }) => {
+test.beforeEach(async ({ page }) => {
   // This lane must never reach a real service: every /api request is routed.
-  page.route("**/api/**", (route) => fulfill(route, 503, { state: "unavailable", message: "unrouted" }));
+  // Awaited so the catch-all is registered before the per-test routes (the
+  // most recently registered route wins) and a rejected registration fails
+  // the hook rather than escaping as an unhandled rejection.
+  await page.route("**/api/**", (route) => fulfill(route, 503, { state: "unavailable", message: "unrouted" }));
 });
 
 test("renders the live workflow catalog through the wired read seam (oauth2-proxy shape)", async ({ page }) => {
@@ -63,13 +66,14 @@ test("renders the live workflow catalog through the wired read seam (oauth2-prox
   });
   await page.goto("/workflows");
   await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
-  // The request arrived through the live createWorkflowsRead seam (only the
-  // App-wired reader issues this fetch), and in proxy mode the app sets no
-  // Authorization header it never had a token for.
-  expect(requestArrivals).toBeGreaterThan(0);
-  expect(observedAuthorization).toBeUndefined();
   // Records render only with the read's authoritative provenance.
   await expect(page.getByText(/Source: Kubernaut workflow catalog read · Observed: 2026-12-02T12:00:00Z/)).toBeVisible();
+  // Only now has the response been fulfilled and the route handler recorded
+  // the request: the arrival is provable and the header check is about that
+  // arrived request (oauth2-proxy mode — the app sets no Authorization
+  // header it never had a token for).
+  expect(requestArrivals).toBeGreaterThan(0);
+  expect(observedAuthorization).toBeUndefined();
   await expect(page.getByText("Loaded workflow versions: 1")).toBeVisible();
   await expect(page.getByText("Expand persistent volume claim")).toBeVisible();
   await expect(page.getByText("ExpandPersistentVolumeClaim").first()).toBeVisible();
