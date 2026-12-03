@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PolicyScopePage } from "./policies-scope-page";
 import { PoliciesHubScreen } from "./policies-hub";
 import { parseConsoleRoute, formatConsoleRoute } from "./routes";
-import type { PolicyScopeReadOutcome } from "./policy-scope-read";
+import type { PolicyScopeReadOutcome, PolicyScopeRequest } from "./policy-scope-read";
 
 const access = ["policies"] as const;
 
@@ -206,6 +206,32 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     render(<PolicyScopePage route={route} topology="local" access={["overview"]} navigate={vi.fn()} />);
     expect(screen.getByText(/Access denied/)).toBeInTheDocument();
     expect(screen.queryByText(/Effective scope:/)).not.toBeInTheDocument();
+  });
+
+  it("does not bleed a late append into a different cluster context", async () => {
+    const routeA = parseConsoleRoute("/policies/scope", "?cluster=spoke-a");
+    const routeB = parseConsoleRoute("/policies/scope", "?cluster=spoke-b");
+    if (routeA === null || routeB === null) throw new Error("routes did not parse");
+    let resolveAppend: ((outcome: PolicyScopeReadOutcome) => void) | undefined;
+    const readPolicyScope = vi.fn()
+      .mockImplementation(({ clusterId }: PolicyScopeRequest) => clusterId === "spoke-a"
+        ? Promise.resolve(readyScope({ nextCursor: "5" }))
+        : Promise.resolve(readyScope()))
+      .mockImplementationOnce(() => Promise.resolve(readyScope({ nextCursor: "5" })))
+      .mockImplementationOnce(() => new Promise<PolicyScopeReadOutcome>((resolve) => { resolveAppend = resolve; }));
+    const navigate = vi.fn();
+    const view = render(<PolicyScopePage route={routeA} topology="fleet" access={access} navigate={navigate} readPolicyScope={readPolicyScope} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    // Route changes to another cluster while the append is in flight.
+    view.rerender(<PolicyScopePage route={routeB} topology="fleet" access={access} navigate={navigate} readPolicyScope={readPolicyScope} />);
+    await act(async () => {
+      resolveAppend?.(readyScope({ data: { ...readyScope().data!, items: [{ ...readyScope().data!.items[0], id: "stale-bleed" }] } }));
+    });
+    // spoke-a's late page must not appear under spoke-b's list.
+    expect(screen.queryByText(/Resource ID: stale-bleed/)).not.toBeInTheDocument();
   });
 
   it("is read-only: no policy test/edit/deploy affordances", async () => {

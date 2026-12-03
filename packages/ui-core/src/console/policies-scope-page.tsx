@@ -18,6 +18,7 @@ import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
+import type { ManagedResourceRecord } from "./resources-read";
 import type { PolicyScopeReadOutcome, PolicyScopeRequest, PolicyScopeItemRecord } from "./policy-scope-read";
 
 export interface PolicyScopePageProps {
@@ -163,10 +164,11 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
     try {
       const outcome = await readPolicyScope({ clusterId: readRequest.clusterId, cursor: nextCursor });
       if (fetchEpochRef.current !== startEpoch) return; // route changed under the append
+      const data = outcome.data;
       // A successful page — including an honestly-empty one — appends and
       // takes the page's own cursor.
-      if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty") && outcome.data !== undefined) {
-        setAppended((previous) => [...(previous ?? []), ...outcome.data!.items]);
+      if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty") && data !== undefined) {
+        setAppended((previous) => [...(previous ?? []), ...data.items]);
         setAppendCursor(outcome.nextCursor);
         return;
       }

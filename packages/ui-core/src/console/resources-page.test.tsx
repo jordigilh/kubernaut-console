@@ -24,14 +24,19 @@ function renderPage(path: string, props: Partial<Parameters<typeof ResourcesPage
   return navigate;
 }
 
+const listRecord = (id: string, name: string) => ({ id, clusterId: "local", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name, scope: { included: true, resourceLabel: "true", namespaceLabel: "true", source: "resource-label", clusterScoped: false } });
+
+const listPage = (resources: ReturnType<typeof listRecord>[], nextCursor?: string): ResourcesReadOutcome => ({
+  status: "ready",
+  data: { kind: "list", resources, observedAt: "2026-12-02T12:00:00Z", freshness: { state: "fresh", asOf: "2026-12-02T12:00:00Z" }, completeness: "complete" },
+  nextCursor,
+});
+
 const readyList = (overrides: Partial<ResourcesReadOutcome> = {}): ResourcesReadOutcome => ({
   status: "ready",
   data: {
     kind: "list",
-    resources: [
-      { id: "res-1", clusterId: "local", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name: "api", scope: { included: true, resourceLabel: "true", namespaceLabel: "true", source: "resource-label", clusterScoped: false } },
-      { id: "res-2", clusterId: "local", group: "", version: "v1", kind: "Namespace", namespace: undefined, name: "kube-system", scope: { included: false, resourceLabel: "false", namespaceLabel: "absent", source: "resource-label", clusterScoped: true } },
-    ],
+    resources: [listRecord("res-1", "api"), { ...listRecord("res-2", "kube-system"), group: "", kind: "Namespace", namespace: undefined, scope: { included: false, resourceLabel: "false", namespaceLabel: "absent", source: "resource-label", clusterScoped: true } }],
     observedAt: "2026-12-02T12:00:00Z",
     freshness: { state: "fresh", asOf: "2026-12-02T12:00:00Z" },
     completeness: "complete",
@@ -86,7 +91,7 @@ describe("UT-CONSOLE-172-020: live managed-resource list", () => {
   it("pages forward only through the server cursor, user-initiated", async () => {
     const readResources = vi.fn()
       .mockResolvedValueOnce(readyList())
-      .mockResolvedValueOnce(readyList({ data: { ...readyList().data!, resources: [{ ...readyList().data!.resources[0], id: "res-3", name: "worker" }] }, nextCursor: undefined }));
+      .mockResolvedValueOnce(listPage([{ ...listRecord("res-1", "api"), id: "res-3", name: "worker" }]));
     renderPage("/resources", { readResources });
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
     await act(async () => {
@@ -146,7 +151,7 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
   it("renders the exact record from a cluster-scoped detail link and back preserves the filter", async () => {
     const readResources = vi.fn().mockResolvedValue({
       status: "ready",
-      data: { kind: "detail", record: readyList().data!.resources[0] },
+      data: { kind: "detail", record: listRecord("res-1", "api") },
     } as ResourcesReadOutcome);
     const navigate = renderPage("/resources/res-1?cluster=local", { readResources });
     await waitFor(() => expect(screen.getByText("Resource detail")).toBeInTheDocument());
@@ -186,7 +191,7 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     const readResources = vi.fn()
       .mockResolvedValueOnce(readyList())
       .mockResolvedValueOnce({ status: "unavailable", message: "next page failed" } as ResourcesReadOutcome)
-      .mockResolvedValueOnce(readyList({ data: { ...readyList().data!, resources: [{ ...readyList().data!.resources[0], id: "res-3", name: "worker" }] }, nextCursor: undefined }));
+      .mockResolvedValueOnce(listPage([{ ...listRecord("res-1", "api"), id: "res-3", name: "worker" }]));
     renderPage("/resources", { readResources });
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
     await act(async () => {
@@ -242,7 +247,7 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     const readResources = vi.fn()
       .mockResolvedValueOnce(readyList())
       .mockImplementationOnce(() => new Promise<ResourcesReadOutcome>((resolve) => { resolveAppend = resolve; }))
-      .mockImplementation(({ kind, clusterId }: ResourcesRequest) => Promise.resolve(clusterId === "spoke-b" ? readyList() : readyList({ data: { ...readyList().data!, resources: [] }, nextCursor: undefined })));
+      .mockImplementation(({ kind, clusterId }: ResourcesRequest) => Promise.resolve(clusterId === "spoke-b" ? readyList() : listPage([])));
     const view = render(<ResourcesPage route={routeA} topology="fleet" access={access} navigate={navigate} readResources={readResources} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
     await act(async () => {
@@ -251,7 +256,7 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     // Route changes to another cluster while the append is in flight.
     view.rerender(<ResourcesPage route={routeB} topology="fleet" access={access} navigate={navigate} readResources={readResources} />);
     await act(async () => {
-      resolveAppend?.(readyList({ data: { ...readyList().data!, resources: [{ ...readyList().data!.resources[0], id: "res-9", name: "stale-bleed" }] } }));
+      resolveAppend?.(listPage([{ ...listRecord("res-1", "api"), id: "res-9", name: "stale-bleed" }]));
     });
     // spoke-a's late page must not appear under spoke-b's list.
     expect(screen.queryByText("stale-bleed")).not.toBeInTheDocument();
@@ -262,7 +267,7 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     // governs the guard.
     view.rerender(<ResourcesPage route={routeA} topology="fleet" access={access} navigate={navigate} readResources={readResources} />);
     await act(async () => {
-      resolveAppend?.(readyList({ data: { ...readyList().data!, resources: [{ ...readyList().data!.resources[0], id: "res-9", name: "stale-bleed" }] } }));
+      resolveAppend?.(listPage([{ ...listRecord("res-1", "api"), id: "res-9", name: "stale-bleed" }]));
     });
     expect(screen.queryByText("stale-bleed")).not.toBeInTheDocument();
   });

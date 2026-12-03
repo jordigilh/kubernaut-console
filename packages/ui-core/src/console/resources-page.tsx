@@ -20,7 +20,7 @@ import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
-import type { ManagedResourceRecord, ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
+import type { ManagedResourceRecord, ManagedScopeRecord, ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
 
 export interface ResourcesPageProps {
   route: ConsoleRoute;
@@ -122,13 +122,6 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   // while an append is still in flight. The ref is updated in an effect
   // (never during render); loadMore runs on user click, always after the
   // effect has recorded the current epoch.
-  // Route-change guard for the async append: a late resolution must not
-  // bleed one cluster context's page into another route's list. A fetch
-  // epoch (incremented on every fetch effect run) is stronger than key
-  // equality: it also covers navigating away and back to the identical key
-  // while an append is still in flight. The ref is updated in an effect
-  // (never during render); loadMore runs on user click, always after the
-  // effect has recorded the current epoch.
   const fetchEpochRef = useRef(0);
   useEffect(() => {
     fetchEpochRef.current += 1;
@@ -194,10 +187,11 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
     try {
       const outcome = await readResources({ kind: "list", clusterId: readRequest.clusterId, cursor: nextCursor });
       if (fetchEpochRef.current !== startEpoch) return; // route changed under the append
+      const data = outcome.data;
       // A successful page — including an honestly-empty one (records can be
       // deleted between pages) — appends and takes the page's own cursor.
-      if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty") && outcome.data?.kind === "list") {
-        setAppended((previous) => [...(previous ?? []), ...outcome.data!.resources]);
+      if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty") && data?.kind === "list") {
+        setAppended((previous) => [...(previous ?? []), ...data.resources]);
         setAppendCursor(outcome.nextCursor);
         return;
       }
