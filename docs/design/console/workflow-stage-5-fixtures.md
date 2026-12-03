@@ -31,7 +31,11 @@ contracts, authorization, ownership, logout and concurrency evidence. G1–G5,
 NAV, RAR, investigation/ownership, supported browser/device/AT and deployed
 acceptance remain open. This fixture wave closes no live acceptance gate.
 
-## #113 Workflows catalog production mount (scoped amendment, rev 2)
+## #113 Workflows catalog production mount (scoped amendment, rev 3)
+
+Rev 3 (2026-12-02): the upstream endpoint is merged — kubernaut#2752, commit
+`8f85efc53` — and the console host wiring is complete. This revision records
+the live-read state; the rev-2 mount terms below are unchanged in substance.
 
 Issue #113 assigns the Workflows screen territory, including its production
 route registration, to the console team. The production routes `/workflows`
@@ -42,20 +46,40 @@ route registration, to the console team. The production routes `/workflows`
 exact content-hash id alone — the id is 1:1 with the version under the
 content-hash identity model, and the maintainer decided (2026-12-02) that
 clean deployments carry no back-compat surface, so no `?version=` query
-parameter exists; the version is displayed from the resolved record. Until
-that endpoint is merged and deployed upstream, every read fails closed to the
-honest unavailable state — the page never presents fixture data as live.
+parameter exists; the version is displayed from the resolved record. The host
+(`App.tsx`) wires the read with `createWorkflowsRead({ getToken: () =>
+authProvider.getToken() })` — the same reverse-proxy seam and auth boundary
+as the #114 audit and #112 clusters reads, one deadline across token
+acquisition and the read. A deployment that does not serve the endpoint, or
+where the capability is not granted, fails closed to the honest
+unavailable/forbidden state — the page never presents fixture data as live.
+Where the deployment grants the read, any stack built from current kubernaut
+main serves real catalog data with zero further console changes.
 
 The mount is register-compliant only with all of the following, which tests
 must assert:
 
 - reads fail closed: absent/unknown/mismatched references are missing (never
   latest/first-record), 401/403 are forbidden, contract mismatches and source
-  failures are unavailable, and no read retries or broadens automatically;- records render only together with the read's authoritative provenance
+  failures are unavailable, and no read retries or broadens automatically;
+  a deadline abort (token acquisition or the read itself) is an honest
+  timeout, never a hang or a network-failure mislabel;- records render only together with the read's authoritative provenance
   (observed-at, completeness when supplied); authoritative timestamps
   (createdAt, registeredAt) display verbatim and are never refreshed;
+- a list page carrying `nextCursor` (more records remain beyond the response
+  budget, kubernaut#2752) renders as the partial read state — a paging
+  signal only, never implying `completeness: partial` — and a
+  present-but-malformed cursor fails closed as a contract mismatch;
 - `status` is the CRD `catalogStatus` publication label (a label, not
   health), and no operational control (Select/Run/parameter edit) exists.
+
+Recorded maintainer notes (rev 3, no silent behavior change): the merged
+upstream `WorkflowCatalogPage` schema marks `observedAt` and `completeness`
+required, while the console adapter deliberately tolerates their absence and
+omits them from provenance rather than failing the read — pre-existing
+lenience kept as-is; tightening it is a maintainer decision. The catalog list
+offers no Retry affordance (unlike the #112 clusters read); adding one is a
+behavior change requiring its own decision.
 
 Only `workflows.catalog` and `workflows.detail` are mounted this way. The
 `workflows.executions`, `executions.detail` and `outcomes.verification`

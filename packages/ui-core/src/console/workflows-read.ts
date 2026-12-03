@@ -1,13 +1,15 @@
 // #113 / kubernaut#2751: console-side read adapter for the workflow catalog
-// REST contract (settled skeleton, 2026-12-01):
+// REST contract (merged upstream as kubernaut#2752):
 //   GET /api/v1/console/workflows            -> { state, observedAt, completeness, nextCursor?, items[] }
-//   GET /api/v1/console/workflows/{id}?version= -> { state, observedAt, workflow{} }
+//   GET /api/v1/console/workflows/{id}       -> { state, observedAt, workflow{} }
 //
 // Wire field names live only here, so an upstream contract delta is a
 // one-file remap. The adapter fails closed: any response that does not match
 // the expected shape maps to an honest unavailable state, never to partial
 // or synthesized records. No scores are computed; the action type is a
-// supplied record, not a derived verdict.
+// supplied record, not a derived verdict. The createWorkflowsRead factory
+// adds the host auth seam (Bearer token or oauth2-proxy header omission)
+// and one deadline across token acquisition and the read.
 
 export interface WorkflowActionType {
   name: string;
@@ -141,30 +143,91 @@ function errorResult(status: number, kind: "list" | "detail"): WorkflowListResul
   return { status: "unavailable", message: `The workflow catalog read is not available (HTTP ${status || "network failure"}).` };
 }
 
-async function fetchJson(fetchImpl: typeof fetch, url: string): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> {
+interface HttpWorkflowsReadAdapterOptions {
+  fetchImpl?: typeof fetch;
+  baseUrl?: string;
+  /** Extra headers merged over the fixed Accept/credentials pair (host auth-seam injection point; never replaces them). */
+  headers?: Record<string, string>;
+  /** Per-read deadline; a read aborted past it fails closed as an honest timeout, not a network failure. */
+  timeoutMs?: number;
+}
+
+const WORKFLOWS_TIMEOUT_MESSAGE = "The workflow catalog read timed out.";
+const WORKFLOWS_TIMEOUT_ERROR = new Error(WORKFLOWS_TIMEOUT_MESSAGE);
+
+/**
+ * One GET with a per-read deadline. The timedOut flag distinguishes a
+ * deadline abort (honest timeout message) from any other throw (network
+ * failure), mirroring the #112 clusters read discipline.
+ */
+async function fetchJson(
+  fetchImpl: typeof fetch,
+  url: string,
+  headers: Record<string, string> | undefined,
+  timeoutMs: number | undefined,
+): Promise<{ ok: true; body: unknown } | { ok: false; status: number; timedOut?: boolean }> {
+  const controller = new AbortController();
+  const budget = timeoutMs === undefined ? undefined : Math.max(1, timeoutMs);
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const deadline = budget === undefined ? undefined : new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(WORKFLOWS_TIMEOUT_ERROR);
+    }, budget);
+  });
   try {
-    const response = await fetchImpl(url, { headers: { Accept: "application/json" }, credentials: "same-origin" });
+    let response: Response;
+    const init: RequestInit = {
+      headers: { Accept: "application/json", ...headers },
+      credentials: "same-origin",
+      signal: controller.signal,
+    };
+    try {
+      response = await (deadline ? Promise.race([fetchImpl(url, init), deadline]) : fetchImpl(url, init));
+    } catch {
+      return { ok: false, status: 0, timedOut };
+    }
     if (!response.ok) return { ok: false, status: response.status };
     try {
-      return { ok: true, body: await response.json() };
+      const body = await (deadline ? Promise.race([response.json(), deadline]) : response.json());
+      return { ok: true, body };
     } catch {
-      return { ok: false, status: response.status };
+      return { ok: false, status: response.status, timedOut };
     }
-  } catch {
-    return { ok: false, status: 0 };
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
   }
 }
 
-export function createHttpWorkflowsReadAdapter(options?: { fetchImpl?: typeof fetch; baseUrl?: string }): WorkflowsReadAdapter {
+export function createHttpWorkflowsReadAdapter(options?: HttpWorkflowsReadAdapterOptions): WorkflowsReadAdapter {
   const fetchImpl = options?.fetchImpl ?? ((input, init) => fetch(input, init));
   const baseUrl = options?.baseUrl ?? "/api/v1/console/workflows";
+  const headers = options?.headers;
+  const timeoutMs = options?.timeoutMs;
+  /** A deadline abort is an honest timeout, never the generic network-failure message. */
+  const failed = (result: { ok: false; status: number; timedOut?: boolean }, kind: "list" | "detail") =>
+    result.timedOut ? { status: "unavailable" as const, message: WORKFLOWS_TIMEOUT_MESSAGE } : errorResult(result.status, kind);
   return {
     async list() {
-      const result = await fetchJson(fetchImpl, baseUrl);
-      if (!result.ok) return errorResult(result.status, "list");
+      const result = await fetchJson(fetchImpl, baseUrl, headers, timeoutMs);
+      if (!result.ok) return failed(result, "list");
       const envelope = result.body as ListEnvelope;
       if (typeof envelope !== "object" || envelope === null || !Array.isArray(envelope.items)) {
         return { status: "unavailable", message: CONTRACT_MISMATCH };
+      }
+      // nextCursor is present exactly when more records remain beyond the
+      // response budget (kubernaut#2752). A present-but-malformed cursor is a
+      // contract mismatch, never silently ignored; a well-formed cursor means
+      // the loaded page is a truncated view of the catalog — the honest
+      // partial read state, independent of provenance.completeness.
+      let truncated = false;
+      if (envelope.nextCursor !== undefined && envelope.nextCursor !== null) {
+        if (typeof envelope.nextCursor !== "string" || envelope.nextCursor === "") {
+          return { status: "unavailable", message: CONTRACT_MISMATCH };
+        }
+        truncated = true;
       }
       const records: WorkflowRecord[] = [];
       for (const entry of envelope.items) {
@@ -174,15 +237,16 @@ export function createHttpWorkflowsReadAdapter(options?: { fetchImpl?: typeof fe
       }
       if (records.length === 0) return { status: "empty", provenance: provenance(envelope), records };
       // The wire never emits state "partial" on a 200; partial completeness is
-      // carried in provenance.completeness (kubernaut#2752). Both signals map
-      // to the honest partial read state.
-      const partial = envelope.state === "partial" || envelope.completeness === "partial";
+      // carried in provenance.completeness (kubernaut#2752), and a bounded
+      // page with more records remaining carries nextCursor. All three
+      // signals map to the honest partial read state.
+      const partial = envelope.state === "partial" || envelope.completeness === "partial" || truncated;
       return { status: partial ? "partial" : "ready", provenance: provenance(envelope), records };
     },
     async get(workflowId) {
       const url = `${baseUrl}/${encodeURIComponent(workflowId)}`;
-      const result = await fetchJson(fetchImpl, url);
-      if (!result.ok) return errorResult(result.status, "detail");
+      const result = await fetchJson(fetchImpl, url, headers, timeoutMs);
+      if (!result.ok) return failed(result, "detail");
       const envelope = result.body as DetailEnvelope;
       const record = sanitizeRecord(envelope?.workflow);
       // A malformed envelope is a contract mismatch (unavailable), never a
@@ -195,5 +259,78 @@ export function createHttpWorkflowsReadAdapter(options?: { fetchImpl?: typeof fe
       }
       return { status: "ready", provenance: provenance(envelope), record };
     },
+  };
+}
+
+export interface WorkflowsReadFactoryOptions {
+  /** Host auth boundary; an empty token omits the Authorization header. */
+  getToken?: () => Promise<string> | string;
+  fetchImpl?: typeof fetch;
+  baseUrl?: string;
+  /** Total budget across token acquisition and the read; default 10s. */
+  timeoutMs?: number;
+}
+
+const DEFAULT_WORKFLOWS_TIMEOUT_MS = 10_000;
+
+/**
+ * Host wiring factory for the #113 Workflows catalog page: wraps the #2751
+ * contract adapter with the host auth seam (Bearer token when the deployment
+ * uses one; oauth2-proxy mode injects headers instead) and one deadline
+ * across token acquisition and the read, and returns a referentially stable
+ * reader suitable for WorkflowsPage's read prop. A deployment that does not
+ * serve the endpoint yields the honest unavailable state — never a fixture
+ * fallback.
+ */
+export function createWorkflowsRead({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "/api/v1/console/workflows", timeoutMs }: WorkflowsReadFactoryOptions = {}): WorkflowsReadAdapter {
+  const budget = Math.max(1, timeoutMs ?? DEFAULT_WORKFLOWS_TIMEOUT_MS);
+  // One deadline across token acquisition and the delegated read: a pending
+  // token provider must leave the page unavailable, not loading. Elapsed
+  // time, not only the timer flag, governs — a token that settles (or
+  // rejects) around the deadline, or a synchronous overrun past it, still
+  // fails closed without fetching.
+  const readWithSeam = async (kind: "list" | "detail", workflowId?: string): Promise<WorkflowListResult | WorkflowDetailResult> => {
+    const startedAt = Date.now();
+    const overdue = () => Date.now() - startedAt >= budget;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timeoutId = setTimeout(() => resolve(null), budget);
+    });
+    try {
+      let token = "";
+      if (getToken) {
+        let acquired: string | null;
+        try {
+          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+        } catch {
+          // Token acquisition sits inside the fail-closed boundary: a
+          // rejecting provider never escapes the read as an unhandled
+          // rejection. A rejection at or past the deadline is a timeout,
+          // not an auth failure.
+          if (overdue()) {
+            return { status: "unavailable", message: WORKFLOWS_TIMEOUT_MESSAGE };
+          }
+          return { status: "forbidden", message: "Authentication is required for the workflow catalog read." };
+        }
+        if (acquired === null || overdue()) {
+          return { status: "unavailable", message: WORKFLOWS_TIMEOUT_MESSAGE };
+        }
+        token = acquired;
+      }
+      if (overdue()) {
+        return { status: "unavailable", message: WORKFLOWS_TIMEOUT_MESSAGE };
+      }
+      const authHeaders: Record<string, string> = {};
+      if (token) authHeaders.Authorization = `Bearer ${token}`;
+      const remaining = Math.max(1, budget - (Date.now() - startedAt));
+      const adapter = createHttpWorkflowsReadAdapter({ fetchImpl, baseUrl, headers: authHeaders, timeoutMs: remaining });
+      return kind === "list" ? adapter.list() : adapter.get(workflowId!);
+    } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    }
+  };
+  return {
+    list: async () => readWithSeam("list") as Promise<WorkflowListResult>,
+    get: (workflowId) => readWithSeam("detail", workflowId) as Promise<WorkflowDetailResult>,
   };
 }
