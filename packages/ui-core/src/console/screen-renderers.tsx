@@ -19,6 +19,8 @@ import type { WorkflowsReadAdapter } from "./workflows-read";
 import { AuditEventLiveScreen, AuditTrailLiveScreen } from "./audit-live";
 import { WorkflowsPage } from "./workflows-page";
 import { ClustersPage } from "./clusters-page";
+import { InvestigationsPage } from "./investigations-page";
+import type { InvestigationsReadService } from "./investigations-page";
 import type { ClustersReadOutcome, FleetClustersRequest } from "./clusters-read";
 import { ResourcesPage } from "./resources-page";
 import type { ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
@@ -73,6 +75,7 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // until the host wires the live kubernaut#2750 read; always fail-closed.
   "clusters.list": (route, context) => context?.clusters && <ClustersPage route={route} topology={context.clusters.topology} access={context.clusters.access} navigate={context.clusters.navigate} readClusters={context.clusters.readClusters} />,
   "clusters.detail": (route, context) => context?.clusters && <ClustersPage route={route} topology={context.clusters.topology} access={context.clusters.access} navigate={context.clusters.navigate} readClusters={context.clusters.readClusters} />,
+<<<<<<< HEAD
   // #172: Managed Resources reading the kubernaut#2584 contract; every read
   // fails closed to its honest state until the endpoint is deployed. Without
   // a host-injected read the honest not-live-ready fallback renders.
@@ -84,4 +87,8 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // host-injected read.
   "governance.policies": (route, context) => context?.policyScope && <PoliciesHubScreen route={route} access={context.policyScope.access} navigate={context.policyScope.navigate} />,
   "policies.scope": (route, context) => context?.policyScope?.readPolicyScope && <PolicyScopePage route={route} topology={context.policyScope.topology} access={context.policyScope.access} navigate={context.policyScope.navigate} readPolicyScope={context.policyScope.readPolicyScope} />,
+  // #171: recorded investigations reading the landed kubernaut MCP reads;
+  // without the host service the synthetic-labeled fallback mounts.
+  "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? (() => undefined)} readInvestigations={context?.investigations?.read} />,
+  "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? (() => undefined)} readInvestigations={context?.investigations?.read} />,
 };
