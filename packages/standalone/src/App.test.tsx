@@ -7,19 +7,94 @@ type KubernautChatProps = {
   authProvider: object;
 };
 
-const { mockKubernautChat } = vi.hoisted(() => ({
-  mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
-}));
+const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoisted(() => {
+  // Stable reference: useSyncExternalStore re-renders on every getSnapshot
+  // identity change, so the snapshot must be a constant.
+  const snapshot = {
+    phase: "active",
+    reviewer: { displayName: "Dev User", principal: "mock:dev-user", role: "reviewer" },
+    generation: "test-generation",
+    adapter: {
+      source: "live",
+      list: () => Promise.resolve({ status: "empty", observedAt: "2026-12-02T00:00:00Z" }),
+      read: () => Promise.resolve({ status: "unavailable", message: "not read in this test" }),
+      retryEvidence: () => Promise.resolve({ status: "unavailable", message: "not read in this test" }),
+      decide: () => Promise.resolve({ status: "unknown", message: "not decided in this test" }),
+    },
+    reverifyNote: null,
+  };
+  class MockApprovalsSessionManager {
+    start(): void {}
+    dispose(): void {}
+    retry(): void {}
+    retryFence(): void {}
+    subscribe(): () => void {
+      return () => {};
+    }
+    // #163: chat-gate tests need an immediately-active approvals session so
+    // the chat mounts exactly as it did before session gating.
+    getSnapshot() {
+      return snapshot;
+    }
+  }
+  return {
+    mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
+    MockApprovalsSessionManager,
+    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown },
+  };
+});
 
 vi.mock("@kubernaut/ui-core", () => ({
   KubernautChat: mockKubernautChat,
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
   clearConsoleSessionState,
+  ApprovalsSessionManager: MockApprovalsSessionManager,
+  createSingleFlightAuthProvider: (provider: unknown) => provider,
+  // #114: the App-level audit adapter is a pass-through no-op for these
+  // chat-gate tests (no read happens without a query). #112/#113: same for
+  // the clusters and workflows readers. All capture their construction
+  // options so a test can pin the shared auth seam.
+  createAuditLifecycleAdapter: (options: unknown) => {
+    wiringOptions.audit = options;
+    return { read: async () => ({ status: "unavailable" as const }) };
+  },
+  createClustersRead: (options: unknown) => {
+    wiringOptions.clusters = options;
+    return async () => ({ status: "unavailable" as const });
+  },
+  createWorkflowsRead: (options: unknown) => {
+    wiringOptions.workflows = options;
+    return { list: async () => ({ status: "unavailable" as const }), get: async () => ({ status: "unavailable" as const }) };
+  },
+  // #172/#173: same pass-through no-op treatment for the two kubernaut#2584
+  // readers; both capture their construction options for the seam test.
+  createManagedResourcesRead: (options: unknown) => {
+    wiringOptions.resources = options;
+    return async () => ({ status: "unavailable" as const });
+  },
+  createPolicyScopeRead: (options: unknown) => {
+    wiringOptions.policyScope = options;
+    return async () => ({ status: "unavailable" as const });
+  },
+  // #171: the investigations session/read are no-op mocks for these
+  // chat-gate tests (reads fail closed; no live data is expected here).
+  createInvestigationsSession: () => ({
+    call: async () => ({ error: { code: 401, message: "mocked session" } }),
+    dispose: () => undefined,
+    start: () => undefined,
+  }),
+  createInvestigationsReadService: () => ({
+    readList: async () => ({ status: "unavailable" as const }),
+    readCase: async () => ({ status: "unavailable" as const }),
+  }),
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
+  consoleScreenRenderers: {},
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConsoleRouteNotFound: () => null,
   NotLiveReadyScreen: () => null,
+  // #113: the Workflows catalog renderer must exist for ConsoleApp's import.
+  WorkflowsPage: () => null,
   formatConsoleRoute: () => "/",
   sectionForScreen: () => undefined,
   sectionScreens: {
@@ -56,6 +131,9 @@ async function renderAppWithToken(token: string) {
 describe("App auth-provider selection", () => {
   beforeEach(() => {
     mockKubernautChat.mockClear();
+    wiringOptions.audit = undefined;
+    wiringOptions.clusters = undefined;
+    wiringOptions.workflows = undefined;
   });
 
   afterEach(() => {
@@ -126,5 +204,36 @@ describe("App auth-provider selection", () => {
 
     expect(provider).toBeInstanceOf(LiveE2EAuthProvider);
     expect(provider).not.toBeInstanceOf(ProxyAuthProvider);
+  });
+
+  it("UT-CONSOLE-112-065: hands both live console reads the App auth seam (#112/#114)", async () => {
+    await renderAppWithToken("live-e2e-token");
+    // The audit lifecycle read (#114) and the fleet-registry read (#112) are
+    // both constructed with the App's auth provider getToken; each arrow must
+    // resolve to the live provider's token (no second auth boundary).
+    expect(wiringOptions.audit).toBeDefined();
+    expect(wiringOptions.clusters).toBeDefined();
+    await expect((wiringOptions.audit as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
+    await expect((wiringOptions.clusters as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
+  });
+
+  it("UT-CONSOLE-172-066: hands the #172/#173 live reads the same App auth seam", async () => {
+    await renderAppWithToken("live-e2e-token");
+    // The managed-resource (#172) and policy-scope (#173) readers are
+    // constructed with the same auth provider getToken — one seam, no second
+    // transport or browser token storage.
+    expect(wiringOptions.resources).toBeDefined();
+    expect(wiringOptions.policyScope).toBeDefined();
+    await expect((wiringOptions.resources as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
+    await expect((wiringOptions.policyScope as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
+  });
+
+  it("UT-CONSOLE-113-030: hands the workflow-catalog read the same App auth seam (#113)", async () => {
+    await renderAppWithToken("live-e2e-token");
+    // The workflow-catalog read (#113 / kubernaut#2752) is constructed with
+    // the same auth provider getToken as the audit and clusters reads: one
+    // auth boundary, no second token acquisition path.
+    expect(wiringOptions.workflows).toBeDefined();
+    await expect((wiringOptions.workflows as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
   });
 });

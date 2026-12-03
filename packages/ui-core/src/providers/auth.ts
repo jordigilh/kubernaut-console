@@ -33,6 +33,12 @@ export interface KubernautUser {
    * chat owner must never derive lifecycle identity from display fields.
    */
   principalKey: string;
+  /**
+   * Nonsecret, host-verified authenticated session generation (OIDC `sid`).
+   * Absent means the host does not supply a verified session generation:
+   * the owner stays page-memory-only (fail closed, #167 D2).
+   */
+  authSession?: string;
 }
 
 export interface KubernautAuthProvider {

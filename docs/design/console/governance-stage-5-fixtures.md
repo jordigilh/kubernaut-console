@@ -26,3 +26,51 @@ authorization, ownership, logout and concurrency evidence. G1–G5, NAV, RAR,
 investigation/ownership and deployed acceptance remain open. Parameter editing,
 workflow overrides, #2570 and V8 remain on hold. Stage 5 fixture coverage is
 not release readiness or a claim of production screen implementation.
+
+## Lifecycle reconstruction by correlation ID (#114)
+
+The audit view additionally reconstructs one complete remediation lifecycle
+from the loaded fixture events by exact correlation ID (BR-AUDIT-005 shape).
+A correlation ID resolves only when every event carrying it resolves, within
+scope, to exactly one case; an empty set, a cross-case or out-of-scope event,
+a duplicate event identity, or a case filter that differs from the resolved
+case fails closed to the missing state and never shows another record's
+events. The unresolved query control remains reachable so it can be cleared.
+Resolved events group by the upstream `kubernaut_get_audit_trail` phase
+vocabulary (Signal Processing, Triage, RR Creation, Investigation, Workflow
+Discovery, Approval, Execution, Effectiveness, Other), newest-first within
+each phase; phases without recorded events are omitted, and notification
+events have no dedicated upstream phase and are recorded under Other. The
+human-actor approval decision keeps actor, initiator and reviewer distinct
+(AU-3 shape). This vocabulary and grouping are shared with the production
+`AuditTrailScreen`/`AuditEventScreen` (#114), which remain not-live-ready:
+no qualified live audit read exists (upstream PR #2589 explicitly deferred
+typed, paged, redacted RAR-scoped audit evidence and broader audit-review
+UI), and those screens never mount fixture data. No export path exists
+(AU-9).
+
+The lifecycle view implements the `governance.audit` contract's loaded-page
+search/outcome filter and newest-first ordering over the reconstructed
+lifecycle: within the single-correlation view the contract's "newest-first
+among loaded records" applies within each phase group, and an active filter
+can only hide lifecycle events visibly — the controls stay rendered — never
+silently.
+
+## #173 policies hub and scope policy production mount (scoped amendment, rev 1)
+
+`governance.policies` and `policies.scope` now render at their production
+routes through purpose-built components reading the kubernaut#2584
+policy-scope contract (`GET /api/v1/console/policies/scope`, merged upstream
+as kubernaut#2665) through the same reverse-proxy seam and auth boundary as
+the other live reads. The scope page presents server-derived
+inclusion/exclusion precedence and provenance (label validity including
+`invalid`/`absent`, scope source, cluster-scoped flag), keeps current policy
+metadata separate from bounded historical evaluations, and pages only through
+the server-issued cursor. The scope page applies the same topology/cluster
+gate and fail-closed read-state discipline as #172; the hub itself mounts
+with the policies context and no topology or cluster gate (it links reads,
+it does not perform one). There is no fixture fallback on these routes. `policies.approval`, `administration`,
+`settings.console`, `settings.platform` and `settings.access` remain
+preview-only and unmounted: no upstream approval-policy, effective-config or
+trusted-identity read surface exists (#164 checklist, #168). Deployed-stack
+validation is the live lane (#215).

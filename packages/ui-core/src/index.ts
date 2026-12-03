@@ -38,15 +38,55 @@ export { useConsoleRoute } from "./console/use-console-route";
 export type { ConsoleLocation, UseConsoleRouteResult } from "./console/use-console-route";
 export { NotLiveReadyScreen, ConsoleRouteNotFound } from "./console/console-screens";
 export type { ChatSlot } from "./console/console-screens";
+export { ClustersPage } from "./console/clusters-page";
+export type { ClustersPageProps } from "./console/clusters-page";
+export { readFleetClusters, createClustersRead, CLUSTERS_LIST_PATH, emptyClustersReadData } from "./console/clusters-read";
+export type { ClustersReadOutcome, ClustersReadFactoryOptions, FleetClustersRequest } from "./console/clusters-read";
 export { screenHeadings, screenReadinessReasons } from "./console/screen-content";
 export { FixtureInvestigations } from "./console/fixture-investigations";
 export type { FixtureInvestigationsProps } from "./console/fixture-investigations";
+// #171: production Investigations screens + live recorded-investigation reads.
+export { InvestigationsPage } from "./console/investigations-page";
+export type { InvestigationsPageProps, InvestigationsReadService } from "./console/investigations-page";
+export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE } from "./console/investigations-read";
+export type { InvestigationsLiveCall, InvestigationsReadOptions, InvestigationsListRead, InvestigationCaseRead, InvestigationCaseRow, InvestigationsReadProvenance } from "./console/investigations-read";
+export { InvestigationsSessionManager, createInvestigationsSession } from "./lib/investigations-session";
+export type { InvestigationsSessionOptions, InvestigationsScopedClientHandle } from "./lib/investigations-session";
 export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";
+// #113: production-route Workflows catalog presentation reading the
+// kubernaut#2751 REST contract.
+export { WorkflowsPage } from "./console/workflows-page";
+export type { WorkflowsPageProps } from "./console/workflows-page";
+export { createHttpWorkflowsReadAdapter, createWorkflowsRead, WORKFLOW_STATUS_VALUES } from "./console/workflows-read";
+export type { WorkflowsReadAdapter, WorkflowsReadFactoryOptions, WorkflowRecord, WorkflowListResult, WorkflowDetailResult, WorkflowActionType, WorkflowStatus, WorkflowReadProvenance } from "./console/workflows-read";
 export { FixtureScope } from "./console/fixture-scope";
 export type { FixtureScopeProps, FixtureScopeScreen } from "./console/fixture-scope";
+// #172: production-route Managed Resources presentation reading the
+// kubernaut#2584 inventory contract.
+export { ResourcesPage } from "./console/resources-page";
+export type { ResourcesPageProps } from "./console/resources-page";
+export { readManagedResources, createManagedResourcesRead, wireResource, MANAGED_RESOURCES_PATH } from "./console/resources-read";
+export type { ManagedResourceRecord, ManagedScopeRecord, ResourcesRequest, ResourcesReadOutcome, ResourcesReadData, ResourcesListData, ResourcesReadFactoryOptions } from "./console/resources-read";
+// #173: production-route scope-policy and policies-hub presentation reading
+// the kubernaut#2584 policy-scope contract.
+export { PolicyScopePage } from "./console/policies-scope-page";
+export type { PolicyScopePageProps } from "./console/policies-scope-page";
+export { PoliciesHubScreen } from "./console/policies-hub";
+export type { PoliciesHubProps } from "./console/policies-hub";
+export { readPolicyScope, createPolicyScopeRead, POLICY_SCOPE_PATH } from "./console/policy-scope-read";
+export type { PolicyScopeItemRecord, PolicyMetadataRecord, HistoricalEvaluationRecord, PolicyScopeRequest, PolicyScopeReadOutcome, PolicyScopeListData, PolicyScopeReadFactoryOptions } from "./console/policy-scope-read";
 export { FixtureGovernance } from "./console/fixture-governance";
 export type { FixtureGovernanceProps, FixtureGovernanceScreen, FixtureGovernanceCapability } from "./console/fixture-governance";
+export { AuditTrailScreen, AuditEventScreen } from "./console/audit-screen";
+export type { AuditEventRecord, AuditLifecycleRecord, AuditListRead, AuditEventRead } from "./console/audit-screen";
+export { AuditTrailLiveScreen, AuditEventLiveScreen } from "./console/audit-live";
+export { createAuditLifecycleAdapter } from "./console/audit-adapter";
+export type { AuditLifecycleAdapter, AuditLifecycleAdapterOptions, AuditLifecyclePageRead } from "./console/audit-adapter";
+export { consoleScreenRenderers } from "./console/screen-renderers";
+export type { ConsoleScreenRenderer, ConsoleScreenContext } from "./console/screen-renderers";
+export { auditPhaseOrder, groupAuditEventsByPhase } from "./console/audit-phases";
+export type { AuditPhase, AuditPhaseGroup } from "./console/audit-phases";
 export { RCACard } from "./components/RCACard";
 export { VerificationTimer } from "./components/VerificationTimer";
 export { InvestigationContext } from "./components/InvestigationContext";
@@ -66,9 +106,12 @@ export {
   formatApprovalTimestamp,
   formatConfidenceLevel,
   formatConfidenceScore,
+  formatNotSupplied,
   formatTarget,
   formatUnknown,
 } from "./lib/approval-review";
+export { createApprovalLiveAdapter, normalizeDisplayName } from "./lib/approval-live";
+export { ApprovalsSessionManager, createSingleFlightAuthProvider } from "./lib/approvals-session";
 
 // Types
 export type {
@@ -102,10 +145,24 @@ export type {
   ApprovalFixtureAdapterOptions,
   ApprovalLifecycleStatus,
   ApprovalListItem,
+  ApprovalParentEvidence,
+  ApprovalParentEvidenceProjection,
   ApprovalReadState,
+  ApprovalRelatedEvidence,
   ApprovalReview,
   ApprovalReviewAdapter,
   ApprovalSource,
   ApprovalTarget,
   ApprovalWorkflowReference,
 } from "./lib/approval-review";
+export type {
+  ApprovalLiveAdapterOptions,
+  ApprovalLiveCall,
+} from "./lib/approval-live";
+export type {
+  ApprovalsFenceCause,
+  ApprovalsSessionOptions,
+  ApprovalsSessionSnapshot,
+  ApprovalsSessionUser,
+} from "./lib/approvals-session";
+export type { ScopedMcpClientOptions } from "./lib/scoped-mcp-client";

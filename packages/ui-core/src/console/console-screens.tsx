@@ -7,7 +7,9 @@
 // readiness.md — never fixture data, never a faked loading-success, and never
 // a presentation that could be mistaken for live readiness. Synthetic
 // fixture previews remain isolated in the fixture waves and the test-only
-// browser entry.
+// browser entry, except the Clusters routes' registry presentation (#112,
+// ADR-012), which mounts the scope fixture wave with its synthetic labeling
+// and fail-closed read states intact.
 
 import { useId } from "react";
 import type { ReactNode } from "react";

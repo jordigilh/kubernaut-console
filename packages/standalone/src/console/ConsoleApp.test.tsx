@@ -1,6 +1,6 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "./ConsoleApp";
 
 const CHAT_LABEL = "chat-stub";
@@ -76,13 +76,39 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
 
   it("navigates to a section screen with heading and focus on the new route", async () => {
     renderApp();
-    await clickNav("Workflows");
-    expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
+    await clickNav("Approvals");
+    expect(screen.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
     expect(screen.getByText(/Not live-ready/i)).toBeVisible();
     const focused = document.activeElement as HTMLElement | null;
     expect(focused).not.toBeNull();
     expect(focused).toHaveAttribute("role", "group");
+    expect(focused).toHaveAccessibleName("Approvals");
+  });
+
+  it("renders the #113 Workflows catalog reading the #2751 contract with focus on the new route", async () => {
+    const records: import("@kubernaut/ui-core").WorkflowRecord[] = [{ id: "wf-a", version: "2.3.1", name: "Expand persistent volume claim", status: "Active", actionType: { name: "ExpandPersistentVolumeClaim" } }];
+    const workflowsRead = {
+      list: async () => ({ status: "ready" as const, provenance: { source: "Kubernaut workflow catalog read", observedAt: "2026-12-01T12:00:00Z" }, records }),
+      get: async () => ({ status: "missing" as const }),
+    };
+    renderApp({ workflowsRead });
+    await clickNav("Workflows");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());
+    expect(screen.getByText(/Observed: 2026-12-01T12:00:00Z/)).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Action types" })).toBeVisible();
+    const focused = document.activeElement as HTMLElement | null;
+    expect(focused).not.toBeNull();
+    expect(focused).toHaveAttribute("role", "group");
     expect(focused).toHaveAccessibleName("Workflows");
+  });
+
+  it("renders the honest unavailable state when the #2751 endpoint is not deployed", async () => {
+    const workflowsRead = { list: async () => ({ status: "unavailable" as const, message: "The workflow catalog read is not available (HTTP 404)." }), get: async () => ({ status: "unavailable" as const }) };
+    renderApp({ workflowsRead });
+    await clickNav("Workflows");
+    await waitFor(() => expect(screen.getByText(/Workflow catalog read: Unavailable/i)).toBeVisible());
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
   it("keeps a visible return path to the chat from console screens", async () => {
@@ -120,7 +146,9 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
   it("restores the chat on browser Back", async () => {
     renderApp();
     await clickNav("Investigations");
-    expect(screen.getByRole("heading", { name: "Recorded remediation cases" })).toBeVisible();
+    // #171: without a wired live read the route mounts the synthetic-labeled
+    // fallback preview; its fixture heading stands in for the screen.
+    expect(screen.getByRole("heading", { name: "Recorded investigations" })).toBeVisible();
     await act(async () => {
       window.history.back();
     });
@@ -133,12 +161,63 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/Console route not found/i);
   });
 
+  it("renders the audit screen at /audit with its honest not-live-ready state (#114)", () => {
+    window.history.replaceState(null, "", "/audit?case=case-lifecycle-1");
+    renderApp();
+    expect(screen.getByRole("heading", { name: "Audit trail", level: 1 })).toBeVisible();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    // No fixture data at production routes; only the requested reference is echoed.
+    expect(screen.queryByText(/corr-remediation-042|fixture-operator-b/)).not.toBeInTheDocument();
+    expect(screen.getByText(/filter case: case-lifecycle-1/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Policies & audit" })).toHaveAttribute("aria-current", "page");
+    // The chat stays mounted (O01/O02): a view change is not cancellation.
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+  });
+
+  it("renders the audit event screen at its route with its honest not-live-ready state (#114)", () => {
+    window.history.replaceState(null, "", "/audit/events/event-lc-approval");
+    renderApp();
+    expect(screen.getByRole("heading", { name: "Audit event", level: 1 })).toBeVisible();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    expect(screen.getByText(/eventId: event-lc-approval/)).toBeVisible();
+  });
+
+  it("wires a host-supplied live audit adapter through the renderer context (#114)", async () => {
+    window.history.replaceState(null, "", "/audit");
+    const auditAdapter = {
+      read: vi.fn(async () => ({
+        status: "ready" as const,
+        correlationId: "corr-live-1",
+        lifecycle: {
+          correlationId: "corr-live-1",
+          caseId: "case-live-1",
+          events: [{
+            id: "evt-live-1", caseId: "case-live-1", correlationId: "corr-live-1", version: "1.0",
+            time: "2026-02-01T09:10:00Z", phase: "Approval", category: "approval", action: "approval.decided", outcome: "approved",
+            actor: { kind: "human" as const, name: "live-operator" },
+          }],
+        },
+        completeness: "complete",
+        retention: "Minimum 90 days",
+        paging: "1 event on record",
+        hasMore: false,
+      })),
+    };
+    renderApp({ auditAdapter });
+    expect(screen.getByLabelText("Query by correlation ID")).toBeVisible();
+    expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-live-1" } });
+    await act(async () => {
+      screen.getByRole("button", { name: "Read lifecycle" }).click();
+    });
+    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible());
+  });
+
   it("direct detail links show only the requested reference, never another record", () => {
     window.history.replaceState(null, "", "/approvals/review/rar-9");
     renderApp();
     expect(screen.getByRole("heading", { name: "Review remediation" })).toBeVisible();
     expect(screen.getByText(/requestId: rar-9/)).toBeVisible();
-    expect(screen.getByText(/kubernaut#2564/)).toBeVisible();
   });
 
   it("renders exact query filters without widening", () => {
@@ -164,5 +243,299 @@ describe("UT-CONSOLE-169-052: in-memory theme preview", () => {
     });
     expect(shell).toHaveAttribute("data-theme", "dark");
     expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-112-064: Clusters page behind the real app wiring", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the fleet registry presentation at /clusters with synthetic labeling", () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp({ topology: "fleet" });
+    expect(screen.getByRole("heading", { name: "Clusters", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText("Registry ID: cluster-fixture-a")).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(/Synthetic fixture — read-only/i);
+    expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+  });
+
+  it("renders the exact requested cluster on a direct detail link", () => {
+    window.history.replaceState(null, "", "/clusters/cluster-fixture-a");
+    renderApp({ topology: "fleet" });
+    expect(screen.getByRole("heading", { name: "Cluster context", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText("Registry ID: cluster-fixture-a")).toBeInTheDocument();
+  });
+
+  it("withholds registry content on a direct /clusters link under unknown topology", () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp(); // current production default: unknown topology
+    expect(screen.getByText(/Topology unknown; fleet registry unavailable\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Registry ID:|Synthetic scope fixture/)).not.toBeInTheDocument();
+    expect(screen.getByText("Topology unavailable")).toBeVisible();
+  });
+
+  it("routes list, detail and back through browser history (Back/Forward semantics)", async () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp({ topology: "fleet" });
+    await act(async () => {
+      screen.getByRole("button", { name: "Open cluster cluster-fixture-a" }).click();
+    });
+    expect(screen.getByRole("heading", { name: "Cluster context", level: 1 })).toBeInTheDocument();
+    await act(async () => {
+      window.history.back();
+    });
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Clusters", level: 1 })).toBeInTheDocument());
+  });
+
+  it("routes the filtered-resources target to its honest not-live-ready destination", async () => {
+    window.history.replaceState(null, "", "/clusters/cluster-fixture-a");
+    renderApp({ topology: "fleet" });
+    await act(async () => {
+      screen.getByRole("button", { name: "Open resources for cluster-fixture-a" }).click();
+    });
+    expect(window.location.pathname + window.location.search).toBe("/resources?cluster=cluster-fixture-a");
+    expect(screen.getByRole("heading", { name: "Managed resources", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    // The honest dead-end echoes the requested cluster filter, never another record.
+    expect(screen.getByText(/Requested reference — filter cluster: cluster-fixture-a/)).toBeVisible();
+  });
+
+  it("keeps the chat mounted while showing the Clusters page (O01/O02)", () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp({ topology: "fleet" });
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
+  });
+
+  it("drives the Clusters page from a host-supplied live registry read", async () => {
+    window.history.replaceState(null, "", "/clusters");
+    const readClusters = vi.fn().mockResolvedValue({
+      status: "ready",
+      data: {
+        sourceScope: "fleet-cluster-registry", source: "fleet-cluster-registry",
+        observedAt: "2026-12-01T12:00:00Z", completeness: "complete",
+        clusters: [{ id: "spoke-a", sourceScope: "fleet-cluster-registry", classification: "environment=production" }],
+        resources: [], attention: [],
+      },
+    });
+    renderApp({ topology: "fleet", clustersRead: readClusters });
+    await waitFor(() => expect(screen.getByText("Registry ID: spoke-a")).toBeInTheDocument());
+    expect(screen.getByRole("note")).toHaveTextContent(/Registry read/i);
+    expect(screen.queryByText(/cluster-fixture-a/)).not.toBeInTheDocument();
+    expect(readClusters).toHaveBeenCalledWith({ kind: "list" });
+  });
+
+  it("keeps a failed live read fail-closed through the real wiring", async () => {
+    window.history.replaceState(null, "", "/clusters");
+    renderApp({ topology: "fleet", clustersRead: vi.fn().mockResolvedValue({ status: "unavailable", message: "Fleet registry not wired in this deployment." }) });
+    await waitFor(() => expect(screen.getByText(/Fleet registry not wired/)).toBeInTheDocument());
+    expect(screen.queryByText(/Registry ID:|cluster-fixture-a/)).not.toBeInTheDocument();
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+
+function liveApprovalsAdapter(): import("@kubernaut/ui-core").ApprovalReviewAdapter {
+  return {
+    source: "live" as const,
+    now: () => Date.parse("2026-12-02T00:00:00Z"),
+    list: async () => ({
+      status: "ready" as const,
+      data: [
+        {
+          id: "rar-rr-1",
+          namespace: "kubernaut-system",
+          parentRequestId: "rr-1",
+          target: { kind: null, name: null, namespace: null },
+          source: { clusterId: null, environment: null },
+          submitter: null,
+          createdAt: null,
+          deadline: "2027-01-01T00:00:00Z",
+          status: "pending" as const,
+          workflowConfidence: 0.9,
+          rcaConfidence: null,
+          confidenceLevel: "High",
+        },
+      ],
+      observedAt: "2026-12-02T00:00:00Z",
+    }),
+    read: async () => ({ status: "unavailable" as const, message: "not scripted" }),
+    retryEvidence: async () => ({ status: "unavailable" as const, message: "not scripted" }),
+    decide: async () => ({ status: "unknown" as const, message: "not scripted" }),
+  };
+}
+
+function activeApprovalsSession(adapter: import("@kubernaut/ui-core").ApprovalReviewAdapter = liveApprovalsAdapter()): import("./ConsoleApp").ApprovalsSessionProps {
+  return {
+    snapshot: {
+      phase: "active",
+      reviewer: { displayName: "Op B", principal: "iss\u0000sub-op-b", role: "reviewer" },
+      generation: "gen-1",
+      adapter,
+      reverifyNote: null,
+    },
+    retry: () => {},
+    retryFence: () => {},
+  };
+}
+
+describe("UT-CONSOLE-163-001: approvals screens route to the live session", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the live inbox from the active session without a fixture badge", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    renderApp({ approvals: activeApprovalsSession() });
+    expect(await screen.findByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+    expect(await screen.findByText("rar-rr-1")).toBeVisible();
+    expect(screen.getByText("Live")).toBeVisible();
+    expect(screen.queryByText("Fixture data")).not.toBeInTheDocument();
+    // The compact list DTO supplies none of these: honest not-supplied markers.
+    expect(screen.getAllByText("Not supplied by this read").length).toBeGreaterThan(0);
+  });
+
+  it("renders the fence in place of approvals content when the session is fenced", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    renderApp({
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"]), message: "Sign-in is required to review approvals." },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Sign-in is required to review approvals/i)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Re-verify" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
+  });
+
+  it("renders a verifying state before the session is established", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    renderApp({
+      approvals: {
+        snapshot: { phase: "verifying" },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Verifying your session/i)).toBeVisible();
+  });
+
+  it("renders the live review page for a direct /approvals/review link", async () => {
+    window.history.replaceState(null, "", "/approvals/review/rar-rr-1");
+    const adapter = liveApprovalsAdapter();
+    renderApp({ approvals: activeApprovalsSession(adapter) });
+    // The review read is not scripted to succeed: the honest unavailable
+    // state renders, proving the route reached the live review page.
+    expect(await screen.findByText(/approval request rar-rr-1/i)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-163-002: approvals session affordances are wired", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("wires the retryable state's retry control", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    const retry = vi.fn();
+    renderApp({
+      approvals: {
+        snapshot: { phase: "retryable", message: "Your identity could not be verified. Retry to continue." },
+        retry,
+        retryFence: () => {},
+      },
+    });
+    const button = await screen.findByRole("button", { name: "Retry verification" });
+    await act(async () => { button.click(); });
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("wires the fence's re-verify control", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    const retryFence = vi.fn();
+    renderApp({
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"] as const), message: "Sign-in is required." },
+        retry: () => {},
+        retryFence,
+      },
+    });
+    const button = await screen.findByRole("button", { name: "Re-verify" });
+    await act(async () => { button.click(); });
+    expect(retryFence).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns from the review page to a refreshed inbox", async () => {
+    window.history.replaceState(null, "", "/approvals");
+    const listCalls: number[] = [];
+    const adapter = liveApprovalsAdapter();
+    const originalList = adapter.list.bind(adapter);
+    adapter.list = async () => {
+      listCalls.push(listCalls.length);
+      return originalList();
+    };
+    renderApp({ approvals: activeApprovalsSession(adapter) });
+    await screen.findByText("rar-rr-1");
+    await act(async () => { screen.getByRole("button", { name: "Review rar-rr-1" }).click(); });
+    await screen.findAllByText(/approval request rar-rr-1/i);
+    await act(async () => { screen.getByRole("button", { name: "← Back to Approvals" }).click(); });
+    await screen.findByText("rar-rr-1");
+    expect(listCalls.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("UT-CONSOLE-163-003: signed-out visitors on the chat route get a session surface", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the fence with a sign-in path when the chat slot is empty on /", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"] as const), message: "Sign-in is required to review approvals." },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Sign-in is required to review approvals/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
+    expect(screen.getByRole("button", { name: "Re-verify" })).toBeVisible();
+    expect(screen.queryByTestId(CHAT_LABEL)).not.toBeInTheDocument();
+  });
+
+  it("renders a verifying state on / while the chat is not mounted", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: { snapshot: { phase: "verifying" }, retry: () => {}, retryFence: () => {} },
+    });
+    expect(await screen.findByText(/Verifying your session/i)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-163-004: an active session with an unmounted chat renders no false fence", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the preparing status without any fence or sign-in alert on /", async () => {
+    window.history.replaceState(null, "", "/");
+    renderApp({
+      chat: null,
+      approvals: activeApprovalsSession(),
+    });
+    expect(await screen.findByText(/Preparing the console/i)).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sign in to continue/i)).not.toBeInTheDocument();
   });
 });

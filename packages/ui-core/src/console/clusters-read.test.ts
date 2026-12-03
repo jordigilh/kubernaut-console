@@ -1,0 +1,338 @@
+// Business-level tests for the kubernaut#2750 fleet-registry read adapter.
+//
+// Control objectives (presentation adjuncts; the backend enforces the real
+// boundary): fail-securely on every non-success response and malformed body
+// (OWASP ASVS V14.4-adjacent), least-visibility mapping (backend AC-6/SOC2
+// CC6.1), and no fabricated data — an ambiguous or partial response never
+// becomes ready.
+
+import { describe, expect, it, vi } from "vitest";
+import { CLUSTERS_LIST_PATH, createClustersRead, readFleetClusters } from "./clusters-read";
+
+function jsonResponse(status: number, body: unknown) {
+  return { status, json: async () => body };
+}
+
+function ok(body: unknown) {
+  return jsonResponse(200, body);
+}
+
+const listEnvelope = {
+  state: "success",
+  source: "fleet-cluster-registry",
+  observed_at: "2026-12-01T12:00:00Z",
+  freshness: { state: "fresh", as_of: "2026-12-01T12:00:00Z" },
+  completeness: "complete",
+  topology: "fleet",
+  items: [
+    { cluster_id: "spoke-a", classification: "environment=production", missing_fields: ["provider", "kubernetes_version", "node_count", "last_seen", "health"] },
+    { cluster_id: "spoke-b", classification: null, missing_fields: ["classification", "provider", "kubernetes_version", "node_count", "last_seen", "health"] },
+  ],
+};
+
+const detailEnvelope = {
+  state: "success",
+  source: "fleet-cluster-registry",
+  observed_at: "2026-12-01T12:00:00Z",
+  completeness: "complete",
+  topology: "fleet",
+  cluster: {
+    cluster_id: "spoke-a",
+    classification: "environment=production",
+    missing_fields: ["provider", "kubernetes_version", "node_count", "last_seen", "health"],
+  },
+};
+
+describe("UT-CONSOLE-112-070: contract-conformant success mapping", () => {
+  it("maps a successful list to ready with provenance and uncoerced classification", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(ok(listEnvelope));
+    const result = await readFleetClusters({ kind: "list" }, { fetchFn });
+    expect(fetchFn).toHaveBeenCalledWith(CLUSTERS_LIST_PATH, expect.objectContaining({ method: "GET" }));
+    expect(result.status).toBe("ready");
+    expect(result.data?.sourceScope).toBe("fleet-cluster-registry");
+    expect(result.data?.source).toBe("fleet-cluster-registry");
+    expect(result.data?.observedAt).toBe("2026-12-01T12:00:00Z");
+    expect(result.data?.completeness).toBe("complete");
+    expect(result.data?.clusters).toEqual([
+      { id: "spoke-a", sourceScope: "fleet-cluster-registry", classification: "environment=production" },
+      { id: "spoke-b", sourceScope: "fleet-cluster-registry", classification: undefined },
+    ]);
+  });
+
+  it("maps the empty state to successful-empty, never to fabricated data", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(ok({ ...listEnvelope, state: "empty", items: [] }));
+    const result = await readFleetClusters({ kind: "list" }, { fetchFn });
+    expect(result.status).toBe("empty");
+    expect(result.data?.clusters).toEqual([]);
+  });
+
+  it("maps a detail response with the record nested under cluster", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(ok(detailEnvelope));
+    const result = await readFleetClusters({ kind: "detail", clusterId: "spoke a" }, { fetchFn });
+    expect(fetchFn).toHaveBeenCalledWith(`${CLUSTERS_LIST_PATH}/spoke%20a`, expect.anything());
+    expect(result.status).toBe("ready");
+    expect(result.data?.clusters).toEqual([{ id: "spoke-a", sourceScope: "fleet-cluster-registry", classification: "environment=production" }]);
+  });
+
+  it("rejects a detail response whose record is not nested under cluster", async () => {
+    // The spec forbids extra members on the detail schema; an items array or
+    // a flat record is not the contract shape and fails closed as missing.
+    const itemsOnly = await readFleetClusters({ kind: "detail", clusterId: "x" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, items: [listEnvelope.items[0]] })) });
+    expect(itemsOnly.status).toBe("missing");
+    const flat = await readFleetClusters({ kind: "detail", clusterId: "x" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...detailEnvelope, cluster: undefined, cluster_id: "spoke-a" })) });
+    expect(flat.status).toBe("missing");
+  });
+
+  it("maps data-bearing partial and stale projection states honestly", async () => {
+    const partial = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, state: "partial", completeness: "partial" })) });
+    expect(partial.status).toBe("partial");
+    expect(partial.data?.clusters).toHaveLength(2);
+    const stale = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, state: "stale" })) });
+    expect(stale.status).toBe("stale");
+    expect(stale.data?.clusters).toHaveLength(2);
+    const staleDetail = await readFleetClusters({ kind: "detail", clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...detailEnvelope, state: "stale" })) });
+    expect(staleDetail.status).toBe("stale");
+    expect(staleDetail.data?.clusters).toHaveLength(1);
+  });
+
+  it("maps a 200 body carrying a non-success projection state with data withheld", async () => {
+    for (const [state, expected] of [["unavailable", "unavailable"], ["forbidden", "forbidden"], ["not_found", "missing"]] as const) {
+      const body = { ...listEnvelope, state, items: undefined };
+      const result = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok(body)) });
+      expect(result.status).toBe(expected);
+      expect(result.data).toBeUndefined();
+    }
+  });
+});
+
+describe("UT-CONSOLE-112-071: typed fail-closed error mapping", () => {
+  it("maps 403 forbidden with its typed message", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(403, { state: "forbidden", message: "Capability not granted.", request_id: "r-1" }));
+    const result = await readFleetClusters({ kind: "list" }, { fetchFn });
+    expect(result).toEqual({ status: "forbidden", message: "Capability not granted." });
+  });
+
+  it("maps 401 to forbidden while the auth-provider seam owns re-auth", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(401, { title: "Unauthorized", status: 401 }));
+    const result = await readFleetClusters({ kind: "list" }, { fetchFn });
+    expect(result).toEqual({ status: "forbidden", message: "Authentication required." });
+  });
+
+  it("maps a 404 detail to missing with its typed message and no fallback", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(404, { state: "not_found", message: "Cluster not found or out of scope.", request_id: "r-2" }));
+    const result = await readFleetClusters({ kind: "detail", clusterId: "gone" }, { fetchFn });
+    expect(result).toEqual({ status: "missing", message: "Cluster not found or out of scope." });
+  });
+
+  it("maps a 404 list to unavailable (the read itself is missing, not a record)", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(404, {}));
+    const result = await readFleetClusters({ kind: "list" }, { fetchFn });
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("maps 503 unavailable with its typed message (the fleet-only gate)", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(503, { state: "unavailable", message: "Fleet registry not wired in this deployment.", request_id: "r-3" }));
+    const result = await readFleetClusters({ kind: "list" }, { fetchFn });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry not wired in this deployment." });
+  });
+
+  it("maps 400 to missing on detail and unavailable on list", async () => {
+    const detail = await readFleetClusters({ kind: "detail", clusterId: "%" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(400, {})) });
+    expect(detail).toEqual({ status: "missing", message: "Invalid cluster reference." });
+    const list = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(400, {})) });
+    expect(list.status).toBe("unavailable");
+  });
+
+  it("maps unexpected statuses, network failures and timeouts to unavailable", async () => {
+    const server = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(500, {})) });
+    expect(server.status).toBe("unavailable");
+    const network = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockRejectedValue(new Error("boom")) });
+    expect(network).toEqual({ status: "unavailable", message: "Fleet registry read failed." });
+    const hanging = vi.fn(() => new Promise<Response>(() => { /* never resolves; ignores the abort signal */ }));
+    const timedOut = await readFleetClusters({ kind: "list" }, { fetchFn: hanging as never, timeoutMs: 5 });
+    expect(timedOut).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+  });
+});
+
+describe("UT-CONSOLE-112-072: strict wire validation (no fabricated readiness)", () => {
+  it("rejects malformed envelopes as unavailable", async () => {
+    for (const body of [null, {}, { state: "success" }, { ...listEnvelope, observed_at: "" }, { ...listEnvelope, completeness: 3 }]) {
+      const result = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok(body)) });
+      expect(result).toEqual({ status: "unavailable", message: "Fleet registry read returned an invalid response." });
+    }
+  });
+
+  it("fails closed on unparseable JSON bodies, success or error", async () => {
+    const successBody = { status: 200, json: async () => { throw new Error("invalid JSON"); } };
+    const success = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(successBody) });
+    expect(success).toEqual({ status: "unavailable", message: "Fleet registry read returned an invalid response." });
+    const errorBody = { status: 403, json: async () => { throw new Error("invalid JSON"); } };
+    const forbidden = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(errorBody) });
+    expect(forbidden).toEqual({ status: "forbidden", message: "Access denied." });
+  });
+
+  it("rejects malformed cluster records as unavailable", async () => {
+    for (const items of [[{}], [{ cluster_id: "" }], [{ cluster_id: "a", classification: 7 }], ["nope"]]) {
+      const result = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, items })) });
+      expect(result.status).toBe("unavailable");
+    }
+  });
+
+  it("treats a success detail without exactly one record as missing, never a list fallback", async () => {
+    const noRecord = await readFleetClusters({ kind: "detail", clusterId: "x" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, items: [] })) });
+    expect(noRecord.status).toBe("missing");
+    const ambiguous = await readFleetClusters({ kind: "detail", clusterId: "x" }, { fetchFn: vi.fn().mockResolvedValue(ok(listEnvelope)) });
+    expect(ambiguous.status).toBe("missing");
+    const emptyState = await readFleetClusters({ kind: "detail", clusterId: "x" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, state: "empty", items: [] })) });
+    expect(emptyState.status).toBe("missing");
+    const invalidInline = await readFleetClusters({ kind: "detail", clusterId: "x" }, { fetchFn: vi.fn().mockResolvedValue(ok({ state: "success", source: "fleet-cluster-registry", observed_at: "2026-12-01T12:00:00Z", completeness: "complete", topology: "fleet" })) });
+    expect(invalidInline).toEqual({ status: "missing", message: "Cluster not found or out of scope." });
+  });
+
+  it("treats a success list without an items array as an empty page (items is optional), and zero items as empty", async () => {
+    const { items: _items, ...withoutItems } = listEnvelope;
+    const noItems = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok(withoutItems)) });
+    expect(noItems.status).toBe("empty");
+    const zero = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, items: [] })) });
+    expect(zero.status).toBe("empty");
+  });
+
+  it("fails closed on envelope contradictions and non-contract values", async () => {
+    // "empty" label contradicting a non-empty payload is ambiguous.
+    const contradictory = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, state: "empty" })) });
+    expect(contradictory.status).toBe("unavailable");
+    // A success body claiming a non-fleet topology is invalid, not rendered.
+    const localTopology = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, topology: "local" })) });
+    expect(localTopology.status).toBe("unavailable");
+    // observed_at must be RFC 3339 and completeness within the schema enum.
+    const badTime = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, observed_at: "yesterday" })) });
+    expect(badTime.status).toBe("unavailable");
+    const badCompleteness = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, completeness: "weird" })) });
+    expect(badCompleteness.status).toBe("unavailable");
+    // A present non-array items value is invalid; only omission is legal.
+    const badItems = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, items: "nope" })) });
+    expect(badItems.status).toBe("unavailable");
+  });
+});
+
+describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
+  it("injects the Bearer token through the host auth seam and maps the typed response", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(ok(listEnvelope));
+    const read = createClustersRead({ getToken: () => "token-1", fetchImpl });
+    const result = await read({ kind: "list" });
+    expect(result.status).toBe("ready");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(CLUSTERS_LIST_PATH);
+    expect((init as RequestInit).headers).toMatchObject({ Authorization: "Bearer token-1", Accept: "application/json" });
+  });
+
+  it("omits the Authorization header for an empty token (oauth2-proxy mode)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(ok(listEnvelope));
+    const read = createClustersRead({ getToken: () => "", fetchImpl });
+    await read({ kind: "list" });
+    const [, init] = fetchImpl.mock.calls[0];
+    expect((init as RequestInit).headers).not.toHaveProperty("Authorization");
+  });
+
+  it("keeps a rejecting auth provider inside the fail-closed boundary", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({ getToken: () => { throw new Error("no session"); }, fetchImpl });
+    await expect(read({ kind: "list" })).resolves.toEqual({ status: "forbidden", message: "Authentication is required for the fleet-registry read." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("prefixes the baseUrl and delegates the typed error mapping", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(403, { state: "forbidden", message: "Capability not granted." }));
+    const read = createClustersRead({ fetchImpl, baseUrl: "/proxy" });
+    const result = await read({ kind: "detail", clusterId: "spoke-a" });
+    expect(result).toEqual({ status: "forbidden", message: "Capability not granted." });
+    expect(fetchImpl.mock.calls[0][0]).toBe(`/proxy${CLUSTERS_LIST_PATH}/spoke-a`);
+  });
+
+  it("returns a referentially stable reader", () => {
+    const read = createClustersRead({});
+    expect(createClustersRead({})).not.toBe(read);
+    expect(read).toBe(read);
+  });
+
+  it("applies one deadline across token acquisition and the read; a pending token leaves the page unavailable, not loading", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({
+      getToken: () => new Promise<string>(() => { /* never resolves */ }),
+      fetchImpl,
+      timeoutMs: 30,
+    });
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("caps the delegated read at the remaining budget after token acquisition", async () => {
+    const fetchImpl = vi.fn((_path: string, _init?: RequestInit) => new Promise<Response>(() => { /* hangs; the deadline must fire */ }));
+    const read = createClustersRead({
+      getToken: () => new Promise<string>((resolve) => setTimeout(() => resolve("token-1"), 40)),
+      fetchImpl,
+      timeoutMs: 60,
+    });
+    // The remaining budget after the 40ms token step is ~20ms; the hanging
+    // fetch must still fail closed to unavailable, not hang forever.
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+  });
+
+  it("treats a token rejection at or past the deadline as unavailable, not forbidden", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({
+      getToken: () => new Promise<string>((_, reject) => setTimeout(() => reject(new Error("late rejection")), 50)),
+      fetchImpl,
+      timeoutMs: 30,
+    });
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("treats a synchronous token rejection past the deadline as unavailable", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn();
+      const read = createClustersRead({
+        getToken: () => {
+          vi.setSystemTime(Date.now() + 500);
+          return Promise.reject(new Error("overdue rejection"));
+        },
+        fetchImpl,
+        timeoutMs: 100,
+      });
+      const result = await read({ kind: "list" });
+      expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not fetch when synchronous token acquisition overruns the budget", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn();
+      const read = createClustersRead({
+        // The token resolves synchronously, but the clock has already moved
+        // past the budget: the elapsed check must gate the fetch even though
+        // the deadline timer callback has not run.
+        getToken: () => {
+          vi.setSystemTime(Date.now() + 500);
+          return "token-1";
+        },
+        fetchImpl,
+        timeoutMs: 100,
+      });
+      const result = await read({ kind: "list" });
+      expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

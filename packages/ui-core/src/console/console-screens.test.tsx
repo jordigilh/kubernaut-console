@@ -10,18 +10,26 @@ function route(screenId: ConsoleRoute["screenId"], params: Record<string, string
 }
 
 describe("UT-CONSOLE-169-020: not-live-ready screens are honest about readiness", () => {
+  // #163: the approvals screens render live via the name-based RAR contract,
+  // so they carry headings but no pending-contract readiness reason.
+  const liveScreenIds = new Set(["approvals.inbox", "approvals.review"]);
+
   it("covers every screen purpose with a heading and a readiness reason", () => {
     for (const screenId of screenIds) {
       expect(screenHeadings[screenId], screenId).toBeDefined();
-      expect(screenReadinessReasons[screenId], screenId).toBeDefined();
+      if (liveScreenIds.has(screenId)) {
+        expect(screenReadinessReasons[screenId], screenId).toBeUndefined();
+      } else {
+        expect(screenReadinessReasons[screenId], screenId).toBeDefined();
+      }
     }
   });
 
-  it("renders the review heading, unavailable state and pending contract", () => {
-    render(<NotLiveReadyScreen route={route("approvals.review", { requestId: "rar-demo-02" })} />);
-    expect(screen.getByRole("heading", { name: "Review remediation", level: 1 })).toBeVisible();
-    expect(screen.getByText(/kubernaut#2564/)).toBeVisible();
-    expect(screen.getByText("Review remediation: Unavailable")).toBeVisible();
+  it("renders a not-live-ready screen's heading, unavailable state and pending contract", () => {
+    render(<NotLiveReadyScreen route={route("governance.audit")} />);
+    expect(screen.getByRole("heading", { name: "Audit trail", level: 1 })).toBeVisible();
+    expect(screen.getByText(/kubernaut#2565/)).toBeVisible();
+    expect(screen.getByText("Audit trail: Unavailable")).toBeVisible();
   });
 
   it("marks the screen as not-live and never claims live readiness", () => {

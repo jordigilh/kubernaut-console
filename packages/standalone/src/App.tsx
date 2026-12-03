@@ -1,8 +1,12 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead, createInvestigationsReadService, createInvestigationsSession } from "@kubernaut/ui-core";
+import {
+  ApprovalsSessionManager,
+  createSingleFlightAuthProvider,
+} from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 // Console #168: reload cannot bind previously stored chat data to this page's
 // newly verified principal. Clear it once per document, before React renders.
@@ -25,18 +29,71 @@ const authProvider = import.meta.env.VITE_LIVE_E2E_TOKEN
   ? new LiveE2EAuthProvider()
   : new ProxyAuthProvider();
 
+// #114 / kubernaut#2749: live correlation-ID lifecycle audit read through the
+// same console reverse-proxy seam. Same-origin; the auth provider supplies a
+// Bearer token when the deployment uses one (oauth2-proxy mode injects
+// headers instead). Until the upstream endpoint deploys, reads fail closed to
+// an honest unavailable state.
+const auditAdapter = createAuditLifecycleAdapter({ getToken: () => authProvider.getToken() });
+
+// #112 / kubernaut#2750 (merged as kubernaut#2753): live fleet-registry read
+// through the same console reverse-proxy seam and auth boundary. Until a
+// deployment serves the endpoint, reads fail closed to an honest unavailable
+// state — never a fixture fallback.
+const clustersRead = createClustersRead({ getToken: () => authProvider.getToken() });
+
+// #163: single-flight wrapper, constructed once so its reference is stable —
+// the chat keys its lifecycle on provider identity. Concurrent getUser()
+// callers (chat mount, approvals verification) share one in-flight promise,
+// so neither is spuriously superseded.
+const sharedAuthProvider = createSingleFlightAuthProvider(authProvider);
+
+// #113 / kubernaut#2751 (merged as kubernaut#2752): live workflow-catalog
+// read through the same console reverse-proxy seam and auth boundary. With
+// the endpoint on kubernaut main, any deployment built from current main
+// serves the page real data; reads still fail closed to an honest
+// unavailable state where the endpoint or capability is absent — never a
+// fixture fallback.
+const workflowsRead = createWorkflowsRead({ getToken: () => authProvider.getToken() });
+
+// #172 / kubernaut#2584: live managed-resource inventory read through the
+// same console reverse-proxy seam and auth boundary. Until a deployment
+// serves the endpoint, reads fail closed to an honest unavailable state —
+// never a fixture fallback.
+const resourcesRead = createManagedResourcesRead({ getToken: () => authProvider.getToken() });
+
+// #173 / kubernaut#2584: live policy-scope read through the same seam.
+const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.getToken() });
+
+// #171: recorded-investigation reads (kubernaut_list_remediations /
+// kubernaut_get_remediation) over the scoped same-origin MCP seam. The
+// session manager owns the client and fences it on sign-out; reads fail
+// closed to their honest states — never a fixture fallback. Missing surfaces
+// (case lifecycle/attribution, paging, workspace relationship) are tracked in
+// kubernaut#2757.
+const investigationsSession = createInvestigationsSession();
+// An authentication-rejection observation retires the scoped client at the
+// next call, so the dead MCP session is not re-handshaked on every read.
+const investigationsRead = createInvestigationsReadService({
+  call: investigationsSession.call,
+  onAuthLost: () => investigationsSession.retireNow(),
+});
+
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
 // (kubernaut-operator#313) or kubernaut's own chart (kubernaut#2015), both
 // templated from their own values at install/upgrade time, no image rebuild
 // needed, same mechanism already used for apiFrontend.url -- or, for local
 // dev/non-chart deploys, the static fallback in public/runtime-config.js.
+// #226: the chart-templated `deploymentMode` field ("fleet" | "local") is the
+// authoritative topology input (kubernaut-operator#702 carries the templating
+// contract); absent or unrecognized stays the fail-closed "unknown".
 // Deliberately loaded as an external file rather than an inline <script>
 // block: this app's CSP is `script-src 'self'` with no 'unsafe-inline', so
 // an inline script would be blocked.
 declare global {
   interface Window {
-    __KUBERNAUT_CONFIG__?: { enableRawThinking?: boolean };
+    __KUBERNAUT_CONFIG__?: { enableRawThinking?: boolean; deploymentMode?: string };
   }
 }
 
@@ -51,6 +108,35 @@ function App() {
     [],
   );
 
+  // #163: the approvals session manager owns App-level verification (mount +
+  // auth lifecycle notifications), the live RAR adapter and its fences.
+  const session = useMemo(
+    () =>
+      new ApprovalsSessionManager({
+        provider: sharedAuthProvider,
+        requireBackendIncarnation: config.requireBackendIncarnation,
+      }),
+    [config.requireBackendIncarnation],
+  );
+  useEffect(() => {
+    session.start();
+    return () => session.dispose();
+  }, [session]);
+  const snapshot = useSyncExternalStore(
+    (listener) => session.subscribe(listener),
+    () => session.getSnapshot(),
+  );
+
+  // The chat mounts only after App-level verification succeeds (#163): a
+  // dead session renders the session surface with its sign-in path before
+  // the chat's own redirect can race it. Once mounted, the chat stays
+  // mounted — its own pipeline remains the sole owner of document-level
+  // auth handling, and an approvals-session fence never disposes it.
+  const [chatMounted, setChatMounted] = useState(false);
+  useEffect(() => {
+    if (snapshot.phase === "active") setChatMounted(true);
+  }, [snapshot.phase]);
+
   if (!ready) {
     return <div role="alert">Unable to clear session storage. <button onClick={() => { storageReady = clearUnboundState(); setReady(storageReady); }}>Retry</button></div>;
   }
@@ -60,13 +146,28 @@ function App() {
   // transport and session behavior unchanged (no iframe, no second
   // transport). A view change is not cancellation, so the chat is hidden
   // rather than unmounted on other routes.
-  const chat = (
+  const chat = chatMounted ? (
     <ErrorBoundary>
-      <KubernautChat authProvider={authProvider} config={config} />
+      <KubernautChat authProvider={sharedAuthProvider} config={config} />
     </ErrorBoundary>
-  );
+  ) : null;
 
-  return <ConsoleApp chat={chat} />;
+  return (
+    <ConsoleApp
+      chat={chat}
+      auditAdapter={auditAdapter}
+      clustersRead={clustersRead}
+      workflowsRead={workflowsRead}
+      resourcesRead={resourcesRead}
+      policyScopeRead={policyScopeRead}
+      investigationsRead={investigationsRead}
+      approvals={{
+        snapshot,
+        retry: () => session.retry(),
+        retryFence: () => session.retryFence(),
+      }}
+    />
+  );
 }
 
 export default App;

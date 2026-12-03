@@ -1091,19 +1091,22 @@ jobs:
           else
             args+=("-vertex-project=${VERTEX_PROJECT}" "-vertex-location=${VERTEX_LOCATION}")
           fi
-          # TEMPORARY upstream carry (kubernaut#2729): setup-demo-infra pins
-          # oauth2-proxy v7.15.3 (test/infrastructure/operator_deployment.go)
-          # while the operator's rendered alpha config requires the
-          # operator's current default digest — the console sidecar
-          # crashloops on `unknown field "claimSource"` otherwise. Align the
-          # checkout's pin with the operator values.yaml default until the
-          # upstream fix lands; this sed is a no-op once upstream changes
-          # the stale digest.
-          if grep -q "37c1570c0427e02fc7c947ef2c04e8995b8347b7abc9fcf1dbb4e376a4b221a7" test/infrastructure/operator_deployment.go; then
-            sed -i 's|37c1570c0427e02fc7c947ef2c04e8995b8347b7abc9fcf1dbb4e376a4b221a7|8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916|g' test/infrastructure/operator_deployment.go
-            echo "applied oauth2-proxy pin carry (kubernaut#2729)"
-          fi
           go run ./hack/setup-demo-infra "${args[@]}"
+
+          # RO stabilization-window carry (kubernaut-demo-scenarios#471, fix
+          # #474): the operator renders the RO ConfigMap's
+          # effectivenessAssessment.stabilizationWindow from the Kubernaut CR,
+          # defaulting to 5m when unset. The demo-scenarios fix landed in the
+          # KIND HELM VALUES (helm/kubernaut-kind-values.yaml), which this
+          # lane does not use — it provisions via setup-demo-infra and the
+          # operator-default CR. Patch the CR to 30s (kind's value per #474;
+          # OCP keeps 120s for the 1m kube-state-metrics scrape) so the RR
+          # reaches Completed ~30-45s after the remediation job succeeds,
+          # inside the suite's Verifying-phase timeout.
+          kubectl --kubeconfig "${HUB_KUBECONFIG}" patch kubernaut kubernaut \
+            -n kubernaut-system --type merge \
+            -p '{"spec":{"remediationOrchestrator":{"effectivenessAssessment":{"stabilizationWindow":"30s"}}}}'
+          echo "patched Kubernaut CR stabilizationWindow to 30s (demo-scenarios#471)"
       - name: Emit and consume sanitized runtime manifest
         id: runtime
         if: steps.provision.outcome == 'success'

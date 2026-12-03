@@ -216,7 +216,22 @@ gate. Auth/further CR changes and #2570/parameter editing/V8 remain held.
 | Browser state | The legacy `useChat` path loads JSON messages from a tab-global session key; its save path clears `isStreaming`, limits thinking on normal save and falls back to the last ten messages on storage failure. `lib/session-state.ts` manages global phase/context/workflow keys and rotates context on cleanup. The mounted `KubernautChat` path supplies an in-memory store instead. | Legacy `ChatContainer` behavior is unchanged; the page-memory path is locally mounted and reload-discarding, not a validated reload snapshot or deployed logout fence. Stored text is not a live stream/driver; a fresh context alone does not prove isolation. |
 | Field shapes | `useChat.ts` `ChatMessage` contains RR, Alert-like scope, RCA, workflow and verification data; `RCAData` has separate optional scope and metrics, while `WorkflowOption` has no version field. | Do not join Alert and RCA scope, infer an absent version, conflate missing metrics with zero or expose raw thinking. These types are not an approved recorded-case projection. |
 
-## Fixture implementation and proposed live seam
+## Fixture implementation and live seam
+
+`FixtureInvestigations` is exported from `@kubernaut/ui-core` for isolated
+synthetic presentation. As of #171 it also serves as the clearly-separated
+runtime fallback for the production Investigations routes when a host does
+not supply the live read (scoped amendment in
+[implementation-readiness.md](implementation-readiness.md#171-investigations-production-mount-scoped-amendment-rev-1-pending-design-owner-sign-off),
+pending design-owner sign-off). The production routes otherwise render the
+landed typed MCP reads through `investigations-read.ts` /
+`investigations-page.tsx`: the list is a loaded page (never a total, no
+paging contract yet), server phases render verbatim (an empty phase is an
+explicit not-yet-recorded marker), alert scope and lifecycle/attribution
+joins are not supplied by the reads and render explicit not-supplied markers,
+exact-identity case reads never fall back to another record, and no workspace
+affordance exists (no verified-relationship surface; kubernaut#2757 tracks
+the missing surfaces).
 
 `FixtureInvestigations` is exported from `@kubernaut/ui-core` for isolated
 synthetic presentation. It accepts only a fixture scope, an initial screen and

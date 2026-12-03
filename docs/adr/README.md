@@ -14,3 +14,5 @@ This directory contains Architecture Decision Records (ADRs) for Kubernaut Conso
 | [008](008-session-awareness-after-mcp.md) | Session awareness after MCP actions | Accepted | 2026-06-25 |
 | [009](009-live-e2e-real-cluster-strategy.md) | Real-cluster (live) E2E test strategy | Proposed | 2026-07-31 |
 | [010](010-prototype-led-console-design.md) | Prototype-led operational console design authority | Accepted design; implementation gated | 2026-10-31 |
+| [011](011-legacy-chat-path-deprecation.md) | Legacy chat path deprecation | Accepted | 2026-11-30 |
+| [012](012-clusters-page-scope.md) | Clusters page scope and fixture-wave production mount | Accepted | 2026-12-01 |

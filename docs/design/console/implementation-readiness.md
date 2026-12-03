@@ -10,6 +10,8 @@ The public DDs remain authoritative for UX and required acceptance outcomes. The
 
 ## First slice: independent RAR review
 
+The name-based first slice is wired live in the console (#163) against the landed upstream contract (kubernaut PR #2589): name-based discovery/detail/decision with the bounded parent-evidence projection. Typed, paged, redacted audit-event evidence and wire-level reviewed-content binding remain deferred upstream; the console marks them not-supplied rather than substituting.
+
 Reuse existing structured MCP RAR list/detail/decision surfaces, shared auth/fetch/access checks and the `@kubernaut/ui-core` public boundary where applicable. Ordinary user-facing Approve/Deny maps to wire `Approved`/`Rejected`. Do not use an agent prompt, require an existing investigation, or emit workflow/parameter overrides to perform an independent decision.
 
 | Contract | Required qualification before live delivery |
@@ -44,11 +46,63 @@ Inventory, registry, policy, general audit, settings and overview require author
 
 The [Stage 5 workflow fixture wave](workflow-stage-5-fixtures.md) provides
 five isolated source-only synthetic views, not production routes or qualified
-live reads. The [scope fixture wave](scope-stage-5-fixtures.md) likewise covers
-Overview, Managed Resources and Clusters only as synthetic presentation.
-The [governance fixture wave](governance-stage-5-fixtures.md) covers Policies &
+live reads. The [scope fixture wave](scope-stage-5-fixtures.md) likewise
+covers Overview, Managed Resources and Clusters only as synthetic
+presentation — except that the Clusters registry screens are mounted at the
+production `/clusters` routes with synthetic labeling and fail-closed read
+states per #112 ([ADR-012](../../adr/012-clusters-page-scope.md), pending
+design-owner sign-off). The [governance fixture wave](governance-stage-5-fixtures.md) covers Policies &
 Audit and Administration as synthetic presentation only. Live contracts and
-acceptance for all Stage 5 screens remain open.
+acceptance for all Stage 5 screens remain open, with one scoped exception: the
+#113 Workflows catalog (`workflows.catalog` and `workflows.detail` only) is
+mounted on its production routes reading the kubernaut#2751 REST contract
+(merged upstream as kubernaut#2752) through the host auth seam
+(`createWorkflowsRead`, the same reverse-proxy seam as the #114/#112 reads),
+failing closed to unavailable or forbidden where the endpoint or capability
+is absent, under the terms recorded in
+[workflow-stage-5-fixtures.md](workflow-stage-5-fixtures.md#113-workflows-catalog-production-mount-scoped-amendment-rev-3);
+it authorizes no other fixture-backed or contract-backed mount. Two further
+scoped exceptions follow the same terms: the #172 Managed Resources routes
+(`resources.list`/`resources.detail` only) mount reading the kubernaut#2584
+managed-resource inventory contract, and the #173 `governance.policies` hub
+and `policies.scope` routes mount reading the kubernaut#2584 policy-scope
+contract; the read-bearing screens fail closed to their honest
+unavailable/missing states until those endpoints deploy (the hub links the
+reads and applies no read or topology gate of its own, while the policies
+access gate still applies)
+([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
+[governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
+`overview`, `policies.approval`, `administration` and the settings screens
+keep the honest not-live-ready fallback; no fixture data is presented as live
+on any production route.
+
+### #171 Investigations production mount: scoped amendment (rev 1, pending design-owner sign-off)
+
+The #171 work wires the Investigations production routes (`investigations.list`
+and `investigations.case` only) to the landed kubernaut typed MCP reads
+(`kubernaut_list_remediations` / `kubernaut_get_remediation`) through a
+scoped same-origin MCP client, with the honesty rules recorded in
+[investigation-stage-4-matrix.md](investigation-stage-4-matrix.md) and
+`docs/tests/171/IMPLEMENTATION_PLAN.md`: loaded page never a total, verbatim
+server phases, explicit not-supplied markers for alert scope and lifecycle
+joins, exact-identity case reads, no workspace affordance, and fail-closed
+read states. Missing surfaces (typed case lifecycle/attribution read, RR-list
+provenance/paging, verified workspace relationship) are tracked in
+[kubernaut#2757](https://github.com/jordigilh/kubernaut/issues/2757).
+
+When a host does not supply the live read, the routes mount the Stage 4
+`FixtureInvestigations` synthetic preview as a **clearly-separated runtime
+fallback**: synthetic-labeled, fail-closed, upstream-issue linked, never
+presented as live-ready. This fallback mount is authorized by the #171
+dispatch directive quoted in that work's PR description ("If a needed surface
+does not exist: do not fake it … keep fixtures as a clearly-separated runtime
+fallback with the issue linked, and land that state") and reconciles with the
+"synthetic screens are presentation evidence only" boundary through that
+labeling; it is recorded here **pending design-owner sign-off** (ADR-012
+pattern). The standalone host wires the live read unconditionally, so the
+fallback is reachable only for hosts that do not. If design ownership rejects
+the sign-off, the fallback swaps to the honest not-live-ready state — a
+one-line change in `investigations-page.tsx`.
 
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
 
