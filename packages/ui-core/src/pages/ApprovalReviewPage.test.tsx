@@ -838,3 +838,63 @@ describe("ApprovalReviewPage live guard matrix (#163)", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
   });
 });
+
+describe("ApprovalReviewPage reconcile honesty (CodeRabbit follow-up)", () => {
+  it("reports the reread as pending, then completed, never claiming success while in flight or failed", async () => {
+    let resolveRead: (state: ApprovalReadState<ApprovalReview>) => void = () => {};
+    const review = liveReview();
+    let first = true;
+    const adapter: ApprovalReviewAdapter = {
+      ...liveAdapter({ review }),
+      read: () => {
+        if (first) {
+          first = false;
+          return Promise.resolve({ status: "ready", data: review, observedAt: "2026-12-02T00:00:00Z" } as ApprovalReadState<ApprovalReview>);
+        }
+        return new Promise<ApprovalReadState<ApprovalReview>>((resolve) => { resolveRead = resolve; });
+      },
+      decide: async () => ({ status: "unknown" as const, message: "The decision outcome is unresolved." }),
+    };
+    renderReview(adapter, "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Justified." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+
+    // While the reconciliation reread is pending: pending wording, never
+    // "was re-read".
+    await screen.findByTestId("approval-decision-outcome");
+    await waitFor(() => expect(screen.getByText(/Re-reading the authoritative request/i)).toBeInTheDocument());
+    expect(screen.queryByText(/was re-read in the same trusted scope/i)).not.toBeInTheDocument();
+
+    // The reread completes: completed wording appears.
+    await act(async () => {
+      resolveRead({ status: "ready", data: review, observedAt: "2026-12-02T00:00:00Z" });
+    });
+    await waitFor(() => expect(screen.getByText(/was re-read in the same trusted scope/i)).toBeInTheDocument());
+  });
+
+  it("reports a failed reread as unresolved instead of claiming completed verification", async () => {
+    let resolveRead: (state: ApprovalReadState<ApprovalReview>) => void = () => {};
+    const review = liveReview();
+    let first = true;
+    const adapter: ApprovalReviewAdapter = {
+      ...liveAdapter({ review }),
+      read: () => first
+        ? (first = false, Promise.resolve({ status: "ready", data: review, observedAt: "2026-12-02T00:00:00Z" } as ApprovalReadState<ApprovalReview>))
+        : new Promise<ApprovalReadState<ApprovalReview>>((resolve) => { resolveRead = resolve; }),
+      decide: async () => ({ status: "unknown" as const, message: "The decision outcome is unresolved." }),
+    };
+    renderReview(adapter, "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Justified." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    await screen.findByTestId("approval-decision-outcome");
+    await act(async () => {
+      resolveRead({ status: "unavailable", message: "backend unreachable" });
+    });
+    await waitFor(() => expect(screen.getByText(/could not be re-read; the outcome remains unresolved/i)).toBeInTheDocument());
+    expect(screen.queryByText(/was re-read in the same trusted scope/i)).not.toBeInTheDocument();
+  });
+});

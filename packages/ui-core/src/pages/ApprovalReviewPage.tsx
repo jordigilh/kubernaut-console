@@ -243,6 +243,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
   }, [scope, submissionState]);
   const [decisionGate, setDecisionGate] = useState<"blocked" | "ready">("blocked");
   const [decisionOutcome, setDecisionOutcome] = useState<DecisionOutcome | null>(null);
+  const [rereadStatus, setRereadStatus] = useState<"pending" | "succeeded" | "failed" | null>(null);
   const [evidenceRetrying, setEvidenceRetrying] = useState(false);
 
   const scopedReadState: ApprovalReadState<ApprovalReview> =
@@ -275,6 +276,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
     setSubmissionState("idle");
     setDecisionGate("blocked");
     setDecisionOutcome(null);
+    setRereadStatus(null);
     setEvidenceRetrying(false);
     readScope.adapter.read(readScope.requestId).then((next) => {
       if (!active || !isCurrentExternalScope(readScope)) return;
@@ -337,6 +339,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
     setPendingConfirmation(null);
     setDecisionGate("blocked");
     setSubmissionState("reconciling");
+    setRereadStatus("pending");
 
     try {
       // Reconciliation reread: updates the display and the unresolved-write
@@ -348,6 +351,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
       setReadState(next);
       setLoadedScope(decisionScope);
       setDecisionGate("blocked");
+      setRereadStatus(isDataState(next) ? "succeeded" : "failed");
       setSubmissionState("error");
     } catch {
       const next: ApprovalReadState<ApprovalReview> = {
@@ -358,6 +362,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
       readStateRef.current = next;
       setReadState(next);
       setLoadedScope(decisionScope);
+      setRereadStatus("failed");
       setSubmissionState("error");
     }
   };
@@ -508,7 +513,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         <button type="button" onClick={onBack}>← Back to Approvals</button>
         <h1 id="approval-review-heading">Review remediation</h1>
         {decisionOutcome && (
-          <DecisionOutcomePanel outcome={decisionOutcome} isLive={isLive} onReread={rereadCurrentReview} reading={submissionState === "reconciling"} />
+          <DecisionOutcomePanel outcome={decisionOutcome} isLive={isLive} rereadStatus={rereadStatus} onReread={rereadCurrentReview} reading={submissionState === "reconciling"} />
         )}
         <ApprovalReadStatePanel state={currentReviewState} label={`approval request ${requestId}`} onRetry={rereadCurrentReview} />
       </section>
@@ -544,7 +549,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         </dl>
 
         {decisionOutcome && (
-          <DecisionOutcomePanel outcome={decisionOutcome} isLive={isLive} onReread={rereadCurrentReview} reading={submissionState === "reconciling"} />
+          <DecisionOutcomePanel outcome={decisionOutcome} isLive={isLive} rereadStatus={rereadStatus} onReread={rereadCurrentReview} reading={submissionState === "reconciling"} />
         )}
 
         <div className="kn-approval-review-grid">
@@ -663,11 +668,13 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
 function DecisionOutcomePanel({
   outcome,
   isLive,
+  rereadStatus,
   onReread,
   reading,
 }: {
   outcome: DecisionOutcome;
   isLive: boolean;
+  rereadStatus: "pending" | "succeeded" | "failed" | null;
   onReread: () => void;
   reading: boolean;
 }) {
@@ -677,7 +684,11 @@ function DecisionOutcomePanel({
       <p>{outcome.message}</p>
       <p>
         {isLive
-          ? "The authoritative request was re-read in the same trusted scope. No decision retry was sent automatically; a new decision requires a fresh eligible read."
+          ? rereadStatus === "succeeded"
+            ? "The authoritative request was re-read in the same trusted scope. No decision retry was sent automatically; a new decision requires a fresh eligible read."
+            : rereadStatus === "pending"
+              ? "Re-reading the authoritative request in the same trusted scope…"
+              : "The authoritative request could not be re-read; the outcome remains unresolved. Re-read to reconcile — no decision retry was sent automatically."
           : "The current fixture review was re-read. No decision retry was sent automatically; the fixture result is not an authoritative backend outcome."}
       </p>
       <button type="button" onClick={onReread} disabled={reading}>

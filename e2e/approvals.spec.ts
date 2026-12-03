@@ -22,22 +22,29 @@ function userInfo(overrides: Partial<UserInfo> = {}): UserInfo {
   };
 }
 
-const RAR_LIST_RESULT = {
-  approval_requests: [
-    {
-      name: "rar-rr-e2e",
-      namespace: "kubernaut-system",
-      decision: "Pending",
-      remediation_request: "rr-e2e",
-      workflow_confidence: 0.92,
-      rca_confidence: 0.61,
-      confidence_level: "High",
-      time_remaining: "4m",
-      required_by: "2027-01-01T00:00:00Z",
-    },
-  ],
-  count: 1,
-};
+/** Deadline relative to the test clock so the journey never expires. */
+function futureDeadline(): string {
+  return new Date(Date.now() + 60 * 60 * 1000).toISOString();
+}
+
+function rarListResult() {
+  return {
+    approval_requests: [
+      {
+        name: "rar-rr-e2e",
+        namespace: "kubernaut-system",
+        decision: "Pending",
+        remediation_request: "rr-e2e",
+        workflow_confidence: 0.92,
+        rca_confidence: 0.61,
+        confidence_level: "High",
+        time_remaining: "4m",
+        required_by: futureDeadline(),
+      },
+    ],
+    count: 1,
+  };
+}
 
 function approvalDetail(decided: boolean) {
   return {
@@ -55,7 +62,7 @@ function approvalDetail(decided: boolean) {
     recommended_actions: [],
     evidence_collected: ["restarts"],
     alternatives_considered: [],
-    required_by: "2027-01-01T00:00:00Z",
+    required_by: futureDeadline(),
     decision: decided ? "Approved" : "Pending",
     decided_by: decided ? "op-e2e" : "",
     decided_at: decided ? "2026-12-02T00:01:00Z" : "",
@@ -77,7 +84,7 @@ function approvalDetail(decided: boolean) {
         cluster_id: "spoke-e2e",
         target_resource: { kind: "Deployment", name: "checkout-api", namespace: "payments", api_version: "apps/v1" },
         approval: {
-          required_by: "2027-01-01T00:00:00Z",
+          required_by: futureDeadline(),
           decision: null,
           decided_by: null,
           decided_via: null,
@@ -131,7 +138,7 @@ async function stubApprovalsBackend(page: Page, options: { user?: UserInfo; deci
     if (body.method === "tools/call") {
       const tool = body.params?.name;
       let payload: unknown;
-      if (tool === "kubernaut_list_approval_requests") payload = RAR_LIST_RESULT;
+      if (tool === "kubernaut_list_approval_requests") payload = rarListResult();
       else if (tool === "kubernaut_get_approval_request") payload = approvalDetail(decided());
       else if (tool === "kubernaut_approve") payload = { status: "Approved", message: "Remediation approval Approved by op-e2e" };
       else payload = {};

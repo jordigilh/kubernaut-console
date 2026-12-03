@@ -80,10 +80,11 @@ export interface ApprovalsSessionOptions {
   provider: KubernautAuthProvider;
   /** Mirrors the chat pipeline's config gate for backend incarnation. */
   requireBackendIncarnation: boolean;
-  /** Injection seam for tests: scoped-client factory. */
+  /** Test seam: scoped-client factory. */
   createClient?: (options: {
     requireBackendIncarnation: boolean;
     onBackendIncarnation: (incarnation: string | null) => void;
+    onServerDispatchError: (error: { code: number; message: string }) => void;
   }) => ApprovalsScopedClientHandle;
   /** Injection seam for tests. */
   now?: () => number;
@@ -116,6 +117,8 @@ export class ApprovalsSessionManager {
   private lastIncarnation: string | undefined;
   private incarnationRetryPending = false;
   private disposed = false;
+  /** Bumped by every fence episode; stale-epoch verification results cannot lift a fence raised after they started. */
+  private fenceEpoch = 0;
 
   constructor(options: ApprovalsSessionOptions) {
     this.provider = options.provider;
@@ -200,6 +203,8 @@ export class ApprovalsSessionManager {
 
   private fence(causes: ReadonlySet<ApprovalsFenceCause>, message: string): void {
     if (this.disposed) return;
+    // A new fence episode invalidates verifications already in flight.
+    this.fenceEpoch += 1;
     const current = this.snapshot;
     if (current.phase === "fenced") {
       // Per-episode once-only latch: merge causes, keep the first message.
@@ -256,6 +261,7 @@ export class ApprovalsSessionManager {
     const client = this.createClient({
       requireBackendIncarnation: this.requireBackendIncarnation,
       onBackendIncarnation: (incarnation) => this.observeIncarnation(incarnation),
+      onServerDispatchError: (error) => this.observeServerDispatchError(error),
     });
     this.scopedClient = client;
     this.activeAdapter = createApprovalLiveAdapter({
@@ -268,6 +274,17 @@ export class ApprovalsSessionManager {
       },
     });
     this.generation = generationKey(this.user);
+  }
+
+  /**
+   * A genuine reply-dispatch transport failure carrying an authentication
+   * rejection status is the same signal as onAuthLost: fence the approvals
+   * session (only) — the enclosing read is unaffected by design.
+   */
+  private observeServerDispatchError(error: { code: number; message: string }): void {
+    if (error.code === 401 || error.code === 403) {
+      this.fence(new Set(["auth"]), "The approvals session must be re-verified.");
+    }
   }
 
   /**
@@ -297,10 +314,15 @@ export class ApprovalsSessionManager {
     }
     if (this.lastIncarnation !== incarnation) {
       // Recreation path: discard in-memory client state; the successor
-      // session's first read is the reconciliation.
-      this.lastIncarnation = incarnation;
+      // session's first read is the reconciliation. The recreated client
+      // seeds its own observation, and when the session is fenced with an
+      // outstanding incarnation cause, the recovery completes on the new
+      // client: a probe read is issued through it immediately so the fence
+      // lifts on the new client's first valid observation instead of
+      // waiting for another user retry.
       if (this.user) {
         this.createSession();
+        const fencedWithIncarnation = this.snapshot.phase === "fenced" && this.snapshot.causes.has("incarnation");
         if (this.snapshot.phase === "active") {
           this.setSnapshot({
             phase: "active",
@@ -310,6 +332,7 @@ export class ApprovalsSessionManager {
             reverifyNote: "The backend was restarted; the approvals view was re-read from the current backend.",
           });
         }
+        if (fencedWithIncarnation) this.probeIncarnation();
       }
       return;
     }
@@ -332,6 +355,11 @@ export class ApprovalsSessionManager {
 
   private async verify(): Promise<void> {
     if (this.disposed) return;
+    // A fence episode raised while this verification is in flight (e.g. a
+    // signout-started notification) invalidates its result: the stale
+    // success must not lift the fence, and the session must re-verify
+    // across the boundary before it can return to active.
+    const epochAtStart = this.fenceEpoch;
     let user: KubernautUser;
     try {
       user = await this.provider.getUser();
@@ -362,6 +390,13 @@ export class ApprovalsSessionManager {
       return;
     }
     if (this.disposed) return;
+    if (epochAtStart !== this.fenceEpoch) {
+      // This verification began before a fence episode was raised: discard
+      // its (possibly pre-sign-out) success and re-verify across the
+      // boundary — the fresh flight observes the post-boundary auth state.
+      void this.verify();
+      return;
+    }
     const sessionUser = toSessionUser(user);
     if (!sessionUser) {
       // No trusted principal: the approvals session cannot be established.

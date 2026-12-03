@@ -579,3 +579,84 @@ describe("ApprovalsSessionManager restart window snapshot", () => {
     manager.dispose();
   });
 });
+
+describe("ApprovalsSessionManager CodeRabbit follow-ups", () => {
+  it("completes incarnation recovery on the recreated client when the probe observes a new incarnation", async () => {
+    const { provider, resolve } = deferredProvider();
+    const { factory, state } = scriptedClient([{}]);
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: true, createClient: factory });
+    manager.start();
+    resolve(user());
+    await settle();
+    if (manager.getSnapshot().phase !== "active") throw new Error("expected active");
+
+    // Seed A, then a missing-header fence, then the probe observes B: the
+    // recovery must complete on the recreated client without another retry.
+    state.observer?.("incarnation-1");
+    state.observer?.(null);
+    if (manager.getSnapshot().phase !== "fenced") throw new Error("expected fence");
+
+    state.observer?.("incarnation-2");
+    // The probe through the recreated client observes B again (seeded) and
+    // lifts the fence in the same recovery.
+    state.observer?.("incarnation-2");
+    expect(manager.getSnapshot().phase).toBe("active");
+    manager.dispose();
+  });
+
+  it("a verification started before a sign-out fence cannot lift it; the session re-verifies across the boundary", async () => {
+    // Verification 1 is in flight when the sign-out notification lands.
+    const calls: Array<{ resolve: (u: KubernautUser) => void; reject: (e: Error) => void }> = [];
+    const getUser = vi.fn(() => new Promise<KubernautUser>((res, rej) => calls.push({ resolve: res, reject: rej })));
+    const provider: KubernautAuthProvider = { getToken: async () => "", getUser };
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false });
+    manager.start(); // verification 1 in flight (getUser call 1)
+
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "kubernaut-console-auth-notification",
+        newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", action: "signout-started", nonce: "n" }),
+      }));
+    });
+    expect(manager.getSnapshot().phase).toBe("fenced");
+
+    // The pre-sign-out verification now resolves successfully: its stale
+    // result must not lift the fence. Instead it triggers a fresh
+    // verification across the boundary (getUser call 2).
+    calls[0].resolve(user());
+    await settle();
+    await settle();
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect(manager.getSnapshot().phase).toBe("fenced");
+
+    // The post-boundary verification fails with Required: the fence stays.
+    calls[1].reject(new AuthenticationRequiredError());
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("fenced");
+    manager.dispose();
+  });
+
+  it("a genuine reply-dispatch auth rejection fences the approvals session", async () => {
+    const { provider, resolve } = deferredProvider();
+    let dispatchObserver: ((error: { code: number; message: string }) => void) | undefined;
+    const factory = (options: { onServerDispatchError: (error: { code: number; message: string }) => void }) => {
+      dispatchObserver = options.onServerDispatchError;
+      return {
+        call: async () => ({ result: { content: [{ type: "text", text: "{}" }] } }),
+        invalidate: () => {},
+      };
+    };
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false, createClient: factory });
+    manager.start();
+    resolve(user());
+    await settle();
+    if (manager.getSnapshot().phase !== "active") throw new Error("expected active");
+
+    // A reply-dispatch POST returns 401: the same auth fence as onAuthLost.
+    dispatchObserver?.({ code: 401, message: "HTTP 401: Unauthorized" });
+    const snapshot = manager.getSnapshot();
+    if (snapshot.phase !== "fenced") throw new Error("expected auth fence");
+    expect([...snapshot.causes]).toEqual(["auth"]);
+    manager.dispose();
+  });
+});
