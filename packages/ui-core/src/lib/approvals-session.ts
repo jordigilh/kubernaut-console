@@ -27,16 +27,33 @@ import {
   AuthenticationUnavailableError,
 } from "../providers/auth";
 
+/** The wrapper's flight-boundary capability: forces the next getUser to start a fresh provider call. */
+export interface SingleFlightAuthProvider extends KubernautAuthProvider {
+  readonly underlying: KubernautAuthProvider;
+  /**
+   * Drops the current in-flight promise so the NEXT getUser() starts a
+   * fresh provider call. Pending callers keep the old promise; this only
+   * prevents new callers from joining a flight that began before a session
+   * boundary (e.g. a sign-out fence).
+   */
+  beginNewFlight(): void;
+}
+
 /**
  * Single-flight auth wrapper: concurrent getUser() callers await one
  * in-flight promise, so no caller is spuriously superseded. Construct once
  * and keep the reference stable — consumers (the chat) key lifecycle on
- * provider identity.
+ * provider identity. `beginNewFlight()` marks a session boundary after
+ * which new verifications must not reuse an earlier flight.
  */
-export function createSingleFlightAuthProvider(provider: KubernautAuthProvider): KubernautAuthProvider & { readonly underlying: KubernautAuthProvider } {
+export function createSingleFlightAuthProvider(provider: KubernautAuthProvider): SingleFlightAuthProvider {
   let inflight: Promise<KubernautUser> | null = null;
   return {
     underlying: provider,
+    beginNewFlight(): void {
+      // Pending callers keep the old promise; only new callers are affected.
+      inflight = null;
+    },
     getToken: () => provider.getToken(),
     getUser: () => {
       if (!inflight) {
@@ -77,7 +94,7 @@ export interface ApprovalsScopedClientHandle {
 
 export interface ApprovalsSessionOptions {
   /** The single-flight wrapper, shared with the chat. */
-  provider: KubernautAuthProvider;
+  provider: KubernautAuthProvider & Partial<Pick<SingleFlightAuthProvider, "beginNewFlight">>;
   /** Mirrors the chat pipeline's config gate for backend incarnation. */
   requireBackendIncarnation: boolean;
   /** Test seam: scoped-client factory. */
@@ -107,7 +124,7 @@ function toSessionUser(user: KubernautUser): ApprovalsSessionUser | null {
 export class ApprovalsSessionManager {
   private snapshot: ApprovalsSessionSnapshot = { phase: "verifying" };
   private readonly listeners = new Set<() => void>();
-  private readonly provider: KubernautAuthProvider;
+  private readonly provider: ApprovalsSessionOptions["provider"];
   private readonly requireBackendIncarnation: boolean;
   private readonly createClient: NonNullable<ApprovalsSessionOptions["createClient"]>;
   private unsubscribeNotifications: (() => void) | null = null;
@@ -203,8 +220,12 @@ export class ApprovalsSessionManager {
 
   private fence(causes: ReadonlySet<ApprovalsFenceCause>, message: string): void {
     if (this.disposed) return;
-    // A new fence episode invalidates verifications already in flight.
+    // A new fence episode invalidates verifications already in flight:
+    // their stale results cannot lift it, and — via the single-flight
+    // wrapper's flight boundary — verifications requested after the fence
+    // start fresh provider calls instead of joining the pre-fence flight.
     this.fenceEpoch += 1;
+    this.provider.beginNewFlight?.();
     const current = this.snapshot;
     if (current.phase === "fenced") {
       // Per-episode once-only latch: merge causes, keep the first message.

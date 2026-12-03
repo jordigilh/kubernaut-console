@@ -660,3 +660,58 @@ describe("ApprovalsSessionManager CodeRabbit follow-ups", () => {
     manager.dispose();
   });
 });
+
+describe("ApprovalsSessionManager single-flight boundary (CodeRabbit follow-up)", () => {
+  it("a retry after the sign-out fence never reuses the pre-sign-out flight", async () => {
+    // The REAL single-flight wrapper around a deferred provider, exactly as
+    // the host wires it.
+    const calls: Array<{ resolve: (u: KubernautUser) => void; reject: (e: Error) => void }> = [];
+    const getUser = vi.fn(() => new Promise<KubernautUser>((res, rej) => calls.push({ resolve: res, reject: rej })));
+    const rawProvider: KubernautAuthProvider = { getToken: async () => "", getUser };
+    const wrapper = createSingleFlightAuthProvider(rawProvider);
+
+    const manager = new ApprovalsSessionManager({ provider: wrapper, requireBackendIncarnation: false });
+    manager.start(); // flight 1 in flight (getUser call 1)
+    expect(getUser).toHaveBeenCalledTimes(1);
+
+    // Sign-out lands while flight 1 is pending: the fence also draws the
+    // wrapper's flight boundary.
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "kubernaut-console-auth-notification",
+        newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", action: "signout-started", nonce: "n" }),
+      }));
+    });
+    expect(manager.getSnapshot().phase).toBe("fenced");
+
+    // A retry requested after the fence must start a FRESH provider call,
+    // not join the pending pre-sign-out flight.
+    manager.retryFence();
+    await settle();
+    expect(getUser).toHaveBeenCalledTimes(2);
+
+    // The pre-sign-out flight now resolves successfully: neither the
+    // original verification (stale epoch) nor anything else may lift the
+    // fence with it.
+    calls[0].resolve(user());
+    await settle();
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("fenced");
+
+    // The fresh post-boundary verification observes the signed-out truth.
+    calls[1].reject(new AuthenticationRequiredError());
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("fenced");
+    manager.dispose();
+  });
+
+  it("beginNewFlight leaves pending callers' promises intact", async () => {
+    const { provider, resolve } = deferredProvider();
+    const wrapper = createSingleFlightAuthProvider(provider);
+    const first = wrapper.getUser();
+    wrapper.beginNewFlight();
+    resolve(user());
+    const result = await first;
+    expect(result.principalKey).toBe("iss\u0000sub-op-b");
+  });
+});
