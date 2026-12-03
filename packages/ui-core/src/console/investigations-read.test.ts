@@ -124,6 +124,16 @@ describe("UT-CONSOLE-171-001: list wire mapping", () => {
     }
   });
 
+  it("fails closed on null or non-object content entries instead of rejecting", async () => {
+    for (const content of [[null], ["text"], [{ type: "text" }], [null, { type: "text", text: JSON.stringify({ remediations: [], count: 0 }) }]]) {
+      const { read } = makeRead({ call: vi.fn().mockResolvedValue({ result: { content } }) });
+      const result = await read.readList();
+      // A null entry is skipped; a later valid entry may still supply the
+      // payload, but the read never rejects.
+      expect(["unavailable", "empty"]).toContain(result.status);
+    }
+  });
+
   it("fails closed when the transport throws", async () => {
     const { read } = makeRead({ call: vi.fn().mockRejectedValue(new Error("boom")) });
     const result = await read.readList();

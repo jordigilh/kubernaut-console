@@ -147,10 +147,16 @@ function extractToolPayload(result: McpResult): Record<string, unknown> | null {
   if (result.error || !result.result) return null;
   const raw = result.result as { content?: Array<{ type?: string; text?: string }> } | Record<string, unknown>;
   if (raw && typeof raw === "object" && Array.isArray((raw as { content?: unknown }).content)) {
-    const textEntry = (raw as { content: Array<{ type?: string; text?: string }> }).content.find((c) => c.type === "text");
-    if (textEntry?.text) {
+    const entries = (raw as { content: Array<unknown> }).content;
+    // Each content entry is validated before its fields are read: a null or
+    // non-object entry is skipped, never a thrown TypeError that would turn
+    // an invalid response into a rejected read instead of a fail-closed one.
+    for (const entry of entries) {
+      if (entry === null || typeof entry !== "object") continue;
+      const record = entry as { type?: unknown; text?: unknown };
+      if (record.type !== "text" || typeof record.text !== "string" || !record.text) continue;
       try {
-        const parsed = JSON.parse(textEntry.text) as unknown;
+        const parsed = JSON.parse(record.text) as unknown;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
       } catch {
         return null;

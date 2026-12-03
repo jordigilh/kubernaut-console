@@ -118,16 +118,29 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
 
   useEffect(() => {
     if (!readInvestigations) return;
+    // The handler captures the current request shape; the effect resubscribes
+    // on route change so it never stores an outcome for a stale route.
+    const request: LiveRequest = isCase ? { kind: "case", caseId: caseId ?? "" } : { kind: "list" };
     return subscribeAuthLifecycleNotifications((notification) => {
       if (notification?.action === "signout-started") {
         signedOut.current = true;
-        // Clear the loaded data and void the pending read; a later route
-        // change or retry refetches through the fenced session (forbidden),
-        // never repopulating post-signout data.
-        setLive(null);
+        // Store a data-free forbidden outcome for the current request: the
+        // screen shows the honest denied state (with its exits) instead of a
+        // stuck Loading, and the latch still voids any in-flight read.
+        setLive({ request, read: { status: "forbidden", message: "Authentication is required for investigation reads." } });
+        return;
       }
+      // A malformed cross-tab payload (undefined) is not a revalidate.
+      if (notification === undefined) return;
+      // A well-formed revalidate may carry a principal change — the chat
+      // re-verifies and notifies without a signout — so retained data may
+      // belong to a previous principal. Refetch: the session manager retires
+      // its client on revalidate, so the next read uses the current
+      // principal's credentials and the server's authorization; the previous
+      // principal's data is replaced, never retained.
+      setRetryNonce((nonce) => nonce + 1);
     });
-  }, [readInvestigations]);
+  }, [readInvestigations, isCase, caseId]);
 
   if (!readInvestigations) {
     // Clearly-separated runtime fallback (kubernaut#2757): synthetic-labeled,

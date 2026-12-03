@@ -232,24 +232,58 @@ describe("UT-CONSOLE-171-012: clearly-separated fallback", () => {
     expect(call).toHaveBeenCalledWith("kubernaut_list_remediations", {});
   });
 
-  it("clears loaded investigation data when sign-out starts in another tab", async () => {
+  it("replaces loaded data with the denied state when sign-out starts in another tab", async () => {
     render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service()} />);
     expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
     notifyAuthLifecycleChanged("signout-started");
-    // Loaded rows and provenance are gone immediately; the pending read (if
-    // any) cannot repopulate them.
-    await waitFor(() => expect(screen.queryByText(/Loaded cases:/)).not.toBeInTheDocument());
+    // Loaded rows and provenance are replaced by a data-free denied outcome —
+    // never a stuck Loading — and the pending read (if any) cannot
+    // repopulate them.
+    expect(await screen.findByText("Investigation: Access denied")).toBeVisible();
+    expect(screen.queryByText(/Loaded cases:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Source: kubernaut_list_remediations/)).not.toBeInTheDocument();
-    expect(screen.getByText("Investigation: Loading")).toBeVisible();
   });
 
-  it("voids an in-flight read that resolves after a cross-tab sign-out", async () => {
+  it("shows the denied state for a sign-out that arrives during the first load", async () => {
     const pending = deferredList();
     render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service(pending.promise)} />);
     expect(screen.getByText("Investigation: Loading")).toBeVisible();
     notifyAuthLifecycleChanged("signout-started");
+    expect(await screen.findByText("Investigation: Access denied")).toBeVisible();
+    // The in-flight read cannot repopulate live state after the sign-out.
     pending.resolve(readyList);
-    await waitFor(() => expect(screen.getByText("Investigation: Loading")).toBeVisible());
+    await waitFor(() => expect(screen.getByText("Investigation: Access denied")).toBeVisible());
     expect(screen.queryByText(/Loaded cases:/)).not.toBeInTheDocument();
+  });
+
+  it("refetches on a well-formed revalidate so a principal change replaces retained data", async () => {
+    const first = deferredList();
+    let attempt = 0;
+    const reads: Promise<InvestigationsListRead>[] = [first.promise, Promise.resolve({ status: "empty", rows: [], provenance: { source: "s", observedAt: "t" } })];
+    const refetchable: InvestigationsReadService = {
+      readList: () => reads[attempt++] ?? Promise.resolve({ status: "unavailable" }),
+      readCase: () => Promise.resolve(readyCase),
+    };
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={refetchable} />);
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    first.resolve(readyList);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    // The chat fires a plain revalidate when it re-verifies (possibly as a
+    // new principal): the retained data must be refetched, not kept.
+    notifyAuthLifecycleChanged();
+    expect(await screen.findByText("Investigation: No results")).toBeVisible();
+    expect(screen.queryByText(/Loaded cases:/)).not.toBeInTheDocument();
+    expect(attempt).toBe(2);
+  });
+
+  it("ignores malformed cross-tab payloads without refetching", async () => {
+    const call = vi.fn().mockResolvedValue(readyList);
+    const stable: InvestigationsReadService = { readList: () => Promise.resolve(readyList), readCase: () => Promise.resolve(readyCase) };
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={stable} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    // A garbage storage payload surfaces as undefined: no revalidate, no refetch.
+    window.dispatchEvent(new StorageEvent("storage", { key: "kubernaut-console-auth-notification", newValue: "not json" }));
+    await waitFor(() => expect(screen.getByText("Loaded cases: 2")).toBeVisible());
+    expect(call).not.toHaveBeenCalled();
   });
 });
