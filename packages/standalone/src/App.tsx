@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead } from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
@@ -31,6 +31,12 @@ const authProvider = import.meta.env.VITE_LIVE_E2E_TOKEN
 // headers instead). Until the upstream endpoint deploys, reads fail closed to
 // an honest unavailable state.
 const auditAdapter = createAuditLifecycleAdapter({ getToken: () => authProvider.getToken() });
+
+// #112 / kubernaut#2750 (merged as kubernaut#2753): live fleet-registry read
+// through the same console reverse-proxy seam and auth boundary. Until a
+// deployment serves the endpoint, reads fail closed to an honest unavailable
+// state — never a fixture fallback.
+const clustersRead = createClustersRead({ getToken: () => authProvider.getToken() });
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
@@ -73,7 +79,7 @@ function App() {
     </ErrorBoundary>
   );
 
-  return <ConsoleApp chat={chat} auditAdapter={auditAdapter} />;
+  return <ConsoleApp chat={chat} auditAdapter={auditAdapter} clustersRead={clustersRead} />;
 }
 
 export default App;

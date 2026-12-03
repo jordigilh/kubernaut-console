@@ -252,3 +252,74 @@ export const emptyClustersReadData: ScopeFixtureData = {
   sourceScope: "fleet-cluster-registry-read", source: "", observedAt: undefined, completeness: "",
   clusters: [], resources: [], attention: [],
 };
+
+export interface ClustersReadFactoryOptions {
+  /** Host auth boundary; an empty token omits the Authorization header. */
+  getToken?: () => Promise<string> | string;
+  fetchImpl?: FetchFn;
+  baseUrl?: string;
+  /** Total budget across token acquisition and the read; default 10s. */
+  timeoutMs?: number;
+}
+
+/**
+ * Host wiring factory for the #112 Clusters page: wraps readFleetClusters
+ * with the host auth seam (Bearer token when the deployment uses one;
+ * oauth2-proxy mode injects headers instead) and returns a referentially
+ * stable reader suitable for ClustersPage's readClusters prop. Until the
+ * upstream endpoint deploys, reads fail closed to an honest unavailable
+ * state — never a fixture fallback.
+ */
+export function createClustersRead({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: ClustersReadFactoryOptions = {}): (request: FleetClustersRequest) => Promise<ClustersReadOutcome> {
+  const budget = Math.max(1, timeoutMs ?? DEFAULT_CLUSTERS_TIMEOUT_MS);
+  return async (request) => {
+    // One deadline across token acquisition and the delegated read: a
+    // pending token provider must leave the page unavailable, not loading.
+    // Elapsed time, not only the timer flag, governs — a token that settles
+    // (or rejects) around the deadline, or a synchronous overrun past it,
+    // still fails closed without fetching.
+    const startedAt = Date.now();
+    const overdue = () => Date.now() - startedAt >= budget;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timeoutId = setTimeout(() => resolve(null), budget);
+    });
+    try {
+      let token = "";
+      if (getToken) {
+        let acquired: string | null;
+        try {
+          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+        } catch {
+          // Token acquisition sits inside the fail-closed boundary: a
+          // rejecting provider never escapes the read as an unhandled
+          // rejection. A rejection at or past the deadline is a timeout,
+          // not an auth failure.
+          if (overdue()) {
+            return outcome("unavailable", "Fleet registry read timed out.");
+          }
+          return outcome("forbidden", "Authentication is required for the fleet-registry read.");
+        }
+        if (acquired === null || overdue()) {
+          return outcome("unavailable", "Fleet registry read timed out.");
+        }
+        token = acquired;
+      }
+      if (overdue()) {
+        return outcome("unavailable", "Fleet registry read timed out.");
+      }
+      const authHeaders: Record<string, string> = {};
+      if (token) authHeaders.Authorization = `Bearer ${token}`;
+      const remaining = Math.max(1, budget - (Date.now() - startedAt));
+      return readFleetClusters(request, {
+        fetchFn: (path, init) => fetchImpl(`${baseUrl}${path}`, {
+          ...(init as RequestInit),
+          headers: { ...((init as RequestInit | undefined)?.headers as Record<string, string>), ...authHeaders },
+        }),
+        timeoutMs: remaining,
+      });
+    } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    }
+  };
+}

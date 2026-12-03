@@ -7,7 +7,7 @@
 // becomes ready.
 
 import { describe, expect, it, vi } from "vitest";
-import { CLUSTERS_LIST_PATH, readFleetClusters } from "./clusters-read";
+import { CLUSTERS_LIST_PATH, createClustersRead, readFleetClusters } from "./clusters-read";
 
 function jsonResponse(status: number, body: unknown) {
   return { status, json: async () => body };
@@ -212,5 +212,127 @@ describe("UT-CONSOLE-112-072: strict wire validation (no fabricated readiness)",
     // A present non-array items value is invalid; only omission is legal.
     const badItems = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, items: "nope" })) });
     expect(badItems.status).toBe("unavailable");
+  });
+});
+
+describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
+  it("injects the Bearer token through the host auth seam and maps the typed response", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(ok(listEnvelope));
+    const read = createClustersRead({ getToken: () => "token-1", fetchImpl });
+    const result = await read({ kind: "list" });
+    expect(result.status).toBe("ready");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(CLUSTERS_LIST_PATH);
+    expect((init as RequestInit).headers).toMatchObject({ Authorization: "Bearer token-1", Accept: "application/json" });
+  });
+
+  it("omits the Authorization header for an empty token (oauth2-proxy mode)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(ok(listEnvelope));
+    const read = createClustersRead({ getToken: () => "", fetchImpl });
+    await read({ kind: "list" });
+    const [, init] = fetchImpl.mock.calls[0];
+    expect((init as RequestInit).headers).not.toHaveProperty("Authorization");
+  });
+
+  it("keeps a rejecting auth provider inside the fail-closed boundary", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({ getToken: () => { throw new Error("no session"); }, fetchImpl });
+    await expect(read({ kind: "list" })).resolves.toEqual({ status: "forbidden", message: "Authentication is required for the fleet-registry read." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("prefixes the baseUrl and delegates the typed error mapping", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(403, { state: "forbidden", message: "Capability not granted." }));
+    const read = createClustersRead({ fetchImpl, baseUrl: "/proxy" });
+    const result = await read({ kind: "detail", clusterId: "spoke-a" });
+    expect(result).toEqual({ status: "forbidden", message: "Capability not granted." });
+    expect(fetchImpl.mock.calls[0][0]).toBe(`/proxy${CLUSTERS_LIST_PATH}/spoke-a`);
+  });
+
+  it("returns a referentially stable reader", () => {
+    const read = createClustersRead({});
+    expect(createClustersRead({})).not.toBe(read);
+    expect(read).toBe(read);
+  });
+
+  it("applies one deadline across token acquisition and the read; a pending token leaves the page unavailable, not loading", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({
+      getToken: () => new Promise<string>(() => { /* never resolves */ }),
+      fetchImpl,
+      timeoutMs: 30,
+    });
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("caps the delegated read at the remaining budget after token acquisition", async () => {
+    const fetchImpl = vi.fn((_path: string, _init?: RequestInit) => new Promise<Response>(() => { /* hangs; the deadline must fire */ }));
+    const read = createClustersRead({
+      getToken: () => new Promise<string>((resolve) => setTimeout(() => resolve("token-1"), 40)),
+      fetchImpl,
+      timeoutMs: 60,
+    });
+    // The remaining budget after the 40ms token step is ~20ms; the hanging
+    // fetch must still fail closed to unavailable, not hang forever.
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+  });
+
+  it("treats a token rejection at or past the deadline as unavailable, not forbidden", async () => {
+    const fetchImpl = vi.fn();
+    const read = createClustersRead({
+      getToken: () => new Promise<string>((_, reject) => setTimeout(() => reject(new Error("late rejection")), 50)),
+      fetchImpl,
+      timeoutMs: 30,
+    });
+    const result = await read({ kind: "list" });
+    expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("treats a synchronous token rejection past the deadline as unavailable", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn();
+      const read = createClustersRead({
+        getToken: () => {
+          vi.setSystemTime(Date.now() + 500);
+          return Promise.reject(new Error("overdue rejection"));
+        },
+        fetchImpl,
+        timeoutMs: 100,
+      });
+      const result = await read({ kind: "list" });
+      expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not fetch when synchronous token acquisition overruns the budget", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn();
+      const read = createClustersRead({
+        // The token resolves synchronously, but the clock has already moved
+        // past the budget: the elapsed check must gate the fetch even though
+        // the deadline timer callback has not run.
+        getToken: () => {
+          vi.setSystemTime(Date.now() + 500);
+          return "token-1";
+        },
+        fetchImpl,
+        timeoutMs: 100,
+      });
+      const result = await read({ kind: "list" });
+      expect(result).toEqual({ status: "unavailable", message: "Fleet registry read timed out." });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
