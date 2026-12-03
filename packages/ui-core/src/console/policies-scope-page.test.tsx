@@ -31,8 +31,8 @@ const readyScope = (overrides: Partial<PolicyScopeReadOutcome> = {}): PolicyScop
       {
         id: "scope-item-1",
         resource: { id: "res-1", clusterId: "local", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name: "api", scope: { included: true, resourceLabel: "true", namespaceLabel: "invalid", source: "resource-label", clusterScoped: false } },
-        currentPolicies: [{ type: "aiAnalysis", configMapName: "kubernaut-policy", configMapKey: "approval.rego", revision: `sha256:${"0".repeat(64)}`, threshold: undefined }],
-        historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a", "rule.b"] }],
+        currentPolicies: [{ type: "aiAnalysis", configMapName: "kubernaut-policy", configMapKey: "approval.rego", revision: `sha256:${"0".repeat(64)}`, threshold: { value: 0.62, source: "runtime-config", kind: "rego-approval" } }],
+        historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a", "rule.b"], decision: "manual-review" }],
         inventoryLink: "/api/v1/console/inventory/managed-resources/res-1?cluster_id=local",
       },
     ],
@@ -58,10 +58,11 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     expect(screen.getByText(/Scope source: resource-label/)).toBeInTheDocument();
     expect(screen.getByText(/Resource label: true/)).toBeInTheDocument();
     // A boolean alone is not provenance: the invalid namespace label is shown
-    // as recorded, never coerced.
+    // as recorded, never coerced — and the inheritance effect stays unknown.
     expect(screen.getByText(/Namespace label: invalid/)).toBeInTheDocument();
-    expect(screen.getByText(/No namespace inheritance/)).toBeInTheDocument();
-    expect(screen.getByText(/Current threshold: Unknown/)).toBeInTheDocument();
+    expect(screen.getByText(/Namespace inheritance: Unknown — namespace label invalid/)).toBeInTheDocument();
+    expect(screen.getByText(/Current threshold: 0.62 \(source: runtime-config\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Decision: manual-review/)).toBeInTheDocument();
     expect(screen.getByText(/Historical evaluation is recorded evidence, not the deployed policy./)).toBeInTheDocument();
     expect(screen.getByText(/Source: policy-scope read · Observed: 2026-12-02T12:00:00Z/)).toBeInTheDocument();
   });
@@ -91,6 +92,16 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     expect(screen.getByText(/A cluster filter is required for the policy-scope read\./)).toBeInTheDocument();
     expect(readPolicyScope).not.toHaveBeenCalled();
     unmount();
+  });
+
+  it("renders an empty current-policies array as an explicit unknown", async () => {
+    const emptyPolicies = readyScope();
+    if (emptyPolicies.data === undefined) throw new Error("unreachable");
+    emptyPolicies.data = { ...emptyPolicies.data, items: [{ ...emptyPolicies.data.items[0], currentPolicies: [] }] };
+    const readPolicyScope = vi.fn().mockResolvedValue(emptyPolicies);
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByText("No current policy metadata supplied.")).toBeInTheDocument());
+    expect(screen.queryByText(/Current revision:/)).not.toBeInTheDocument();
   });
 
   it("keeps the current policy separate from bounded historical evaluations", async () => {
@@ -124,10 +135,11 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     expect(screen.queryByText(/Effective scope:/)).not.toBeInTheDocument();
   });
 
-  it("keeps loaded items when a follow-up cursor page fails, and clears the control", async () => {
+  it("keeps loaded items when a follow-up cursor page fails, with an honest retry", async () => {
     const readPolicyScope = vi.fn()
       .mockResolvedValueOnce(readyScope({ nextCursor: "5" }))
-      .mockResolvedValueOnce({ status: "unavailable", message: "next page failed" } as PolicyScopeReadOutcome);
+      .mockResolvedValueOnce({ status: "unavailable", message: "next page failed" } as PolicyScopeReadOutcome)
+      .mockResolvedValueOnce(readyScope());
     renderScopePage("/policies/scope", { readPolicyScope });
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
     await act(async () => {
@@ -135,7 +147,13 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     });
     await waitFor(() => expect(readPolicyScope).toHaveBeenCalledTimes(2));
     expect(screen.getByText(/Effective scope: Managed/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    // A failed next page is stated honestly and retryable, never silent.
+    expect(screen.getByText(/The next page could not be loaded\./)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Retry loading more" }));
+    });
+    await waitFor(() => expect(readPolicyScope).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText(/The next page could not be loaded\./)).not.toBeInTheDocument();
   });
 
   it("fails closed on unknown topology and fleet-without-filter, issuing no request", async () => {

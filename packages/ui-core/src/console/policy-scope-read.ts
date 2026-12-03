@@ -30,13 +30,20 @@ const EVALUATION_SOURCES = ["AIAnalysis", "SignalProcessing"] as const;
 const REVISION_PATTERN = /^sha256:[0-9a-f]{64}$/;
 const MAX_HISTORICAL_EVALUATIONS = 20;
 const MAX_MATCHED_RULES = 16;
+const MAX_MATCHED_RULE_LENGTH = 128;
+
+export interface PolicyThresholdRecord {
+  value: number;
+  source: string;
+  kind: string;
+}
 
 export interface PolicyMetadataRecord {
   type: string;
   configMapName: string;
   configMapKey: string;
   revision: string;
-  threshold: string | undefined;
+  threshold: PolicyThresholdRecord | undefined;
 }
 
 export interface HistoricalEvaluationRecord {
@@ -44,6 +51,7 @@ export interface HistoricalEvaluationRecord {
   observedAt: string;
   policyHash: string | undefined;
   matchedRules: readonly string[];
+  decision: string | undefined;
 }
 
 export interface PolicyScopeItemRecord {
@@ -96,6 +104,18 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+function wireThreshold(value: unknown): PolicyThresholdRecord | null {
+  // PolicyThreshold on the wire: { value: number in (0,1], source:
+  // "runtime-config", kind: "rego-approval" } — anything else is not this
+  // contract and fails closed.
+  if (!isRecord(value)) return null;
+  const { value: thresholdValue, source, kind } = value;
+  if (typeof thresholdValue !== "number" || !Number.isFinite(thresholdValue) || thresholdValue <= 0 || thresholdValue > 1) return null;
+  if (source !== "runtime-config") return null;
+  if (kind !== "rego-approval") return null;
+  return { value: thresholdValue, source, kind };
+}
+
 function wirePolicyMetadata(value: unknown): PolicyMetadataRecord | null {
   if (!isRecord(value)) return null;
   const { type, configMapName, configMapKey, revision, threshold } = value;
@@ -103,23 +123,29 @@ function wirePolicyMetadata(value: unknown): PolicyMetadataRecord | null {
   if (typeof configMapName !== "string" || configMapName.trim() === "") return null;
   if (typeof configMapKey !== "string" || !POLICY_CONFIG_KEYS.includes(configMapKey as (typeof POLICY_CONFIG_KEYS)[number])) return null;
   if (typeof revision !== "string" || !REVISION_PATTERN.test(revision)) return null;
-  if (threshold !== undefined && typeof threshold !== "string") return null;
-  return { type, configMapName, configMapKey, revision, threshold: optionalString(threshold) };
+  let parsedThreshold: PolicyThresholdRecord | undefined;
+  if (threshold !== undefined) {
+    const wired = wireThreshold(threshold);
+    if (wired === null) return null;
+    parsedThreshold = wired;
+  }
+  return { type, configMapName, configMapKey, revision, threshold: parsedThreshold };
 }
 
 function wireHistoricalEvaluation(value: unknown): HistoricalEvaluationRecord | null {
   if (!isRecord(value)) return null;
-  const { source, observedAt, policyHash, matchedRules } = value;
+  const { source, observedAt, policyHash, matchedRules, decision } = value;
   if (typeof source !== "string" || !EVALUATION_SOURCES.includes(source as (typeof EVALUATION_SOURCES)[number])) return null;
   if (typeof observedAt !== "string" || !RFC3339_PATTERN.test(observedAt)) return null;
   if (policyHash !== undefined && typeof policyHash !== "string") return null;
+  if (decision !== undefined && typeof decision !== "string") return null;
   if (matchedRules !== undefined) {
     if (!Array.isArray(matchedRules) || matchedRules.length > MAX_MATCHED_RULES) return null;
     for (const rule of matchedRules) {
-      if (typeof rule !== "string") return null;
+      if (typeof rule !== "string" || rule.length > MAX_MATCHED_RULE_LENGTH) return null;
     }
   }
-  return { source, observedAt, policyHash: optionalString(policyHash), matchedRules: (matchedRules as string[] | undefined) ?? [] };
+  return { source, observedAt, policyHash: optionalString(policyHash), matchedRules: (matchedRules as string[] | undefined) ?? [], decision: optionalString(decision) };
 }
 
 function wireFreshness(value: unknown): { state: string; asOf: string } | null {
@@ -136,7 +162,9 @@ function wirePolicyScopeItem(value: unknown): PolicyScopeItemRecord | null {
   if (typeof id !== "string" || id.trim() === "") return null;
   const parsedResource = wireResource(resource);
   if (parsedResource === null) return null;
-  if (!Array.isArray(currentPolicies) || currentPolicies.length === 0) return null;
+  // The spec puts no minItems on currentPolicies; an empty array is a valid
+  // server answer (no current policy metadata) and renders honestly.
+  if (!Array.isArray(currentPolicies)) return null;
   const policies: PolicyMetadataRecord[] = [];
   for (const item of currentPolicies) {
     const policy = wirePolicyMetadata(item);

@@ -16,7 +16,7 @@
 // way. The server remains the authorization boundary (AC-6): a denied or
 // absent record is indistinguishable on purpose.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
@@ -49,6 +49,15 @@ function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
   return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
 }
 
+function inheritanceLine(scope: ManagedScopeRecord): string {
+  // Unknowns stay unknown: an invalid namespace label never coerces to a
+  // definite inheritance claim.
+  if (scope.clusterScoped) return "Not applicable — cluster-scoped";
+  if (scope.namespaceLabel === "true") return "Applies when no valid resource override supplies the outcome";
+  if (scope.namespaceLabel === "invalid") return "Unknown — namespace label invalid";
+  return "No namespace inheritance";
+}
+
 function ScopeFields({ resource }: { resource: ManagedResourceRecord }) {
   const scope = resource.scope;
   return <>
@@ -63,7 +72,7 @@ function ScopeFields({ resource }: { resource: ManagedResourceRecord }) {
     <p>Scope source: {scope.source}</p>
     <p>Resource label: {scope.resourceLabel}</p>
     <p>Namespace label: {scope.clusterScoped ? "Not applicable — cluster-scoped" : scope.namespaceLabel}</p>
-    <p>Namespace inheritance: {scope.clusterScoped ? "Not applicable — cluster-scoped" : scope.namespaceLabel === "true" ? "Applies when no valid resource override supplies the outcome" : "No namespace inheritance"}</p>
+    <p>Namespace inheritance: {inheritanceLine(scope)}</p>
   </>;
 }
 
@@ -97,12 +106,23 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   // navigates).
   const [retryNonce, setRetryNonce] = useState(0);
   // Cursor paging: the server-issued next_cursor is the only forward
-  // mechanism; "Load more" is user-initiated and appends the next page.
+  // mechanism; "Load more" is user-initiated and appends the next page. A
+  // failed follow-up keeps loaded pages, keeps the last known cursor for an
+  // explicit retry, and states the failure honestly.
   const [appended, setAppended] = useState<ManagedResourceRecord[] | null>(null);
   // The follow-up cursor is distinct from an exhausted one: a failed next
-  // page clears it so the control does not silently retry.
+  // page keeps it so the user can retry, never silently.
   const [appendCursor, setAppendCursor] = useState<string | undefined>(undefined);
+  const [appendFailed, setAppendFailed] = useState(false);
   const [appending, setAppending] = useState(false);
+  // Route-change guard for the async append: a late resolution must not
+  // bleed one cluster context's page into another route's list. The ref is
+  // updated in an effect (never during render); loadMore runs on user click,
+  // always after the effect has recorded the current route key.
+  const requestKeyRef = useRef(requestKey);
+  useEffect(() => {
+    requestKeyRef.current = requestKey;
+  }, [requestKey]);
 
   // An outcome is only usable for the request that produced it: during the
   // render between a route change and its effect, the previous request's
@@ -118,11 +138,15 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
     if (!readResources || readRequest === null) {
       setLive(null);
       setAppended(null);
+      setAppendCursor(undefined);
+      setAppendFailed(false);
       return;
     }
     let cancelled = false;
     setLive({ key: requestKey, outcome: { status: "loading" } });
     setAppended(null);
+    setAppendCursor(undefined);
+    setAppendFailed(false);
     readResources(readRequest).then((outcome) => {
       if (!cancelled) setLive({ key: requestKey, outcome });
     }).catch(() => {
@@ -146,9 +170,12 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
 
   const loadMore = async () => {
     if (!readResources || readRequest === null || readRequest.kind !== "list" || nextCursor === undefined || appending) return;
+    const startKey = requestKeyRef.current;
     setAppending(true);
+    setAppendFailed(false);
     try {
       const outcome = await readResources({ kind: "list", clusterId: readRequest.clusterId, cursor: nextCursor });
+      if (requestKeyRef.current !== startKey) return; // route changed under the append
       if (outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale") {
         const data = outcome.data?.kind === "list" ? outcome.data : undefined;
         if (data !== undefined) {
@@ -157,12 +184,12 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
           return;
         }
       }
-      // A failed follow-up page keeps the already-loaded pages; the cursor is
-      // cleared so the control does not silently retry. Marking paging as
-      // started (appended non-null) keeps the first page's cursor from
-      // re-arming the control.
+      // A failed follow-up page keeps the already-loaded pages and the
+      // attempted cursor for an explicit retry, and states the failure
+      // honestly.
       setAppended((previous) => previous ?? []);
-      setAppendCursor(undefined);
+      setAppendCursor(nextCursor);
+      setAppendFailed(true);
     } finally {
       setAppending(false);
     }
@@ -194,7 +221,8 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
         </li>)}
       </ul>}
       {record !== undefined && <section><h2>Resource identity and scope</h2><ScopeFields resource={record} /></section>}
-      {nextCursor !== undefined && nextCursor !== "" && <button type="button" onClick={() => { void loadMore(); }} disabled={appending}>{appending ? "Loading…" : "Load more"}</button>}
+      {appendFailed && <p role="status" className="kn-console-resources-append-failed">The next page could not be loaded.</p>}
+      {nextCursor !== undefined && nextCursor !== "" && <button type="button" onClick={() => { void loadMore(); }} disabled={appending}>{appending ? "Loading…" : appendFailed ? "Retry loading more" : "Load more"}</button>}
     </ReadStatePanel>
   </div>;
 }

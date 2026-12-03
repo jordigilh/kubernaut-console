@@ -182,18 +182,50 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     expect(screen.queryByText(/Resource ID:/)).not.toBeInTheDocument();
   });
 
-  it("keeps loaded pages when a follow-up cursor page fails, and clears the control", async () => {
+  it("keeps loaded pages when a follow-up cursor page fails, with an honest retry", async () => {
     const readResources = vi.fn()
       .mockResolvedValueOnce(readyList())
-      .mockResolvedValueOnce({ status: "unavailable", message: "next page failed" } as ResourcesReadOutcome);
+      .mockResolvedValueOnce({ status: "unavailable", message: "next page failed" } as ResourcesReadOutcome)
+      .mockResolvedValueOnce(readyList({ data: { ...readyList().data!, resources: [{ ...readyList().data!.resources[0], id: "res-3", name: "worker" }] }, nextCursor: undefined }));
     renderPage("/resources", { readResources });
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     });
     await waitFor(() => expect(readResources).toHaveBeenCalledTimes(2));
-    // The first page stays; the paging control is gone (no silent retry).
+    // The first page stays; the failure is stated and retryable, never silent.
     expect(screen.getByText("api")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    expect(screen.getByText(/The next page could not be loaded\./)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Retry loading more" }));
+    });
+    await waitFor(() => expect(screen.getByText("worker")).toBeInTheDocument());
+    expect(screen.queryByText(/The next page could not be loaded\./)).not.toBeInTheDocument();
+  });
+
+  it("does not bleed a late append into a different cluster context", async () => {
+    const navigate = vi.fn();
+    const routeA = parseConsoleRoute("/resources", "?cluster=spoke-a");
+    const routeB = parseConsoleRoute("/resources", "?cluster=spoke-b");
+    if (routeA === null || routeB === null) throw new Error("routes did not parse");
+    let resolveAppend: ((outcome: ResourcesReadOutcome) => void) | undefined;
+    const readResources = vi.fn()
+      .mockResolvedValueOnce(readyList())
+      .mockImplementationOnce(() => new Promise<ResourcesReadOutcome>((resolve) => { resolveAppend = resolve; }))
+      .mockImplementation(({ kind, clusterId }: ResourcesRequest) => Promise.resolve(clusterId === "spoke-b" ? readyList() : readyList({ data: { ...readyList().data!, resources: [] }, nextCursor: undefined })));
+    const view = render(<ResourcesPage route={routeA} topology="fleet" access={access} navigate={navigate} readResources={readResources} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    // Route changes to another cluster while the append is in flight.
+    view.rerender(<ResourcesPage route={routeB} topology="fleet" access={access} navigate={navigate} readResources={readResources} />);
+    await act(async () => {
+      resolveAppend?.(readyList({ data: { ...readyList().data!, resources: [{ ...readyList().data!.resources[0], id: "res-9", name: "stale-bleed" }] } }));
+    });
+    // spoke-a's late page must not appear under spoke-b's list.
+    expect(screen.queryByText("stale-bleed")).not.toBeInTheDocument();
+    expect(readResources).toHaveBeenNthCalledWith(2, { kind: "list", clusterId: "spoke-a", cursor: "1" });
+    expect(readResources).toHaveBeenLastCalledWith({ kind: "list", clusterId: "spoke-b" });
   });
 });

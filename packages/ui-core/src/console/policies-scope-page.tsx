@@ -14,7 +14,7 @@
 // honest fail-closed otherwise. Inventory links navigate through the console
 // route (one transport, normal Back semantics), never the raw uri-reference.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
@@ -45,6 +45,15 @@ function clusterForRead(topology: Topology, filter: string | undefined): { clust
   return { clusterId: filter };
 }
 
+function inheritanceLine(scope: ManagedResourceRecord["scope"]): string {
+  // Unknowns stay unknown: an invalid namespace label never coerces to a
+  // definite inheritance claim.
+  if (scope.clusterScoped) return "Not applicable — cluster-scoped";
+  if (scope.namespaceLabel === "true") return "Applies when no valid resource override supplies the outcome";
+  if (scope.namespaceLabel === "invalid") return "Unknown — namespace label invalid";
+  return "No namespace inheritance";
+}
+
 function PolicyFields({ item }: { item: PolicyScopeItemRecord }) {
   const resource = item.resource;
   const scope = resource.scope;
@@ -55,18 +64,21 @@ function PolicyFields({ item }: { item: PolicyScopeItemRecord }) {
     <p>Scope source: {scope.source}</p>
     <p>Resource label: {scope.resourceLabel}</p>
     <p>Namespace label: {scope.clusterScoped ? "Not applicable — cluster-scoped" : scope.namespaceLabel}</p>
-    <p>Namespace inheritance: {scope.clusterScoped ? "Not applicable — cluster-scoped" : scope.namespaceLabel === "true" ? "Applies when no valid resource override supplies the outcome" : "No namespace inheritance"}</p>
+    <p>Namespace inheritance: {inheritanceLine(scope)}</p>
   </>;
 }
 
 function CurrentPolicyFields({ item }: { item: PolicyScopeItemRecord }) {
-  // The wire parser requires at least one current policy per item, so the
-  // list is never empty here.
+  // The wire contract allows an empty currentPolicies array; it renders as
+  // an explicit unknown, never as fabricated metadata.
+  if (item.currentPolicies.length === 0) {
+    return <p>No current policy metadata supplied.</p>;
+  }
   return <ul>{item.currentPolicies.map((policy) => <li key={`${policy.type}:${policy.configMapName}:${policy.configMapKey}`}>
     <p>Policy type: {policy.type}</p>
     <p>Configuration reference: {policy.configMapName} / {policy.configMapKey}</p>
     <p>Current revision: {policy.revision}</p>
-    <p>Current threshold: {policy.threshold ?? "Unknown"}</p>
+    <p>Current threshold: {policy.threshold === undefined ? "Unknown" : `${policy.threshold.value} (source: ${policy.threshold.source})`}</p>
   </li>)}</ul>;
 }
 
@@ -80,10 +92,20 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   const [retryNonce, setRetryNonce] = useState(0);
   // Cursor paging: the server-issued nextCursor is the only forward
   // mechanism; "Load more" is user-initiated and appends the next page. A
-  // failed follow-up keeps loaded pages and clears the cursor.
+  // failed follow-up keeps loaded items, keeps the last known cursor for an
+  // explicit retry, and states the failure honestly.
   const [appended, setAppended] = useState<PolicyScopeItemRecord[] | null>(null);
   const [appendCursor, setAppendCursor] = useState<string | undefined>(undefined);
+  const [appendFailed, setAppendFailed] = useState(false);
   const [appending, setAppending] = useState(false);
+  // Route-change guard for the async append: a late resolution must not
+  // bleed one cluster context's page into another route's list. The ref is
+  // updated in an effect (never during render); loadMore runs on user click,
+  // always after the effect has recorded the current route key.
+  const requestKeyRef = useRef(requestKey);
+  useEffect(() => {
+    requestKeyRef.current = requestKey;
+  }, [requestKey]);
 
   // An outcome is only usable for the request that produced it: during the
   // render between a route change and its effect, the previous request's
@@ -100,10 +122,14 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
       setLive(null);
       setAppended(null);
       setAppendCursor(undefined);
+      setAppendFailed(false);
       return;
     }
     let cancelled = false;
     setLive({ key: requestKey, outcome: { status: "loading" } });
+    setAppended(null);
+    setAppendCursor(undefined);
+    setAppendFailed(false);
     readPolicyScope(readRequest).then((outcome) => {
       if (!cancelled) setLive({ key: requestKey, outcome });
     }).catch(() => {
@@ -121,19 +147,22 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
 
   const loadMore = async () => {
     if (!readPolicyScope || readRequest === null || nextCursor === undefined || appending) return;
+    const startKey = requestKeyRef.current;
     setAppending(true);
+    setAppendFailed(false);
     try {
       const outcome = await readPolicyScope({ clusterId: readRequest.clusterId, cursor: nextCursor });
+      if (requestKeyRef.current !== startKey) return; // route changed under the append
       if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale") && outcome.data !== undefined) {
         setAppended((previous) => [...(previous ?? []), ...outcome.data!.items]);
         setAppendCursor(outcome.nextCursor);
         return;
       }
-      // A failed follow-up page keeps loaded items; the cursor is cleared so
-      // the control does not silently retry. Marking paging as started keeps
-      // the first page's cursor from re-arming the control.
+      // A failed follow-up page keeps loaded items and the attempted cursor
+      // for an explicit retry, and states the failure honestly.
       setAppended((previous) => previous ?? []);
-      setAppendCursor(undefined);
+      setAppendCursor(nextCursor);
+      setAppendFailed(true);
     } finally {
       setAppending(false);
     }
@@ -167,10 +196,11 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
           <section><h2>Recorded historical evaluations</h2>
             {item.historicalEvaluations === undefined || item.historicalEvaluations.length === 0
               ? <p>No recorded historical evaluations supplied.</p>
-              : <ul>{item.historicalEvaluations.map((evaluation) => <li key={`${evaluation.source}:${evaluation.observedAt}`}>
+              : <ul>{item.historicalEvaluations.map((evaluation, index) => <li key={`${evaluation.source}:${evaluation.observedAt}:${index}`}>
                 <p>Source: {evaluation.source}</p>
                 <p>Observed: {evaluation.observedAt}</p>
                 <p>Policy hash: {evaluation.policyHash ?? "Unknown"}</p>
+                <p>Decision: {evaluation.decision ?? "Unknown"}</p>
                 <p>Matched rules: {evaluation.matchedRules.length === 0 ? "None recorded" : evaluation.matchedRules.join(", ")}</p>
               </li>)}</ul>}
             <p>Historical evaluation is recorded evidence, not the deployed policy.</p>
@@ -179,7 +209,8 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
           <p>Authorized inventory link: {item.inventoryLink}</p>
         </li>)}
       </ul>}
-      {nextCursor !== undefined && nextCursor !== "" && <button type="button" onClick={() => { void loadMore(); }} disabled={appending}>{appending ? "Loading…" : "Load more"}</button>}
+      {nextCursor !== undefined && nextCursor !== "" && <button type="button" onClick={() => { void loadMore(); }} disabled={appending}>{appending ? "Loading…" : appendFailed ? "Retry loading more" : "Load more"}</button>}
+      {appendFailed && <p role="status" className="kn-console-policy-scope-append-failed">The next page could not be loaded.</p>}
     </ReadStatePanel>
   </div>;
 }

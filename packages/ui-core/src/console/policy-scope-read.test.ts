@@ -29,14 +29,15 @@ const policyMetadata = (overrides: Record<string, unknown> = {}): Record<string,
   configMapName: "kubernaut-policy",
   configMapKey: "approval.rego",
   revision: `sha256:${"0".repeat(64)}`,
+  threshold: { value: 0.62, source: "runtime-config", kind: "rego-approval" },
   ...overrides,
 });
 
 const policyScopeItem = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: "scope-item-1",
   resource: wireResource,
-  currentPolicies: [policyMetadata({ threshold: "0.62" })],
-  historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a"] }],
+  currentPolicies: [policyMetadata()],
+  historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a"], decision: "manual-review" }],
   inventoryLink: "/api/v1/console/inventory/managed-resources/res-e2e-a?cluster_id=local",
   ...overrides,
 });
@@ -66,8 +67,8 @@ describe("UT-CONSOLE-173-010: policy-scope list read", () => {
     expect(outcome.nextCursor).toBe("7");
     expect(outcome.data?.observedAt).toBe("2026-12-02T12:00:00Z");
     const item = outcome.data?.items[0];
-    expect(item?.currentPolicies[0]).toMatchObject({ type: "aiAnalysis", threshold: "0.62", configMapKey: "approval.rego" });
-    expect(item?.historicalEvaluations?.[0]).toMatchObject({ source: "AIAnalysis", matchedRules: ["rule.a"] });
+    expect(item?.currentPolicies[0]).toMatchObject({ type: "aiAnalysis", configMapKey: "approval.rego", threshold: { value: 0.62, source: "runtime-config", kind: "rego-approval" } });
+    expect(item?.historicalEvaluations?.[0]).toMatchObject({ source: "AIAnalysis", matchedRules: ["rule.a"], decision: "manual-review" });
     expect(item?.inventoryLink).toContain("managed-resources/res-e2e-a");
   });
 
@@ -92,9 +93,12 @@ describe("UT-CONSOLE-173-010: policy-scope list read", () => {
       contractPage({ kind: "PolicyScope" }),
       { state: "success", observed_at: "2026-12-02T12:00:00Z", freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" }, completeness: "complete" },
       contractPage({ items: "nope" }),
-      contractPage({ items: [policyScopeItem({ currentPolicies: [] })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: "none" })] }),
       contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ revision: "not-a-hash" })] })] }),
       contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ configMapKey: "other.rego" })] })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: "0.62" })] })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: { value: 1.5, source: "runtime-config", kind: "rego-approval" } })] })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: { value: 0.62, source: "elsewhere", kind: "rego-approval" } })] })] }),
       contractPage({ items: [policyScopeItem({ historicalEvaluations: Array.from({ length: 21 }, () => ({ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z" })) })] }),
       contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", matchedRules: Array.from({ length: 17 }, (_, i) => `r${i}`) }] })] }),
       contractPage({ items: [policyScopeItem({ resource: { ...wireResource, scope: { included: true, resource_label: "maybe", namespace_label: "true", source: "none", cluster_scoped: false } } })] }),
@@ -207,10 +211,19 @@ describe("UT-CONSOLE-173-012: remaining fail-closed branches", () => {
     expect(outcome.status).toBe("empty");
   });
 
-  it("rejects a non-string threshold and an invalid evaluation source", async () => {
+  it("accepts an empty currentPolicies array as an honest no-metadata answer", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [] })] })));
+    const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn });
+    expect(outcome.status).toBe("ready");
+    expect(outcome.data?.items[0]?.currentPolicies).toEqual([]);
+  });
+
+  it("rejects a threshold object outside the contract shape", async () => {
     const badThreshold = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: 9 })] })] })));
     expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badThreshold })).status).toBe("unavailable");
     const badSource = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "Somewhere", observedAt: "2026-12-01T10:00:00Z" }] })] })));
     expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badSource })).status).toBe("unavailable");
+    const longRule = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", matchedRules: ["x".repeat(129)] }] })] })));
+    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: longRule })).status).toBe("unavailable");
   });
 });

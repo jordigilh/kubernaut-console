@@ -98,7 +98,8 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-function wireScope(value: unknown): ManagedScopeRecord | null {  if (!isRecord(value)) return null;
+function wireScope(value: unknown): ManagedScopeRecord | null {
+  if (!isRecord(value)) return null;
   const { included, resource_label, namespace_label, source, cluster_scoped } = value;
   if (typeof included !== "boolean") return null;
   if (typeof resource_label !== "string" || !SCOPE_LABEL_VALUES.includes(resource_label as (typeof SCOPE_LABEL_VALUES)[number])) return null;

@@ -21,8 +21,8 @@ const contractItem = (overrides: Record<string, unknown> = {}): Record<string, u
     namespace: "prod",
     scope: { included: true, resource_label: "true", namespace_label: "invalid", source: "resource-label", cluster_scoped: false },
   },
-  currentPolicies: [{ type: "aiAnalysis", configMapName: "kubernaut-policy", configMapKey: "approval.rego", revision: `sha256:${"0".repeat(64)}` }],
-  historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a"] }],
+  currentPolicies: [{ type: "aiAnalysis", configMapName: "kubernaut-policy", configMapKey: "approval.rego", revision: `sha256:${"0".repeat(64)}`, threshold: { value: 0.85, source: "runtime-config", kind: "rego-approval" } }],
+  historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a"], decision: "manual-review" }],
   inventoryLink: "/api/v1/console/inventory/managed-resources/res-e2e-a?cluster_id=local",
   ...overrides,
 });
@@ -52,11 +52,14 @@ test("renders server-derived precedence and provenance from the frozen contract"
   await expect(page.getByText("Effective scope: Managed")).toBeVisible();
   await expect(page.getByText("Scope source: resource-label")).toBeVisible();
   // A boolean alone is not provenance: the invalid namespace label is shown
-  // as recorded, never coerced.
+  // as recorded, never coerced — and the inheritance effect stays unknown.
   await expect(page.getByText("Namespace label: invalid")).toBeVisible();
-  await expect(page.getByText(/Current threshold: Unknown/)).toBeVisible();
+  await expect(page.getByText("Namespace inheritance: Unknown — namespace label invalid")).toBeVisible();
+  // The threshold arrives as the PolicyThreshold object; its value renders.
+  await expect(page.getByText(/Current threshold: 0.85 \(source: runtime-config\)/)).toBeVisible();
   expect(page.getByText(/Current revision: sha256:0{64}/)).toBeVisible();
   await expect(page.getByText(/Policy hash: sha256:abc/)).toBeVisible();
+  await expect(page.getByText(/Decision: manual-review/)).toBeVisible();
   await expect(page.getByText("Source: policy-scope read · Observed: 2026-12-02T12:00:00Z")).toBeVisible();
   // Historical evaluation is not deployed policy.
   await expect(page.getByText(/Historical evaluation is recorded evidence, not the deployed policy\./)).toBeVisible();
