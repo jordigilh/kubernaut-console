@@ -55,6 +55,20 @@ export { createHttpWorkflowsReadAdapter, WORKFLOW_STATUS_VALUES } from "./consol
 export type { WorkflowsReadAdapter, WorkflowRecord, WorkflowListResult, WorkflowDetailResult, WorkflowActionType, WorkflowStatus, WorkflowReadProvenance } from "./console/workflows-read";
 export { FixtureScope } from "./console/fixture-scope";
 export type { FixtureScopeProps, FixtureScopeScreen } from "./console/fixture-scope";
+// #172: production-route Managed Resources presentation reading the
+// kubernaut#2584 inventory contract.
+export { ResourcesPage } from "./console/resources-page";
+export type { ResourcesPageProps } from "./console/resources-page";
+export { readManagedResources, createManagedResourcesRead, wireResource, MANAGED_RESOURCES_PATH } from "./console/resources-read";
+export type { ManagedResourceRecord, ManagedScopeRecord, ResourcesRequest, ResourcesReadOutcome, ResourcesReadData, ResourcesListData, ResourcesReadFactoryOptions } from "./console/resources-read";
+// #173: production-route scope-policy and policies-hub presentation reading
+// the kubernaut#2584 policy-scope contract.
+export { PolicyScopePage } from "./console/policies-scope-page";
+export type { PolicyScopePageProps } from "./console/policies-scope-page";
+export { PoliciesHubScreen } from "./console/policies-hub";
+export type { PoliciesHubProps } from "./console/policies-hub";
+export { readPolicyScope, createPolicyScopeRead, POLICY_SCOPE_PATH } from "./console/policy-scope-read";
+export type { PolicyScopeItemRecord, PolicyMetadataRecord, HistoricalEvaluationRecord, PolicyScopeRequest, PolicyScopeReadOutcome, PolicyScopeListData, PolicyScopeReadFactoryOptions } from "./console/policy-scope-read";
 export { FixtureGovernance } from "./console/fixture-governance";
 export type { FixtureGovernanceProps, FixtureGovernanceScreen, FixtureGovernanceCapability } from "./console/fixture-governance";
 export { AuditTrailScreen, AuditEventScreen } from "./console/audit-screen";

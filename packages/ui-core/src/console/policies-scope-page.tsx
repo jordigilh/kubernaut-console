@@ -1,0 +1,185 @@
+// Production scope-policy screen for kubernaut-console #173
+// (kubernaut#2584 policy-scope read contract, GET /api/v1/console/policies/scope).
+//
+// Server-effective inclusion/exclusion precedence and provenance per managed
+// resource, with current policy metadata kept separate from bounded
+// historical evaluations (the screen contract: "Historical evaluation is not
+// deployed policy"). A boolean alone is not provenance: the label validity
+// (true/false/absent/invalid), scope source and cluster-scoped flag are all
+// shown from the wire, and unknowns stay unknown. No raw Rego or ConfigMap
+// contents exist in the projection and none are synthesized.
+//
+// Topology gate mirrors the Managed Resources page: `local` only when the
+// authoritative topology is local, an explicit `?cluster=` in fleet mode,
+// honest fail-closed otherwise. Inventory links navigate through the console
+// route (one transport, normal Back semantics), never the raw uri-reference.
+
+import { useEffect, useState } from "react";
+import { ReadStatePanel } from "./foundation";
+import { formatConsoleRoute, type ConsoleRoute } from "./routes";
+import type { NavigationId, Topology } from "./registry";
+import type { PolicyScopeReadOutcome, PolicyScopeRequest, PolicyScopeItemRecord } from "./policy-scope-read";
+
+export interface PolicyScopePageProps {
+  route: ConsoleRoute;
+  topology: Topology;
+  /** Presentation visibility only; the host's NavigationId grants. */
+  access: readonly NavigationId[];
+  /** Host SPA navigation (useConsoleRoute.navigate). */
+  navigate: (path: string) => void;
+  /**
+   * Live policy-scope read (kubernaut#2584 contract). Must be referentially
+   * stable across renders: a changed identity refetches with a loading state.
+   */
+  readPolicyScope?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
+}
+
+function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
+  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
+}
+
+function clusterForRead(topology: Topology, filter: string | undefined): { clusterId?: string; reason?: string } {
+  if (topology === "local") return { clusterId: "local" };
+  if (topology === "unknown") return { reason: "Topology unknown; the policy-scope read is not available." };
+  if (filter === undefined || filter.trim() === "") return { reason: "A cluster filter is required for the policy-scope read." };
+  return { clusterId: filter };
+}
+
+function PolicyFields({ item }: { item: PolicyScopeItemRecord }) {
+  const resource = item.resource;
+  const scope = resource.scope;
+  return <>
+    <p>Resource: {resource.kind} {resource.name}{resource.namespace !== undefined ? ` (${resource.namespace})` : " — cluster-scoped"}</p>
+    <p>Resource ID: {resource.id}</p>
+    <p>Effective scope: {scope.included ? "Managed" : "Not managed"}</p>
+    <p>Scope source: {scope.source}</p>
+    <p>Resource label: {scope.resourceLabel}</p>
+    <p>Namespace label: {scope.clusterScoped ? "Not applicable — cluster-scoped" : scope.namespaceLabel}</p>
+    <p>Namespace inheritance: {scope.clusterScoped ? "Not applicable — cluster-scoped" : scope.namespaceLabel === "true" ? "Applies when no valid resource override supplies the outcome" : "No namespace inheritance"}</p>
+  </>;
+}
+
+function CurrentPolicyFields({ item }: { item: PolicyScopeItemRecord }) {
+  // The wire parser requires at least one current policy per item, so the
+  // list is never empty here.
+  return <ul>{item.currentPolicies.map((policy) => <li key={`${policy.type}:${policy.configMapName}:${policy.configMapKey}`}>
+    <p>Policy type: {policy.type}</p>
+    <p>Configuration reference: {policy.configMapName} / {policy.configMapKey}</p>
+    <p>Current revision: {policy.revision}</p>
+    <p>Current threshold: {policy.threshold ?? "Unknown"}</p>
+  </li>)}</ul>;
+}
+
+export function PolicyScopePage({ route, topology, access, navigate, readPolicyScope }: PolicyScopePageProps) {
+  const filter = route.query.cluster;
+  const request = clusterForRead(topology, filter);
+  const readRequest: PolicyScopeRequest | null = request.clusterId === undefined ? null : { clusterId: request.clusterId };
+  const requestKey = readRequest === null ? "" : JSON.stringify(readRequest);
+
+  const [live, setLive] = useState<{ key: string; outcome: PolicyScopeReadOutcome } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  // Cursor paging: the server-issued nextCursor is the only forward
+  // mechanism; "Load more" is user-initiated and appends the next page. A
+  // failed follow-up keeps loaded pages and clears the cursor.
+  const [appended, setAppended] = useState<PolicyScopeItemRecord[] | null>(null);
+  const [appendCursor, setAppendCursor] = useState<string | undefined>(undefined);
+  const [appending, setAppending] = useState(false);
+
+  // An outcome is only usable for the request that produced it: during the
+  // render between a route change and its effect, the previous request's
+  // outcome renders as loading — never as plausible data for the new route.
+  const outcome: PolicyScopeReadOutcome | null = live !== null && live.key === requestKey && requestKey !== "" ? live.outcome : null;
+  const current: PolicyScopeReadOutcome = outcome !== null
+    ? outcome
+    : readRequest === null
+      ? { status: "missing", message: request.reason }
+      : { status: "loading" };
+
+  useEffect(() => {
+    if (!readPolicyScope || readRequest === null) {
+      setLive(null);
+      setAppended(null);
+      setAppendCursor(undefined);
+      return;
+    }
+    let cancelled = false;
+    setLive({ key: requestKey, outcome: { status: "loading" } });
+    readPolicyScope(readRequest).then((outcome) => {
+      if (!cancelled) setLive({ key: requestKey, outcome });
+    }).catch(() => {
+      if (!cancelled) setLive({ key: requestKey, outcome: { status: "unavailable", message: "Policy-scope read failed." } });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- readRequest is derived from route/topology/retryNonce
+  }, [readPolicyScope, requestKey, retryNonce]);
+
+  const data = outcome?.data;
+  const items = data !== undefined ? appended === null ? data.items : [...data.items, ...appended] : undefined;
+  const nextCursor = appended === null ? (outcome?.nextCursor) : appendCursor;
+
+  const loadMore = async () => {
+    if (!readPolicyScope || readRequest === null || nextCursor === undefined || appending) return;
+    setAppending(true);
+    try {
+      const outcome = await readPolicyScope({ clusterId: readRequest.clusterId, cursor: nextCursor });
+      if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale") && outcome.data !== undefined) {
+        setAppended((previous) => [...(previous ?? []), ...outcome.data!.items]);
+        setAppendCursor(outcome.nextCursor);
+        return;
+      }
+      // A failed follow-up page keeps loaded items; the cursor is cleared so
+      // the control does not silently retry. Marking paging as started keeps
+      // the first page's cursor from re-arming the control.
+      setAppended((previous) => previous ?? []);
+      setAppendCursor(undefined);
+    } finally {
+      setAppending(false);
+    }
+  };
+
+  if (!access.includes("policies")) {
+    return <ReadStatePanel label="Policy-scope read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+  }
+
+  const hubPath = formatConsoleRoute("governance.policies");
+  const inventoryHref = (item: PolicyScopeItemRecord) => formatConsoleRoute("resources.detail", { resourceId: item.resource.id }, { cluster: item.resource.clusterId });
+
+  return <div className="kn-console-policy-scope" data-read-state={current.status}>
+    <header><h1>Scope policy</h1><p>Server-effective inclusion/exclusion precedence and provenance, supplied by the policy-scope read — not computed here.</p></header>
+    <p><a href={hubPath} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(hubPath); } }}>Back to policies</a></p>
+    {filter !== undefined && request.clusterId !== undefined && <p>Cluster filter: {filter}</p>}
+    <ReadStatePanel
+      label="Policy-scope read"
+      state={{
+        status: current.status,
+        provenance: data !== undefined ? { source: "policy-scope read", observedAt: data.observedAt } : undefined,
+        message: current.message,
+      }}
+      onRetry={current.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
+    >
+      {data !== undefined && <p>Freshness: {data.freshness.state} (as of {data.freshness.asOf}) · Completeness: {data.completeness}</p>}
+      {data !== undefined && <ul className="kn-console-policy-scope-list">
+        {(items ?? []).map((item) => <li key={item.id}>
+          <section><h2>Effective scope</h2><PolicyFields item={item} /></section>
+          <section><h2>Current effective policy</h2><CurrentPolicyFields item={item} /></section>
+          <section><h2>Recorded historical evaluations</h2>
+            {item.historicalEvaluations === undefined || item.historicalEvaluations.length === 0
+              ? <p>No recorded historical evaluations supplied.</p>
+              : <ul>{item.historicalEvaluations.map((evaluation) => <li key={`${evaluation.source}:${evaluation.observedAt}`}>
+                <p>Source: {evaluation.source}</p>
+                <p>Observed: {evaluation.observedAt}</p>
+                <p>Policy hash: {evaluation.policyHash ?? "Unknown"}</p>
+                <p>Matched rules: {evaluation.matchedRules.length === 0 ? "None recorded" : evaluation.matchedRules.join(", ")}</p>
+              </li>)}</ul>}
+            <p>Historical evaluation is recorded evidence, not the deployed policy.</p>
+          </section>
+          <a href={inventoryHref(item)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(inventoryHref(item)); } }}>Open inventory record {item.resource.name}</a>
+          <p>Authorized inventory link: {item.inventoryLink}</p>
+        </li>)}
+      </ul>}
+      {nextCursor !== undefined && nextCursor !== "" && <button type="button" onClick={() => { void loadMore(); }} disabled={appending}>{appending ? "Loading…" : "Load more"}</button>}
+    </ReadStatePanel>
+  </div>;
+}

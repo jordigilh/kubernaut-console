@@ -1,0 +1,374 @@
+// Console-side adapter for the kubernaut#2584 managed-resource inventory read
+// contract (merged upstream; see #172 and the #164 dependency).
+//
+// The OpenAPI spec (api/apifrontend/openapi/apifrontend-v1.yaml on kubernaut
+// main) is the single source of truth; this module maps its snake_case wire
+// shape onto typed console records and its fail-closed error semantics onto
+// the console read states. Differences from the clusters (#2750) contract are
+// deliberate and verified against the spec:
+//   - the list envelope has no `source` member: provenance is
+//     observed_at/freshness/completeness from the wire only, never a
+//     synthesized server source;
+//   - the detail 200 body is a bare ManagedResource record (no envelope, no
+//     observed_at/freshness), so detail validates the record shape strictly
+//     and renders no read-time provenance;
+//   - `cluster_id` is required on every request. The caller (the page) owns
+//     the topology gate and never defaults an absent cluster to `local`.
+//
+// The wire shape is validated strictly: a malformed or unexpected body fails
+// closed as unavailable, never as ready-with-partial-data. The client never
+// special-cases non-local clusters — the server owns 403 forbidden (non-local
+// namespace-list SAR denial) and state-only unavailable (FMC unconfigured).
+// This adapter never retries, caches, or falls back.
+
+import type { FetchFn } from "../providers/config";
+import type { ReadStatus } from "./foundation";
+
+export const MANAGED_RESOURCES_PATH = "/api/v1/console/inventory/managed-resources";
+
+/** Server-emitted projection states (OpenAPI ConsoleReadState). */
+type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
+
+const WIRE_STATES: readonly ConsoleWireState[] = ["success", "empty", "partial", "stale", "unavailable", "forbidden", "not_found"];
+
+const SCOPE_LABEL_VALUES = ["true", "false", "absent", "invalid"] as const;
+const SCOPE_SOURCES = ["resource-label", "namespace-label", "none", "unavailable"] as const;
+
+export interface ManagedScopeRecord {
+  included: boolean;
+  resourceLabel: string;
+  namespaceLabel: string;
+  source: string;
+  clusterScoped: boolean;
+}
+
+export interface ManagedResourceRecord {
+  id: string;
+  clusterId: string;
+  group: string;
+  version: string;
+  kind: string;
+  namespace: string | undefined;
+  name: string;
+  scope: ManagedScopeRecord;
+}
+
+export type ResourcesRequest =
+  | { kind: "list"; clusterId: string; cursor?: string; limit?: number }
+  | { kind: "detail"; clusterId: string; resourceId: string };
+
+export interface ResourcesListData {
+  kind: "list";
+  resources: readonly ManagedResourceRecord[];
+  observedAt: string;
+  freshness: { state: string; asOf: string };
+  completeness: string;
+}
+
+export type ResourcesReadData = ResourcesListData | { kind: "detail"; record: ManagedResourceRecord };
+
+export interface ResourcesReadOutcome {
+  status: ReadStatus;
+  message?: string;
+  /** Present for list ready/empty/partial/stale and detail ready. */
+  data?: ResourcesReadData;
+  /** Forward continuation token from a list page; the only paging mechanism. */
+  nextCursor?: string;
+}
+
+const DEFAULT_RESOURCES_TIMEOUT_MS = 10_000;
+const MAX_LIMIT = 100;
+
+/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
+const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function errorState(body: unknown): { state?: string; message?: string } {
+  if (!isRecord(body)) return {};
+  return {
+    state: typeof body.state === "string" ? body.state : undefined,
+    message: typeof body.message === "string" ? body.message : undefined,
+  };
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function wireScope(value: unknown): ManagedScopeRecord | null {  if (!isRecord(value)) return null;
+  const { included, resource_label, namespace_label, source, cluster_scoped } = value;
+  if (typeof included !== "boolean") return null;
+  if (typeof resource_label !== "string" || !SCOPE_LABEL_VALUES.includes(resource_label as (typeof SCOPE_LABEL_VALUES)[number])) return null;
+  if (typeof namespace_label !== "string" || !SCOPE_LABEL_VALUES.includes(namespace_label as (typeof SCOPE_LABEL_VALUES)[number])) return null;
+  if (typeof source !== "string" || !SCOPE_SOURCES.includes(source as (typeof SCOPE_SOURCES)[number])) return null;
+  if (typeof cluster_scoped !== "boolean") return null;
+  return { included, resourceLabel: resource_label, namespaceLabel: namespace_label, source, clusterScoped: cluster_scoped };
+}
+
+/**
+ * Strict wire parser for the ManagedResource schema, shared with the
+ * policy-scope adapter (PolicyScopeItem embeds the same schema). Returns null
+ * for any malformed shape; callers fail closed.
+ */
+export function wireResource(item: unknown): ManagedResourceRecord | null {
+  if (!isRecord(item)) return null;
+  const { id, cluster_id, group, version, kind, name, namespace, scope } = item;
+  if (typeof id !== "string" || id.trim() === "") return null;
+  if (typeof cluster_id !== "string" || cluster_id.trim() === "") return null;
+  if (typeof group !== "string" || typeof version !== "string" || typeof kind !== "string" || typeof name !== "string") return null;
+  if (namespace !== undefined && typeof namespace !== "string") return null;
+  const parsedScope = wireScope(scope);
+  if (parsedScope === null) return null;
+  return { id, clusterId: cluster_id, group, version, kind, namespace: optionalString(namespace), name, scope: parsedScope };
+}
+
+function wireFreshness(value: unknown): { state: string; asOf: string } | null {
+  if (!isRecord(value)) return null;
+  const { state, as_of } = value;
+  if (typeof state !== "string" || (state !== "fresh" && state !== "stale")) return null;
+  if (typeof as_of !== "string" || !RFC3339_PATTERN.test(as_of)) return null;
+  return { state, asOf: as_of };
+}
+
+interface ParsedListEnvelope {
+  state: ConsoleWireState;
+  observedAt: string;
+  freshness: { state: string; asOf: string };
+  completeness: string;
+  items: unknown[] | undefined;
+  nextCursor: string | undefined;
+}
+
+function parseListEnvelope(body: unknown): ParsedListEnvelope | null {
+  if (!isRecord(body)) return null;
+  if (typeof body.state !== "string" || !WIRE_STATES.includes(body.state as ConsoleWireState)) return null;
+  if (typeof body.observed_at !== "string" || !RFC3339_PATTERN.test(body.observed_at)) return null;
+  const freshness = wireFreshness(body.freshness);
+  if (freshness === null) return null;
+  if (body.completeness !== "complete" && body.completeness !== "partial") return null;
+  // Present-but-non-array items is an invalid body (not an omitted field);
+  // omitted is legal because the list schema leaves items optional.
+  let items: unknown[] | undefined;
+  if (body.items !== undefined) {
+    if (!Array.isArray(body.items)) return null;
+    items = body.items;
+  }
+  if (body.next_cursor !== undefined && typeof body.next_cursor !== "string") return null;
+  return { state: body.state as ConsoleWireState, observedAt: body.observed_at, freshness, completeness: body.completeness, items, nextCursor: optionalString(body.next_cursor) };
+}
+
+function outcome(status: ReadStatus, message?: string, data?: ResourcesReadData, nextCursor?: string): ResourcesReadOutcome {
+  return { status, message, data, nextCursor };
+}
+
+function listQueryString(request: { clusterId: string; cursor?: string; limit?: number }): string {
+  const params = new URLSearchParams();
+  params.set("cluster_id", request.clusterId);
+  if (request.cursor !== undefined) params.set("cursor", request.cursor);
+  if (request.limit !== undefined) params.set("limit", String(Math.min(Math.max(1, request.limit), MAX_LIMIT)));
+  return params.toString();
+}
+
+/**
+ * Read the managed-resource inventory through the frozen #2584 contract. The
+ * caller supplies the fetch function (the host wraps its own auth seam) and a
+ * non-empty clusterId — this adapter never defaults one. It never retries,
+ * caches, or falls back; a failed read is an honest fail-closed read state.
+ */
+export async function readManagedResources(
+  request: ResourcesRequest,
+  options: { fetchFn?: FetchFn; timeoutMs?: number } = {},
+): Promise<ResourcesReadOutcome> {
+  if (request.clusterId.trim() === "") {
+    return outcome("missing", "A cluster context is required for the managed-resource read.");
+  }
+  const path = request.kind === "list"
+    ? `${MANAGED_RESOURCES_PATH}?${listQueryString(request)}`
+    : `${MANAGED_RESOURCES_PATH}/${encodeURIComponent(request.resourceId)}?${new URLSearchParams({ cluster_id: request.clusterId }).toString()}`;
+  const controller = new AbortController();
+  const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_RESOURCES_TIMEOUT_MS);
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const timeoutError = new Error("Managed-resource read timed out");
+  const deadline = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(timeoutError);
+    }, timeoutMs);
+  });
+  try {
+    let response: Response;
+    try {
+      response = await Promise.race([
+        (options.fetchFn ?? fetch)(path, {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+        deadline,
+      ]);
+    } catch {
+      return outcome("unavailable", timedOut ? "Managed-resource read timed out." : "Managed-resource read failed.");
+    }
+    const readErrorBody = async (): Promise<unknown> => {
+      try {
+        return await Promise.race([response.json(), deadline]);
+      } catch {
+        return undefined;
+      }
+    };
+
+    if (response.status === 401) {
+      return outcome("forbidden", "Authentication required.");
+    }
+    if (response.status === 403) {
+      const body = await readErrorBody();
+      return outcome("forbidden", errorState(body).message ?? "Access denied.");
+    }
+    if (response.status === 404) {
+      if (request.kind === "detail") {
+        const body = await readErrorBody();
+        return outcome("missing", errorState(body).message ?? "Resource not found or out of scope.");
+      }
+      return outcome("unavailable", "The managed-resource read is not available.");
+    }
+    if (response.status === 400) {
+      if (request.kind === "detail") return outcome("missing", "Invalid resource reference.");
+      return outcome("unavailable", "The managed-resource read rejected the request.");
+    }
+    if (response.status === 503) {
+      const body = await readErrorBody();
+      return outcome("unavailable", errorState(body).message ?? "Managed-resource read unavailable.");
+    }
+    if (response.status !== 200) {
+      return outcome("unavailable", `Managed-resource read returned HTTP ${response.status}.`);
+    }
+
+    const body: unknown = await Promise.race([response.json(), deadline]).catch(() => null);
+
+    if (request.kind === "detail") {
+      // The detail 200 body is a bare ManagedResource record — no envelope,
+      // no observed_at/freshness. An envelope-shaped body is invalid.
+      const record = wireResource(body);
+      if (record === null) {
+        return outcome("unavailable", "Managed-resource read returned an invalid response.");
+      }
+      return outcome("ready", undefined, { kind: "detail", record });
+    }
+
+    const envelope = parseListEnvelope(body);
+    if (envelope === null) {
+      return outcome("unavailable", "Managed-resource read returned an invalid response.");
+    }
+    const invalid = outcome("unavailable", "Managed-resource read returned an invalid response.");
+
+    // A 200 body may carry a non-success projection state (the shared
+    // ConsoleReadState vocabulary); map it directly and withhold data.
+    const stateOnly: Partial<Record<ConsoleWireState, ReadStatus>> = {
+      unavailable: "unavailable",
+      forbidden: "forbidden",
+      not_found: "missing",
+    };
+    const stateOnlyStatus = stateOnly[envelope.state];
+    if (stateOnlyStatus !== undefined) {
+      return outcome(stateOnlyStatus, `Managed-resource read returned ${envelope.state.replace("_", " ")}.`);
+    }
+
+    let resources: ManagedResourceRecord[] | undefined;
+    if (envelope.items !== undefined) {
+      resources = [];
+      for (const item of envelope.items) {
+        const resource = wireResource(item);
+        if (resource === null) return invalid;
+        resources.push(resource);
+      }
+    }
+
+    if (envelope.state === "empty" || resources === undefined || resources.length === 0) {
+      // An empty state is the honest successful-empty; an omitted items array
+      // reads as an empty page. An "empty" label contradicting a non-empty
+      // payload is an ambiguous body and fails closed rather than trusting
+      // the label over the records.
+      if (envelope.state === "empty" && resources !== undefined && resources.length > 0) {
+        return invalid;
+      }
+      return outcome("empty", undefined, { kind: "list", resources: [], observedAt: envelope.observedAt, freshness: envelope.freshness, completeness: envelope.completeness });
+    }
+    // partial/stale keep their honest data-bearing states.
+    const status: ReadStatus = envelope.state === "partial" ? "partial" : envelope.state === "stale" ? "stale" : "ready";
+    return outcome(status, undefined, { kind: "list", resources, observedAt: envelope.observedAt, freshness: envelope.freshness, completeness: envelope.completeness }, envelope.nextCursor);
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
+}
+
+export interface ResourcesReadFactoryOptions {
+  /** Host auth boundary; an empty token omits the Authorization header. */
+  getToken?: () => Promise<string> | string;
+  fetchImpl?: FetchFn;
+  baseUrl?: string;
+  /** Total budget across token acquisition and the read; default 10s. */
+  timeoutMs?: number;
+}
+
+/**
+ * Host wiring factory for the #172 Managed Resources page: wraps
+ * readManagedResources with the host auth seam (Bearer token when the
+ * deployment uses one; oauth2-proxy mode injects headers instead) and returns
+ * a referentially stable reader. Until the upstream endpoint deploys, reads
+ * fail closed to an honest unavailable state — never a fixture fallback.
+ */
+export function createManagedResourcesRead({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: ResourcesReadFactoryOptions = {}): (request: ResourcesRequest) => Promise<ResourcesReadOutcome> {
+  const budget = Math.max(1, timeoutMs ?? DEFAULT_RESOURCES_TIMEOUT_MS);
+  return async (request) => {
+    // One deadline across token acquisition and the delegated read, matching
+    // the clusters factory: a pending token provider leaves the page
+    // unavailable, not loading; a rejecting provider stays inside the
+    // fail-closed boundary.
+    const startedAt = Date.now();
+    const overdue = () => Date.now() - startedAt >= budget;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timeoutId = setTimeout(() => resolve(null), budget);
+    });
+    try {
+      let token = "";
+      if (getToken) {
+        let acquired: string | null;
+        try {
+          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+        } catch {
+          if (overdue()) {
+            return outcome("unavailable", "Managed-resource read timed out.");
+          }
+          return outcome("forbidden", "Authentication is required for the managed-resource read.");
+        }
+        if (acquired === null || overdue()) {
+          return outcome("unavailable", "Managed-resource read timed out.");
+        }
+        token = acquired;
+      }
+      if (overdue()) {
+        return outcome("unavailable", "Managed-resource read timed out.");
+      }
+      const authHeaders: Record<string, string> = {};
+      if (token) authHeaders.Authorization = `Bearer ${token}`;
+      const remaining = Math.max(1, budget - (Date.now() - startedAt));
+      return readManagedResources(request, {
+        fetchFn: (path, init) => fetchImpl(`${baseUrl}${path}`, {
+          ...(init as RequestInit),
+          headers: { ...((init as RequestInit | undefined)?.headers as Record<string, string>), ...authHeaders },
+        }),
+        timeoutMs: remaining,
+      });
+    } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    }
+  };
+}

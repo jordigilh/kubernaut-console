@@ -25,5 +25,21 @@ The separate [governance fixture wave](governance-stage-5-fixtures.md) covers
 Policies & Audit and Administration/settings. Live Stage 3 remains blocked on #2564/#2565, reviewed
 binding/evidence, auth, ownership, logout and concurrency. G1–G5, NAV, RAR,
 investigation/ownership and deployed/browser/device/AT acceptance stay open.
+
+## #172 Managed Resources production mount (scoped amendment, rev 1)
+
+`resources.list` and `resources.detail` now render at their production routes
+through purpose-built `ResourcesPage` reading the kubernaut#2584
+managed-resource inventory contract
+(`GET /api/v1/console/inventory/managed-resources` and `/{resourceID}`,
+merged upstream as kubernaut#2665) through the same reverse-proxy seam and
+auth boundary as the #113/#114/#112 live reads. The mount is fail-closed and
+honest: unknown topology never silently becomes local, fleet mode requires an
+explicit `?cluster=` filter, a direct-linked detail without a cluster context
+issues no request, every non-ready state withholds data and provenance, and
+paging happens only through the server-issued cursor. There is no fixture
+fallback on these routes. `overview` remains preview-only and unmounted: no
+upstream attention/inventory-summary surface exists. Deployed-stack
+validation is the live lane (#215).
 Parameter editing, workflow overrides, #2570 and V8 remain on hold. Fixture
 tests establish only synthetic presentation, not a live source or release gate.

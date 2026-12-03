@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead } from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
@@ -37,6 +37,15 @@ const auditAdapter = createAuditLifecycleAdapter({ getToken: () => authProvider.
 // deployment serves the endpoint, reads fail closed to an honest unavailable
 // state — never a fixture fallback.
 const clustersRead = createClustersRead({ getToken: () => authProvider.getToken() });
+
+// #172 / kubernaut#2584: live managed-resource inventory read through the
+// same console reverse-proxy seam and auth boundary. Until a deployment
+// serves the endpoint, reads fail closed to an honest unavailable state —
+// never a fixture fallback.
+const resourcesRead = createManagedResourcesRead({ getToken: () => authProvider.getToken() });
+
+// #173 / kubernaut#2584: live policy-scope read through the same seam.
+const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.getToken() });
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
@@ -79,7 +88,7 @@ function App() {
     </ErrorBoundary>
   );
 
-  return <ConsoleApp chat={chat} auditAdapter={auditAdapter} clustersRead={clustersRead} />;
+  return <ConsoleApp chat={chat} auditAdapter={auditAdapter} clustersRead={clustersRead} resourcesRead={resourcesRead} policyScopeRead={policyScopeRead} />;
 }
 
 export default App;

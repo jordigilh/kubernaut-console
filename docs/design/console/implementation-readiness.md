@@ -57,7 +57,18 @@ mounted on its production routes reading the kubernaut#2751 REST contract and
 failing closed to unavailable until that endpoint is deployed, under the terms
 recorded in
 [workflow-stage-5-fixtures.md](workflow-stage-5-fixtures.md#113-workflows-catalog-production-mount-scoped-amendment-rev-2);
-it authorizes no other fixture-backed or contract-backed mount.
+it authorizes no other fixture-backed or contract-backed mount. Two further
+scoped exceptions follow the same terms: the #172 Managed Resources routes
+(`resources.list`/`resources.detail` only) mount reading the kubernaut#2584
+managed-resource inventory contract, and the #173 `governance.policies` hub
+and `policies.scope` routes mount reading the kubernaut#2584 policy-scope
+contract; both fail closed to their honest unavailable/missing states until
+those endpoints deploy
+([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
+[governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
+`overview`, `policies.approval`, `administration` and the settings screens
+keep the honest not-live-ready fallback; no fixture data is presented as live
+on any production route.
 
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
 

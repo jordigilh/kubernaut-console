@@ -1,0 +1,225 @@
+// Business-level tests for the #173 scope-policy page and policies hub.
+//
+// Control objectives: server-derived precedence/provenance shown from the
+// wire (a boolean alone is not provenance — screen contract), current policy
+// kept separate from bounded historical evaluations, honest fail-closed
+// topology/cluster gating, hub separates live scope/audit reads from the
+// honestly-not-live approval read, no mutation affordances (AU-9).
+
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PolicyScopePage } from "./policies-scope-page";
+import { PoliciesHubScreen } from "./policies-hub";
+import { parseConsoleRoute, formatConsoleRoute } from "./routes";
+import type { PolicyScopeReadOutcome } from "./policy-scope-read";
+
+const access = ["policies"] as const;
+
+function renderScopePage(path: string, props: Partial<Parameters<typeof PolicyScopePage>[0]> = {}) {
+  const [pathname, search] = path.split("?");
+  const route = parseConsoleRoute(pathname, search === undefined ? undefined : `?${search}`);
+  if (route === null) throw new Error(`test route did not parse: ${path}`);
+  const navigate = vi.fn();
+  const result = render(<PolicyScopePage route={route} topology="local" access={access} navigate={navigate} {...props} />);
+  return { navigate, unmount: result.unmount };
+}
+
+const readyScope = (overrides: Partial<PolicyScopeReadOutcome> = {}): PolicyScopeReadOutcome => ({
+  status: "ready",
+  data: {
+    items: [
+      {
+        id: "scope-item-1",
+        resource: { id: "res-1", clusterId: "local", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name: "api", scope: { included: true, resourceLabel: "true", namespaceLabel: "invalid", source: "resource-label", clusterScoped: false } },
+        currentPolicies: [{ type: "aiAnalysis", configMapName: "kubernaut-policy", configMapKey: "approval.rego", revision: `sha256:${"0".repeat(64)}`, threshold: undefined }],
+        historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a", "rule.b"] }],
+        inventoryLink: "/api/v1/console/inventory/managed-resources/res-1?cluster_id=local",
+      },
+    ],
+    observedAt: "2026-12-02T12:00:00Z",
+    freshness: { state: "fresh", asOf: "2026-12-02T12:00:00Z" },
+    completeness: "complete",
+  },
+  nextCursor: undefined,
+  ...overrides,
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("UT-CONSOLE-173-020: scope-policy live read", () => {
+  it("renders server-derived precedence and provenance, including label validity, with unknown threshold honest", async () => {
+    const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByText("Scope policy")).toBeInTheDocument());
+    expect(readPolicyScope).toHaveBeenCalledWith({ clusterId: "local" });
+    expect(screen.getByText(/Effective scope: Managed/)).toBeInTheDocument();
+    expect(screen.getByText(/Scope source: resource-label/)).toBeInTheDocument();
+    expect(screen.getByText(/Resource label: true/)).toBeInTheDocument();
+    // A boolean alone is not provenance: the invalid namespace label is shown
+    // as recorded, never coerced.
+    expect(screen.getByText(/Namespace label: invalid/)).toBeInTheDocument();
+    expect(screen.getByText(/No namespace inheritance/)).toBeInTheDocument();
+    expect(screen.getByText(/Current threshold: Unknown/)).toBeInTheDocument();
+    expect(screen.getByText(/Historical evaluation is recorded evidence, not the deployed policy./)).toBeInTheDocument();
+    expect(screen.getByText(/Source: policy-scope read · Observed: 2026-12-02T12:00:00Z/)).toBeInTheDocument();
+  });
+
+  it("navigates to the inventory through the console route, keeping the cluster context", async () => {
+    const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
+    const { navigate } = renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByRole("link", { name: "Open inventory record api" })).toBeInTheDocument());
+    expect(screen.getByRole("link", { name: "Open inventory record api" })).toHaveAttribute("href", "/resources/res-1?cluster=local");
+    fireEvent.click(screen.getByRole("link", { name: "Open inventory record api" }));
+    expect(navigate).toHaveBeenCalledWith("/resources/res-1?cluster=local");
+    // The server-supplied link is displayed as provenance, not fetched.
+    expect(screen.getByText(/Authorized inventory link: \/api\/v1\/console\/inventory\/managed-resources\/res-1/)).toBeInTheDocument();
+  });
+
+  it("keeps modified link clicks native (new-tab semantics are the browser's)", async () => {
+    const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
+    const { navigate } = renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByRole("link", { name: "Back to policies" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("link", { name: "Back to policies" }), { metaKey: true });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("treats an empty cluster filter as absent in fleet mode", async () => {
+    const readPolicyScope = vi.fn();
+    const { unmount } = renderScopePage("/policies/scope?cluster=", { topology: "fleet", readPolicyScope });
+    expect(screen.getByText(/A cluster filter is required for the policy-scope read\./)).toBeInTheDocument();
+    expect(readPolicyScope).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("keeps the current policy separate from bounded historical evaluations", async () => {
+    const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByText("Current effective policy")).toBeInTheDocument());
+    expect(screen.getByText("Recorded historical evaluations")).toBeInTheDocument();
+    expect(screen.getByText(/Policy hash: sha256:abc/)).toBeInTheDocument();
+    expect(screen.getByText(/Matched rules: rule.a, rule.b/)).toBeInTheDocument();
+    expect(screen.getByText(/Current revision: sha256:0{64}/)).toBeInTheDocument();
+  });
+
+  it("offers an explicit retry for the unavailable state and reloads on click", async () => {
+    const readPolicyScope = vi.fn()
+      .mockResolvedValueOnce({ status: "unavailable", message: "Source unavailable." } as PolicyScopeReadOutcome)
+      .mockResolvedValueOnce(readyScope());
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry Policy-scope read" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Retry Policy-scope read" }));
+    });
+    await waitFor(() => expect(screen.getByText(/Effective scope: Managed/)).toBeInTheDocument());
+    expect(readPolicyScope).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders the honest unavailable state when the read throws", async () => {
+    const readPolicyScope = vi.fn().mockRejectedValue(new Error("boom"));
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByText(/Unavailable/)).toBeInTheDocument());
+    expect(screen.getByText("Policy-scope read failed.")).toBeInTheDocument();
+    expect(screen.queryByText(/Effective scope:/)).not.toBeInTheDocument();
+  });
+
+  it("keeps loaded items when a follow-up cursor page fails, and clears the control", async () => {
+    const readPolicyScope = vi.fn()
+      .mockResolvedValueOnce(readyScope({ nextCursor: "5" }))
+      .mockResolvedValueOnce({ status: "unavailable", message: "next page failed" } as PolicyScopeReadOutcome);
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    await waitFor(() => expect(readPolicyScope).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/Effective scope: Managed/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
+  it("fails closed on unknown topology and fleet-without-filter, issuing no request", async () => {
+    for (const [topology, path] of [["unknown", "/policies/scope"], ["fleet", "/policies/scope"], ["fleet", "/policies/scope?cluster="]] as const) {
+      const readPolicyScope = vi.fn();
+      const { unmount } = renderScopePage(path, { topology, readPolicyScope });
+      expect(screen.getByText(/not available|required for the policy-scope read/)).toBeInTheDocument();
+      expect(readPolicyScope).not.toHaveBeenCalled();
+      unmount();
+    }
+  });
+
+  it("pages forward only through the server cursor", async () => {
+    const readPolicyScope = vi.fn()
+      .mockResolvedValueOnce(readyScope({ nextCursor: "3" }))
+      .mockResolvedValueOnce(readyScope());
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument());
+    expect(readPolicyScope).toHaveBeenLastCalledWith({ clusterId: "local", cursor: "3" });
+  });
+
+  it("does not issue a second read while a follow-up page is appending", async () => {
+    const readPolicyScope = vi.fn()
+      .mockResolvedValueOnce(readyScope({ nextCursor: "3" }))
+      .mockImplementationOnce(() => new Promise<PolicyScopeReadOutcome>(() => undefined));
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Loading…" })).toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "Loading…" }));
+    expect(readPolicyScope).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends the explicit fleet cluster filter when present", async () => {
+    const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
+    renderScopePage("/policies/scope?cluster=spoke-a", { topology: "fleet", readPolicyScope });
+    await waitFor(() => expect(readPolicyScope).toHaveBeenCalledWith({ clusterId: "spoke-a" }));
+    expect(screen.getByText(/Cluster filter: spoke-a/)).toBeInTheDocument();
+  });
+
+  it("fails closed without the policies area grant", () => {
+    const route = parseConsoleRoute("/policies/scope");
+    if (route === null) throw new Error("route did not parse");
+    render(<PolicyScopePage route={route} topology="local" access={["overview"]} navigate={vi.fn()} />);
+    expect(screen.getByText(/Access denied/)).toBeInTheDocument();
+    expect(screen.queryByText(/Effective scope:/)).not.toBeInTheDocument();
+  });
+
+  it("is read-only: no policy test/edit/deploy affordances", async () => {
+    const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByText("Scope policy")).toBeInTheDocument());
+    for (const label of [/^test/i, /^edit/i, /^deploy/i, /^save/i, /^restart/i]) {
+      expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
+    }
+  });
+});
+
+describe("UT-CONSOLE-173-021: policies hub", () => {
+  it("links the live scope and audit reads and states the approval gap honestly", () => {
+    const route = parseConsoleRoute("/policies");
+    if (route === null) throw new Error("hub route did not parse");
+    const navigate = vi.fn();
+    render(<PoliciesHubScreen route={route} access={access} navigate={navigate} />);
+    expect(screen.getByRole("heading", { name: "Policies & audit", level: 1 })).toBeInTheDocument();
+    const scope = screen.getByRole("link", { name: "Open scope policy" });
+    expect(scope).toHaveAttribute("href", formatConsoleRoute("policies.scope"));
+    expect(screen.getByRole("link", { name: "Open audit trail" })).toHaveAttribute("href", "/audit");
+    expect(screen.getByText(/no upstream approval-policy read surface exists yet/i)).toBeInTheDocument();
+    fireEvent.click(scope);
+    expect(navigate).toHaveBeenCalledWith("/policies/scope");
+  });
+
+  it("fails closed without the policies area grant", () => {
+    const route = parseConsoleRoute("/policies");
+    if (route === null) throw new Error("hub route did not parse");
+    render(<PoliciesHubScreen route={route} access={["overview"]} navigate={vi.fn()} />);
+    expect(screen.getByText(/Access denied/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open scope policy" })).not.toBeInTheDocument();
+  });
+});
