@@ -27,7 +27,7 @@ describe("ApprovalsPage read failure boundaries", () => {
     renderApprovals(createApprovalFixtureAdapter());
     expect(await screen.findByRole("heading", { name: "Approval requests" })).toBeInTheDocument();
     fireEvent.change(screen.getByRole("searchbox", { name: "Filter loaded fixture requests" }), { target: { value: "rar-demo-01" } });
-    expect(screen.getByText(/Showing 1 of \d+ loaded fixture requests/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 1 of \d+ loaded requests/)).toBeInTheDocument();
     expect(screen.queryByText("rar-demo-02")).not.toBeInTheDocument();
   });
 
@@ -90,5 +90,73 @@ describe("ApprovalsPage read failure boundaries", () => {
     expect(screen.getAllByText("Rejected").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Expired").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Decided elsewhere").length).toBeGreaterThan(0);
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// #163: live inbox rendering
+// ────────────────────────────────────────────────────────────────────────────
+
+
+function liveItem(overrides: Partial<import("../lib/approval-review").ApprovalListItem> = {}): import("../lib/approval-review").ApprovalListItem {
+  return {
+    id: "rar-live-1",
+    namespace: "kubernaut-system",
+    parentRequestId: "rr-live-1",
+    target: { kind: null, name: null, namespace: null },
+    source: { clusterId: null, environment: null },
+    submitter: null,
+    createdAt: null,
+    deadline: "2027-01-01T00:00:00Z",
+    status: "pending",
+    workflowConfidence: 0.9,
+    rcaConfidence: null,
+    confidenceLevel: "High",
+    ...overrides,
+  };
+}
+
+function liveListAdapter(state: ApprovalReadState<readonly import("../lib/approval-review").ApprovalListItem[]>): import("../lib/approval-review").ApprovalReviewAdapter {
+  return {
+    source: "live",
+    list: async () => state,
+    read: async () => ({ status: "unavailable", message: "not scripted" }),
+    retryEvidence: async () => ({ status: "unavailable", message: "not scripted" }),
+    decide: async () => ({ status: "unknown", message: "not scripted" }),
+  };
+}
+
+describe("ApprovalsPage live inbox (#163)", () => {
+  it("renders list-supplied fields with honest not-supplied markers and live search", async () => {
+    renderApprovals(liveListAdapter({ status: "ready", data: [liveItem()], observedAt: "2026-12-02T00:00:00Z" }));
+    expect(await screen.findByRole("heading", { name: "Approval requests" })).toBeInTheDocument();
+    expect(screen.getByText("rar-live-1")).toBeInTheDocument();
+    expect(screen.getByText(/Namespace: kubernaut-system · Parent: rr-live-1/)).toBeInTheDocument();
+    expect(screen.getByText("Live", { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText("Fixture data")).not.toBeInTheDocument();
+
+    // Live search covers only DTO-supplied fields.
+    const search = screen.getByRole("searchbox", { name: "Filter loaded requests" });
+    fireEvent.change(search, { target: { value: "rr-live-1" } });
+    expect(screen.getByText("rar-live-1")).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "no-such-thing" } });
+    expect(screen.getByText(/No matching requests/i)).toBeInTheDocument();
+  });
+
+  it("renders the excluded-rows message from a partial live list", async () => {
+    renderApprovals(liveListAdapter({
+      status: "partial",
+      data: [],
+      missingFields: [],
+      message: "2 requests were excluded because the decision value \"Deprecated\" is unrecognized.",
+      observedAt: "2026-12-02T00:00:00Z",
+    }));
+    expect(await screen.findByText(/2 requests were excluded/i)).toBeInTheDocument();
+  });
+
+  it("renders a fenced live list with re-verify recovery copy", async () => {
+    renderApprovals(liveListAdapter({ status: "fenced", reason: "session", message: "The approvals session was fenced." }));
+    expect(await screen.findByText(/fenced until the session is re-verified/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Re-verify and retry/i })).toBeInTheDocument();
   });
 });

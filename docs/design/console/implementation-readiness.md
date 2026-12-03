@@ -10,6 +10,8 @@ The public DDs remain authoritative for UX and required acceptance outcomes. The
 
 ## First slice: independent RAR review
 
+The name-based first slice is wired live in the console (#163) against the landed upstream contract (kubernaut PR #2589): name-based discovery/detail/decision with the bounded parent-evidence projection. Typed, paged, redacted audit-event evidence and wire-level reviewed-content binding remain deferred upstream; the console marks them not-supplied rather than substituting.
+
 Reuse existing structured MCP RAR list/detail/decision surfaces, shared auth/fetch/access checks and the `@kubernaut/ui-core` public boundary where applicable. Ordinary user-facing Approve/Deny maps to wire `Approved`/`Rejected`. Do not use an agent prompt, require an existing investigation, or emit workflow/parameter overrides to perform an independent decision.
 
 | Contract | Required qualification before live delivery |
