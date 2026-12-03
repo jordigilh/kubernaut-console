@@ -76,6 +76,17 @@ vi.mock("@kubernaut/ui-core", () => ({
     wiringOptions.policyScope = options;
     return async () => ({ status: "unavailable" as const });
   },
+  // #171: the investigations session/read are no-op mocks for these
+  // chat-gate tests (reads fail closed; no live data is expected here).
+  createInvestigationsSession: () => ({
+    call: async () => ({ error: { code: 401, message: "mocked session" } }),
+    dispose: () => undefined,
+    start: () => undefined,
+  }),
+  createInvestigationsReadService: () => ({
+    readList: async () => ({ status: "unavailable" as const }),
+    readCase: async () => ({ status: "unavailable" as const }),
+  }),
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},

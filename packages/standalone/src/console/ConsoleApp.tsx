@@ -40,6 +40,7 @@ import {
   type WorkflowsReadAdapter,
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
+import type { InvestigationsReadService } from "@kubernaut/ui-core";
 
 /**
  * Presentation visibility only — never authorization (N03). The per-user
@@ -74,6 +75,7 @@ export function ConsoleApp({
   resourcesRead,
   policyScopeRead,
   approvals,
+  investigationsRead,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
@@ -90,6 +92,8 @@ export function ConsoleApp({
   policyScopeRead?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
   /** Live approvals session surface handed down by the host (#163). */
   approvals?: ApprovalsSessionProps;
+  /** Host-supplied live investigation reads (#171); absent ⇒ the synthetic-labeled fallback. */
+  investigationsRead?: InvestigationsReadService;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -175,8 +179,11 @@ export function ConsoleApp({
         ) : (
           // Purpose-built screens registered in consoleScreenRenderers render
           // themselves (still failing closed without a qualified read);
-          // everything else keeps the honest not-live-ready state. The #163
-          // approvals screens route through the live approvals session.
+          // everything else keeps the honest not-live-ready state. The #112
+          // Clusters renderer is fixture-backed (synthetic-labeled, ADR-012)
+          // until the host wires the live kubernaut#2750 read. The #163
+          // approvals screens route through the live approvals session; the
+          // #171 investigations screens read through the host-supplied reads.
           !isChat && (approvals && isApprovalsRoute(route.screenId)
             ? <LiveApprovalsRoute route={route} navigate={navigate} approvals={approvals} />
             : (consoleScreenRenderers[route.screenId]?.(route, {
@@ -186,6 +193,7 @@ export function ConsoleApp({
                 clusters: { topology, access, navigate, readClusters: clustersRead },
                 resources: { topology, access, navigate, readResources: resourcesRead },
                 policyScope: { topology, access, navigate, readPolicyScope: policyScopeRead },
+                investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
               }) ?? <NotLiveReadyScreen route={route} />))
         )}
       </div>
