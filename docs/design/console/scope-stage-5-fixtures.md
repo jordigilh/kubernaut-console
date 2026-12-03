@@ -2,10 +2,15 @@
 
 `FixtureScope` is an isolated, in-memory, read-only presentation of `overview`,
 `resources.list`, `resources.detail`, `clusters.list`, and `clusters.detail`.
-It is not mounted in standalone. It has no router, API, network, storage,
-authorization, action handler, or live topology discovery. Import the existing
+It has no router, API, network, storage, authorization, action handler, or
+live topology discovery of its own. Import the existing
 console foundation stylesheet. The synthetic access, scope and topology flags
-are not production security or deployment evidence.
+are not production security or deployment evidence. The production `/clusters`
+routes mount the `clusters.list`/`clusters.detail` registry presentation
+behind a thin fail-closed wrapper with the synthetic labeling, provenance and
+read states intact (#112, [ADR-012](../../adr/012-clusters-page-scope.md),
+pending design-owner sign-off); the other screens remain preview-only and
+unmounted in standalone.
 
 The separate fixture model records exact identity and authored managed-boundary
 results, namespace inheritance and exclusions, registry classification, scoped

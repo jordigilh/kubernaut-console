@@ -15,11 +15,17 @@ vi.mock("@kubernaut/ui-core", () => ({
   KubernautChat: mockKubernautChat,
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
   clearConsoleSessionState,
+  // #114: the App-level audit adapter is a pass-through no-op for these
+  // chat-gate tests (no read happens without a query).
+  createAuditLifecycleAdapter: () => ({ read: async () => ({ status: "unavailable" as const }) }),
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
+  consoleScreenRenderers: {},
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConsoleRouteNotFound: () => null,
   NotLiveReadyScreen: () => null,
+  // #113: the Workflows catalog renderer must exist for ConsoleApp's import.
+  WorkflowsPage: () => null,
   formatConsoleRoute: () => "/",
   sectionForScreen: () => undefined,
   sectionScreens: {

@@ -5,21 +5,32 @@
 // mounted across route changes: a view change is not cancellation and must
 // not dispose operational owners (design-and-navigation.md, O01/O02). Every
 // non-chat screen renders its honest not-live-ready state until the upstream
-// read contracts close; nothing here presents fixture data as live.
+// read contracts close — through the purpose-built renderers registered in
+// consoleScreenRenderers (#113 workflows catalog; #114 audit screens; #112
+// Clusters, which presents the fixture-wave registry presentation,
+// synthetic-labeled per ADR-012, until the live kubernaut#2750 read is
+// wired; each itself fails closed to not-live-ready without a qualified
+// host-injected read) or the default fallback. Nothing here presents
+// fixture data as live.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
   NotLiveReadyScreen,
+  consoleScreenRenderers,
   formatConsoleRoute,
   screenHeadings,
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  type AuditLifecycleAdapter,
   type ChatSlot,
+  type ClustersReadOutcome,
+  type FleetClustersRequest,
   type NavigationId,
   type Topology,
+  type WorkflowsReadAdapter,
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
 
@@ -50,10 +61,19 @@ export function ConsoleApp({
   chat,
   access = CONSOLE_SECTIONS,
   topology = currentDeploymentTopology(),
+  auditAdapter,
+  workflowsRead,
+  clustersRead,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
   topology?: Topology;
+  /** Host-supplied live kubernaut#2749 audit lifecycle read; absent ⇒ not-live-ready. */
+  auditAdapter?: AuditLifecycleAdapter;
+  /** Read adapter for the Workflows catalog (#113/kubernaut#2751); absent ⇒ the HTTP contract adapter. */
+  workflowsRead?: WorkflowsReadAdapter;
+  /** Host-supplied live kubernaut#2750 fleet-registry read; absent ⇒ fixture-backed Clusters. */
+  clustersRead?: (request: FleetClustersRequest) => Promise<ClustersReadOutcome>;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -132,7 +152,17 @@ export function ConsoleApp({
         {route === null ? (
           <ConsoleRouteNotFound />
         ) : (
-          !isChat && <NotLiveReadyScreen route={route} />
+          // Purpose-built screens registered in consoleScreenRenderers render
+          // themselves (still failing closed without a qualified read);
+          // everything else keeps the honest not-live-ready state. The #112
+          // Clusters renderer is fixture-backed (synthetic-labeled, ADR-012)
+          // until the host wires the live kubernaut#2750 read.
+          !isChat && (consoleScreenRenderers[route.screenId]?.(route, {
+            auditAdapter,
+            workflowsRead,
+            onNavigate: navigate,
+            clusters: { topology, access, navigate, readClusters: clustersRead },
+          }) ?? <NotLiveReadyScreen route={route} />)
         )}
       </div>
     </ConsoleShell>

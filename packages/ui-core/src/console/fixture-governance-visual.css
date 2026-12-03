@@ -15,5 +15,11 @@
 .kn-governance-visual button { color: var(--kn-link, #06636d); cursor: pointer; }
 .kn-governance-visual button:hover { border-color: var(--kn-primary, #087f8c); background: var(--kn-tint, #e4f7f7); }
 .kn-governance-visual label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .5rem 1rem .5rem 0; }
+.kn-governance-correlation { display: flex; margin: 0 0 1rem; }
+.kn-governance-lifecycle h2 { margin: 1rem 0 .4rem; font-size: 1.2rem; }
+.kn-governance-lifecycle .kn-governance-card h3 { margin: 0 0 .8rem; font-size: 1rem; color: var(--kn-muted, #526575); text-transform: uppercase; letter-spacing: .04em; }
+.kn-governance-lifecycle .kn-governance-card ul { list-style: none; padding: 0; margin: 0; }
+.kn-governance-lifecycle .kn-governance-card ul > li { padding: 1rem; border: 1px solid var(--kn-edge, #d9e2ee); border-radius: .5rem; background: var(--kn-surface, #fff); overflow-wrap: anywhere; }
+.kn-governance-lifecycle .kn-governance-card ul > li p { margin: 0; padding: .5rem 0; border-bottom: 1px solid var(--kn-edge, #d9e2ee); }
 .kn-governance-visual input, .kn-governance-visual select { max-width: 100%; padding: .5rem; }
 @media (max-width: 600px) { .kn-governance-card, .kn-governance-visual .kn-foundation-read > ul > li { padding: 1rem; } .kn-governance-heading h1 { font-size: 1.5rem; } .kn-governance-visual label { display: flex; } }

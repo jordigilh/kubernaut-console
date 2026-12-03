@@ -59,6 +59,9 @@ KEYCLOAK_URL="https://keycloak:8443/realms/kubernaut-demo"
 EXPECTED_REMOTE_CLUSTER_ID="remote-cluster"
 EXPECTED_GATEWAY_TYPE=""
 EXPECTED_GATEWAY_NAMESPACE="mcp-system"
+# ADR-068: FMC is operator-managed and deploys with the other components in
+# the CR's namespace (kubernaut/kubernaut-system), not the gateway namespace.
+PLATFORM_NS="kubernaut-system"
 
 if [[ -n "$RUNTIME_MANIFEST" ]]; then
   if [[ ! -s "$RUNTIME_MANIFEST" ]]; then
