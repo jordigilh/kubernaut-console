@@ -146,6 +146,7 @@ export class ApprovalsSessionManager {
         baseUrl: "",
         requireBackendIncarnation: clientOptions.requireBackendIncarnation,
         onBackendIncarnation: clientOptions.onBackendIncarnation,
+        onServerDispatchError: clientOptions.onServerDispatchError,
       }));
   }
 

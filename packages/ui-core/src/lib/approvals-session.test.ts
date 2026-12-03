@@ -715,3 +715,65 @@ describe("ApprovalsSessionManager single-flight boundary (CodeRabbit follow-up)"
     expect(result.principalKey).toBe("iss\u0000sub-op-b");
   });
 });
+
+describe("ApprovalsSessionManager default factory wiring (CodeRabbit follow-up)", () => {
+  it("routes genuine reply-dispatch auth rejections through the DEFAULT factory to the auth fence", async () => {
+    const { provider, resolve } = deferredProvider();
+    // No injected factory: the manager uses its default createScopedMcpClient
+    // wiring, with a fetch stub that answers the MCP handshake and then
+    // embeds a server request whose reply POST fails with 401.
+    const pendingDispatch = new Map<string, () => void>();
+    const fetchFn = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { id?: number | string; method?: string };
+      if (body.method === "initialize") {
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0", id: body.id,
+          result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "e2e-af", version: "1.0.0" } },
+        }), { headers: { "mcp-session-id": "s1", "x-kubernaut-backend-incarnation": "inc-1" } });
+      }
+      if (body.method === "notifications/initialized") {
+        return new Response("", { status: 202, headers: { "x-kubernaut-backend-incarnation": "inc-1" } });
+      }
+      if (body.method === "tools/call") {
+        // The tools/call response embeds a server ping whose reply dispatch fails.
+        const serverRequest = { jsonrpc: "2.0", id: "srv-401", method: "ping" };
+        const response = { jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "{}" }] } };
+        return new Response(`data: ${JSON.stringify(serverRequest)}\n\ndata: ${JSON.stringify(response)}\n\n`, {
+          headers: { "Content-Type": "text/event-stream", "x-kubernaut-backend-incarnation": "inc-1" },
+        });
+      }
+      // The reply dispatch (no method, id = the server request id).
+      if (body.method === undefined && body.id === "srv-401") {
+        return new Response("denied", { status: 401, statusText: "Unauthorized" });
+      }
+      return new Response("{}", { headers: { "x-kubernaut-backend-incarnation": "inc-1" } });
+    });
+    void pendingDispatch;
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = fetchFn as typeof fetch;
+    try {
+      const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: true });
+      manager.start();
+      resolve(user());
+      await settle();
+      if (manager.getSnapshot().phase !== "active") throw new Error("expected active");
+
+      // A read through the default-factory client embeds the failing
+      // dispatch: the read itself succeeds, the 401 fences the session.
+      const snapshot = manager.getSnapshot();
+      if (snapshot.phase !== "active") throw new Error("expected active");
+      const read = await snapshot.adapter.read("rar-any");
+      // The stub payload is intentionally minimal: a partial data state is a
+      // successful read; the point under test is the dispatch 401 fencing.
+      expect(read.status === "ready" || read.status === "partial").toBe(true);
+      await settle();
+      const fenced = manager.getSnapshot();
+      if (fenced.phase !== "fenced") throw new Error("expected auth fence from the default factory path");
+      expect([...fenced.causes]).toEqual(["auth"]);
+      manager.dispose();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
