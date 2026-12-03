@@ -55,3 +55,22 @@ lifecycle: within the single-correlation view the contract's "newest-first
 among loaded records" applies within each phase group, and an active filter
 can only hide lifecycle events visibly — the controls stay rendered — never
 silently.
+
+## #173 policies hub and scope policy production mount (scoped amendment, rev 1)
+
+`governance.policies` and `policies.scope` now render at their production
+routes through purpose-built components reading the kubernaut#2584
+policy-scope contract (`GET /api/v1/console/policies/scope`, merged upstream
+as kubernaut#2665) through the same reverse-proxy seam and auth boundary as
+the other live reads. The scope page presents server-derived
+inclusion/exclusion precedence and provenance (label validity including
+`invalid`/`absent`, scope source, cluster-scoped flag), keeps current policy
+metadata separate from bounded historical evaluations, and pages only through
+the server-issued cursor. The scope page applies the same topology/cluster
+gate and fail-closed read-state discipline as #172; the hub itself mounts
+with the policies context and no topology or cluster gate (it links reads,
+it does not perform one). There is no fixture fallback on these routes. `policies.approval`, `administration`,
+`settings.console`, `settings.platform` and `settings.access` remain
+preview-only and unmounted: no upstream approval-policy, effective-config or
+trusted-identity read surface exists (#164 checklist, #168). Deployed-stack
+validation is the live lane (#215).

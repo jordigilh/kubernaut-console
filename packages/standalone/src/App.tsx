@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createWorkflowsRead } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -55,6 +55,15 @@ const sharedAuthProvider = createSingleFlightAuthProvider(authProvider);
 // unavailable state where the endpoint or capability is absent — never a
 // fixture fallback.
 const workflowsRead = createWorkflowsRead({ getToken: () => authProvider.getToken() });
+
+// #172 / kubernaut#2584: live managed-resource inventory read through the
+// same console reverse-proxy seam and auth boundary. Until a deployment
+// serves the endpoint, reads fail closed to an honest unavailable state —
+// never a fixture fallback.
+const resourcesRead = createManagedResourcesRead({ getToken: () => authProvider.getToken() });
+
+// #173 / kubernaut#2584: live policy-scope read through the same seam.
+const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.getToken() });
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
@@ -132,6 +141,8 @@ function App() {
       auditAdapter={auditAdapter}
       clustersRead={clustersRead}
       workflowsRead={workflowsRead}
+      resourcesRead={resourcesRead}
+      policyScopeRead={policyScopeRead}
       approvals={{
         snapshot,
         retry: () => session.retry(),

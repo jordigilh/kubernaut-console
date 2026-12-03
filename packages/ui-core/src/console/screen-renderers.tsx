@@ -2,12 +2,13 @@
 //
 // Maps console screen IDs to their purpose-built production renderers. Screens
 // without an entry keep the honest NotLiveReadyScreen fallback from #169.
-// Parallel console-screen work (#112/#113) appends its own entries without
-// touching other screens' modules; keep this registry append-only.
+// Parallel console-screen work (#112/#113/#172/#173) appends its own entries
+// without touching other screens' modules; keep this registry append-only.
 //
 // The optional context carries host-supplied services (currently the
 // kubernaut#2749 audit lifecycle adapter, the kubernaut#2751 workflows
-// catalog read, and the #112 clusters page host services) and host SPA
+// catalog read, the #112 clusters page host services, and the #172/#173
+// kubernaut#2584 managed-resources and policy-scope reads) and host SPA
 // navigation; renderers fall back to the honest not-live-ready state when a
 // service is absent.
 
@@ -19,6 +20,11 @@ import { AuditEventLiveScreen, AuditTrailLiveScreen } from "./audit-live";
 import { WorkflowsPage } from "./workflows-page";
 import { ClustersPage } from "./clusters-page";
 import type { ClustersReadOutcome, FleetClustersRequest } from "./clusters-read";
+import { ResourcesPage } from "./resources-page";
+import type { ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
+import { PolicyScopePage } from "./policies-scope-page";
+import type { PolicyScopeReadOutcome, PolicyScopeRequest } from "./policy-scope-read";
+import { PoliciesHubScreen } from "./policies-hub";
 import type { NavigationId, Topology } from "./registry";
 
 export interface ConsoleScreenContext {
@@ -36,6 +42,22 @@ export interface ConsoleScreenContext {
     /** Live kubernaut#2750 fleet-registry read; absent ⇒ fixture-backed presentation. */
     readClusters?: (request: FleetClustersRequest) => Promise<ClustersReadOutcome>;
   };
+  /** #172 Managed Resources page host services; absent ⇒ the not-live-ready fallback. */
+  resources?: {
+    topology: Topology;
+    access: readonly NavigationId[];
+    navigate: (path: string) => void;
+    /** Live kubernaut#2584 managed-resource read; absent ⇒ not-live-ready. */
+    readResources?: (request: ResourcesRequest) => Promise<ResourcesReadOutcome>;
+  };
+  /** #173 scope-policy host services; absent ⇒ the not-live-ready fallback. */
+  policyScope?: {
+    topology: Topology;
+    access: readonly NavigationId[];
+    navigate: (path: string) => void;
+    /** Live kubernaut#2584 policy-scope read; absent ⇒ not-live-ready. */
+    readPolicyScope?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
+  };
 }
 
 export type ConsoleScreenRenderer = (route: ConsoleRoute, context?: ConsoleScreenContext) => ReactNode;
@@ -51,4 +73,15 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // until the host wires the live kubernaut#2750 read; always fail-closed.
   "clusters.list": (route, context) => context?.clusters && <ClustersPage route={route} topology={context.clusters.topology} access={context.clusters.access} navigate={context.clusters.navigate} readClusters={context.clusters.readClusters} />,
   "clusters.detail": (route, context) => context?.clusters && <ClustersPage route={route} topology={context.clusters.topology} access={context.clusters.access} navigate={context.clusters.navigate} readClusters={context.clusters.readClusters} />,
+  // #172: Managed Resources reading the kubernaut#2584 contract; every read
+  // fails closed to its honest state until the endpoint is deployed. Without
+  // a host-injected read the honest not-live-ready fallback renders.
+  "resources.list": (route, context) => context?.resources?.readResources && <ResourcesPage route={route} topology={context.resources.topology} access={context.resources.access} navigate={context.resources.navigate} readResources={context.resources.readResources} />,
+  "resources.detail": (route, context) => context?.resources?.readResources && <ResourcesPage route={route} topology={context.resources.topology} access={context.resources.access} navigate={context.resources.navigate} readResources={context.resources.readResources} />,
+  // #173: read-only Policies & audit hub (scope live via kubernaut#2584,
+  // audit live via #2749, approval honestly not-live-ready). The hub renders
+  // with the policies context; the scope page additionally requires the
+  // host-injected read.
+  "governance.policies": (route, context) => context?.policyScope && <PoliciesHubScreen route={route} access={context.policyScope.access} navigate={context.policyScope.navigate} />,
+  "policies.scope": (route, context) => context?.policyScope?.readPolicyScope && <PolicyScopePage route={route} topology={context.policyScope.topology} access={context.policyScope.access} navigate={context.policyScope.navigate} readPolicyScope={context.policyScope.readPolicyScope} />,
 };

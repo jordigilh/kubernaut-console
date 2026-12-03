@@ -1,0 +1,259 @@
+// Business-level tests for the #172 managed-resource read adapter
+// (kubernaut#2584 contract).
+//
+// Control objectives: fail-closed parsing of every wire shape (OWASP ASVS
+// V14.2 — client never trusts malformed/ambiguous server data), honest
+// state mapping with data withheld on denied/missing/unavailable (FedRAMP
+// AC-6 presentation adjunct), required cluster_id never defaulted, cursor
+// paging only via the server-issued token.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MANAGED_RESOURCES_PATH, readManagedResources, createManagedResourcesRead, wireResource } from "./resources-read";
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+const contractResource = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: "res-e2e-a",
+  cluster_id: "local",
+  group: "apps",
+  version: "v1",
+  kind: "Deployment",
+  name: "api",
+  namespace: "prod",
+  scope: { included: true, resource_label: "true", namespace_label: "true", source: "resource-label", cluster_scoped: false },
+  ...overrides,
+});
+
+const contractPage = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  state: "success",
+  observed_at: "2026-12-02T12:00:00Z",
+  freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" },
+  completeness: "complete",
+  items: [contractResource()],
+  next_cursor: "42",
+  ...overrides,
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("UT-CONSOLE-172-010: managed-resource list read", () => {
+  it("maps a success page onto ready data with wire provenance and cursor", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+    expect(fetchFn).toHaveBeenCalledWith(
+      `${MANAGED_RESOURCES_PATH}?cluster_id=local`,
+      expect.objectContaining({ method: "GET", credentials: "same-origin", cache: "no-store" }),
+    );
+    expect(outcome.status).toBe("ready");
+    expect(outcome.nextCursor).toBe("42");
+    expect(outcome.data).toMatchObject({ kind: "list", observedAt: "2026-12-02T12:00:00Z", completeness: "complete" });
+    expect(outcome.data?.kind === "list" && outcome.data.resources[0]).toMatchObject({ id: "res-e2e-a", clusterId: "local", namespace: "prod" });
+  });
+
+  it("sends the cursor and a bounded limit on continuation requests", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [], state: "empty", next_cursor: undefined })));
+    await readManagedResources({ kind: "list", clusterId: "local", cursor: "42", limit: 500 }, { fetchFn });
+    const called = fetchFn.mock.calls[0][0] as string;
+    expect(called).toContain("cursor=42");
+    expect(called).toContain("limit=100");
+  });
+
+  it("maps empty, partial and stale to their honest data-bearing states", async () => {
+    for (const state of ["empty", "partial", "stale"] as const) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state, items: state === "empty" ? [] : [contractResource()] })));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+      expect(outcome.status).toBe(state === "empty" ? "empty" : state);
+      expect(outcome.data).toBeDefined();
+    }
+  });
+
+  it("withholds data for 200-body non-success projection states", async () => {
+    for (const [state, expected] of [["unavailable", "unavailable"], ["forbidden", "forbidden"], ["not_found", "missing"]] as const) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state, items: [contractResource()] })));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+      expect(outcome.status).toBe(expected);
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("fails closed when the empty label contradicts non-empty items", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state: "empty" })));
+    const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.data).toBeUndefined();
+  });
+
+  it("fails closed on malformed envelopes: bad state, items non-array, bad freshness, extra-less shapes", async () => {
+    const bodies = [
+      { state: "bogus", observed_at: "2026-12-02T12:00:00Z", freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" }, completeness: "complete" },
+      { state: "success", observed_at: "not-a-time", freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" }, completeness: "complete" },
+      { state: "success", observed_at: "2026-12-02T12:00:00Z", freshness: { state: "sometimes", as_of: "2026-12-02T12:00:00Z" }, completeness: "complete" },
+      { state: "success", observed_at: "2026-12-02T12:00:00Z", freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" }, completeness: "total" },
+      { state: "success", observed_at: "2026-12-02T12:00:00Z", freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" }, completeness: "complete", items: "nope" },
+    ];
+    for (const body of bodies) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, body));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("fails closed on malformed item records, including label and source enums", async () => {
+    const items = [
+      contractResource({ scope: { included: true, resource_label: "yes", namespace_label: "true", source: "resource-label", cluster_scoped: false } }),
+      contractResource({ scope: { included: "true", resource_label: "true", namespace_label: "true", source: "resource-label", cluster_scoped: false } }),
+      contractResource({ scope: { included: true, resource_label: "true", namespace_label: "true", source: "somewhere", cluster_scoped: false } }),
+      contractResource({ id: "" }),
+      "not-a-record",
+    ];
+    for (const item of items) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [item] })));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+    }
+  });
+
+  it("maps typed HTTP errors: 401/403 forbidden, list 404/400/503 unavailable, network failure", async () => {
+    const cases: Array<[number, unknown, string]> = [
+      [401, { type: "about:blank", title: "Unauthorized", status: 401 }, "forbidden"],
+      [403, { state: "forbidden", message: "Capability not granted." }, "forbidden"],
+      [404, { state: "unavailable", message: "no route" }, "unavailable"],
+      [400, { type: "about:blank", title: "Bad Request", status: 400 }, "unavailable"],
+      [503, { state: "unavailable", message: "FMC not configured." }, "unavailable"],
+    ];
+    for (const [status, body, expected] of cases) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(status, body));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe(expected);
+      expect(outcome.data).toBeUndefined();
+    }
+    const fetchFn = vi.fn().mockRejectedValue(new Error("network down"));
+    const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.message).toBe("Managed-resource read failed.");
+  });
+
+  it("times out inside the fail-closed boundary", async () => {
+    const fetchFn = vi.fn().mockImplementation(() => new Promise<Response>(() => undefined));
+    const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn, timeoutMs: 5 });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.message).toBe("Managed-resource read timed out.");
+  });
+
+  it("refuses to issue a request without a cluster context", async () => {
+    const fetchFn = vi.fn();
+    const outcome = await readManagedResources({ kind: "list", clusterId: "  " }, { fetchFn });
+    expect(outcome.status).toBe("missing");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("UT-CONSOLE-172-011: managed-resource detail read", () => {
+  it("accepts a bare ManagedResource 200 and returns the record without envelope provenance", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractResource()));
+    const outcome = await readManagedResources({ kind: "detail", clusterId: "local", resourceId: "res-e2e-a" }, { fetchFn });
+    expect(fetchFn.mock.calls[0][0]).toBe(`${MANAGED_RESOURCES_PATH}/res-e2e-a?cluster_id=local`);
+    expect(outcome.status).toBe("ready");
+    expect(outcome.data?.kind === "detail" && outcome.data.record.id).toBe("res-e2e-a");
+  });
+
+  it("fails closed when the detail body is an envelope or malformed record", async () => {
+    for (const body of [contractPage(), { id: "x" }, null]) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, body));
+      const outcome = await readManagedResources({ kind: "detail", clusterId: "local", resourceId: "res-e2e-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("maps detail 404 to missing (absent or denied — indistinguishable) and 400 to missing", async () => {
+    for (const status of [404, 400]) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(status, { state: status === 404 ? "not_found" : "ok", message: "no" }));
+      const outcome = await readManagedResources({ kind: "detail", clusterId: "local", resourceId: "res-x" }, { fetchFn });
+      expect(outcome.status).toBe("missing");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("encodes the opaque resource id without decoding or mutating it", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractResource()));
+    await readManagedResources({ kind: "detail", clusterId: "local", resourceId: "a.b~c-d" }, { fetchFn });
+    expect(fetchFn.mock.calls[0][0]).toBe(`${MANAGED_RESOURCES_PATH}/a.b~c-d?cluster_id=local`);
+  });
+});
+
+describe("UT-CONSOLE-172-012: host wiring factory", () => {
+  it("injects the bearer token through the host auth seam", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    const read = createManagedResourcesRead({ getToken: () => "token-1", fetchImpl });
+    const outcome = await read({ kind: "list", clusterId: "local" });
+    expect(outcome.status).toBe("ready");
+    const init = fetchImpl.mock.calls[0][1] as RequestInit;
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
+  });
+
+  it("keeps a rejecting token provider inside the fail-closed boundary", async () => {
+    const fetchImpl = vi.fn();
+    const read = createManagedResourcesRead({ getToken: () => Promise.reject(new Error("no token")), fetchImpl });
+    const outcome = await read({ kind: "list", clusterId: "local" });
+    expect(outcome.status).toBe("forbidden");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("shares one budget across token acquisition and the read", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    const read = createManagedResourcesRead({ getToken: () => new Promise(() => undefined), fetchImpl, timeoutMs: 10 });
+    const outcome = await read({ kind: "list", clusterId: "local" });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.message).toBe("Managed-resource read timed out.");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("UT-CONSOLE-172-013: shared ManagedResource wire parser", () => {
+  it("rejects a namespace that is not a string, keeps an explicit undefined absent", () => {
+    expect(wireResource(contractResource({ namespace: 7 }))).toBeNull();
+    const parsed = wireResource(contractResource({ namespace: undefined }));
+    expect(parsed?.namespace).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-172-014: remaining fail-closed branches", () => {
+  it("fails closed when a 200 body is not JSON", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(new Response("not json", { status: 200 }));
+    const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+    expect(outcome.status).toBe("unavailable");
+  });
+
+  it("fails closed when a non-array next_cursor or a non-string threshold arrives", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ next_cursor: 7 })));
+    expect((await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn })).status).toBe("unavailable");
+  });
+
+  it("treats an omitted items array on a success state as an empty page", async () => {
+    const { items, ...withoutItems } = contractPage();
+    void items;
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, withoutItems));
+    const outcome = await readManagedResources({ kind: "list", clusterId: "local" }, { fetchFn });
+    expect(outcome.status).toBe("empty");
+  });
+
+  it("maps detail 401 to forbidden through the auth seam", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(401, { type: "about:blank", title: "Unauthorized", status: 401 }));
+    const outcome = await readManagedResources({ kind: "detail", clusterId: "local", resourceId: "res-a" }, { fetchFn });
+    expect(outcome.status).toBe("forbidden");
+  });
+
+  it("prefixes the base URL through the host factory", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    const read = createManagedResourcesRead({ fetchImpl, baseUrl: "/proxy" });
+    const outcome = await read({ kind: "list", clusterId: "local" });
+    expect(outcome.status).toBe("ready");
+    expect(fetchImpl.mock.calls[0][0]).toBe(`/proxy${MANAGED_RESOURCES_PATH}?cluster_id=local`);
+  });
+});
