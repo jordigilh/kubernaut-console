@@ -318,7 +318,10 @@ export async function readPolicyScope(
       if (body.state === "empty" && items !== undefined && items.length > 0) {
         return invalid;
       }
-      return outcome("empty", undefined, { items: [], observedAt: body.observedAt, freshness, completeness: body.completeness });
+      // A partial/stale page with no items keeps its honest data-incomplete
+      // label instead of downgrading to empty.
+      const status: ReadStatus = body.state === "partial" ? "partial" : body.state === "stale" ? "stale" : "empty";
+      return outcome(status, undefined, { items: [], observedAt: body.observedAt, freshness, completeness: body.completeness });
     }
     const status: ReadStatus = body.state === "partial" ? "partial" : body.state === "stale" ? "stale" : "ready";
     return outcome(status, undefined, { items, observedAt: body.observedAt, freshness, completeness: body.completeness }, optionalString(body.nextCursor));

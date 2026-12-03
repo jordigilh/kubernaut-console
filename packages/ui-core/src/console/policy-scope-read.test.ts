@@ -218,9 +218,16 @@ describe("UT-CONSOLE-173-012: remaining fail-closed branches", () => {
     expect(outcome.data?.items[0]?.currentPolicies).toEqual([]);
   });
 
-  it("rejects a threshold object outside the contract shape", async () => {
+  it("rejects a threshold object outside the contract shape, pinning the value boundaries", async () => {
     const badThreshold = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: 9 })] })] })));
     expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badThreshold })).status).toBe("unavailable");
+    // value is exclusive-minimum 0 and inclusive-maximum 1.
+    const zero = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: { value: 0, source: "runtime-config", kind: "rego-approval" } })] })] })));
+    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: zero })).status).toBe("unavailable");
+    const one = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: { value: 1, source: "runtime-config", kind: "rego-approval" } })] })] })));
+    const oneOutcome = await readPolicyScope({ clusterId: "local" }, { fetchFn: one });
+    expect(oneOutcome.status).toBe("ready");
+    expect(oneOutcome.data?.items[0]?.currentPolicies[0]?.threshold?.value).toBe(1);
     const badSource = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "Somewhere", observedAt: "2026-12-01T10:00:00Z" }] })] })));
     expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badSource })).status).toBe("unavailable");
     const longRule = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", matchedRules: ["x".repeat(129)] }] })] })));

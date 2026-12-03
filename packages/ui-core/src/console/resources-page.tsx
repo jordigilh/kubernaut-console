@@ -116,13 +116,23 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   const [appendFailed, setAppendFailed] = useState(false);
   const [appending, setAppending] = useState(false);
   // Route-change guard for the async append: a late resolution must not
-  // bleed one cluster context's page into another route's list. The ref is
-  // updated in an effect (never during render); loadMore runs on user click,
-  // always after the effect has recorded the current route key.
-  const requestKeyRef = useRef(requestKey);
+  // bleed one cluster context's page into another route's list. A fetch
+  // epoch (incremented on every fetch effect run) is stronger than key
+  // equality: it also covers navigating away and back to the identical key
+  // while an append is still in flight. The ref is updated in an effect
+  // (never during render); loadMore runs on user click, always after the
+  // effect has recorded the current epoch.
+  // Route-change guard for the async append: a late resolution must not
+  // bleed one cluster context's page into another route's list. A fetch
+  // epoch (incremented on every fetch effect run) is stronger than key
+  // equality: it also covers navigating away and back to the identical key
+  // while an append is still in flight. The ref is updated in an effect
+  // (never during render); loadMore runs on user click, always after the
+  // effect has recorded the current epoch.
+  const fetchEpochRef = useRef(0);
   useEffect(() => {
-    requestKeyRef.current = requestKey;
-  }, [requestKey]);
+    fetchEpochRef.current += 1;
+  }, [requestKey, retryNonce]);
 
   // An outcome is only usable for the request that produced it: during the
   // render between a route change and its effect, the previous request's
@@ -170,26 +180,30 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
 
   const loadMore = async () => {
     if (!readResources || readRequest === null || readRequest.kind !== "list" || nextCursor === undefined || appending) return;
-    const startKey = requestKeyRef.current;
+    const startEpoch = fetchEpochRef.current;
     setAppending(true);
     setAppendFailed(false);
-    try {
-      const outcome = await readResources({ kind: "list", clusterId: readRequest.clusterId, cursor: nextCursor });
-      if (requestKeyRef.current !== startKey) return; // route changed under the append
-      if (outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale") {
-        const data = outcome.data?.kind === "list" ? outcome.data : undefined;
-        if (data !== undefined) {
-          setAppended((previous) => [...(previous ?? []), ...data.resources]);
-          setAppendCursor(outcome.nextCursor);
-          return;
-        }
-      }
+    const failClosed = () => {
       // A failed follow-up page keeps the already-loaded pages and the
       // attempted cursor for an explicit retry, and states the failure
       // honestly.
       setAppended((previous) => previous ?? []);
       setAppendCursor(nextCursor);
       setAppendFailed(true);
+    };
+    try {
+      const outcome = await readResources({ kind: "list", clusterId: readRequest.clusterId, cursor: nextCursor });
+      if (fetchEpochRef.current !== startEpoch) return; // route changed under the append
+      // A successful page — including an honestly-empty one (records can be
+      // deleted between pages) — appends and takes the page's own cursor.
+      if ((outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty") && outcome.data?.kind === "list") {
+        setAppended((previous) => [...(previous ?? []), ...outcome.data!.resources]);
+        setAppendCursor(outcome.nextCursor);
+        return;
+      }
+      failClosed();
+    } catch {
+      if (fetchEpochRef.current === startEpoch) failClosed();
     } finally {
       setAppending(false);
     }

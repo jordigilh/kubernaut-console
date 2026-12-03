@@ -295,11 +295,13 @@ export async function readManagedResources(
       // An empty state is the honest successful-empty; an omitted items array
       // reads as an empty page. An "empty" label contradicting a non-empty
       // payload is an ambiguous body and fails closed rather than trusting
-      // the label over the records.
+      // the label over the records. A partial/stale page with no items keeps
+      // its honest data-incomplete label instead of downgrading to empty.
       if (envelope.state === "empty" && resources !== undefined && resources.length > 0) {
         return invalid;
       }
-      return outcome("empty", undefined, { kind: "list", resources: [], observedAt: envelope.observedAt, freshness: envelope.freshness, completeness: envelope.completeness });
+      const status: ReadStatus = envelope.state === "partial" ? "partial" : envelope.state === "stale" ? "stale" : "empty";
+      return outcome(status, undefined, { kind: "list", resources: [], observedAt: envelope.observedAt, freshness: envelope.freshness, completeness: envelope.completeness });
     }
     // partial/stale keep their honest data-bearing states.
     const status: ReadStatus = envelope.state === "partial" ? "partial" : envelope.state === "stale" ? "stale" : "ready";

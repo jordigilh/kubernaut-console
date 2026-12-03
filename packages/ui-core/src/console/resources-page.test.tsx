@@ -203,6 +203,36 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     expect(screen.queryByText(/The next page could not be loaded\./)).not.toBeInTheDocument();
   });
 
+  it("treats an honestly-empty follow-up page as exhausted, not a failure", async () => {
+    const readResources = vi.fn()
+      .mockResolvedValueOnce(readyList())
+      .mockResolvedValueOnce({ status: "empty", data: { kind: "list", resources: [], observedAt: "2026-12-02T12:00:00Z", freshness: { state: "fresh", asOf: "2026-12-02T12:00:00Z" }, completeness: "complete" }, nextCursor: undefined } as ResourcesReadOutcome);
+    renderPage("/resources", { readResources });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    await waitFor(() => expect(readResources).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/The next page could not be loaded\./)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Load more|Retry loading more/ })).not.toBeInTheDocument();
+    // The first page stays visible.
+    expect(screen.getByText("api")).toBeInTheDocument();
+  });
+
+  it("renders the honest failure notice when the append read throws", async () => {
+    const readResources = vi.fn()
+      .mockResolvedValueOnce(readyList())
+      .mockRejectedValueOnce(new Error("boom"));
+    renderPage("/resources", { readResources });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    await waitFor(() => expect(screen.getByText(/The next page could not be loaded\./)).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Retry loading more" })).toBeInTheDocument();
+    expect(screen.getByText("api")).toBeInTheDocument();
+  });
+
   it("does not bleed a late append into a different cluster context", async () => {
     const navigate = vi.fn();
     const routeA = parseConsoleRoute("/resources", "?cluster=spoke-a");
@@ -227,5 +257,13 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     expect(screen.queryByText("stale-bleed")).not.toBeInTheDocument();
     expect(readResources).toHaveBeenNthCalledWith(2, { kind: "list", clusterId: "spoke-a", cursor: "1" });
     expect(readResources).toHaveBeenLastCalledWith({ kind: "list", clusterId: "spoke-b" });
+    // And returning to spoke-a (A→B→A) before the append resolves must not
+    // resurrect the stale page either: the fetch epoch, not the route key,
+    // governs the guard.
+    view.rerender(<ResourcesPage route={routeA} topology="fleet" access={access} navigate={navigate} readResources={readResources} />);
+    await act(async () => {
+      resolveAppend?.(readyList({ data: { ...readyList().data!, resources: [{ ...readyList().data!.resources[0], id: "res-9", name: "stale-bleed" }] } }));
+    });
+    expect(screen.queryByText("stale-bleed")).not.toBeInTheDocument();
   });
 });

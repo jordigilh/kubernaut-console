@@ -218,26 +218,6 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
   });
 });
 
-describe("UT-CONSOLE-173-021: policies hub", () => {
-  it("links the live scope and audit reads and states the approval gap honestly", () => {
-    const route = parseConsoleRoute("/policies");
-    if (route === null) throw new Error("hub route did not parse");
-    const navigate = vi.fn();
-    render(<PoliciesHubScreen route={route} access={access} navigate={navigate} />);
-    expect(screen.getByRole("heading", { name: "Policies & audit", level: 1 })).toBeInTheDocument();
-    const scope = screen.getByRole("link", { name: "Open scope policy" });
-    expect(scope).toHaveAttribute("href", formatConsoleRoute("policies.scope"));
-    expect(screen.getByRole("link", { name: "Open audit trail" })).toHaveAttribute("href", "/audit");
-    expect(screen.getByText(/no upstream approval-policy read surface exists yet/i)).toBeInTheDocument();
-    fireEvent.click(scope);
-    expect(navigate).toHaveBeenCalledWith("/policies/scope");
-  });
+// Hub coverage (links, honesty, access-denied, read-only) lives in
+// policies-hub.test.tsx (plan §2 item 12).
 
-  it("fails closed without the policies area grant", () => {
-    const route = parseConsoleRoute("/policies");
-    if (route === null) throw new Error("hub route did not parse");
-    render(<PoliciesHubScreen route={route} access={["overview"]} navigate={vi.fn()} />);
-    expect(screen.getByText(/Access denied/)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Open scope policy" })).not.toBeInTheDocument();
-  });
-});
