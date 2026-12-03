@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createWorkflowsRead } from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
@@ -37,6 +37,14 @@ const auditAdapter = createAuditLifecycleAdapter({ getToken: () => authProvider.
 // deployment serves the endpoint, reads fail closed to an honest unavailable
 // state — never a fixture fallback.
 const clustersRead = createClustersRead({ getToken: () => authProvider.getToken() });
+
+// #113 / kubernaut#2751 (merged as kubernaut#2752): live workflow-catalog
+// read through the same console reverse-proxy seam and auth boundary. With
+// the endpoint on kubernaut main, any deployment built from current main
+// serves the page real data; reads still fail closed to an honest
+// unavailable state where the endpoint or capability is absent — never a
+// fixture fallback.
+const workflowsRead = createWorkflowsRead({ getToken: () => authProvider.getToken() });
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
@@ -79,7 +87,7 @@ function App() {
     </ErrorBoundary>
   );
 
-  return <ConsoleApp chat={chat} auditAdapter={auditAdapter} clustersRead={clustersRead} />;
+  return <ConsoleApp chat={chat} auditAdapter={auditAdapter} clustersRead={clustersRead} workflowsRead={workflowsRead} />;
 }
 
 export default App;
