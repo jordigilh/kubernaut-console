@@ -24,7 +24,11 @@ describe("ProxyAuthProvider", () => {
     vi.resetModules();
   });
 
-  it("UT-CONSOLE-AUTH-092-003: returns an empty token for proxy-authenticated requests", async () => {
+  // The dynamic import below pulls the built @kubernaut/ui-core dist under v8
+  // coverage; on cold CI runners that alone can exceed the 5s default and
+  // fail the test without any logic change (#227). 20s keeps the budget
+  // honest while removing the runner-speed dependency.
+  it("UT-CONSOLE-AUTH-092-003: returns an empty token for proxy-authenticated requests", { timeout: 20_000 }, async () => {
     const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
 
     await expect(new ProxyAuthProvider().getToken()).resolves.toBe("");
