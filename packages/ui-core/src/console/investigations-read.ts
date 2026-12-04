@@ -41,6 +41,9 @@ const WIRE_STATES: readonly ConsoleWireState[] = ["success", "empty", "partial",
 const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 const CURSOR_PATTERN = /^v1:[1-9][0-9]*$/;
 const RR_ID_PATTERN = /^[a-z0-9._-]+$/;
+const RR_ID_MAX_LENGTH = 253;
+/** Canonical remediation phases (OpenAPI enum on both the summary and the lifecycle). */
+const PHASES: readonly string[] = ["Pending", "Processing", "Analyzing", "AwaitingApproval", "Executing", "Verifying", "Blocked", "Cancelling", "Completed", "Failed", "TimedOut", "Skipped", "Cancelled"];
 
 export interface InvestigationAlertSummary {
   signalName: string;
@@ -51,6 +54,8 @@ export interface InvestigationAlertSummary {
 /** One recorded remediation-case list row exactly as the server supplied it. */
 export interface InvestigationCaseRow {
   id: string;
+  /** Schema-required (may be empty). */
+  name: string;
   namespace?: string;
   phase?: string;
   /** Composed Kind/Name target display supplied by the server. */
@@ -195,13 +200,19 @@ function wireRow(item: unknown): InvestigationCaseRow | null {
   if (!isRecord(item)) return null;
   const id = item.id;
   if (typeof id !== "string" || id.trim() === "") return null;
-  // phase is an optional enum string; absent or empty stays absent (the
-  // not-yet-reconciled marker), any string value renders verbatim.
-  const phase = asOptionalString(item.phase);
+  // namespace and name are schema-required (present strings; empty is legal).
+  if (typeof item.namespace !== "string" || typeof item.name !== "string") return null;
+  // phase is the canonical enum; absent stays absent (the not-yet-reconciled
+  // marker) but a present non-enum value fails closed, never renders.
+  let phase: string | undefined;
+  if (item.phase !== undefined) {
+    if (typeof item.phase !== "string" || !PHASES.includes(item.phase)) return null;
+    phase = item.phase;
+  }
   const alert = alertSummary(item.alert);
   if (alert === null) return null;
   if (!validOptionalDate(item.started_at) || !validOptionalDate(item.completed_at)) return null;
-  const row: InvestigationCaseRow = { id, alert, phase };
+  const row: InvestigationCaseRow = { id, name: item.name, alert, phase };
   const namespace = asOptionalString(item.namespace);
   if (namespace !== undefined) row.namespace = namespace;
   const target = asOptionalString(item.target);
@@ -320,7 +331,11 @@ function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecor
   const namespace = asOptionalString(value.namespace);
   if (namespace !== undefined) record.namespace = namespace;
   const overallPhase = asOptionalString(lifecycle.overall_phase);
-  if (overallPhase !== undefined) record.overallPhase = overallPhase;
+  if (overallPhase !== undefined) {
+    // Canonical enum; a present non-enum value fails closed.
+    if (!PHASES.includes(overallPhase)) return null;
+    record.overallPhase = overallPhase;
+  }
   const clusterId = asOptionalString(spec.cluster_id);
   if (clusterId !== undefined) record.clusterId = clusterId;
   if (!validOptionalDate(spec.firing_time) || !validOptionalDate(spec.received_time)) return null;
@@ -365,8 +380,10 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
         return { ok: false, status: 401, body: undefined };
       }
     }
-    // Race the transport against the deadline: an injected dependency that
-    // ignores the abort signal still resolves the read as a timeout.
+    // Race the transport AND the body parse against the deadline: an
+    // injected dependency that ignores the abort signal, or a response whose
+    // headers arrive but whose body stalls, still resolves the read as a
+    // timeout.
     const controller = new AbortController();
     const remaining = Math.max(1, budget - (Date.now() - startedAt));
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -393,10 +410,11 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
       if (response === "timeout") return "timeout";
       let body: unknown = undefined;
       try {
-        body = await response.json();
+        body = await Promise.race([response.json(), deadline]);
       } catch {
         body = undefined;
       }
+      if (body === "timeout") return "timeout";
       return { ok: response.ok, status: response.status, body };
     } catch {
       if (deadlineId.timedOut) return "timeout";
@@ -404,6 +422,11 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     } finally {
       if (timeoutId !== undefined) clearTimeout(timeoutId);
     }
+  }
+
+  /** Surfaces the server's safe ConsoleStateEnvelope message when present. */
+  function serverMessage(body: unknown): string | undefined {
+    return isRecord(body) && typeof body.message === "string" && body.message.length > 0 ? body.message : undefined;
   }
 
   function mapHttp(status: number, body: unknown, detail: boolean): ReadStatus | "unhandled" {
@@ -422,8 +445,8 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     if (response === "timeout") return { status: "unavailable", message: "The recorded-investigations read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, false);
-      if (mapped !== "unhandled") return { status: mapped, message: response.status === 403 ? "Capability not granted." : undefined };
-      return { status: "unavailable", message: `The recorded-investigations read returned HTTP ${response.status}.` };
+      if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
+      return { status: "unavailable", message: serverMessage(response.body) ?? `The recorded-investigations read returned HTTP ${response.status}.` };
     }
     const envelope = parseEnvelope(response.body);
     if (envelope === null) return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
@@ -438,7 +461,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
       rows.push(row);
     }
     const paging = body.paging;
-    if (typeof paging.has_more !== "boolean" || typeof paging.limit !== "number") {
+    if (typeof paging.has_more !== "boolean" || typeof paging.limit !== "number" || paging.limit < 1 || paging.limit > 200) {
       return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
     }
     let nextCursor: string | undefined;
@@ -467,7 +490,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
 
   async function readCase(rrId: string): Promise<InvestigationCaseRead> {
     const id = rrId.trim();
-    if (!id || !RR_ID_PATTERN.test(id)) {
+    if (!id || !RR_ID_PATTERN.test(id) || id.length > RR_ID_MAX_LENGTH) {
       return { status: "missing", message: "The requested recorded case reference is malformed." };
     }
     const deadlineId = { timedOut: false };
@@ -475,8 +498,8 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     if (response === "timeout") return { status: "unavailable", message: "The recorded-case read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, true);
-      if (mapped !== "unhandled") return { status: mapped, message: response.status === 403 ? "Capability not granted." : undefined };
-      return { status: "unavailable", message: `The recorded-case read returned HTTP ${response.status}.` };
+      if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
+      return { status: "unavailable", message: serverMessage(response.body) ?? `The recorded-case read returned HTTP ${response.status}.` };
     }
     const envelope = parseEnvelope(response.body);
     if (envelope === null) return { status: "unavailable", message: "The recorded-case read returned an invalid response." };
@@ -505,7 +528,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
 
   async function readWorkspace(rrId: string): Promise<InvestigationWorkspaceRead> {
     const id = rrId.trim();
-    if (!id || !RR_ID_PATTERN.test(id)) {
+    if (!id || !RR_ID_PATTERN.test(id) || id.length > RR_ID_MAX_LENGTH) {
       return { status: "missing", message: "The requested recorded case reference is malformed." };
     }
     const deadlineId = { timedOut: false };
@@ -513,8 +536,8 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     if (response === "timeout") return { status: "unavailable", message: "The workspace-relationship read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, true);
-      if (mapped !== "unhandled") return { status: mapped, message: response.status === 403 ? "Capability not granted." : undefined };
-      return { status: "unavailable", message: `The workspace-relationship read returned HTTP ${response.status}.` };
+      if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
+      return { status: "unavailable", message: serverMessage(response.body) ?? `The workspace-relationship read returned HTTP ${response.status}.` };
     }
     const envelope = parseEnvelope(response.body);
     if (envelope === null) return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
@@ -526,14 +549,14 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
       return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
     }
     if (body.rr_id !== id) return { status: "missing", message: "The requested recorded case does not exist or is out of scope." };
-    if (!isRecord(body.verification) || typeof body.verification.outcome !== "string") {
+    if (!isRecord(body.verification) || typeof body.verification.outcome !== "string" || typeof body.verification.method !== "string" || body.verification.method.length === 0) {
       return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
     }
     const outcome = body.verification.outcome;
     if (outcome !== "verified" && outcome !== "unverified" && outcome !== "missing") {
       return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
     }
-    const method = asOptionalString(body.verification.method);
+    const method = body.verification.method;
     const result: InvestigationWorkspaceRead = {
       status: envelope.state === "partial" ? "partial" : envelope.state === "stale" ? "stale" : "ready",
       outcome,

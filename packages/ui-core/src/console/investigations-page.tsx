@@ -23,7 +23,7 @@
 // sign-off request (ADR-012 pattern); if ownership rejects it, the fallback
 // swaps to NotLiveReadyScreen.
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ConsoleReadState } from "./foundation";
 import { screenHeadings } from "./screen-content";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
@@ -68,6 +68,8 @@ interface ListState {
   nextCursor?: string;
   hasMore: boolean;
   loadingMore: boolean;
+  /** Honest message for a failed continuation; cleared on the next attempt. */
+  continuationMessage?: string;
 }
 
 type CaseState = { request: { kind: "case"; caseId: string }; read: InvestigationCaseRead | null; workspace: InvestigationWorkspaceRead | null };
@@ -137,9 +139,17 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
       });
       readInvestigations.readWorkspace(caseId ?? "").then((workspace) => {
         if (!cancelled && !signedOut.current) {
-          setLive((previous) => previous && previous.request.kind === "case" && previous.request.caseId === (caseId ?? "") ? { ...previous, workspace } : previous);
+          setLive((previous) => isCaseState(previous) && previous.request.caseId === (caseId ?? "") ? { ...previous, workspace } : previous);
         }
-      }).catch(() => undefined);
+      }).catch(() => {
+        // A rejected relationship read is an honest unavailable, never an
+        // eternal "loading" line.
+        if (!cancelled && !signedOut.current) {
+          setLive((previous) => isCaseState(previous) && previous.request.caseId === (caseId ?? "")
+            ? { ...previous, workspace: { status: "unavailable", message: "The workspace-relationship read failed." } }
+            : previous);
+        }
+      });
     } else {
       const request = { kind: "list" as const };
       const apply = (read: InvestigationListRead | null) => {
@@ -222,26 +232,35 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
     if (!readInvestigations || currentList === null) return;
     const cursor = currentList.nextCursor;
     if (!cursor || currentList.loadingMore) return;
-    setLive({ ...currentList, loadingMore: true });
+    // Functional, request-guarded writes only: a continuation that resolves
+    // after a route change or a revalidate refetch must never clobber the
+    // newer state with stale accumulated rows.
+    setLive((previous) => isListState(previous) ? { ...previous, loadingMore: true, continuationMessage: undefined } : previous);
     try {
       const page = await readInvestigations.readList({ cursor });
       if (page.status !== "ready" && page.status !== "partial" && page.status !== "stale" && page.status !== "empty") {
         // A failed continuation keeps the loaded rows and names the failure;
         // it never replaces them with an error-only view.
-        setLive({ ...currentList, loadingMore: false });
+        setLive((previous) => isListState(previous)
+          ? { ...previous, loadingMore: false, continuationMessage: page.message ?? "The continuation read failed." }
+          : previous);
         return;
       }
-      setLive({
-        ...currentList,
-        // Continuation rows append; the first page's status and provenance
-        // stay authoritative for the read.
-        rows: [...currentList.rows, ...(page.rows ?? [])],
-        nextCursor: page.nextCursor,
-        hasMore: page.hasMore === true,
-        loadingMore: false,
-      });
+      setLive((previous) => isListState(previous)
+        ? {
+            ...previous,
+            // Continuation rows append; the first page's status and
+            // provenance stay authoritative for the read.
+            rows: [...previous.rows, ...(page.rows ?? [])],
+            nextCursor: page.nextCursor,
+            hasMore: page.hasMore === true,
+            loadingMore: false,
+          }
+        : previous);
     } catch {
-      setLive({ ...currentList, loadingMore: false });
+      setLive((previous) => isListState(previous)
+        ? { ...previous, loadingMore: false, continuationMessage: "The continuation read failed." }
+        : previous);
     }
   };
 
@@ -297,6 +316,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
                   </tbody>
                 </table>
               </div>
+              {currentList.continuationMessage && <p role="status" className="kn-inv-continuation-note">{currentList.continuationMessage}</p>}
               {currentList.hasMore && currentList.nextCursor && (
                 <button type="button" onClick={() => void loadMore()} disabled={currentList.loadingMore}>
                   {currentList.loadingMore ? "Loading more…" : "Load more cases"}
@@ -337,13 +357,13 @@ function CaseView({ record, caseRead, workspace, navigate }: {
         {record.startedAt && <><dt>Started</dt><dd>{record.startedAt}</dd></>}
         {record.completedAt && <><dt>Completed</dt><dd>{record.completedAt}</dd></>}
         {Object.entries(record.phaseProgress).map(([phase, time]) => (
-          <><dt key={phase}>{phase}</dt><dd>{time}</dd></>
+          <Fragment key={phase}><dt>{phase}</dt><dd>{time}</dd></Fragment>
         ))}
         {record.conditions.map((condition, index) => (
-          <><dt key={`${condition.type}-${index}`}>Condition {condition.type}</dt><dd>{condition.status}{condition.reason ? ` · ${condition.reason}` : ""}{condition.message ? ` · ${condition.message}` : ""}</dd></>
+          <Fragment key={`${condition.type}-${index}`}><dt>Condition {condition.type}</dt><dd>{condition.status}{condition.reason ? ` · ${condition.reason}` : ""}{condition.message ? ` · ${condition.message}` : ""}</dd></Fragment>
         ))}
         {Object.entries(record.completionStatus).map(([key, value]) => (
-          <><dt key={key}>{key}</dt><dd>{typeof value === "string" ? value : String(value)}</dd></>
+          <Fragment key={key}><dt>{key}</dt><dd>{typeof value === "string" ? value : String(value)}</dd></Fragment>
         ))}
       </dl></section>
       <section className="kn-inv-scope"><h3>Attribution</h3><dl>
@@ -356,7 +376,7 @@ function CaseView({ record, caseRead, workspace, navigate }: {
           <dd>{record.auditRecorded.actingUsers.length > 0 ? record.auditRecorded.actingUsers.join(", ") : "None recorded"}{record.auditRecorded.truncated ? " · list truncated — not complete" : ""}</dd>
         </>}
         {record.notRecorded.map((marker) => (
-          <><dt key={marker}>{marker}</dt><dd>Not recorded</dd></>
+          <Fragment key={marker}><dt>{marker}</dt><dd>Not recorded</dd></Fragment>
         ))}
       </dl></section>
       <p className="kn-inv-not-supplied">Related records: not supplied by this read ({INVESTIGATIONS_UPSTREAM_ISSUE}).</p>

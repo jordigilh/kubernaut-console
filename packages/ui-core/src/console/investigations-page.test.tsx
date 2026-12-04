@@ -26,8 +26,8 @@ const observedAt = "2026-12-04T12:00:00Z";
 const readyList: InvestigationListRead = {
   status: "ready",
   rows: [
-    { id: "rr-1", namespace: "kubernaut-system", phase: "Investigating", target: "Deployment/api-server", alert: { signalName: "HighErrorRate", severity: "warning" }, startedAt: observedAt },
-    { id: "rr-2", alert: { signalName: "DiskPressure" } },
+    { id: "rr-1", name: "rr-1", namespace: "kubernaut-system", phase: "Analyzing", target: "Deployment/api-server", alert: { signalName: "HighErrorRate", severity: "warning" }, startedAt: observedAt },
+    { id: "rr-2", name: "rr-2", namespace: "", alert: { signalName: "DiskPressure" } },
   ],
   provenance: { source: "remediation-request", observedAt },
   hasMore: false,
@@ -40,7 +40,7 @@ const record: InvestigationCaseRecord = {
   clusterId: "cluster-a",
   alert: { signalName: "HighErrorRate", severity: "warning", signalType: "prometheus", signalLabels: { team: "platform" } },
   firingTime: observedAt,
-  overallPhase: "Investigating",
+  overallPhase: "Analyzing",
   phaseProgress: { processing_start_time: observedAt },
   conditions: [{ type: "Progressing", status: "True", reason: "Active" }],
   completionStatus: {},
@@ -106,7 +106,7 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
     const pageOne: InvestigationListRead = { ...readyList, hasMore: true, nextCursor: "v1:3" };
     const pageTwo: InvestigationListRead = {
       status: "ready",
-      rows: [{ id: "rr-3", alert: { signalName: "Later" } }],
+      rows: [{ id: "rr-3", name: "rr-3", namespace: "", alert: { signalName: "Later" } }],
       provenance: { source: "remediation-request", observedAt },
       hasMore: false,
     };
@@ -129,7 +129,7 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
     expect(screen.queryByRole("button", { name: "Load more cases" })).not.toBeInTheDocument();
   });
 
-  it("keeps loaded rows when a continuation fails", async () => {
+  it("keeps loaded rows and names the failure when a continuation fails", async () => {
     const pageOne: InvestigationListRead = { ...readyList, hasMore: true, nextCursor: "v1:3" };
     const paged: InvestigationsReadService = {
       readList: (request) => (request?.cursor ? Promise.resolve({ status: "unavailable", message: "continuation failed" }) : Promise.resolve(pageOne)),
@@ -139,8 +139,70 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
     render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={paged} />);
     expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Load more cases" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Load more cases" })).toBeVisible());
+    expect(await screen.findByText("continuation failed")).toBeVisible();
     expect(screen.getByText("Loaded cases: 2")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Load more cases" })).toBeVisible();
+  });
+
+  it("never clobbers a newer route's state with a late continuation", async () => {
+    const pageOne: InvestigationListRead = { ...readyList, hasMore: true, nextCursor: "v1:3" };
+    const continuation = deferred<InvestigationListRead>();
+    const paged: InvestigationsReadService = {
+      readList: (request) => (request?.cursor ? continuation.promise : Promise.resolve(pageOne)),
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    const { rerender } = render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={paged} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Load more cases" }));
+    // Route change to a case while the continuation is in flight.
+    rerender(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={paged} />);
+    expect(await screen.findByText("RR ID: rr-1")).toBeVisible();
+    // The late continuation resolves: it must not replace the case state.
+    continuation.resolve({ status: "ready", rows: [{ id: "rr-3", name: "rr-3", namespace: "", alert: { signalName: "Later" } }], provenance: { source: "remediation-request", observedAt }, hasMore: false });
+    await waitFor(() => expect(screen.getByText("RR ID: rr-1")).toBeVisible());
+    expect(screen.queryByText("rr-3")).not.toBeInTheDocument();
+  });
+
+  it("never appends stale rows over a revalidate refetch", async () => {
+    const pageOne: InvestigationListRead = { ...readyList, hasMore: true, nextCursor: "v1:3" };
+    const continuation = deferred<InvestigationListRead>();
+    const fresh: InvestigationListRead = { status: "empty", rows: [], provenance: { source: "remediation-request", observedAt }, hasMore: false };
+    let call = 0;
+    const reads: Promise<InvestigationListRead>[] = [Promise.resolve(pageOne), Promise.resolve(fresh)];
+    const paged: InvestigationsReadService = {
+      readList: (request) => {
+        if (request?.cursor) return continuation.promise;
+        return reads[call++] ?? Promise.resolve(fresh);
+      },
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={paged} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Load more cases" }));
+    // A revalidate refetch replaces the first page while the continuation is
+    // in flight; the late continuation must not re-append the old rows.
+    notifyAuthLifecycleChanged();
+    expect(await screen.findByText("Investigation: No results")).toBeVisible();
+    continuation.resolve({ status: "ready", rows: [{ id: "rr-stale", name: "rr-stale", namespace: "", alert: { signalName: "x" } }], provenance: { source: "remediation-request", observedAt }, hasMore: false });
+    await waitFor(() => expect(screen.getByText("Investigation: No results")).toBeVisible());
+    expect(screen.queryByText(/rr-stale|Loaded cases:/)).not.toBeInTheDocument();
+  });
+
+  it("renders the pending workspace relationship as loading while the case is ready", async () => {
+    const pendingWorkspace = deferred<InvestigationWorkspaceRead>();
+    render(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => pendingWorkspace.promise })} />);
+    expect(await screen.findByText("RR ID: rr-1")).toBeVisible();
+    expect(screen.getByText(/Workspace relationship: loading/)).toBeVisible();
+    pendingWorkspace.resolve(verifiedWorkspace);
+    await screen.findByText(/Verified existing workspace: is-rr-1/);
+  });
+
+  it("renders an honest unavailable line when the workspace read rejects", async () => {
+    render(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.reject(new Error("transport")) })} />);
+    expect(await screen.findByText(/Workspace relationship: unavailable/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Open existing workspace/ })).not.toBeInTheDocument();
   });
 
   it("renders the honest empty state distinct from denial and failure", async () => {
@@ -178,7 +240,7 @@ describe("UT-CONSOLE-171-111: live case presentation", () => {
   it("renders the exact record with alert scope, lifecycle and attribution", async () => {
     render(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} />);
     expect(await screen.findByText("RR ID: rr-1")).toBeVisible();
-    expect(screen.getByText("Recorded lifecycle: Investigating")).toBeVisible();
+    expect(screen.getByText("Recorded lifecycle: Analyzing")).toBeVisible();
     expect(screen.getByText(/RCA target: Deployment\/api-server/)).toBeVisible();
     expect(screen.getByText("HighErrorRate")).toBeVisible();
     expect(screen.getByText("team=platform")).toBeVisible();
@@ -291,7 +353,7 @@ describe("UT-CONSOLE-171-113: auth lifecycle fencing", () => {
     const pending = deferred<InvestigationListRead>();
     const { rerender } = render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service({ list: pending.promise })} />);
     rerender(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ list: pending.promise })} />);
-    pending.resolve({ status: "ready", rows: [{ id: "rr-stale", alert: { signalName: "x" } }], provenance: { source: "s", observedAt } });
+    pending.resolve({ status: "ready", rows: [{ id: "rr-stale", name: "rr-stale", namespace: "", alert: { signalName: "x" } }], provenance: { source: "s", observedAt } });
     await screen.findByText("RR ID: rr-1");
     expect(screen.queryByText("rr-stale")).not.toBeInTheDocument();
   });

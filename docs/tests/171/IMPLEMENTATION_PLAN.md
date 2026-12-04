@@ -165,6 +165,25 @@ component-level coverage of the same behaviors if the lane proves brittle.
 is deployment-variable — out of scope here, the forbidden state is the honest
 rendering and live-lane qualification belongs to #184/#215.
 
+## 7. Plan-review disposition
+
+**Loop 1** (verdict PLAN NEEDS CHANGES, 7 findings — all addressed): (1)
+fixture-fallback authorization record added; (2) `-32002` attribution
+corrected to a console-internal convention, 401 is the verified upstream
+signal; (3) unknown-phase policy inverted — verbatim rendering, exclusion
+only for structural malformation, loaded count defined post-exclusion; (4)
+unreachable e2e fallback assertion dropped to component level; (5) PR #220
+conflict surface expanded and incarnation decision recorded; (6) 10s read
+deadline added; (7) fence markers map onto `unavailable`, no ninth state.
+
+**Loop 2** (verdict PLAN NEEDS CHANGES, 1 major + 3 minors — all addressed):
+(1) the authorization record no longer cites the private dispatch as a public
+source; it rests on the PR description quote plus a design-owner sign-off
+request with a `NotLiveReadyScreen` swap as the fallback; (2) the auth-loss
+unit test now exercises 401 as the primary case; (3) empty-string phase
+renders an explicit "not yet recorded" marker; (4) filters are a recorded
+deferral with rationale, not an omission.
+
 ## 8. REST-contract migration (kubernaut#2763, merged 2026-12-04)
 
 The frozen wire contract landed as kubernaut PR #2763. This slice swaps the
@@ -185,22 +204,3 @@ state mapping, exact-identity, withheld-workspace, cursor continuation);
 component tests for the new fields, Load More, and the workspace affordance;
 the mocked production e2e swaps the /mcp JSON-RPC mocks for the REST
 contract surface.
-
-## 7. Plan-review disposition
-
-**Loop 1** (verdict PLAN NEEDS CHANGES, 7 findings — all addressed): (1)
-fixture-fallback authorization record added; (2) `-32002` attribution
-corrected to a console-internal convention, 401 is the verified upstream
-signal; (3) unknown-phase policy inverted — verbatim rendering, exclusion
-only for structural malformation, loaded count defined post-exclusion; (4)
-unreachable e2e fallback assertion dropped to component level; (5) PR #220
-conflict surface expanded and incarnation decision recorded; (6) 10s read
-deadline added; (7) fence markers map onto `unavailable`, no ninth state.
-
-**Loop 2** (verdict PLAN NEEDS CHANGES, 1 major + 3 minors — all addressed):
-(1) the authorization record no longer cites the private dispatch as a public
-source; it rests on the PR description quote plus a design-owner sign-off
-request with a `NotLiveReadyScreen` swap as the fallback; (2) the auth-loss
-unit test now exercises 401 as the primary case; (3) empty-string phase
-renders an explicit "not yet recorded" marker; (4) filters are a recorded
-deferral with rationale, not an omission.

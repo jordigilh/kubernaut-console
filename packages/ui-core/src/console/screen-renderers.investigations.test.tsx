@@ -17,7 +17,7 @@ const observedAt = "2026-12-04T12:00:00Z";
 
 const readyList: InvestigationListRead = {
   status: "ready",
-  rows: [{ id: "rr-1", namespace: "kubernaut-system", phase: "Investigating", target: "Deployment/api-server", alert: { signalName: "HighErrorRate" } }],
+  rows: [{ id: "rr-1", name: "rr-1", namespace: "kubernaut-system", phase: "Analyzing", target: "Deployment/api-server", alert: { signalName: "HighErrorRate" } }],
   provenance: { source: "remediation-request", observedAt },
   hasMore: false,
 };

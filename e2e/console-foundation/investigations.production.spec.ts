@@ -23,7 +23,7 @@ const contractCase = (overrides: Record<string, unknown> = {}): Record<string, u
     alert: { signal_name: "HighErrorRate", severity: "warning", signal_type: "prometheus" },
   },
   lifecycle: {
-    overall_phase: "Investigating",
+    overall_phase: "Analyzing",
     phase_progress: { processing_start_time: observedAt },
     conditions: [{ type: "Progressing", status: "True" }],
     completion_status: {},
@@ -40,8 +40,9 @@ const contractCase = (overrides: Record<string, unknown> = {}): Record<string, u
 // nested case detail; build rows separately for clarity.
 const listRow = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: "rr-e2e-a",
+  name: "rr-e2e-a",
   namespace: "kubernaut-system",
-  phase: "Investigating",
+  phase: "Analyzing",
   target: "Deployment/api-server",
   alert: { signal_name: "HighErrorRate", severity: "warning" },
   started_at: observedAt,
@@ -53,8 +54,7 @@ const listEnvelope = (overrides: Record<string, unknown> = {}): Record<string, u
   source: "remediation-request",
   observed_at: observedAt,
   completeness: "complete",
-  cases: [listRow(), listRow({ id: "rr-e2e-b", phase: undefined, target: undefined, alert: { signal_name: "DiskPressure" }, started_at: undefined })],
-  paging: { limit: 50, has_more: false },
+  cases: [listRow(), listRow({ id: "rr-e2e-b", name: "rr-e2e-b", phase: undefined, target: undefined, alert: { signal_name: "DiskPressure" }, started_at: undefined })],  paging: { limit: 50, has_more: false },
   ...overrides,
 });
 
@@ -99,8 +99,8 @@ test("renders the live recorded-investigations list with honest paging", async (
 test("appends continuation pages through the opaque cursor only", async ({ page }) => {
   // Registration order matters (most recent wins): the cursor-specific route
   // is registered last so it takes precedence over the bare first-page one.
-  await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope({ cases: [listRow(), listRow({ id: "rr-e2e-b", alert: { signal_name: "DiskPressure" } })], paging: { limit: 2, has_more: true, next_cursor: "v1:2" } })));
-  await page.route(`**${CASES}?cursor=v1%3A2`, (route) => fulfill(route, 200, listEnvelope({ cases: [listRow({ id: "rr-e2e-c" })], paging: { limit: 2, has_more: false } })));
+  await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope({ cases: [listRow(), listRow({ id: "rr-e2e-b", name: "rr-e2e-b", alert: { signal_name: "DiskPressure" } })], paging: { limit: 2, has_more: true, next_cursor: "v1:2" } })));
+  await page.route(`**${CASES}?cursor=v1%3A2`, (route) => fulfill(route, 200, listEnvelope({ cases: [listRow({ id: "rr-e2e-c", name: "rr-e2e-c" })], paging: { limit: 2, has_more: false } })));
   await page.goto("/investigations");
   await expect(page.getByText("Loaded cases: 2")).toBeVisible();
   await expect(page.getByText(/More cases may exist/)).toBeVisible();
@@ -114,7 +114,7 @@ test("drills in to the exact recorded case and renders the verified workspace af
   await page.goto("/investigations/case/rr-e2e-a");
   await expect(page.getByRole("heading", { name: "Recorded case", level: 1 })).toBeVisible();
   await expect(page.getByText("RR ID: rr-e2e-a")).toBeVisible();
-  await expect(page.getByText("Recorded lifecycle: Investigating")).toBeVisible();
+  await expect(page.getByText("Recorded lifecycle: Analyzing")).toBeVisible();
   await expect(page.getByText("HighErrorRate")).toBeVisible();
   await expect(page.getByText(/operator-a at 2026-12-04T12:00:00Z \(mutation attribution only\)/)).toBeVisible();
   await expect(page.getByText(/Related records: not supplied by this read/)).toBeVisible();

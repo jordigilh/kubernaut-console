@@ -24,8 +24,8 @@ const listEnvelope = (overrides: Record<string, unknown> = {}) => ({
   observed_at: observedAt,
   completeness: "complete",
   cases: [
-    { id: "rr-1", namespace: "kubernaut-system", phase: "Investigating", target: "Deployment/api-server", alert: { signal_name: "HighErrorRate", severity: "warning", signal_type: "prometheus" }, started_at: observedAt },
-    { id: "rr-2", namespace: "kubernaut-system", alert: { signal_name: "DiskPressure" } },
+    { id: "rr-1", name: "rr-1", namespace: "kubernaut-system", phase: "Analyzing", target: "Deployment/api-server", alert: { signal_name: "HighErrorRate", severity: "warning", signal_type: "prometheus" }, started_at: observedAt },
+    { id: "rr-2", name: "rr-2", namespace: "kubernaut-system", alert: { signal_name: "DiskPressure" } },
   ],
   paging: { limit: 50, has_more: false },
   ...overrides,
@@ -41,7 +41,7 @@ const caseRecord = (overrides: Record<string, unknown> = {}) => ({
     alert: { signal_name: "HighErrorRate", severity: "warning", signal_type: "prometheus", signal_source: "alertmanager", signal_labels: { team: "platform" }, firing_time: observedAt },
   },
   lifecycle: {
-    overall_phase: "Investigating",
+    overall_phase: "Analyzing",
     phase_progress: { processing_start_time: observedAt },
     conditions: [{ type: "Progressing", status: "True", reason: "Active", last_transition_time: observedAt }],
     completion_status: {},
@@ -85,7 +85,7 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
     expect(fetchImpl).toHaveBeenCalledWith(INVESTIGATIONS_CASES_PATH, expect.objectContaining({ method: "GET" }));
     expect(result.status).toBe("ready");
     expect(result.rows).toHaveLength(2);
-    expect(result.rows?.[0]).toMatchObject({ id: "rr-1", phase: "Investigating", target: "Deployment/api-server" });
+    expect(result.rows?.[0]).toMatchObject({ id: "rr-1", phase: "Analyzing", target: "Deployment/api-server" });
     expect(result.rows?.[0]?.alert).toEqual({ signalName: "HighErrorRate", severity: "warning", signalType: "prometheus" });
     // An absent phase stays absent (the not-yet-reconciled marker), never coerced.
     expect(result.rows?.[1]?.phase).toBeUndefined();
@@ -167,8 +167,8 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
   it("accepts list rows with optional fields present and absent", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
       cases: [
-        { id: "rr-full", namespace: "ns", phase: "Completed", target: "Pod/x", alert: { signal_name: "A", severity: "critical", signal_type: "prom" }, started_at: observedAt, completed_at: observedAt },
-        { id: "rr-min", alert: { signal_name: "B" } },
+        { id: "rr-full", name: "rr-full", namespace: "ns", phase: "Completed", target: "Pod/x", alert: { signal_name: "A", severity: "critical", signal_type: "prom" }, started_at: observedAt, completed_at: observedAt },
+        { id: "rr-min", name: "rr-min", namespace: "", alert: { signal_name: "B" } },
       ],
       paging: { limit: 2, has_more: true },
     })));
@@ -212,6 +212,103 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
       expect(result.status).toBe("unavailable");
       expect(result.record).toBeUndefined();
     }
+  });
+
+  it("rejects present non-enum phases and missing required row fields", async () => {
+    const row = (overrides: Record<string, unknown> = {}) => ({ id: "rr-1", name: "rr-1", namespace: "ns", phase: "Analyzing", alert: { signal_name: "x" }, ...overrides });
+    const invalid = [
+      listEnvelope({ cases: [row({ phase: "Investigating" })] }),
+      listEnvelope({ cases: [{ id: "rr-1", name: "rr-1", alert: { signal_name: "x" } }] }),
+      listEnvelope({ cases: [{ id: "rr-1", namespace: "ns", alert: { signal_name: "x" } }] }),
+      listEnvelope({ paging: { limit: 0, has_more: false } }),
+      listEnvelope({ paging: { limit: 201, has_more: false } }),
+    ];
+    for (const body of invalid) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readList();
+      expect(result.status).toBe("unavailable");
+    }
+    const badPhase = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, overall_phase: "Investigating" } }) })))).readCase("rr-1");
+    expect(badPhase.status).toBe("unavailable");
+  });
+
+  it("rejects over-long and malformed case references client-side", async () => {
+    const fetchImpl = vi.fn();
+    const long = "a".repeat(254);
+    const result = await makeRead(fetchImpl).readCase(long);
+    expect(result.status).toBe("missing");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("surfaces the server's safe error message on non-OK responses", async () => {
+    const forbidden = await makeRead(vi.fn().mockResolvedValue(jsonResponse(403, { state: "forbidden", message: "Capability not granted." }))).readList();
+    expect(forbidden.status).toBe("forbidden");
+    expect(forbidden.message).toBe("Capability not granted.");
+    const unavailable = await makeRead(vi.fn().mockResolvedValue(jsonResponse(503, { state: "unavailable", message: "Not wired." }))).readList();
+    expect(unavailable.message).toBe("Not wired.");
+  });
+
+  it("requires the verification method on the workspace envelope", async () => {
+    const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ verification: { outcome: "verified" } })))).readWorkspace("rr-1");
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("maps a 200 body carrying a non-success state to that state with data withheld", async () => {
+    for (const [state, expected] of [["unavailable", "unavailable"], ["forbidden", "forbidden"], ["not_found", "missing"]] as const) {
+      const listResult = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state, cases: undefined, paging: undefined })))).readList();
+      expect(listResult.status).toBe(expected);
+      expect(listResult.rows).toBeUndefined();
+      const caseResult = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ state, case: undefined, freshness: undefined })))).readCase("rr-1");
+      expect(caseResult.status).toBe(expected);
+      expect(caseResult.record).toBeUndefined();
+      const workspaceResult = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ state, verification: undefined, workspace: undefined, rr_id: undefined })))).readWorkspace("rr-1");
+      expect(workspaceResult.status).toBe(expected);
+      expect(workspaceResult.workspace).toBeUndefined();
+    }
+  });
+
+  it("rejects an invalid cursor pattern and covers the alert-scope optional fields", async () => {
+    const badCursor = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 50, has_more: true, next_cursor: "garbage" } })))).readList();
+    expect(badCursor.status).toBe("unavailable");
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({ spec: { ...caseRecord().spec, alert: { signal_name: "x", signal_source: "alertmanager", signal_fingerprint: "abc123" } } }),
+    })));
+    const result = await makeRead(fetchImpl).readCase("rr-1");
+    expect(result.status).toBe("ready");
+    expect(result.record?.alert.signalSource).toBe("alertmanager");
+    expect(result.record?.alert.signalFingerprint).toBe("abc123");
+  });
+
+  it("accepts operator attribution without the DS enrichment and vice versa", async () => {
+    const withoutDs = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({ attribution: { operator_audit: { last_modified_by: "a" }, not_recorded: ["audit_recorded"] } }),
+    })))).readCase("rr-1");
+    expect(withoutDs.status).toBe("ready");
+    expect(withoutDs.record?.operatorAudit?.lastModifiedBy).toBe("a");
+    expect(withoutDs.record?.operatorAudit?.lastModifiedAt).toBeUndefined();
+    expect(withoutDs.record?.auditRecorded).toBeUndefined();
+    const withoutOperator = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({ attribution: { operator_audit: null, audit_recorded: { acting_users: [], truncated: true }, not_recorded: ["operator_audit"] } }),
+    })))).readCase("rr-1");
+    expect(withoutOperator.status).toBe("ready");
+    expect(withoutOperator.record?.auditRecorded).toEqual({ initiator: undefined, actingUsers: [], truncated: true });
+  });
+
+  it("fails closed on degenerate bodies and a token provider that never settles", async () => {
+    const degenerate: unknown[] = [
+      "not json at all",
+      { state: "success" },
+      listEnvelope({ cases: ["not-a-row"] }),
+      listEnvelope({ cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: "not-an-object" }] }),
+      listEnvelope({ cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: { signal_name: "" } }] }),
+    ];
+    for (const body of degenerate) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readList();
+      expect(result.status).toBe("unavailable");
+    }
+    const neverToken = createInvestigationsRead({ fetchImpl: vi.fn(), getToken: () => new Promise<string>(() => undefined), timeoutMs: 5 });
+    const timedOut = await neverToken.readList();
+    expect(timedOut.status).toBe("unavailable");
+    expect(timedOut.message).toContain("timed out");
   });
 
   it("maps typed HTTP failures to their honest states with no data", async () => {
@@ -293,7 +390,7 @@ describe("UT-CONSOLE-171-102: case wire mapping", () => {
   it("fails closed on malformed records but keeps identity mismatch as missing", async () => {
     const invalid = [
       caseEnvelope({ case: { id: "rr-1" } }),
-      caseEnvelope({ case: caseRecord({ lifecycle: { overall_phase: "x" } }) }),
+      caseEnvelope({ case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, overall_phase: "NotAPhase" } }) }),
       caseEnvelope({ case: caseRecord({ attribution: { not_recorded: "x" } }) }),
       caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, alert: { severity: "x" } } }) }),
       caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, firing_time: "not-a-date" } }) }),
