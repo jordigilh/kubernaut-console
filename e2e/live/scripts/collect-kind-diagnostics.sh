@@ -233,11 +233,22 @@ collect_kind_logs() {
     || echo "kind export logs failed for ${cluster_name}" >&2
   # The must-gather already covers platform-namespace logs; keep only the
   # kubernaut-workflows pod logs (the WFE jobs) from the node export so the
-  # artifact does not duplicate the must-gather's content.
-  if [[ -d "${directory}/kind-logs" ]]; then
-    find "${directory}/kind-logs/pods" -maxdepth 1 -mindepth 1 -type d \
+  # artifact does not duplicate the must-gather's content. kind export logs
+  # writes one directory per node (kind-logs/<node>/pods/<ns>_<pod>_<uid>/…
+  # and kind-logs/<node>/containers/<pod>_<ns>_<container>-<id>.log), so the
+  # prune must run inside each node directory, not at kind-logs/pods (run
+  # 46770457059: that path never existed, the prune was a no-op, and raw
+  # mcp-system logs reached the artifact scan).
+  local node_dir
+  for node_dir in "${directory}/kind-logs"/*/; do
+    [[ -d "${node_dir}pods" ]] || continue
+    find "${node_dir}pods" -maxdepth 1 -mindepth 1 -type d \
       ! -name 'kubernaut-workflows_*' -exec rm -rf {} + 2>/dev/null || true
-  fi
+    if [[ -d "${node_dir}containers" ]]; then
+      find "${node_dir}containers" -maxdepth 1 -mindepth 1 -type f \
+        ! -name '*_kubernaut-workflows_*' -exec rm -f {} + 2>/dev/null || true
+    fi
+  done
 }
 
 # must-gather runs its own sanitizer, but the lane's upload scan is
@@ -254,8 +265,14 @@ redact_must_gather_output() {
     find "$directory" -type f -name "*.pre-sanitize" -delete
     while IFS= read -r -d '' file; do
       # Skip binaries and oversized files; sed on them would corrupt or stall.
-      [[ "$(wc -c <"$file")" -gt 2097152 ]] && continue
-      grep -Iq . "$file" 2>/dev/null || continue
+      if [[ "$(wc -c <"$file")" -gt 2097152 ]]; then
+        printf 'redaction skipped (oversize): %s\n' "$file" >&2
+        continue
+      fi
+      if ! grep -Iq . "$file" 2>/dev/null; then
+        printf 'redaction skipped (binary): %s\n' "$file" >&2
+        continue
+      fi
       redact <"$file" >"${file}.redacted" 2>/dev/null && mv "${file}.redacted" "$file"
       # Post-redaction audit aid: if a credential-assignment shape survives
       # redaction, log the file, line, and KEY (never the value) so the
