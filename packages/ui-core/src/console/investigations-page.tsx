@@ -138,7 +138,16 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
     if (isCase) {
       const request = { kind: "case" as const, caseId: caseId ?? "" };
       const apply = (read: InvestigationCaseRead | null) => {
-        if (!cancelled && !signedOut.current) setLive({ request, read, workspace: null });
+        if (!cancelled && !signedOut.current) {
+          // Functional and identity-guarded: a workspace relationship that
+          // already settled (the relationship read can finish first) is
+          // preserved when the case read settles later — the settlement
+          // order must not decide whether the affordance or the honest
+          // failure line renders.
+          setLive((previous) => isCaseState(previous) && previous.request.caseId === (caseId ?? "")
+            ? { ...previous, read, workspace: previous.workspace }
+            : { request, read, workspace: null });
+        }
       };
       apply(null);
       readInvestigations.readCase(caseId ?? "").then((read) => {
@@ -254,6 +263,16 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
     setLive((previous) => isListState(previous) && previous.epoch === epoch ? { ...previous, loadingMore: true, continuationMessage: undefined } : previous);
     try {
       const page = await readInvestigations.readList({ cursor });
+      if (page.status === "forbidden") {
+        // A forbidden continuation means the server no longer authorizes the
+        // list capability: the previously loaded rows are no longer
+        // authorized data and are cleared (AC-6), matching the first-page
+        // forbidden treatment.
+        setLive((previous) => isListState(previous) && previous.epoch === epoch
+          ? { ...previous, read: page, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false }
+          : previous);
+        return;
+      }
       if (page.status !== "ready" && page.status !== "partial" && page.status !== "stale" && page.status !== "empty") {
         // A failed continuation keeps the loaded rows and names the failure;
         // it never replaces them with an error-only view.
@@ -265,9 +284,20 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
       setLive((previous) => isListState(previous) && previous.epoch === epoch
         ? {
             ...previous,
-            // Continuation rows append; the first page's status and
-            // provenance stay authoritative for the read.
-            rows: [...previous.rows, ...(page.rows ?? [])],
+            // Continuation rows append, merged by case id: the contract's
+            // page drift may re-serve a row across pages, and a duplicate
+            // id must not double-count or duplicate a React key. The cursor
+            // still advances when a page carries only already-loaded cases.
+            rows: (() => {
+              const seen = new Set(previous.rows.map((row) => row.id));
+              const merged = [...previous.rows];
+              for (const row of page.rows ?? []) {
+                if (seen.has(row.id)) continue;
+                seen.add(row.id);
+                merged.push(row);
+              }
+              return merged;
+            })(),
             nextCursor: page.nextCursor,
             hasMore: page.hasMore === true,
             loadingMore: false,

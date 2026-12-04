@@ -314,8 +314,8 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
   });
 
   it("rejects detail records missing the schema-required name or namespace", async () => {
-    for (const omit of [["name"], ["namespace"]] as const) {
-      const body = caseEnvelope({ case: Object.fromEntries(Object.entries(caseRecord()).filter(([key]) => !omit.includes(key))) });
+    for (const omit of [["name"], ["namespace"]] as readonly (readonly string[])[]) {
+      const body = caseEnvelope({ case: Object.fromEntries(Object.entries(caseRecord()).filter(([key]) => !omit.includes(key as string))) });
       const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readCase("rr-1");
       expect(result.status).toBe("unavailable");
       expect(result.record).toBeUndefined();

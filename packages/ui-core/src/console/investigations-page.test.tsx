@@ -9,7 +9,7 @@
 // relationship; the fallback is synthetic-labeled and never presented as
 // live.
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { InvestigationsPage } from "./investigations-page";
@@ -158,9 +158,12 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
     // Route change to a case while the continuation is in flight.
     rerender(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={paged} />);
     expect(await screen.findByText("RR ID: rr-1")).toBeVisible();
-    // The late continuation resolves: it must not replace the case state.
-    continuation.resolve({ status: "ready", rows: [{ id: "rr-3", name: "rr-3", namespace: "", alert: { signalName: "Later" } }], provenance: { source: "remediation-request", observedAt }, hasMore: false });
-    await waitFor(() => expect(screen.getByText("RR ID: rr-1")).toBeVisible());
+    // The late continuation resolves inside an awaited act so the commit is
+    // flushed before asserting it was ignored.
+    await act(async () => {
+      continuation.resolve({ status: "ready", rows: [{ id: "rr-3", name: "rr-3", namespace: "", alert: { signalName: "Later" } }], provenance: { source: "remediation-request", observedAt }, hasMore: false });
+    });
+    expect(screen.getByText("RR ID: rr-1")).toBeVisible();
     expect(screen.queryByText("rr-3")).not.toBeInTheDocument();
   });
 
@@ -192,8 +195,10 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
     // in flight; the late continuation must not re-append the old rows.
     notifyAuthLifecycleChanged();
     expect(await screen.findByText("rr-fresh")).toBeVisible();
-    continuation.resolve({ status: "ready", rows: [{ id: "rr-stale", name: "rr-stale", namespace: "", alert: { signalName: "x" } }], provenance: { source: "remediation-request", observedAt }, hasMore: false });
-    await waitFor(() => expect(screen.getByText("Loaded cases: 1")).toBeVisible());
+    await act(async () => {
+      continuation.resolve({ status: "ready", rows: [{ id: "rr-stale", name: "rr-stale", namespace: "", alert: { signalName: "x" } }], provenance: { source: "remediation-request", observedAt }, hasMore: false });
+    });
+    expect(screen.getByText("Loaded cases: 1")).toBeVisible();
     expect(screen.queryByText("rr-stale")).not.toBeInTheDocument();
     expect(screen.queryByText(/rr-1|rr-2/)).not.toBeInTheDocument();
   });
@@ -261,6 +266,66 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "kubernaut-console-auth-notification", newValue: "not json" }));
     await waitFor(() => expect(screen.getByText("Loaded cases: 2")).toBeVisible());
     expect(reads).toBe(1);
+  });
+
+  it("clears loaded rows when a continuation is forbidden (AC-6)", async () => {
+    const pageOne: InvestigationListRead = { ...readyList, hasMore: true, nextCursor: "v1:3" };
+    const paged: InvestigationsReadService = {
+      readList: (request) => (request?.cursor ? Promise.resolve({ status: "forbidden", message: "Capability not granted." }) : Promise.resolve(pageOne)),
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={paged} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more cases" }));
+    });
+    expect(await screen.findByText("Investigation: Access denied")).toBeVisible();
+    expect(screen.queryByText(/Loaded cases:|rr-1|rr-2/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more cases" })).not.toBeInTheDocument();
+  });
+
+  it("merges continuation rows by case id across page drift", async () => {
+    const pageOne: InvestigationListRead = { ...readyList, hasMore: true, nextCursor: "v1:3" };
+    // Page drift re-serves rr-2 from page one alongside a new row.
+    const pageTwo: InvestigationListRead = {
+      status: "ready",
+      rows: [{ id: "rr-2", name: "rr-2", namespace: "", alert: { signalName: "DiskPressure" } }, { id: "rr-3", name: "rr-3", namespace: "", alert: { signalName: "Later" } }],
+      provenance: { source: "remediation-request", observedAt },
+      hasMore: false,
+    };
+    const paged: InvestigationsReadService = {
+      readList: (request) => (request?.cursor ? Promise.resolve(pageTwo) : Promise.resolve(pageOne)),
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={paged} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more cases" }));
+    });
+    expect(await screen.findByText("Loaded cases: 3")).toBeVisible();
+    expect(screen.getAllByText("rr-2")).toHaveLength(1);
+  });
+
+  it("preserves a workspace relationship that settles before the case read", async () => {
+    const caseRead = deferred<InvestigationCaseRead>();
+    const delayed: InvestigationsReadService = {
+      readList: () => Promise.resolve(readyList),
+      readCase: () => caseRead.promise,
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={delayed} />);
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    // The relationship settles first (stored in state, not yet rendered —
+    // the case view renders only with the record); the case read settles
+    // later and must not discard the settled relationship.
+    await act(async () => {
+      caseRead.resolve(readyCase);
+    });
+    expect(await screen.findByText("RR ID: rr-1")).toBeVisible();
+    expect(screen.getByText(/Verified existing workspace: is-rr-1/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open existing workspace rr-1" })).toBeVisible();
   });
 
   it("renders the honest empty state distinct from denial and failure", async () => {

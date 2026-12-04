@@ -87,6 +87,9 @@ vi.mock("@kubernaut/ui-core", () => ({
       readWorkspace: async () => ({ status: "unavailable" as const }),
     };
   },
+  // #171: the auth-lifecycle fence is a pass-through for these chat-gate
+  // tests (no notification fires without a host auth transition).
+  fenceInvestigationsReadService: (service: unknown) => service,
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},

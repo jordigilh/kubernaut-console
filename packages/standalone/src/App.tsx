@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead, createInvestigationsReadService } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -72,7 +72,7 @@ const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.get
 // until it ships, installs without the capability grant fail closed to an
 // honest forbidden state — never a fixture fallback. Related-record
 // projections remain tracked in the kubernaut#2565/#2589 follow-ups.
-const investigationsRead = createInvestigationsReadService({ getToken: () => authProvider.getToken() });
+const investigationsRead = fenceInvestigationsReadService(createInvestigationsReadService({ getToken: () => authProvider.getToken() }));
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
