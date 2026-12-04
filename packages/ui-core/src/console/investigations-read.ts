@@ -1,335 +1,647 @@
-// Console-side live adapter for the recorded-investigation reads of #171.
+// Console-side adapter for the kubernaut#2757 REST contract (merged as
+// kubernaut PR #2763): the recorded-investigation reads of #171.
 //
-// The lane-resolved kubernaut exposes two typed MCP reads — no console REST
-// read exists for investigations (upstream kubernaut#2757 tracks the missing
-// surfaces):
-//   kubernaut_list_remediations: rows {id, namespace, name, phase, kind,
-//     target} + count. No paging metadata, no provenance, no alert scope.
-//   kubernaut_get_remediation: {id, namespace, name, phase, kind, target};
-//   the declared `detail` field is never populated upstream.
+// The OpenAPI spec (api/apifrontend/openapi/apifrontend-v1.yaml on kubernaut
+// main) is the single source of truth. Three reads, all behind
+// consoleReadChain with the shared ConsoleReadState vocabulary:
+//   GET /api/v1/console/remediation-cases            — paged case list
+//   GET /api/v1/console/remediation-cases/{rr_id}    — typed case record
+//   GET /api/v1/console/remediation-cases/{rr_id}/workspace — verified
+//                                                          relationship
 //
 // Honesty rules (implementation-readiness.md, investigation-stage-4-matrix):
-// - The list is a loaded page, never a total; the wire `count` is not
-//   trusted or displayed.
-// - `phase` is a free server string (upstream Go enum with omitempty, so ""
-//   is a legitimate not-yet-reconciled value). Unrecognized-but-string
-//   phases render verbatim as server-authoritative data; only structural
-//   malformation (missing/non-string id, non-string phase, non-string
-//   namespace/kind/target) excludes a row, yielding `partial` with the loss
-//   named.
-// - Alert scope, lifecycle history, attribution and related records are NOT
-//   supplied by these reads. They are never inferred from `target` or joined
-//   browser-side; the screens render explicit not-supplied markers.
-// - Verified wire markers are the only strings matched: `permission
-//   denied:` (checkRBAC), `not found:` (ToUserFriendlyError). `-32002` is a
-//   console-internal convention (mcp-client.ts), kept as defensive parity;
-//   HTTP 401 is the verified upstream authentication-rejection signal.
-// - A 10s deadline maps a hung transport to `unavailable` (timed out).
+// - The list is a loaded page with a conservative has_more — never a total;
+//   the opaque cursor is passed through, never synthesized or reused across
+//   filter changes.
+// - The case record carries the RR-spec-sourced alert scope, lifecycle and
+//   mutation-only attribution; a degraded DS enrichment is partial, never
+//   silently omitted; not_recorded markers render explicitly.
+// - Exact-identity binding: a detail body whose echoed id (or the workspace
+//   envelope's rr_id) does not equal the request fails closed as missing.
+// - Unverified/missing workspace outcomes withhold all session data (AC-6).
+// - The wire shape is validated strictly: a malformed or unexpected body
+//   fails closed as unavailable, never as ready-with-partial-data. The
+//   operator ClusterRole follow-up means installs without the capability
+//   grant fail closed forbidden — the honest rendering, no workaround.
 // - No retry, no cache, no fixture fallback inside this adapter.
 
-import type { McpResult } from "../lib/mcp-client";
-import { isPermissionDeniedError } from "../lib/mcp-client";
+import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 
-/** Narrow transport seam the host wires to a scoped MCP client. */
-export type InvestigationsLiveCall = (name: string, args: Record<string, string>) => Promise<McpResult>;
+export const INVESTIGATIONS_CASES_PATH = "/api/v1/console/remediation-cases";
 
-/** Upstream tracking for the reads these screens still lack. */
-export const INVESTIGATIONS_UPSTREAM_ISSUE = "kubernaut#2757";
+/** Upstream tracker for surfaces these reads still lack (related records). */
+export const INVESTIGATIONS_UPSTREAM_ISSUE = "kubernaut#2565/#2589 follow-ups";
 
-export interface InvestigationsReadOptions {
-  call: InvestigationsLiveCall;
-  /** Fired on authentication-rejection observations so the host can fence the session. */
-  onAuthLost?: () => void;
-  /** Budget across a single read; default 10s. */
-  timeoutMs?: number;
+/** Server-emitted projection states (OpenAPI ConsoleReadState). */
+type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
+const WIRE_STATES: readonly ConsoleWireState[] = ["success", "empty", "partial", "stale", "unavailable", "forbidden", "not_found"];
+
+/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
+const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+const CURSOR_PATTERN = /^v1:[1-9][0-9]*$/;
+const RR_ID_PATTERN = /^[a-z0-9._-]+$/;
+const RR_ID_MAX_LENGTH = 253;
+
+/** True for a well-formed case reference; bare dot segments are excluded. */
+function validCaseReference(id: string): boolean {
+  return RR_ID_PATTERN.test(id) && id.length <= RR_ID_MAX_LENGTH && id !== "." && id !== "..";
+}
+/** Canonical remediation phases (OpenAPI enum on both the summary and the lifecycle). */
+const PHASES: readonly string[] = ["Pending", "Processing", "Analyzing", "AwaitingApproval", "Executing", "Verifying", "Blocked", "Cancelling", "Completed", "Failed", "TimedOut", "Skipped", "Cancelled"];
+
+export interface InvestigationAlertSummary {
+  signalName: string;
+  severity?: string;
+  signalType?: string;
 }
 
-/** A recorded remediation-request row exactly as the server supplied it. */
+/** One recorded remediation-case list row exactly as the server supplied it. */
 export interface InvestigationCaseRow {
   id: string;
-  /** Server-injected controller namespace (ADR-057); identity context, never target scope. */
-  namespace: string | null;
-  /** Verbatim server phase string; "" means not yet reconciled. */
-  phase: string;
-  targetKind: string | null;
-  targetName: string | null;
+  /** Schema-required (may be empty). */
+  name: string;
+  namespace?: string;
+  phase?: string;
+  /** Composed Kind/Name target display supplied by the server. */
+  target?: string;
+  alert: InvestigationAlertSummary;
+  startedAt?: string;
+  completedAt?: string;
 }
 
-export interface InvestigationsReadProvenance {
-  source: string;
-  observedAt: string;
-}
-
-export interface InvestigationsListRead {
+export interface InvestigationListRead {
   status: ReadStatus;
   message?: string;
   /** Present for ready/partial/stale/empty; withheld otherwise. */
   rows?: readonly InvestigationCaseRow[];
-  provenance?: InvestigationsReadProvenance;
+  provenance?: { source: string; observedAt: string };
+  /** Page continuation; present only when has_more is true. */
+  nextCursor?: string;
+  hasMore?: boolean;
+}
+
+export interface InvestigationTargetScope {
+  kind?: string;
+  name?: string;
+  namespace?: string;
+  apiVersion?: string;
+}
+
+export interface InvestigationAlertScope {
+  signalName: string;
+  severity?: string;
+  signalType?: string;
+  signalSource?: string;
+  signalFingerprint?: string;
+  signalLabels?: Readonly<Record<string, string>>;
+}
+
+export interface InvestigationCaseRecord {
+  id: string;
+  namespace?: string;
+  target: InvestigationTargetScope;
+  clusterId?: string;
+  alert: InvestigationAlertScope;
+  firingTime?: string;
+  receivedTime?: string;
+  overallPhase?: string;
+  phaseProgress: Readonly<Record<string, string>>;
+  conditions: readonly { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string }[];
+  startedAt?: string;
+  completedAt?: string;
+  completionStatus: Readonly<Record<string, string | boolean>>;
+  operatorAudit?: { lastModifiedBy?: string; lastModifiedAt?: string };
+  auditRecorded?: { initiator?: string; actingUsers: readonly string[]; truncated: boolean };
+  notRecorded: readonly string[];
 }
 
 export interface InvestigationCaseRead {
   status: ReadStatus;
   message?: string;
-  record?: InvestigationCaseRow;
-  provenance?: InvestigationsReadProvenance;
+  record?: InvestigationCaseRecord;
+  provenance?: { source: string; observedAt: string };
+}
+
+export interface InvestigationWorkspaceRead {
+  status: ReadStatus;
+  message?: string;
+  /** "verified" | "unverified" | "missing" — always present on a successful read. */
+  outcome?: "verified" | "unverified" | "missing";
+  method?: string;
+  /** Present only when the outcome is verified; withheld otherwise (AC-6). */
+  workspace?: { sessionName: string; phase?: string; createdAt?: string };
+  provenance?: { source: string; observedAt: string };
+}
+
+export interface InvestigationsReadFactoryOptions {
+  /** Host auth boundary; an empty token omits the Authorization header. */
+  getToken?: () => Promise<string> | string;
+  fetchImpl?: FetchFn;
+  baseUrl?: string;
+  /** Total budget across token acquisition and the read; default 10s. */
+  timeoutMs?: number;
 }
 
 const DEFAULT_INVESTIGATIONS_TIMEOUT_MS = 10_000;
-const PERMISSION_DENIED_OBSERVATION = "permission denied";
-const NOT_FOUND_PREFIX = "not found";
-const MCP_AUTHENTICATION_REJECTION_CODE = -32002;
-/** Console-internal fence markers from scoped-mcp-client.ts. */
-const FENCE_SESSION_MARKERS = [
-  "MCP client invalidated",
-  "MCP session superseded",
-  "MCP authorization unavailable",
-  "invalid during session initialization",
-  "Invalid or uncorrelated MCP response",
-] as const;
-const FENCE_TRANSPORT_MARKER = "exceeds the configured size limit";
-
-type WireError = { code: number; message: string };
-
-const LIST_TOOL = "kubernaut_list_remediations";
-const CASE_TOOL = "kubernaut_get_remediation";
-const READ_SOURCE = "kubernaut_list_remediations / kubernaut_get_remediation (recorded investigation read)";
-
-function isErrorResult(result: McpResult): result is { error: WireError } & McpResult {
-  return Boolean(result.error && typeof result.error.code === "number" && typeof result.error.message === "string");
-}
-
-function isAuthRejection(error: WireError): boolean {
-  return error.code === 401 || error.code === MCP_AUTHENTICATION_REJECTION_CODE;
-}
-
-function isFenceSession(error: WireError): boolean {
-  return FENCE_SESSION_MARKERS.some((marker) => error.message.includes(marker));
-}
-
-function isFenceTransport(error: WireError): boolean {
-  return error.message.includes(FENCE_TRANSPORT_MARKER);
-}
-
-/** Authentication-rejection observation: classify and notify the host (host latches). */
-function observeAuthLoss(error: WireError, onAuthLost?: () => void): void {
-  if (isAuthRejection(error)) onAuthLost?.();
-}
-
-type ReadErrorClassification =
-  | { status: "forbidden"; message: string }
-  | { status: "missing"; message: string }
-  | { status: "unavailable"; message: string };
-
-function classifyReadError(error: WireError, onAuthLost?: () => void): ReadErrorClassification {
-  if (isPermissionDeniedError(error) || error.message.toLowerCase().startsWith(PERMISSION_DENIED_OBSERVATION)) {
-    return { status: "forbidden", message: error.message };
-  }
-  if (isAuthRejection(error)) {
-    observeAuthLoss(error, onAuthLost);
-    return { status: "forbidden", message: "Authentication is required for investigation reads." };
-  }
-  if (error.message.toLowerCase().startsWith(NOT_FOUND_PREFIX)) {
-    return { status: "missing", message: "The requested recorded case does not exist or is out of scope." };
-  }
-  if (isFenceTransport(error)) {
-    return { status: "unavailable", message: "The investigations transport was fenced before this read completed." };
-  }
-  if (isFenceSession(error)) {
-    return { status: "unavailable", message: "The investigations session was fenced before this read completed." };
-  }
-  return { status: "unavailable", message: error.message };
-}
-
-/** Extracts the structured tool payload from a JSON-RPC tools/call result. */
-function extractToolPayload(result: McpResult): Record<string, unknown> | null {
-  if (result.error || !result.result) return null;
-  const raw = result.result as { content?: Array<{ type?: string; text?: string }> } | Record<string, unknown>;
-  if (raw && typeof raw === "object" && Array.isArray((raw as { content?: unknown }).content)) {
-    const entries = (raw as { content: Array<unknown> }).content;
-    // Each content entry is validated before its fields are read: a null or
-    // non-object entry is skipped, never a thrown TypeError that would turn
-    // an invalid response into a rejected read instead of a fail-closed one.
-    for (const entry of entries) {
-      if (entry === null || typeof entry !== "object") continue;
-      const record = entry as { type?: unknown; text?: unknown };
-      if (record.type !== "text" || typeof record.text !== "string" || !record.text) continue;
-      try {
-        const parsed = JSON.parse(record.text) as unknown;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
-  if (raw && typeof raw === "object") return raw as Record<string, unknown>;
-  return null;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function asNullableString(value: unknown): string | null {
-  return typeof value === "string" ? (value.length > 0 ? value : null) : null;
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-/** Maps a wire row; returns null only for structural malformation. */
+function asOptionalString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function asOptionalDate(value: unknown): string | undefined {
+  return typeof value === "string" && RFC3339_PATTERN.test(value) ? value : undefined;
+}
+
+/** A present-but-malformed optional date invalidates the row (fail closed). */
+function validOptionalDate(value: unknown): boolean {
+  return value === undefined || asOptionalDate(value) !== undefined;
+}
+
+function wireState(body: unknown): ConsoleWireState | null {
+  if (!isRecord(body) || typeof body.state !== "string") return null;
+  return WIRE_STATES.includes(body.state as ConsoleWireState) ? (body.state as ConsoleWireState) : null;
+}
+
+/** Common envelope fields; strict on the source const and observed_at. */
+function parseEnvelope(body: unknown): { state: ConsoleWireState; message?: string; observedAt: string } | null {
+  if (!isRecord(body)) return null;
+  const state = wireState(body);
+  if (state === null) return null;
+  if (body.source !== "remediation-request") return null;
+  if (typeof body.observed_at !== "string" || !RFC3339_PATTERN.test(body.observed_at)) return null;
+  return { state, message: asOptionalString(body.message), observedAt: body.observed_at };
+}
+
+function stateOnly(state: ConsoleWireState): ReadStatus | null {
+  const map: Partial<Record<ConsoleWireState, ReadStatus>> = {
+    unavailable: "unavailable",
+    forbidden: "forbidden",
+    not_found: "missing",
+  };
+  return map[state] ?? null;
+}
+
+function alertSummary(value: unknown): InvestigationAlertSummary | null {
+  if (!isRecord(value)) return null;
+  // signal_name is schema-required but may be EMPTY (a target-only RR yields
+  // an empty scope with provenance); only missing/non-string is malformed.
+  if (typeof value.signal_name !== "string") return null;
+  return {
+    signalName: value.signal_name,
+    severity: asOptionalString(value.severity),
+    signalType: asOptionalString(value.signal_type),
+  };
+}
+
 function wireRow(item: unknown): InvestigationCaseRow | null {
   if (!isRecord(item)) return null;
   const id = item.id;
   if (typeof id !== "string" || id.trim() === "") return null;
-  // An absent phase key is a legitimate not-yet-reconciled record (upstream
-  // OverallPhase is omitempty on the CRD and the summary DTO may omit it);
-  // it renders as the explicit "Not yet recorded" marker. A present
-  // non-string phase is structural malformation. An unrecognized-but-string
-  // phase renders verbatim as server-authoritative data.
-  const phase = item.phase === undefined ? "" : item.phase;
-  if (typeof phase !== "string") return null;
-  if (item.namespace !== undefined && item.namespace !== null && typeof item.namespace !== "string") return null;
-  if (item.kind !== undefined && item.kind !== null && typeof item.kind !== "string") return null;
-  if (item.target !== undefined && item.target !== null && typeof item.target !== "string") return null;
-  return {
-    id,
-    namespace: asNullableString(item.namespace),
-    phase,
-    targetKind: asNullableString(item.kind),
-    targetName: asNullableString(item.target),
-  };
-}
-
-function outcome<T extends InvestigationsListRead | InvestigationCaseRead>(read: T): T {
-  return read;
-}
-
-/** Race one read against the deadline; a hung transport fails closed. */
-async function withDeadline<T>(work: Promise<T>, timeoutMs: number, onTimeout: () => T): Promise<T> {
-  let timedOut = false;
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<T>((resolve) => {
-    timeoutId = setTimeout(() => {
-      timedOut = true;
-      resolve(onTimeout());
-    }, timeoutMs);
-  });
-  try {
-    return await Promise.race([work, deadline]);
-  } finally {
-    if (timeoutId !== undefined) clearTimeout(timeoutId);
-    // A settled-but-discarded work promise must not reject unhandled.
-    if (timedOut) void work.catch(() => undefined);
+  // namespace and name are schema-required (present strings; empty is legal).
+  if (typeof item.namespace !== "string" || typeof item.name !== "string") return null;
+  // phase is the canonical enum; absent stays absent (the not-yet-reconciled
+  // marker) but a present non-enum value fails closed, never renders.
+  let phase: string | undefined;
+  if (item.phase !== undefined) {
+    if (typeof item.phase !== "string" || !PHASES.includes(item.phase)) return null;
+    phase = item.phase;
   }
+  const alert = alertSummary(item.alert);
+  if (alert === null) return null;
+  if (!validOptionalDate(item.started_at) || !validOptionalDate(item.completed_at)) return null;
+  const row: InvestigationCaseRow = { id, name: item.name, alert, phase };
+  const namespace = asOptionalString(item.namespace);
+  if (namespace !== undefined) row.namespace = namespace;
+  const target = asOptionalString(item.target);
+  if (target !== undefined) row.target = target;
+  const startedAt = asOptionalDate(item.started_at);
+  if (startedAt !== undefined) row.startedAt = startedAt;
+  const completedAt = asOptionalDate(item.completed_at);
+  if (completedAt !== undefined) row.completedAt = completedAt;
+  return row;
+}
+
+function alertScope(value: unknown): InvestigationAlertScope | null {
+  if (!isRecord(value)) return null;
+  // signal_name is schema-required but may be EMPTY (a target-only RR yields
+  // an empty scope with provenance); only missing/non-string is malformed.
+  if (typeof value.signal_name !== "string") return null;
+  const scope: InvestigationAlertScope = { signalName: value.signal_name };
+  const severity = asOptionalString(value.severity);
+  if (severity !== undefined) scope.severity = severity;
+  const signalType = asOptionalString(value.signal_type);
+  if (signalType !== undefined) scope.signalType = signalType;
+  const signalSource = asOptionalString(value.signal_source);
+  if (signalSource !== undefined) scope.signalSource = signalSource;
+  const signalFingerprint = asOptionalString(value.signal_fingerprint);
+  if (signalFingerprint !== undefined) scope.signalFingerprint = signalFingerprint;
+  if (value.signal_labels !== undefined) {
+    if (!isRecord(value.signal_labels)) return null;
+    const labels: Record<string, string> = {};
+    for (const [key, labelValue] of Object.entries(value.signal_labels)) {
+      if (typeof labelValue !== "string") return null;
+      labels[key] = labelValue;
+    }
+    scope.signalLabels = labels;
+  }
+  return scope;
+}
+
+function targetScope(value: unknown): InvestigationTargetScope | null {
+  if (!isRecord(value)) return null;
+  const target: InvestigationTargetScope = {};
+  const kind = asOptionalString(value.kind);
+  if (kind !== undefined) target.kind = kind;
+  const name = asOptionalString(value.name);
+  if (name !== undefined) target.name = name;
+  const namespace = asOptionalString(value.namespace);
+  if (namespace !== undefined) target.namespace = namespace;
+  const apiVersion = asOptionalString(value.api_version);
+  if (apiVersion !== undefined) target.apiVersion = apiVersion;
+  return target;
+}
+
+/** Typed completion-status projection (documented fields only, {} valid). */
+function completionStatusProjection(value: Record<string, unknown>): InvestigationCaseRecord["completionStatus"] | null {
+  const projection: Record<string, string | boolean> = {};
+  for (const [key, fieldValue] of Object.entries(value)) {
+    switch (key) {
+      case "outcome":
+      case "failure_phase":
+      case "failure_reason":
+      case "timeout_phase":
+        if (typeof fieldValue !== "string") return null;
+        projection[key] = fieldValue;
+        break;
+      case "requires_manual_review":
+        if (typeof fieldValue !== "boolean") return null;
+        projection[key] = fieldValue;
+        break;
+      default:
+        // The schema allows no other field (additionalProperties: false).
+        return null;
+    }
+  }
+  return projection;
+}
+
+function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecord | null {
+  if (!isRecord(value)) return null;
+  const id = value.id;
+  // Exact-identity binding: the resolved case must equal the request.
+  if (typeof id !== "string" || id !== requestedId) return null;
+  // name and namespace are schema-required (present strings; empty is legal).
+  if (typeof value.name !== "string" || typeof value.namespace !== "string") return null;
+  const alert = alertScope(value.spec ? (value.spec as Record<string, unknown>).alert : undefined);
+  const target = targetScope(value.spec ? (value.spec as Record<string, unknown>).target : undefined);
+  if (!isRecord(value.spec) || alert === null || target === null) return null;
+  const lifecycle = value.lifecycle;
+  if (!isRecord(lifecycle)) return null;
+  const progress = lifecycle.phase_progress;
+  if (!isRecord(progress)) return null;
+  for (const time of Object.values(progress)) {
+    if (time !== undefined && (typeof time !== "string" || !RFC3339_PATTERN.test(time))) return null;
+  }
+  if (!Array.isArray(lifecycle.conditions)) return null;
+  const conditions: { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string }[] = [];
+  for (const condition of lifecycle.conditions) {
+    if (!isRecord(condition) || typeof condition.type !== "string" || typeof condition.status !== "string") return null;
+    conditions.push({
+      type: condition.type,
+      status: condition.status,
+      reason: asOptionalString(condition.reason),
+      message: asOptionalString(condition.message),
+      lastTransitionTime: asOptionalDate(condition.last_transition_time),
+    });
+  }
+  if (!isRecord(lifecycle.completion_status)) return null;
+  if (!isRecord(value.attribution)) return null;
+  // operator_audit is the schema-required key; its value may be null (the
+  // explicit not-recorded marker).
+  if (!("operator_audit" in value.attribution)) return null;
+  // not_recorded is optional; absent means no markers. A present non-array
+  // (including null) or non-string marker is malformed.
+  const notRecordedWire = value.attribution.not_recorded;
+  let notRecorded: string[];
+  if (notRecordedWire === undefined) {
+    notRecorded = [];
+  } else {
+    if (!Array.isArray(notRecordedWire)) return null;
+    for (const marker of notRecordedWire) {
+      if (typeof marker !== "string") return null;
+    }
+    notRecorded = notRecordedWire;
+  }
+  let operatorAudit: InvestigationCaseRecord["operatorAudit"];
+  if (value.attribution.operator_audit !== null && value.attribution.operator_audit !== undefined) {
+    if (!isRecord(value.attribution.operator_audit)) return null;
+    if (!validOptionalDate(value.attribution.operator_audit.last_modified_at)) return null;
+    operatorAudit = {
+      lastModifiedBy: asOptionalString(value.attribution.operator_audit.last_modified_by),
+      lastModifiedAt: asOptionalDate(value.attribution.operator_audit.last_modified_at),
+    };
+  }
+  let auditRecorded: InvestigationCaseRecord["auditRecorded"];
+  if (value.attribution.audit_recorded !== undefined) {
+    const enrichment = value.attribution.audit_recorded;
+    if (!isRecord(enrichment) || !Array.isArray(enrichment.acting_users) || typeof enrichment.truncated !== "boolean") return null;
+    for (const user of enrichment.acting_users) {
+      if (typeof user !== "string") return null;
+    }
+    auditRecorded = {
+      initiator: asOptionalString(enrichment.initiator),
+      actingUsers: enrichment.acting_users,
+      truncated: enrichment.truncated,
+    };
+  }
+  const spec = value.spec as Record<string, unknown>;
+  const completionStatus = completionStatusProjection(lifecycle.completion_status);
+  if (completionStatus === null) return null;
+  const record: InvestigationCaseRecord = {
+    id,
+    target,
+    alert,
+    phaseProgress: progress as Record<string, string>,
+    conditions,
+    completionStatus,
+    notRecorded,
+  };
+  const namespace = asOptionalString(value.namespace);
+  if (namespace !== undefined) record.namespace = namespace;
+  if (lifecycle.overall_phase !== undefined) {
+    // Canonical enum, present-check first: "" or null is a present non-enum
+    // value and fails closed, never a silent not-yet-recorded coercion.
+    if (typeof lifecycle.overall_phase !== "string" || !PHASES.includes(lifecycle.overall_phase)) return null;
+    record.overallPhase = lifecycle.overall_phase;
+  }
+  const clusterId = asOptionalString(spec.cluster_id);
+  if (clusterId !== undefined) record.clusterId = clusterId;
+  if (!validOptionalDate(spec.firing_time) || !validOptionalDate(spec.received_time)) return null;
+  const firingTime = asOptionalDate(spec.firing_time);
+  if (firingTime !== undefined) record.firingTime = firingTime;
+  const receivedTime = asOptionalDate(spec.received_time);
+  if (receivedTime !== undefined) record.receivedTime = receivedTime;
+  if (!validOptionalDate(lifecycle.started_at) || !validOptionalDate(lifecycle.completed_at)) return null;
+  const startedAt = asOptionalDate(lifecycle.started_at);
+  if (startedAt !== undefined) record.startedAt = startedAt;
+  const completedAt = asOptionalDate(lifecycle.completed_at);
+  if (completedAt !== undefined) record.completedAt = completedAt;
+  if (operatorAudit !== undefined) record.operatorAudit = operatorAudit;
+  if (auditRecorded !== undefined) record.auditRecorded = auditRecorded;
+  return record;
 }
 
 /**
- * Live adapter over the two landed kubernaut investigation reads. The caller
- * supplies the MCP call seam (host wires a scoped client); every failure maps
- * to an honest read state and never to fixture data.
+ * Read the recorded-investigation reads through the frozen kubernaut#2763
+ * contract. The caller supplies the fetch function (the host wraps its own
+ * auth seam); this adapter never retries, caches, or falls back — a failed
+ * read is an honest fail-closed read state.
  */
-export function createInvestigationsRead(options: InvestigationsReadOptions) {
-  const call = options.call;
-  const onAuthLost = options.onAuthLost;
-  const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_INVESTIGATIONS_TIMEOUT_MS);
+export function createInvestigationsRead(options: InvestigationsReadFactoryOptions = {}) {
+  const getToken = options.getToken;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const baseUrl = options.baseUrl ?? "";
+  const budget = Math.max(1, options.timeoutMs ?? DEFAULT_INVESTIGATIONS_TIMEOUT_MS);
 
-  const provenance = (): InvestigationsReadProvenance => ({
-    source: READ_SOURCE,
-    observedAt: new Date().toISOString(),
-  });
+  async function send(path: string, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | "timeout"> {
+    const startedAt = Date.now();
+    let token = "";
+    if (getToken) {
+      try {
+        const acquired = await Promise.race([
+          Promise.resolve(getToken()),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)))),
+        ]);
+        if (acquired === null || Date.now() - startedAt >= budget) return "timeout";
+        token = acquired;
+      } catch {
+        return { ok: false, status: 401, body: undefined };
+      }
+    }
+    // Race the transport AND the body parse against the deadline: an
+    // injected dependency that ignores the abort signal, or a response whose
+    // headers arrive but whose body stalls, still resolves the read as a
+    // timeout.
+    const controller = new AbortController();
+    const remaining = Math.max(1, budget - (Date.now() - startedAt));
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timeout">((resolve) => {
+      timeoutId = setTimeout(() => {
+        deadlineId.timedOut = true;
+        controller.abort();
+        resolve("timeout");
+      }, remaining);
+    });
+    try {
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const response = await Promise.race([
+        fetchImpl(`${baseUrl}${path}`, {
+          method: "GET",
+          headers,
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+        deadline,
+      ]);
+      if (response === "timeout") return "timeout";
+      let body: unknown = undefined;
+      try {
+        body = await Promise.race([response.json(), deadline]);
+      } catch {
+        body = undefined;
+      }
+      if (body === "timeout") return "timeout";
+      return { ok: response.ok, status: response.status, body };
+    } catch {
+      if (deadlineId.timedOut) return "timeout";
+      return { ok: false, status: 0, body: undefined };
+    } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    }
+  }
 
-  async function readList(): Promise<InvestigationsListRead> {
-    return withDeadline(
-      (async () => {
-        let result: McpResult;
-        try {
-          result = await call(LIST_TOOL, {});
-        } catch {
-          return outcome<InvestigationsListRead>({ status: "unavailable", message: "The recorded-investigations read failed." });
-        }
-        if (isErrorResult(result)) {
-          const classified = classifyReadError(result.error, onAuthLost);
-          return outcome<InvestigationsListRead>(classified);
-        }
-        const payload = extractToolPayload(result);
-        if (payload === null || !Array.isArray(payload.remediations)) {
-          return outcome<InvestigationsListRead>({ status: "unavailable", message: "The recorded-investigations read returned an invalid response." });
-        }
-        const rows: InvestigationCaseRow[] = [];
-        let excluded = 0;
-        for (const item of payload.remediations) {
-          const row = wireRow(item);
-          if (row === null) {
-            excluded += 1;
-            continue;
-          }
-          rows.push(row);
-        }
-        // The wire `count` is server-derived and includes structurally
-        // malformed rows; the loaded count is the rendered rows only.
-        if (excluded > 0) {
-          return outcome<InvestigationsListRead>({
-            status: "partial",
-            rows,
-            message: `${excluded} ${excluded === 1 ? "case was" : "cases were"} excluded because the server row was structurally invalid.`,
-            provenance: provenance(),
-          });
-        }
-        if (rows.length === 0) {
-          return outcome<InvestigationsListRead>({ status: "empty", rows, provenance: provenance() });
-        }
-        return outcome<InvestigationsListRead>({ status: "ready", rows, provenance: provenance() });
-      })(),
-      timeoutMs,
-      () => outcome<InvestigationsListRead>({ status: "unavailable", message: "The recorded-investigations read timed out." }),
-    );
+  /** Surfaces the server's safe ConsoleStateEnvelope message when present. */
+  function serverMessage(body: unknown): string | undefined {
+    return isRecord(body) && typeof body.message === "string" && body.message.length > 0 ? body.message : undefined;
+  }
+
+  function mapHttp(status: number, body: unknown, detail: boolean): ReadStatus | "unhandled" {
+    if (status === 401 || status === 403) return "forbidden";
+    if (status === 404) return detail ? "missing" : "unavailable";
+    if (status === 400) return detail ? "missing" : "unavailable";
+    return "unhandled";
+  }
+
+  async function readList(request: { cursor?: string } = {}): Promise<InvestigationListRead> {
+    const deadlineId = { timedOut: false };
+    const path = request.cursor !== undefined
+      ? `${INVESTIGATIONS_CASES_PATH}?cursor=${encodeURIComponent(request.cursor)}`
+      : INVESTIGATIONS_CASES_PATH;
+    const response = await send(path, deadlineId);
+    if (response === "timeout") return { status: "unavailable", message: "The recorded-investigations read timed out." };
+    if (!response.ok) {
+      const mapped = mapHttp(response.status, response.body, false);
+      if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
+      return { status: "unavailable", message: serverMessage(response.body) ?? `The recorded-investigations read returned HTTP ${response.status}.` };
+    }
+    const envelope = parseEnvelope(response.body);
+    if (envelope === null) return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+    const stateOnlyStatus = stateOnly(envelope.state);
+    if (stateOnlyStatus !== null) return { status: stateOnlyStatus, message: envelope.message };
+    const body = response.body as Record<string, unknown>;
+    if (!Array.isArray(body.cases) || !isRecord(body.paging)) return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+    const rows: InvestigationCaseRow[] = [];
+    for (const item of body.cases) {
+      const row = wireRow(item);
+      if (row === null) return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+      rows.push(row);
+    }
+    const paging = body.paging;
+    if (typeof paging.has_more !== "boolean" || typeof paging.limit !== "number" || paging.limit < 1 || paging.limit > 200) {
+      return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+    }
+    let nextCursor: string | undefined;
+    if (paging.next_cursor !== undefined) {
+      if (typeof paging.next_cursor !== "string" || !CURSOR_PATTERN.test(paging.next_cursor)) {
+        return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+      }
+      nextCursor = paging.next_cursor;
+    }
+    // An issued continuation always advances past the served page: a page
+    // answering a cursor with the same cursor would loop forever.
+    if (request.cursor !== undefined && nextCursor === request.cursor) {
+      return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+    }
+    // completeness pairs with state per the contract; anything else is invalid.
+    const completeness = (response.body as Record<string, unknown>).completeness;
+    if (envelope.state === "partial" && completeness !== "partial") return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+    if (envelope.state !== "partial" && completeness !== "complete") return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+    if (envelope.state === "empty" && rows.length > 0) return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+    const status: ReadStatus = envelope.state === "partial" ? "partial" : envelope.state === "stale" ? "stale" : envelope.state === "empty" ? "empty" : "ready";
+    if (envelope.state === "empty") return { status: "empty", rows, provenance: { source: "remediation-request", observedAt: envelope.observedAt }, hasMore: false };
+    return {
+      status,
+      rows,
+      message: envelope.message,
+      provenance: { source: "remediation-request", observedAt: envelope.observedAt },
+      nextCursor: paging.has_more ? nextCursor : undefined,
+      hasMore: paging.has_more,
+    };
   }
 
   async function readCase(rrId: string): Promise<InvestigationCaseRead> {
     const id = rrId.trim();
-    // An exact requested ID either matches or is missing; never a fallback row.
-    if (!id) {
-      return outcome<InvestigationCaseRead>({ status: "missing", message: "No recorded case was requested." });
+    if (!id || !validCaseReference(id)) {
+      return { status: "missing", message: "The requested recorded case reference is malformed." };
     }
-    return withDeadline(
-      (async () => {
-        let result: McpResult;
-        try {
-          result = await call(CASE_TOOL, { rr_id: id });
-        } catch {
-          return outcome<InvestigationCaseRead>({ status: "unavailable", message: "The recorded-case read failed." });
-        }
-        if (isErrorResult(result)) {
-          const classified = classifyReadError(result.error, onAuthLost);
-          return outcome<InvestigationCaseRead>(classified);
-        }
-        const payload = extractToolPayload(result);
-        const row = payload === null ? null : wireRow(payload);
-        if (row === null) {
-          // A structurally invalid body fails closed as unavailable, never
-          // as a confident missing.
-          return outcome<InvestigationCaseRead>({ status: "unavailable", message: "The recorded-case read returned an invalid response." });
-        }
-        if (row.id !== id) {
-          // A body that does not carry exactly the requested record fails
-          // closed as missing, never as another record.
-          return outcome<InvestigationCaseRead>({ status: "missing", message: "The requested recorded case does not exist or is out of scope." });
-        }
-        return outcome<InvestigationCaseRead>({ status: "ready", record: row, provenance: provenance() });
-      })(),
-      timeoutMs,
-      () => outcome<InvestigationCaseRead>({ status: "unavailable", message: "The recorded-case read timed out." }),
-    );
+    const deadlineId = { timedOut: false };
+    const response = await send(`${INVESTIGATIONS_CASES_PATH}/${encodeURIComponent(id)}`, deadlineId);
+    if (response === "timeout") return { status: "unavailable", message: "The recorded-case read timed out." };
+    if (!response.ok) {
+      const mapped = mapHttp(response.status, response.body, true);
+      if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
+      return { status: "unavailable", message: serverMessage(response.body) ?? `The recorded-case read returned HTTP ${response.status}.` };
+    }
+    const envelope = parseEnvelope(response.body);
+    if (envelope === null) return { status: "unavailable", message: "The recorded-case read returned an invalid response." };
+    const stateOnlyStatus = stateOnly(envelope.state);
+    if (stateOnlyStatus !== null) return { status: stateOnlyStatus, message: envelope.message };
+    const body = response.body as Record<string, unknown>;
+    // A structurally invalid case body fails closed as unavailable; a valid
+    // body carrying a different id is the honest missing (no substitution).
+    const caseBody = body.case;
+    if (!isRecord(caseBody) || typeof caseBody.id !== "string") {
+      return { status: "unavailable", message: "The recorded-case read returned an invalid response." };
+    }
+    if (caseBody.id !== id) {
+      return { status: "missing", message: "The requested recorded case does not exist or is out of scope." };
+    }
+    const record = wireRecord(caseBody, id);
+    if (record === null) {
+      return { status: "unavailable", message: "The recorded-case read returned an invalid response." };
+    }
+    const completeness = body.completeness;
+    if (envelope.state === "partial" && completeness !== "partial") return { status: "unavailable", message: "The recorded-case read returned an invalid response." };
+    if (envelope.state !== "partial" && completeness !== "complete") return { status: "unavailable", message: "The recorded-case read returned an invalid response." };
+    const status: ReadStatus = envelope.state === "partial" ? "partial" : envelope.state === "stale" ? "stale" : "ready";
+    return { status, record, message: envelope.message, provenance: { source: "remediation-request", observedAt: envelope.observedAt } };
   }
 
-  return { readList, readCase };
+  async function readWorkspace(rrId: string): Promise<InvestigationWorkspaceRead> {
+    const id = rrId.trim();
+    if (!id || !validCaseReference(id)) {
+      return { status: "missing", message: "The requested recorded case reference is malformed." };
+    }
+    const deadlineId = { timedOut: false };
+    const response = await send(`${INVESTIGATIONS_CASES_PATH}/${encodeURIComponent(id)}/workspace`, deadlineId);
+    if (response === "timeout") return { status: "unavailable", message: "The workspace-relationship read timed out." };
+    if (!response.ok) {
+      const mapped = mapHttp(response.status, response.body, true);
+      if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
+      return { status: "unavailable", message: serverMessage(response.body) ?? `The workspace-relationship read returned HTTP ${response.status}.` };
+    }
+    const envelope = parseEnvelope(response.body);
+    if (envelope === null) return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
+    const stateOnlyStatus = stateOnly(envelope.state);
+    if (stateOnlyStatus !== null) return { status: stateOnlyStatus, message: envelope.message };
+    const body = response.body as Record<string, unknown>;
+    // Exact-identity binding: the envelope must echo the requested rr_id.
+    if (body.rr_id === undefined || typeof body.rr_id !== "string") {
+      return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
+    }
+    if (body.rr_id !== id) return { status: "missing", message: "The requested recorded case does not exist or is out of scope." };
+    if (!isRecord(body.verification) || typeof body.verification.outcome !== "string" || typeof body.verification.method !== "string" || body.verification.method.length === 0) {
+      return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
+    }
+    const outcome = body.verification.outcome;
+    if (outcome !== "verified" && outcome !== "unverified" && outcome !== "missing") {
+      return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
+    }
+    const method = body.verification.method;
+    const result: InvestigationWorkspaceRead = {
+      status: envelope.state === "partial" ? "partial" : envelope.state === "stale" ? "stale" : "ready",
+      outcome,
+      method,
+      provenance: { source: "remediation-request", observedAt: envelope.observedAt },
+    };
+    if (outcome === "verified") {
+      const workspace = body.workspace;
+      if (!isRecord(workspace) || typeof workspace.session_name !== "string" || workspace.session_name.trim() === "") {
+        return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
+      }
+      result.workspace = {
+        sessionName: workspace.session_name,
+        phase: asOptionalString(workspace.phase),
+        createdAt: asOptionalDate(workspace.created_at),
+      };
+    } else if (body.workspace !== undefined) {
+      // Unverified/missing withhold all session data (AC-6); a body carrying
+      // workspace data on a withheld outcome is invalid.
+      return { status: "unavailable", message: "The workspace-relationship read returned an invalid response." };
+    }
+    return result;
+  }
+
+  return { readList, readCase, readWorkspace };
 }
 
 /** Host wiring: the adapter's reads as the page's read service. */
-export function createInvestigationsReadService(options: InvestigationsReadOptions): {
-  readList: () => Promise<InvestigationsListRead>;
+export function createInvestigationsReadService(options: InvestigationsReadFactoryOptions): {
+  readList: (request?: { cursor?: string }) => Promise<InvestigationListRead>;
   readCase: (rrId: string) => Promise<InvestigationCaseRead>;
+  readWorkspace: (rrId: string) => Promise<InvestigationWorkspaceRead>;
 } {
   const read = createInvestigationsRead(options);
-  return { readList: read.readList, readCase: read.readCase };
+  return { readList: read.readList, readCase: read.readCase, readWorkspace: read.readWorkspace };
 }

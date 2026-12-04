@@ -183,3 +183,24 @@ request with a `NotLiveReadyScreen` swap as the fallback; (2) the auth-loss
 unit test now exercises 401 as the primary case; (3) empty-string phase
 renders an explicit "not yet recorded" marker; (4) filters are a recorded
 deferral with rationale, not an omission.
+
+## 8. REST-contract migration (kubernaut#2763, merged 2026-12-04)
+
+The frozen wire contract landed as kubernaut PR #2763. This slice swaps the
+console from the MCP tools to the three REST console reads, verified against
+`origin/main` of kubernaut at the openapi spec (`apifrontend-v1.yaml`):
+
+| Decision | Choice | Rationale |
+| --- | --- | --- |
+| Transport | REST via `createInvestigationsRead({getToken, fetchImpl, baseUrl, timeoutMs})` (clusters-read.ts pattern: one deadline across token + read, Bearer when the deployment uses one) | The reads are now console REST reads behind consoleReadChain; the scoped-MCP seam for these screens is deleted with its session module. |
+| List | `GET /api/v1/console/remediation-cases` — strict envelope validation (source const, observed_at RFC3339, completeness enum, paging {limit, has_more, next_cursor?}); rows now carry the alert summary; `Load More` appends pages through the opaque cursor; loaded count is accumulated rows, never a total | Same state mapping as clusters: success→ready, empty→empty, partial→partial; unavailable/forbidden/not_found state-only; 401/403→forbidden, 404-list→unavailable, 400→unavailable, 503→unavailable. |
+| Case | `GET .../{rr_id}` — typed record with spec-sourced alert scope, lifecycle (phase progress, conditions, completion status), attribution (mutation-only operator_audit + bounded DS enrichment with truncated flag + explicit not_recorded markers); exact-identity binding on the echoed id; (partial, partial) pair only | Removes the "Original alert scope" and "Recorded lifecycle history and attribution" markers. `related.approval_request` stays cut (#2565/#2589), so the related-records marker stays. |
+| Workspace | `GET .../{rr_id}/workspace` — verification outcome always rendered; session data only when verified; rr_id echo must equal the request or the read fails closed | Verified outcome renders the "Open existing workspace" affordance into the #170 route (which honestly renders not-live-ready); unverified/missing render no affordance; a failed relationship read renders an honest unavailable line without data. |
+| RBAC note | The operator `kubernaut-console-reader` ClusterRole update is a tracked cross-repo follow-up NOT yet landed — until it ships, installs fail closed forbidden | Honest forbidden is the correct rendering; no client workaround. |
+| Auth lifecycle | The page's sign-out fence and revalidate-refetch behavior are unchanged | The transport changed, not the ownership rules. |
+
+Tests: adapter unit tests re-grounded on the REST wire (envelope validation,
+state mapping, exact-identity, withheld-workspace, cursor continuation);
+component tests for the new fields, Load More, and the workspace affordance;
+the mocked production e2e swaps the /mcp JSON-RPC mocks for the REST
+contract surface.
