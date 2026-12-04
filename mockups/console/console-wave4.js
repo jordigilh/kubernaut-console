@@ -31,7 +31,7 @@
     execution:['Execution detail','Read-only execution identity and recorded lifecycle.'],
     verification:['Verification & outcome','Recorded assessment, not a promise that the original mechanism is corrected.'],
     policies:['Policies & audit','Read-only governance context with explicit ownership and provenance.'],
-    policy:['Policy context','A historical evaluation and the currently deployed policy are not interchangeable.'],
+    policy:['Policy context','Two Rego engines — AIAnalysis and SignalProcessing · historical evaluation is not deployed policy.'],
     audit:['Audit trail','Attributable recorded events within an authorized scope. Read access is separate from approval rights.'],
     event:['Audit event','Sanitized recorded detail. An event outcome is not workload health.'],
     administration:['Administration','Console preferences are separate from platform configuration, credentials and access administration.'],
@@ -125,13 +125,130 @@
     el('verification-content').innerHTML=`<div class="study-context">${pill(assessment,'info')}<span>${esc(id)} · linked to ${esc(r.id)} · source spoke-a</span></div><div class="study-grid"><div class="stack">${card('Assessment result',`<div class="outcome-score"><div class="study-stat" id="outcome-score">${score===null?'Unknown':esc(score)}<small>Recorded effectiveness · not confidence</small></div><p>${esc(resultNote)}</p></div>${line('Execution phase',r.phase)}${line('Intervention applied',applied)}${line('Assessment completeness',assessment)}${line('Signal resolved',signal)}${line('Underlying mechanism corrected','Not established')}`)}${card('Assessment components',line('Health component',variant==='recorded'&&r.id==='we-demo-01'?'Assessed · synthetic 0.00':'Not supplied / not yet assessed')+line('Alert / signal component',variant==='recorded'&&r.id==='we-demo-01'?'Assessed · unresolved':'Not supplied / not yet assessed')+line('Metrics component',variant==='recorded'&&r.id==='we-demo-01'?'Assessed · synthetic 0.00':'Not supplied / not yet assessed')+line('Spec hash comparison',variant==='SpecDrift'?'Drift reported · attribution invalid':variant==='recorded'&&r.id==='we-demo-01'?'Applied confirmation supplied by synthetic outcome':'Not supplied')+note('Components, enabled checks, target identities and observation window need a typed authorized response. Absence is not a failed component or zero.'))}</div><aside class="stack">${card('Observation context',line('Signal target',r.target)+line('Remediation target',r.target+' · synthetic')+line('Observation window','Not supplied in this fixture')+line('Score computed at','Not supplied in this fixture'))}${card('Separate judgments',`<p>RCA confidence, workflow-selection confidence and measured effectiveness are different quantities. No confidence percentage is substituted for this assessment.</p>${link('#execution/'+r.id,'Return to execution →')}`)}${card('Future domains',`<p>Shared outcome layout does not select threat-verification or other future-domain metrics. A domain-specific authorized contract is still required.</p>`)}</aside></div>${source('EA lifecycle/components and typed DS EffectivenessScoreResponse are distinct sources. The DS score is nullable and computed from component audit events; no browser scoring engine, live assessment run or scenario #446 capture is claimed.')}`;
   }
   function policies(){
-    el('policies-content').innerHTML=governance('policies')+card('Policy and scope context',`<ul class="study-queue"><li><div><h3>Approval policy</h3><p>Rego evaluation · platform configuration owner · current deployed revision unknown</p></div>${link('#policy/approval','Inspect context →','')}</li><li><div><h3>Management scope rules</h3><p>Resource / namespace labels · server scope semantics · not a browser policy editor</p></div>${link('#policy/scope','Inspect scope rules →','')}</li></ul>`)+card('Recorded evaluation is not current configuration',`<p>An approval may carry a policy name, matched rules, decision and policy hash from its evaluation. That historical pin does not establish the policy currently deployed or make a global policy catalog available.</p>${note('No Create/Edit/Enable/Disable/Test policy action is offered. Automatic deny semantics are not inferred from auto-approval versus manual-review behavior.')}`)+source('AIAnalysis Rego configuration and operator PolicyConfigMapRef support ownership context; ApprovalPolicyPayload supports recorded evaluation metadata. These do not establish a global policy-list/detail API.');
+    el('policies-content').innerHTML=governance('policies')+card('Policy and scope context',`<ul class="study-queue"><li><div><h3>Policy context</h3><p>Two Rego engines · AIAnalysis (approval.rego) decides auto-execute vs human review · SignalProcessing (policy.rego) decides enrichment and workflow labels</p></div>${link('#policy/approval','Inspect context →','')}</li><li><div><h3>Management scope rules</h3><p>Resource / namespace labels · server scope semantics · not a browser policy editor</p></div>${link('#policy/scope','Inspect scope rules →','')}</li></ul>`)+card('Recorded evaluation is not current configuration',`<p>A recorded evaluation may carry its engine, policy hash, matched rules and decision. That historical pin does not establish the policy currently deployed or make a global policy catalog available.</p>${note('No policy test/edit/deploy.')}`)+source('AIAnalysis Rego (approval.rego) and SignalProcessing Rego (policy.rego) configuration support ownership context; recorded evaluation metadata follows the typed PolicyMetadata/HistoricalEvaluation contract. These do not establish a global policy-list/detail API.');
+  }
+  const policyEngines={
+    aianalysis:{
+      name:'AIAnalysis',file:'approval.rego',
+      status:{text:'degraded — defaulting to manual approval',tone:'warning'},
+      revision:'Revision sha256:9f2c41ab · synthetic',
+      revisionShort:'sha256:9f2c41ab…',
+      lines:[
+      '# Synthetic example of the AIAnalysis approval policy (approval.rego).',
+      '# Routes each proposal to auto-execute or recorded human review (RAR).',
+      'package kubernaut.aianalysis',
+      '',
+      'import rego.v1',
+      '',
+      '# Default posture: a proposal requires recorded human review.',
+      'default approval_required := true',
+      '',
+      '# Operator-configured confidence gate (runtime config; default 0.8).',
+      'confidence_threshold := 0.8',
+      '',
+      '# Staging may clear a lower bar than production.',
+      'environment_threshold := 0.7 if {',
+      '    input.environment == "staging"',
+      '}',
+      '',
+      'environment_threshold := confidence_threshold if {',
+      '    input.environment == "production"',
+      '}',
+      '',
+      '# Auto-execute only when every gate clears.',
+      'approval_required := false if {',
+      '    input.confidence >= environment_threshold',
+      '    not excluded_target',
+      '    not recent_repeat_failure',
+      '    not unsupported_target_kind',
+      '}',
+      '',
+      '# Explicitly excluded targets always route to human review.',
+      'excluded_target if {',
+      '    input.target.namespace == "kube-system"',
+      '}',
+      '',
+      'excluded_target if {',
+      '    input.target.labels["kubernaut.ai/remediation"] == "excluded"',
+      '}',
+      '',
+      '# A recent ineffective remediation on the same target forces review.',
+      'recent_repeat_failure if {',
+      '    input.history.effectiveness == 0.0',
+      '    input.history.same_target',
+      '}',
+      '',
+      '# Only known target kinds may be auto-executed.',
+      'supported_kinds := {"Deployment", "StatefulSet", "PersistentVolumeClaim"}',
+      'unsupported_target_kind if {',
+      '    not input.target.kind in supported_kinds',
+      '}',
+      '',
+      '# A recorded reason accompanies every routing decision.',
+      'approval_reason := "confidence below threshold" if {',
+      '    approval_required',
+      '    input.confidence < environment_threshold',
+      '}',
+      '',
+      'approval_reason := "target excluded by policy" if {',
+      '    approval_required',
+      '    excluded_target',
+      '}',
+      '',
+      'approval_reason := "recent repeat failure on target" if {',
+      '    approval_required',
+      '    recent_repeat_failure',
+      '}',
+      '',
+      'approval_reason := "unsupported target kind" if {',
+      '    approval_required',
+      '    unsupported_target_kind',
+      '}',
+      '',
+      'approval_reason := "confidence gate cleared" if {',
+      '    not approval_required',
+      '}',
+      '',
+      '# A policy evaluation error falls back to human review (BR-AI-014).',
+      'approval_required := true if {',
+      '    input.policy_error',
+      '}'
+    ]},
+    signalprocessing:{
+      name:'SignalProcessing',file:'policy.rego',
+      status:{text:'healthy',tone:'success'},
+      revision:'Revision sha256:5d0e77c3 · synthetic',
+      revisionShort:'sha256:5d0e77c3…',
+      lines:[
+      '# Synthetic example of the SignalProcessing policy (policy.rego).',
+      '# Enrichment, categorization and dynamic workflow label detection.',
+      'package kubernaut.signalprocessing',
+      '',
+      'category := "resource.oom" if {',
+      '    input.signal.type == "OOMKilled"',
+      '}',
+      '',
+      'workflow_labels := {"channel": "gitops"} if {',
+      '    input.category == "resource.oom"',
+      '    input.target.gitops_managed',
+      '}'
+    ]}
+  };
+  function policySourceDisclosure(key){
+    const e=policyEngines[key];
+    const code=e.lines.map((l,i)=>String(i+1).padStart(3,' ')+'  '+esc(l)).join('\n');
+    return `<details class="study-disclosure"><summary>View policy source · ${esc(e.name)} (${esc(e.file)})</summary><div class="study-disclosure-body"><div class="study-heading-row" style="margin-top:0"><p class="tiny" style="margin:0">${esc(e.revision)}</p><span class="pill neutral">Read-only</span></div><pre class="study-code" style="margin:12px 0 0;white-space:pre;background:var(--canvas);border:1px solid var(--edge);border-radius:6px;padding:14px;overflow-x:auto"><code>${code}</code></pre><p class="tiny" style="margin:10px 0 0">No policy test/edit/deploy.</p></div></details>`;
   }
   function policy(id){
     if(!['approval','scope'].includes(id))return unavailable('policy');
-    el('policy-heading').textContent=id==='approval'?'Approval policy context':'Management scope rules';
-    const content=id==='approval'?`${card('Ownership',line('Managed through','Platform operator / declared configuration')+line('Configuration source','Kubernaut AIAnalysis policy ConfigMap reference')+line('Browser ownership','Read-only context, not an editor')+line('Deployed revision','Unknown — needs authorized effective-config read'))}${card('Recorded evaluation example',`<div class="study-facts">${fact('Policy name','approval-policy-demo · synthetic')}${fact('Evaluation decision','Manual review required · synthetic')}${fact('Matched rules','Not supplied by this fixture')}${fact('Historical policy hash','Not supplied in this fixture')}</div><p>Confidence threshold and the earlier low-confidence floor are different gates. No invented threshold is displayed as effective configuration.</p>${link('#review/rar-demo-02','Review recorded proposal →')}`)}`:`${card('Resolution order',`<ol class="study-timeline"><li>Valid resource label<span>Explicit resource opt-in or exclusion takes precedence.</span></li><li>Namespace inheritance where applicable<span>A true namespace label applies when no valid resource override supplies the outcome.</span></li><li>Cluster-scoped default<span>No namespace inheritance. An unlabeled cluster-scoped resource is not automatically managed.</span></li></ol>${note('Read errors and fall-through behavior mean the bool result alone is not reliable provenance. The UI must consume a server-derived read model.')}`)}${card('Ownership',line('Scope source','Kubernetes resource / namespace labels')+line('Change owner','Per-object platform or GitOps owner — must be established')+line('Console action','Inspect effective scope only')+link('#resources','Open managed resources →'))}`;
-    el('policy-content').innerHTML=governance('policies')+`<div class="study-grid"><div class="stack">${content}</div><aside class="stack">${card('Safe read boundary',`<p>No raw ConfigMap, credentials, policy source, arbitrary Rego inputs or unrestricted metadata is exposed. A sanitized read must preserve scope, provenance, revision and caller authorization.</p>`)}${card('Related evidence',`${link('#audit?case='+caseId,'Open related audit →')}<p>Audit visibility is separate from policy configuration ownership and approval rights.</p>`)}</aside></div>`+source('No backend policy catalog, browser editing permission or rollout/version guarantee is claimed. Scope rules are source-backed semantics, not a new configurable policy engine.');
+    el('policy-heading').textContent=id==='approval'?'Policy context':'Management scope rules';
+    if(id==='approval'){
+      const strips=card('Policy engines',Object.entries(policyEngines).map(([key,e])=>`<div class="study-strip" data-engine="${key}"><strong class="study-strip-name">${esc(e.name)}</strong>${pill(e.status.text,e.status.tone)}<span class="study-strip-seg"><span class="study-strip-k">revision</span><span class="study-code">${esc(e.revisionShort)}</span></span>${key==='aianalysis'?'<span class="study-strip-seg"><span class="study-strip-k">threshold</span>0.80 · confidence</span>':''}<span class="study-strip-seg study-strip-muted">updated ${key==='aianalysis'?'2d':'6d'} ago</span></div>`).join(''));
+      const decisions=`<div class="table-wrap" tabindex="0" role="region" aria-label="Recent recorded evaluation examples"><table class="study-table"><thead><tr><th>Engine</th><th>Observed</th><th>Policy hash</th><th>Matched rules</th><th>Recorded outcome</th></tr></thead><tbody><tr><td>AIAnalysis<small>approval.rego</small></td><td>2026-10-28 13:57 UTC</td><td>sha256:9f2c41ab · synthetic</td><td>low-confidence; gitops-target</td><td>Human review required (RAR)${link('#case/'+caseId,'Case '+caseId+' → open','')}</td></tr><tr><td>SignalProcessing<small>policy.rego</small></td><td>2026-10-28 13:56 UTC</td><td>sha256:5d0e77c3 · synthetic</td><td>category-oom; workflow-label-gitops</td><td>Enriched · workflow labels assigned${link('#case/'+caseId,'Case '+caseId+' → open','')}</td></tr><tr><td>AIAnalysis<small>approval.rego</small></td><td>2026-10-27 09:12 UTC</td><td>sha256:1b8a90fe · synthetic</td><td>high-confidence; no-exclusion</td><td>Auto-execute permitted${link('#case/rr-demo-previous','Case rr-demo-previous → open','')}</td></tr></tbody></table></div><p class="tiny">Bounded to the 20 most recent evaluations per resource (wire contract)</p>`;
+      el('policy-content').innerHTML=governance('policies')+`<div class="stack">${strips}${card('Recent decisions',decisions+note('Historical evaluation is not deployed policy.'))}${card('Policy source · appendix',policySourceDisclosure('aianalysis')+policySourceDisclosure('signalprocessing'))}${card('Related audit',`${link('#audit?case='+caseId,'Open related audit →')}<p class="tiny" style="margin:6px 0 0">Policy read and audit read are separate capabilities.</p>`)}</div>`+source('The #2584 wire contract defines PolicyMetadata.type {aiAnalysis, signalProcessing} and HistoricalEvaluation {source, observedAt, policyHash, matchedRules, decision}; no policy-context read surface exists upstream yet. The future read must include the policy source text (design-owner decision: the Rego files are operator-authored decision logic, not credential material, shown read-only), and server-issued authorized case links following the #2584 inventoryLink precedent — the case links on this screen would be server-issued, not browser joins. Revision is the sha256 of the policy ConfigMap content (read server-side; PolicyMetadata.revision in the #2584 contract) — a faithful proxy for the evaluator’s loaded policy, since hot-reload watches the same file (BR-AI-030); whether the deployed ConfigMap matches its source is the GitOps tool’s sync status, out of scope for this screen. Threshold comes from runtime-config; updated reflects the ConfigMap last-modified time; the degraded state is the AIAnalysis DegradedMode status: a runtime policy evaluation failure (eval error, no result or invalid result format) with fail-closed fallback to ApprovalRequired=true per BR-AI-014 — never auto-approval. Rego parse failures are fail-fast at reconciler startup (ADR-050/DD-AIANALYSIS-002) and are out of scope for this chip.');
+      return;
+    }
+    el('policy-content').innerHTML=governance('policies')+`<div class="study-grid"><div class="stack">${card('Resolution order',`<ol class="study-timeline"><li>Valid resource label<span>Explicit resource opt-in or exclusion takes precedence.</span></li><li>Namespace inheritance where applicable<span>A true namespace label applies when no valid resource override supplies the outcome.</span></li><li>Cluster-scoped default<span>No namespace inheritance. An unlabeled cluster-scoped resource is not automatically managed.</span></li></ol>${note('Read errors and fall-through behavior mean the bool result alone is not reliable provenance. The UI must consume a server-derived read model.')}`)}${card('Ownership',line('Scope source','Kubernetes resource / namespace labels')+line('Change owner','Per-object platform or GitOps owner — must be established')+line('Console action','Inspect effective scope only')+link('#resources','Open managed resources →'))}</div><aside class="stack">${card('Safe read boundary',`<p>No raw ConfigMap, credentials, policy source, arbitrary Rego inputs or unrestricted metadata is exposed. A sanitized read must preserve scope, provenance, revision and caller authorization.</p>`)}${card('Related evidence',`${link('#audit?case='+caseId,'Open related audit →')}<p>Audit visibility is separate from policy configuration ownership and approval rights.</p>`)}</aside></div>`+source('No backend policy catalog, browser editing permission or rollout/version guarantee is claimed. Scope rules are source-backed semantics, not a new configurable policy engine.');
   }
   function auditRows(){
     const q=filters.audit.toLowerCase(),scope=routeInfo().query.get('case');
@@ -160,7 +277,7 @@
     if(id==='console'){
       el('settings-content').innerHTML=sub+card('Appearance & reading',`<div class="study-preference"><div><label for="console-theme">Color theme</label><p>Approved Light/white and Dark pairs. No CSS inversion or palette replacement.</p></div><select id="console-theme"><option value="light">Light / white</option><option value="dark">Dark</option></select></div><div class="study-preference"><div><strong>Time display</strong><p>UTC is explicit on recorded examples. User timezone selection remains a reviewable preference, not a selected dependency.</p></div><span>UTC · design default</span></div><div class="study-preference"><div><strong>Motion & focus</strong><p>Respect reduced-motion preference and keep visible keyboard focus.</p></div><span>System preference</span></div>`)+note('Changes affect this offline preview only. No backend setting, permission, token or investigation state changes. Raw provider reasoning is not exposed as a console preference in this study.')+source('Existing preference code uses guarded browser storage for a separate historical preference. That is not a finalized persistence contract for theme/timezone. Theme persistence and cross-tab behavior need implementation review.');
       el('console-theme').value=el('theme').value;el('console-theme').addEventListener('change',e=>{el('theme').value=e.target.value;el('theme').dispatchEvent(new Event('change'));});
-    }else if(id==='platform')el('settings-content').innerHTML=sub+`<div class="study-grid"><div class="stack">${card('Configuration owners',line('Approval policy','Operator CR → referenced ConfigMap')+line('Management scope','Resource / namespace labels; per-object owner')+line('Backend connection / transport','Console deployment configuration — not a user preference')+line('Integration credentials','Platform secret owner — values are never shown')+line('Deployment mode','Authoritative backend bootstrap; projection not yet supplied'))}${card('Effective values',`<p>Effective configuration, current revision, reconciliation state and last successful read are not supplied by the current console configuration shape. They remain Unknown.</p>${note('A declared configuration reference is not proof that the runtime loaded that revision. Do not show “Synced” or “Connected” without an authoritative observation.',true)}`)}</div><aside class="stack">${card('Change path',`<p>Make approved platform changes through the responsible operator/GitOps workflow. This console offers no enabled mutation path or invented repository link.</p>${link('#policy/approval','Policy ownership →')}${link('#resources','Effective scope →')}`)}${card('Safe display',`<p>Do not expose internal endpoints, MCP prefixes, credentials, raw policy content or provider configuration. A sanitized adapter must define which values and provenance are authorized.</p>`)}</aside></div>`+source('Operator AIAnalysisSpec.Policy and ConfidenceThreshold; upstream AIAnalysis RegoConfig; console KubernautConfig. No effective-config browser endpoint is established.');
+    }else if(id==='platform')el('settings-content').innerHTML=sub+`<div class="study-grid"><div class="stack">${card('Configuration owners',line('Policy context (AIAnalysis / SignalProcessing)','Operator configuration → referenced ConfigMap')+line('Management scope','Resource / namespace labels; per-object owner')+line('Backend connection / transport','Console deployment configuration — not a user preference')+line('Integration credentials','Platform secret owner — values are never shown')+line('Deployment mode','Authoritative backend bootstrap; projection not yet supplied'))}${card('Effective values',`<p>Effective configuration, current revision, reconciliation state and last successful read are not supplied by the current console configuration shape. They remain Unknown.</p>${note('A declared configuration reference is not proof that the runtime loaded that revision. Do not show “Synced” or “Connected” without an authoritative observation.',true)}`)}</div><aside class="stack">${card('Change path',`<p>Make approved platform changes through the responsible operator/GitOps workflow. This console offers no enabled mutation path or invented repository link.</p>${link('#policy/approval','Policy ownership →')}${link('#resources','Effective scope →')}`)}${card('Safe display',`<p>Do not expose internal endpoints, MCP prefixes, credentials, raw policy content or provider configuration. A sanitized adapter must define which values and provenance are authorized.</p>`)}</aside></div>`+source('Operator AIAnalysisSpec.Policy and ConfidenceThreshold; upstream AIAnalysis RegoConfig; console KubernautConfig. No effective-config browser endpoint is established.');
     else el('settings-content').innerHTML=sub+`<div class="study-grid"><div class="stack">${card('Authenticated context — synthetic',line('Display identity','Morgan Lee · example only')+line('Trusted subject identifier','Not supplied to this prototype')+line('Identity provider / groups','Not supplied; do not infer')+line('Approval capability','Separate server authorization required'))}${card('Capability boundaries',`<p>Approval, related audit, investigation interaction, workflow catalog, inventory and administration reads are separate capabilities. The shared shell does not expand them.</p>${note('An approval-only reviewer needs neither the original operator session nor investigation permission. Direct links must enforce the same boundaries as navigation.')}`)}</div><aside class="stack">${card('Access changes',`<p>Role assignments and token/session administration stay with the platform identity/access owner. There is no Assign role or grant button in this design.</p>`)}${card('Preview control is not RBAC',`<p>The external Access preview only hides synthetic views for review. It is not a deployable security implementation or a server claim.</p>`)}</aside></div>`+source('Existing auth/transport/session boundaries must be preserved in later implementation. No global operator/approver/admin role lattice or new token surface is defined by this design.');
   }
   const renderers={overview,case:caseView,executions,execution,verification,policies,policy,audit,event,administration,settings};

@@ -1,9 +1,10 @@
 // Business-level tests for the #173 Policies & audit hub screen.
 //
 // Control objectives: the hub links only qualified reads (scope live via
-// kubernaut#2584, audit live via #2749), states the approval-policy gap
-// honestly, fails closed without the area grant (AC-6 presentation adjunct),
-// and offers no policy test/edit/deploy affordance (AU-9).
+// kubernaut#2584, audit live via #2749), states the policy-context gap
+// honestly naming both Rego engines, fails closed without the area grant
+// (AC-6 presentation adjunct), and offers no policy test/edit/deploy
+// affordance (AU-9).
 
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -21,13 +22,14 @@ function renderHub(accessOverride?: readonly ("policies" | "overview")[]) {
 }
 
 describe("UT-CONSOLE-173-022: policies hub", () => {
-  it("links the live scope and audit reads and states the approval gap honestly", () => {
+  it("links the live scope and audit reads and states the policy-context gap naming both engines", () => {
     const navigate = renderHub();
     expect(screen.getByRole("heading", { name: "Policies & audit", level: 1 })).toBeInTheDocument();
     const scope = screen.getByRole("link", { name: "Open scope policy" });
     expect(scope).toHaveAttribute("href", formatConsoleRoute("policies.scope"));
     expect(screen.getByRole("link", { name: "Open audit trail" })).toHaveAttribute("href", "/audit");
-    expect(screen.getByText(/no upstream approval-policy read surface exists yet/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Policy context", level: 2 })).toBeInTheDocument();
+    expect(screen.getByText(/No upstream policy-context read for the AIAnalysis \(approval\.rego\) and SignalProcessing \(policy\.rego\) engines exists yet/i)).toBeInTheDocument();
     fireEvent.click(scope);
     expect(navigate).toHaveBeenCalledWith("/policies/scope");
   });

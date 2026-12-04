@@ -7,9 +7,9 @@ import { groupAuditEventsByPhase } from "./audit-phases";
 const scope = "fixture-scope-a";
 describe("governance fixture relationships", () => {
   it("requires exact, unique identities and scoped relationships", () => {
-    expect(findGovernancePolicy(data, scope, "approval-fixture")).toBe(data.policies[0]);
+    expect(findGovernancePolicy(data, scope, "aianalysis-fixture")).toBe(data.policies[0]);
     expect(findGovernancePolicy(data, scope, "missing")).toBeUndefined();
-    expect(findGovernancePolicy({ ...data, policies: [...data.policies, data.policies[0]] }, scope, "approval-fixture")).toBeUndefined();
+    expect(findGovernancePolicy({ ...data, policies: [...data.policies, data.policies[0]] }, scope, "aianalysis-fixture")).toBeUndefined();
     expect(findGovernanceRule({ ...data, rules: [data.rules[0], data.rules[0]] }, scope, "scope-override")).toBeUndefined();
     expect(findGovernanceSetting(data, "other", "access-fixture")).toBeUndefined();
     expect(findGovernanceCase(data, scope, "")).toBeUndefined();
@@ -75,12 +75,28 @@ describe("read-only governance screens", () => {
     expect(screen.getByText(/Source: Synthetic governance fixture/)).toHaveTextContent("2026-01-01T00:00:00Z");
     expect(screen.getByText("Actor: fixture-service")).toBeInTheDocument();
   });
-  it("keeps historical hash and revision distinct from current values", () => {
-    render(<FixtureGovernance initialScreen={{ screen: "policies.approval", policyId: "approval-fixture" }} />);
-    expect(screen.getByText("Recorded revision: revision-recorded")).toBeInTheDocument();
-    expect(screen.getByText("Recorded hash: Unknown")).toBeInTheDocument();
-    expect(screen.getByText("Current revision: revision-current")).toBeInTheDocument();
-    expect(screen.getByText("Current threshold: Unknown")).toBeInTheDocument();
+  it("renders the two-engine policy context and keeps historical distinct from current per engine", () => {
+    render(<FixtureGovernance initialScreen={{ screen: "policies.approval", policyId: "aianalysis-fixture" }} />);
+    expect(screen.getByRole("heading", { name: "Policy context", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "AIAnalysis · approval.rego", level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "SignalProcessing · policy.rego", level: 2 })).toBeInTheDocument();
+    expect(screen.getByText(/Historical evaluation is not deployed policy/)).toBeInTheDocument();
+    // AIAnalysis carries the confidence threshold; SignalProcessing has none.
+    expect(screen.getByText("Current threshold: 0.80 · confidence")).toBeInTheDocument();
+    expect(screen.getAllByText(/Current threshold:/).length).toBe(1);
+    // Historical evaluation stays separate from current values per engine.
+    expect(screen.getByText("Recorded revision: sha256:aia-recorded-fixture")).toBeInTheDocument();
+    expect(screen.getByText("Current revision: sha256:aia-current-fixture")).toBeInTheDocument();
+    expect(screen.getByText("Recorded revision: Unknown")).toBeInTheDocument();
+    expect(screen.getAllByText("Recorded hash: Unknown").length).toBe(2);
+    expect(screen.getByText("Recorded decision: Human review required (RAR)")).toBeInTheDocument();
+    expect(screen.getByText("Recorded decision: Enriched · workflow labels assigned")).toBeInTheDocument();
+  });
+  it("links the policies hub to the two-engine policy context", () => {
+    render(<FixtureGovernance initialScreen={{ screen: "governance.policies" }} />);
+    expect(screen.getByRole("heading", { name: "Policy context", level: 2 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open policy context" }));
+    expect(screen.getByRole("heading", { name: "AIAnalysis · approval.rego", level: 2 })).toBeInTheDocument();
   });
   it("shows supplied scope precedence without computing it", () => {
     render(<FixtureGovernance initialScreen={{ screen: "policies.scope" }} />);

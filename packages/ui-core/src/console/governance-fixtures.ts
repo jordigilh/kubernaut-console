@@ -1,6 +1,8 @@
 /** Synthetic, sanitized presentation records; not upstream schemas or grants. */
 export interface GovernancePolicy {
   id: string; scope: string; owner?: string; configReference?: string;
+  /** Rego engine this entry represents (two-engine policy-context model). */
+  engine?: string; file?: string;
   currentRevision?: string; currentThreshold?: string;
   historical: { revision?: string; hash?: string; rules?: string; decision?: string };
 }
@@ -28,7 +30,14 @@ export interface GovernanceFixtureData {
 
 export const governanceFixtures: GovernanceFixtureData = {
   scope: "fixture-scope-a", source: "Synthetic governance fixture", observedAt: "2026-01-01T00:00:00Z", completeness: "Partial loaded fixture", retention: "Not supplied",
-  policies: [{ id: "approval-fixture", scope: "fixture-scope-a", owner: "Operator", configReference: "Approval policy configuration", currentRevision: "revision-current", historical: { revision: "revision-recorded", rules: "Recorded approval rule", decision: "Approval required" } }],
+  // Two-engine policy-context model (#173): AIAnalysis decides auto-execute
+  // vs human review (approval.rego, confidence threshold); SignalProcessing
+  // decides enrichment/categorization/workflow labels (policy.rego, no
+  // threshold). Historical evaluation stays separate from current values.
+  policies: [
+    { id: "aianalysis-fixture", scope: "fixture-scope-a", engine: "AIAnalysis", file: "approval.rego", owner: "Operator", configReference: "ConfigMap aianalysis-policies · key approval.rego", currentRevision: "sha256:aia-current-fixture", currentThreshold: "0.80 · confidence", historical: { revision: "sha256:aia-recorded-fixture", rules: "low-confidence; gitops-target", decision: "Human review required (RAR)" } },
+    { id: "signalprocessing-fixture", scope: "fixture-scope-a", engine: "SignalProcessing", file: "policy.rego", owner: "Operator", configReference: "ConfigMap signalprocessing-config · key policy.rego", currentRevision: "sha256:sp-current-fixture", historical: { rules: "category-oom; workflow-label-gitops", decision: "Enriched · workflow labels assigned" } },
+  ],
   rules: [
     { id: "scope-override", scope: "fixture-scope-a", resource: "excluded-example", namespace: "payments", resourceLabel: false, namespaceLabel: true, effective: "Excluded", provenance: "Explicit resource false overrides namespace" },
     { id: "scope-inherited", scope: "fixture-scope-a", resource: "checkout", namespace: "payments", namespaceLabel: true, effective: "Included", provenance: "Namespace inheritance" },
@@ -50,7 +59,7 @@ export const governanceFixtures: GovernanceFixtureData = {
     { id: "event-lc-analysis", scope: "fixture-scope-a", caseId: "case-lifecycle-1", correlationId: "corr-remediation-042", phase: "Investigation", version: "fixture-v1", time: "2026-02-01T09:05:00Z", category: "analysis", action: "analysis.completed", outcome: "recorded", actor: { kind: "service", name: "fixture-analysis-service" }, resource: "checkout" },
     { id: "event-lc-findings", scope: "fixture-scope-a", caseId: "case-lifecycle-1", correlationId: "corr-remediation-042", phase: "Investigation", version: "fixture-v1", time: "2026-02-01T09:06:00Z", category: "analysis", action: "analysis.findings_recorded", outcome: "recorded", actor: { kind: "service", name: "fixture-analysis-service" }, resource: "checkout" },
     { id: "event-lc-selection", scope: "fixture-scope-a", caseId: "case-lifecycle-1", correlationId: "corr-remediation-042", phase: "Workflow Discovery", version: "fixture-v1", time: "2026-02-01T09:07:00Z", category: "workflow", action: "workflow.selected", outcome: "recorded", actor: { kind: "service", name: "fixture-discovery-service" }, resource: "checkout" },
-    { id: "event-lc-approval", scope: "fixture-scope-a", caseId: "case-lifecycle-1", correlationId: "corr-remediation-042", phase: "Approval", version: "fixture-v1", time: "2026-02-01T09:10:00Z", category: "approval", action: "approval.decided", outcome: "approved", actor: { kind: "human", name: "fixture-operator-b" }, initiator: "fixture-initiator-a", reviewer: "fixture-operator-b", reason: "Recorded approval rationale", policy: "approval-fixture", resource: "checkout" },
+    { id: "event-lc-approval", scope: "fixture-scope-a", caseId: "case-lifecycle-1", correlationId: "corr-remediation-042", phase: "Approval", version: "fixture-v1", time: "2026-02-01T09:10:00Z", category: "approval", action: "approval.decided", outcome: "approved", actor: { kind: "human", name: "fixture-operator-b" }, initiator: "fixture-initiator-a", reviewer: "fixture-operator-b", reason: "Recorded approval rationale", policy: "aianalysis-fixture", resource: "checkout" },
     { id: "event-lc-execution", scope: "fixture-scope-a", caseId: "case-lifecycle-1", correlationId: "corr-remediation-042", phase: "Execution", version: "fixture-v1", time: "2026-02-01T09:12:00Z", category: "execution", action: "workflow.executed", outcome: "recorded", actor: { kind: "service", name: "fixture-executor-service" }, resource: "checkout" },
     { id: "event-lc-effectiveness", scope: "fixture-scope-a", caseId: "case-lifecycle-1", correlationId: "corr-remediation-042", phase: "Effectiveness", version: "fixture-v1", time: "2026-02-01T09:20:00Z", category: "verification", action: "effectiveness.verified", outcome: "recorded", actor: { kind: "service", name: "fixture-verification-service" }, resource: "checkout" },
     { id: "event-lc-notification", scope: "fixture-scope-a", caseId: "case-lifecycle-1", correlationId: "corr-remediation-042", phase: "Other", version: "fixture-v1", time: "2026-02-01T09:21:00Z", category: "notification", action: "notification.delivered", outcome: "recorded", actor: { kind: "service", name: "fixture-notification-service" }, resource: "checkout" },
