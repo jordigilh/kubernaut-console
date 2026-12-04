@@ -5,8 +5,9 @@
 //
 // The hub links to the live scope-policy read (kubernaut#2584) and the live
 // correlation-ID audit trail (kubernaut#2749, wired in #114), and states the
-// approval-policy read as honestly not live: no upstream approval-policy
-// surface exists yet, so that card names the gap instead of presenting
+// policy-context read as honestly not live: no upstream policy-context read
+// for the AIAnalysis (approval.rego) and SignalProcessing (policy.rego)
+// engines exists yet, so that card names the gap instead of presenting
 // fixture data. Nothing on this screen mutates, tests or deploys policy.
 
 import { ReadStatePanel } from "./foundation";
@@ -48,8 +49,8 @@ export function PoliciesHubScreen({ route, access, navigate }: PoliciesHubProps)
         <a href={scopePath} onClick={link(scopePath)}>Open scope policy</a>
       </section>
       <section className="kn-console-card">
-        <h2>Approval policy</h2>
-        <ReadStatePanel label="Approval policy read" state={{ status: "unavailable", message: "Recorded policy evaluation reads are not yet qualified; no upstream approval-policy read surface exists yet." }} />
+        <h2>Policy context</h2>
+        <ReadStatePanel label="Policy context read" state={{ status: "unavailable", message: "No upstream policy-context read for the AIAnalysis (approval.rego) and SignalProcessing (policy.rego) engines exists yet." }} />
       </section>
       <section className="kn-console-card">
         <h2>Audit trail</h2>

@@ -74,3 +74,12 @@ it does not perform one). There is no fixture fallback on these routes. `policie
 preview-only and unmounted: no upstream approval-policy, effective-config or
 trusted-identity read surface exists (#164 checklist, #168). Deployed-stack
 validation is the live lane (#215).
+
+Amendment (#173): the `policies.approval` fixture view is retitled
+'Policy context' (proposed rename of the screen heading, pending
+design-owner sign-off in the #173 PR) and its synthetic policy record is
+reshaped to the two-engine model — AIAnalysis (approval.rego, with
+threshold) and SignalProcessing (policy.rego, without) — while keeping the
+historical-vs-current separation per engine. The route/ID `policies.approval`
+is deliberately unchanged: renaming the screen ID touches routes, registry
+and e2e broadly and remains an explicit follow-up owner decision.
