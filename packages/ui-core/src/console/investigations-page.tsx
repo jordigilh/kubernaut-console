@@ -62,6 +62,13 @@ type LiveRequest = { kind: "list" } | { kind: "case"; caseId: string };
 
 interface ListState {
   request: { kind: "list" };
+  /**
+   * Generation of the read effect that produced this state. A continuation
+   * started against an older generation (a revalidate refetch or route
+   * change replaced the page) must never write: its rows belong to a
+   * superseded page and could duplicate or stale-append.
+   */
+  epoch: number;
   /** First-page read state; rows accumulate across pages. */
   read: InvestigationListRead | null;
   rows: readonly InvestigationCaseRow[];
@@ -117,6 +124,8 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
   // Cross-tab sign-out fence and principal-change refetch (see the
   // subscription effect below).
   const signedOut = useRef(false);
+  /** Bumped on every list read-effect run; guards continuation writes. */
+  const listEpoch = useRef(0);
 
   useEffect(() => {
     if (!readInvestigations) return;
@@ -152,9 +161,11 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
       });
     } else {
       const request = { kind: "list" as const };
+      listEpoch.current += 1;
+      const epoch = listEpoch.current;
       const apply = (read: InvestigationListRead | null) => {
         if (!cancelled && !signedOut.current) {
-          setLive({ request, read, rows: read?.rows ?? [], nextCursor: read?.nextCursor, hasMore: read?.hasMore === true, loadingMore: false });
+          setLive({ request, epoch, read, rows: read?.rows ?? [], nextCursor: read?.nextCursor, hasMore: read?.hasMore === true, loadingMore: false });
         }
       };
       apply(null);
@@ -182,7 +193,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
         const denied = { status: "forbidden" as const, message: "Authentication is required for investigation reads." };
         setLive(isCase
           ? { request: { kind: "case", caseId: caseId ?? "" }, read: denied, workspace: null }
-          : { request: { kind: "list" }, read: denied, rows: [], hasMore: false, loadingMore: false });
+          : { request: { kind: "list" }, epoch: listEpoch.current, read: denied, rows: [], hasMore: false, loadingMore: false });
         return;
       }
       // A malformed cross-tab payload (undefined) is not a revalidate.
@@ -232,21 +243,26 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
     if (!readInvestigations || currentList === null) return;
     const cursor = currentList.nextCursor;
     if (!cursor || currentList.loadingMore) return;
+    // The continuation belongs to this list generation: a revalidate refetch
+    // or route change replaces the page (a new epoch), and a continuation
+    // resolving against the old generation must never write — its rows
+    // belong to a superseded page and could duplicate or stale-append.
+    const epoch = currentList.epoch;
     // Functional, request-guarded writes only: a continuation that resolves
     // after a route change or a revalidate refetch must never clobber the
     // newer state with stale accumulated rows.
-    setLive((previous) => isListState(previous) ? { ...previous, loadingMore: true, continuationMessage: undefined } : previous);
+    setLive((previous) => isListState(previous) && previous.epoch === epoch ? { ...previous, loadingMore: true, continuationMessage: undefined } : previous);
     try {
       const page = await readInvestigations.readList({ cursor });
       if (page.status !== "ready" && page.status !== "partial" && page.status !== "stale" && page.status !== "empty") {
         // A failed continuation keeps the loaded rows and names the failure;
         // it never replaces them with an error-only view.
-        setLive((previous) => isListState(previous)
+        setLive((previous) => isListState(previous) && previous.epoch === epoch
           ? { ...previous, loadingMore: false, continuationMessage: page.message ?? "The continuation read failed." }
           : previous);
         return;
       }
-      setLive((previous) => isListState(previous)
+      setLive((previous) => isListState(previous) && previous.epoch === epoch
         ? {
             ...previous,
             // Continuation rows append; the first page's status and
@@ -258,7 +274,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
           }
         : previous);
     } catch {
-      setLive((previous) => isListState(previous)
+      setLive((previous) => isListState(previous) && previous.epoch === epoch
         ? { ...previous, loadingMore: false, continuationMessage: "The continuation read failed." }
         : previous);
     }

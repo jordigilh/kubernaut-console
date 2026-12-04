@@ -268,6 +268,8 @@ function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecor
   const id = value.id;
   // Exact-identity binding: the resolved case must equal the request.
   if (typeof id !== "string" || id !== requestedId) return null;
+  // name and namespace are schema-required (present strings; empty is legal).
+  if (typeof value.name !== "string" || typeof value.namespace !== "string") return null;
   const alert = alertScope(value.spec ? (value.spec as Record<string, unknown>).alert : undefined);
   const target = targetScope(value.spec ? (value.spec as Record<string, unknown>).target : undefined);
   if (!isRecord(value.spec) || alert === null || target === null) return null;
@@ -330,11 +332,11 @@ function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecor
   };
   const namespace = asOptionalString(value.namespace);
   if (namespace !== undefined) record.namespace = namespace;
-  const overallPhase = asOptionalString(lifecycle.overall_phase);
-  if (overallPhase !== undefined) {
-    // Canonical enum; a present non-enum value fails closed.
-    if (!PHASES.includes(overallPhase)) return null;
-    record.overallPhase = overallPhase;
+  if (lifecycle.overall_phase !== undefined) {
+    // Canonical enum, present-check first: "" or null is a present non-enum
+    // value and fails closed, never a silent not-yet-recorded coercion.
+    if (typeof lifecycle.overall_phase !== "string" || !PHASES.includes(lifecycle.overall_phase)) return null;
+    record.overallPhase = lifecycle.overall_phase;
   }
   const clusterId = asOptionalString(spec.cluster_id);
   if (clusterId !== undefined) record.clusterId = clusterId;

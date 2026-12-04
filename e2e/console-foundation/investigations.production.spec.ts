@@ -54,7 +54,8 @@ const listEnvelope = (overrides: Record<string, unknown> = {}): Record<string, u
   source: "remediation-request",
   observed_at: observedAt,
   completeness: "complete",
-  cases: [listRow(), listRow({ id: "rr-e2e-b", name: "rr-e2e-b", phase: undefined, target: undefined, alert: { signal_name: "DiskPressure" }, started_at: undefined })],  paging: { limit: 50, has_more: false },
+  cases: [listRow(), listRow({ id: "rr-e2e-b", name: "rr-e2e-b", phase: undefined, target: undefined, alert: { signal_name: "DiskPressure" }, started_at: undefined })],
+  paging: { limit: 50, has_more: false },
   ...overrides,
 });
 

@@ -167,7 +167,14 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
   it("never appends stale rows over a revalidate refetch", async () => {
     const pageOne: InvestigationListRead = { ...readyList, hasMore: true, nextCursor: "v1:3" };
     const continuation = deferred<InvestigationListRead>();
-    const fresh: InvestigationListRead = { status: "empty", rows: [], provenance: { source: "remediation-request", observedAt }, hasMore: false };
+    // A DATA-BEARING fresh page: the appended stale row would render if the
+    // continuation guard failed (the empty-page variant cannot catch this).
+    const fresh: InvestigationListRead = {
+      status: "ready",
+      rows: [{ id: "rr-fresh", name: "rr-fresh", namespace: "", alert: { signalName: "Fresh" } }],
+      provenance: { source: "remediation-request", observedAt },
+      hasMore: false,
+    };
     let call = 0;
     const reads: Promise<InvestigationListRead>[] = [Promise.resolve(pageOne), Promise.resolve(fresh)];
     const paged: InvestigationsReadService = {
@@ -184,10 +191,11 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
     // A revalidate refetch replaces the first page while the continuation is
     // in flight; the late continuation must not re-append the old rows.
     notifyAuthLifecycleChanged();
-    expect(await screen.findByText("Investigation: No results")).toBeVisible();
+    expect(await screen.findByText("rr-fresh")).toBeVisible();
     continuation.resolve({ status: "ready", rows: [{ id: "rr-stale", name: "rr-stale", namespace: "", alert: { signalName: "x" } }], provenance: { source: "remediation-request", observedAt }, hasMore: false });
-    await waitFor(() => expect(screen.getByText("Investigation: No results")).toBeVisible());
-    expect(screen.queryByText(/rr-stale|Loaded cases:/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Loaded cases: 1")).toBeVisible());
+    expect(screen.queryByText("rr-stale")).not.toBeInTheDocument();
+    expect(screen.queryByText(/rr-1|rr-2/)).not.toBeInTheDocument();
   });
 
   it("renders the pending workspace relationship as loading while the case is ready", async () => {
@@ -203,6 +211,56 @@ describe("UT-CONSOLE-171-110: live list presentation", () => {
     render(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.reject(new Error("transport")) })} />);
     expect(await screen.findByText(/Workspace relationship: unavailable/)).toBeVisible();
     expect(screen.queryByRole("button", { name: /Open existing workspace/ })).not.toBeInTheDocument();
+  });
+
+  it("ignores a second Load More click while a continuation is in flight", async () => {
+    const pageOne: InvestigationListRead = { ...readyList, hasMore: true, nextCursor: "v1:3" };
+    const continuation = deferred<InvestigationListRead>();
+    let continuations = 0;
+    const paged: InvestigationsReadService = {
+      readList: (request) => {
+        if (request?.cursor) {
+          continuations += 1;
+          return continuation.promise;
+        }
+        return Promise.resolve(pageOne);
+      },
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={paged} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    const button = screen.getByRole("button", { name: "Load more cases" });
+    fireEvent.click(button);
+    // The in-flight continuation disables the button; a second click is a no-op.
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(continuations).toBe(1);
+    continuation.resolve({ status: "ready", rows: [{ id: "rr-3", name: "rr-3", namespace: "", alert: { signalName: "Later" } }], provenance: { source: "remediation-request", observedAt }, hasMore: false });
+    expect(await screen.findByText("Loaded cases: 3")).toBeVisible();
+  });
+
+  it("replaces a loaded case with the denied state on cross-tab sign-out", async () => {
+    render(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} />);
+    expect(await screen.findByText("RR ID: rr-1")).toBeVisible();
+    notifyAuthLifecycleChanged("signout-started");
+    expect(await screen.findByText("Investigation: Access denied")).toBeVisible();
+    expect(screen.queryByText(/RR ID:/)).not.toBeInTheDocument();
+  });
+
+  it("ignores malformed cross-tab payloads without refetching", async () => {
+    let reads = 0;
+    const stable: InvestigationsReadService = {
+      readList: () => { reads += 1; return Promise.resolve(readyList); },
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={stable} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    // A garbage storage payload surfaces as undefined: no revalidate, no refetch.
+    window.dispatchEvent(new StorageEvent("storage", { key: "kubernaut-console-auth-notification", newValue: "not json" }));
+    await waitFor(() => expect(screen.getByText("Loaded cases: 2")).toBeVisible());
+    expect(reads).toBe(1);
   });
 
   it("renders the honest empty state distinct from denial and failure", async () => {

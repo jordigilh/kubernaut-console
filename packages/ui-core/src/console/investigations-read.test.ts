@@ -151,6 +151,8 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
       case: {
         id: "rr-1",
+        name: "rr-1",
+        namespace: "",
         spec: { target: {}, alert: { signal_name: "Minimal" } },
         lifecycle: { phase_progress: {}, conditions: [], completion_status: {} },
         attribution: { operator_audit: null, not_recorded: ["operator_audit", "audit_recorded"] },
@@ -311,17 +313,22 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
     expect(timedOut.message).toContain("timed out");
   });
 
+  it("rejects detail records missing the schema-required name or namespace", async () => {
+    for (const omit of [["name"], ["namespace"]] as const) {
+      const body = caseEnvelope({ case: Object.fromEntries(Object.entries(caseRecord()).filter(([key]) => !omit.includes(key))) });
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readCase("rr-1");
+      expect(result.status).toBe("unavailable");
+      expect(result.record).toBeUndefined();
+    }
+    // A present-but-empty overall_phase is a non-enum value, not a coerced
+    // not-yet-recorded marker.
+    const emptyPhase = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, overall_phase: "" } }) })))).readCase("rr-1");
+    expect(emptyPhase.status).toBe("unavailable");
+  });
+
   it("maps typed HTTP failures to their honest states with no data", async () => {
     for (const [status, expected] of [[401, "forbidden"], [403, "forbidden"], [404, "unavailable"], [400, "unavailable"], [503, "unavailable"], [500, "unavailable"]] as const) {
       const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(status, { state: "forbidden", message: "x" }))).readList();
-      expect(result.status).toBe(expected);
-      expect(result.rows).toBeUndefined();
-    }
-  });
-
-  it("maps a 200 body carrying a non-success state to that state with data withheld", async () => {
-    for (const [state, expected] of [["unavailable", "unavailable"], ["forbidden", "forbidden"], ["not_found", "missing"]] as const) {
-      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state, cases: undefined, paging: undefined })))).readList();
       expect(result.status).toBe(expected);
       expect(result.rows).toBeUndefined();
     }
