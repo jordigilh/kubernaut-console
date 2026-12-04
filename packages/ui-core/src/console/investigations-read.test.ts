@@ -203,7 +203,6 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
       caseEnvelope({ case: caseRecord({ attribution: { operator_audit: null, audit_recorded: { acting_users: [], truncated: "yes" }, not_recorded: [] } }) }),
       caseEnvelope({ case: caseRecord({ attribution: { operator_audit: null, audit_recorded: { acting_users: [7], truncated: false }, not_recorded: [] } }) }),
       caseEnvelope({ case: caseRecord({ attribution: { operator_audit: null, not_recorded: [7] } }) }),
-      caseEnvelope({ case: caseRecord({ attribution: { operator_audit: null } }) }),
       caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, target: "Deployment/api" } }) }),
       caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, alert: { signal_name: "x", signal_labels: "no" } } }) }),
       caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, alert: { signal_name: "x", signal_labels: { team: 7 } } } }) }),
@@ -301,7 +300,6 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
       { state: "success" },
       listEnvelope({ cases: ["not-a-row"] }),
       listEnvelope({ cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: "not-an-object" }] }),
-      listEnvelope({ cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: { signal_name: "" } }] }),
     ];
     for (const body of degenerate) {
       const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readList();
@@ -324,6 +322,65 @@ describe("UT-CONSOLE-171-101: list wire mapping", () => {
     // not-yet-recorded marker.
     const emptyPhase = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, overall_phase: "" } }) })))).readCase("rr-1");
     expect(emptyPhase.status).toBe("unavailable");
+  });
+
+  it("accepts the target-only empty signal name and rejects missing or non-string ones", async () => {
+    const row = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ cases: [{ id: "rr-target-only", name: "rr-target-only", namespace: "ns", alert: { signal_name: "" } }] })))).readList();
+    expect(row.status).toBe("ready");
+    expect(row.rows?.[0]?.alert.signalName).toBe("");
+    const detail = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, alert: { signal_name: "" } } }) })))).readCase("rr-1");
+    expect(detail.status).toBe("ready");
+    expect(detail.record?.alert.signalName).toBe("");
+    for (const alert of [undefined, 7]) {
+      const badRow = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ cases: [{ id: "rr-x", name: "rr-x", namespace: "ns", alert: { signal_name: alert } }] })))).readList();
+      expect(badRow.status).toBe("unavailable");
+    }
+  });
+
+  it("accepts an absent not_recorded array and requires the operator_audit key", async () => {
+    const absent = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({ attribution: { operator_audit: null } }),
+    })))).readCase("rr-1");
+    expect(absent.status).toBe("ready");
+    expect(absent.record?.notRecorded).toEqual([]);
+    for (const attribution of [{ operator_audit: null, not_recorded: null }, { operator_audit: null, not_recorded: [7] }, { not_recorded: [] }]) {
+      const bad = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ attribution }) })))).readCase("rr-1");
+      expect(bad.status).toBe("unavailable");
+    }
+  });
+
+  it("validates completion_status fields against the documented types", async () => {
+    const empty = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, completion_status: {} } }) })))).readCase("rr-1");
+    expect(empty.status).toBe("ready");
+    const typed = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, completion_status: { outcome: "Failed", requires_manual_review: true } } }) })))).readCase("rr-1");
+    expect(typed.status).toBe("ready");
+    expect(typed.record?.completionStatus).toEqual({ outcome: "Failed", requires_manual_review: true });
+    for (const completionStatus of [{ requires_manual_review: "false" }, { unknown_field: "x" }, { outcome: 7 }]) {
+      const bad = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, completion_status: completionStatus } }) })))).readCase("rr-1");
+      expect(bad.status).toBe("unavailable");
+    }
+  });
+
+  it("rejects a continuation that returns the cursor it received", async () => {
+    const looping = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 50, has_more: true, next_cursor: "v1:3" } })))).readList({ cursor: "v1:3" });
+    expect(looping.status).toBe("unavailable");
+    expect(looping.rows).toBeUndefined();
+    const advancing = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 50, has_more: true, next_cursor: "v1:7" } })))).readList({ cursor: "v1:3" });
+    expect(advancing.status).toBe("ready");
+  });
+
+  it("rejects bare dot segments as malformed case references", async () => {
+    const fetchImpl = vi.fn();
+    for (const id of [".", ".."]) {
+      const result = await makeRead(fetchImpl).readCase(id);
+      expect(result.status).toBe("missing");
+      const workspace = await makeRead(fetchImpl).readWorkspace(id);
+      expect(workspace.status).toBe("missing");
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+    // Dotted ids that are not bare dot segments stay valid.
+    const dotted = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ id: "rr.alpha", name: "rr.alpha" }) })))).readCase("rr.alpha");
+    expect(dotted.status).toBe("ready");
   });
 
   it("maps typed HTTP failures to their honest states with no data", async () => {

@@ -102,7 +102,9 @@ function readState(read: { status: ReadStatus; message?: string; provenance?: { 
 }
 
 function AlertSummary({ alert }: { alert: InvestigationCaseRow["alert"] }) {
-  return <>{alert.signalName}{alert.severity ? <small> · {alert.severity}</small> : null}{alert.signalType ? <small> · {alert.signalType}</small> : null}</>;
+  // An empty signal name is the target-only-RR shape: an explicit
+  // not-recorded marker, never a blank cell.
+  return <>{alert.signalName.trim() ? alert.signalName : "Not recorded"}{alert.severity ? <small> · {alert.severity}</small> : null}{alert.signalType ? <small> · {alert.signalType}</small> : null}</>;
 }
 
 function isListState(state: LiveState): state is ListState {
@@ -390,7 +392,7 @@ function CaseView({ record, caseRead, workspace, navigate }: {
       <p>Server-selected namespace: {record.namespace ?? "Not supplied"}</p>
       <p>RCA target: {target}{record.target.namespace ? ` (namespace ${record.target.namespace})` : ""}{record.clusterId ? ` · cluster ${record.clusterId}` : ""}</p>
       <section className="kn-inv-scope"><h3>Original alert scope</h3><dl>
-        <dt>Signal</dt><dd>{record.alert.signalName}</dd>
+        <dt>Signal</dt><dd>{record.alert.signalName.trim() ? record.alert.signalName : "Not recorded"}</dd>
         {record.alert.severity && <><dt>Severity</dt><dd>{record.alert.severity}</dd></>}
         {record.alert.signalType && <><dt>Type</dt><dd>{record.alert.signalType}</dd></>}
         {record.alert.signalSource && <><dt>Source</dt><dd>{record.alert.signalSource}</dd></>}

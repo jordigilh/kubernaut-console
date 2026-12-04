@@ -42,6 +42,11 @@ const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[
 const CURSOR_PATTERN = /^v1:[1-9][0-9]*$/;
 const RR_ID_PATTERN = /^[a-z0-9._-]+$/;
 const RR_ID_MAX_LENGTH = 253;
+
+/** True for a well-formed case reference; bare dot segments are excluded. */
+function validCaseReference(id: string): boolean {
+  return RR_ID_PATTERN.test(id) && id.length <= RR_ID_MAX_LENGTH && id !== "." && id !== "..";
+}
 /** Canonical remediation phases (OpenAPI enum on both the summary and the lifecycle). */
 const PHASES: readonly string[] = ["Pending", "Processing", "Analyzing", "AwaitingApproval", "Executing", "Verifying", "Blocked", "Cancelling", "Completed", "Failed", "TimedOut", "Skipped", "Cancelled"];
 
@@ -105,7 +110,7 @@ export interface InvestigationCaseRecord {
   conditions: readonly { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string }[];
   startedAt?: string;
   completedAt?: string;
-  completionStatus: Readonly<Record<string, unknown>>;
+  completionStatus: Readonly<Record<string, string | boolean>>;
   operatorAudit?: { lastModifiedBy?: string; lastModifiedAt?: string };
   auditRecorded?: { initiator?: string; actingUsers: readonly string[]; truncated: boolean };
   notRecorded: readonly string[];
@@ -187,10 +192,11 @@ function stateOnly(state: ConsoleWireState): ReadStatus | null {
 
 function alertSummary(value: unknown): InvestigationAlertSummary | null {
   if (!isRecord(value)) return null;
-  const signalName = asString(value.signal_name);
-  if (!signalName) return null;
+  // signal_name is schema-required but may be EMPTY (a target-only RR yields
+  // an empty scope with provenance); only missing/non-string is malformed.
+  if (typeof value.signal_name !== "string") return null;
   return {
-    signalName,
+    signalName: value.signal_name,
     severity: asOptionalString(value.severity),
     signalType: asOptionalString(value.signal_type),
   };
@@ -226,9 +232,10 @@ function wireRow(item: unknown): InvestigationCaseRow | null {
 
 function alertScope(value: unknown): InvestigationAlertScope | null {
   if (!isRecord(value)) return null;
-  const signalName = asString(value.signal_name);
-  if (!signalName) return null;
-  const scope: InvestigationAlertScope = { signalName };
+  // signal_name is schema-required but may be EMPTY (a target-only RR yields
+  // an empty scope with provenance); only missing/non-string is malformed.
+  if (typeof value.signal_name !== "string") return null;
+  const scope: InvestigationAlertScope = { signalName: value.signal_name };
   const severity = asOptionalString(value.severity);
   if (severity !== undefined) scope.severity = severity;
   const signalType = asOptionalString(value.signal_type);
@@ -263,6 +270,30 @@ function targetScope(value: unknown): InvestigationTargetScope | null {
   return target;
 }
 
+/** Typed completion-status projection (documented fields only, {} valid). */
+function completionStatusProjection(value: Record<string, unknown>): InvestigationCaseRecord["completionStatus"] | null {
+  const projection: Record<string, string | boolean> = {};
+  for (const [key, fieldValue] of Object.entries(value)) {
+    switch (key) {
+      case "outcome":
+      case "failure_phase":
+      case "failure_reason":
+      case "timeout_phase":
+        if (typeof fieldValue !== "string") return null;
+        projection[key] = fieldValue;
+        break;
+      case "requires_manual_review":
+        if (typeof fieldValue !== "boolean") return null;
+        projection[key] = fieldValue;
+        break;
+      default:
+        // The schema allows no other field (additionalProperties: false).
+        return null;
+    }
+  }
+  return projection;
+}
+
 function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecord | null {
   if (!isRecord(value)) return null;
   const id = value.id;
@@ -294,9 +325,21 @@ function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecor
   }
   if (!isRecord(lifecycle.completion_status)) return null;
   if (!isRecord(value.attribution)) return null;
-  if (!Array.isArray(value.attribution.not_recorded)) return null;
-  for (const marker of value.attribution.not_recorded) {
-    if (typeof marker !== "string") return null;
+  // operator_audit is the schema-required key; its value may be null (the
+  // explicit not-recorded marker).
+  if (!("operator_audit" in value.attribution)) return null;
+  // not_recorded is optional; absent means no markers. A present non-array
+  // (including null) or non-string marker is malformed.
+  const notRecordedWire = value.attribution.not_recorded;
+  let notRecorded: string[];
+  if (notRecordedWire === undefined) {
+    notRecorded = [];
+  } else {
+    if (!Array.isArray(notRecordedWire)) return null;
+    for (const marker of notRecordedWire) {
+      if (typeof marker !== "string") return null;
+    }
+    notRecorded = notRecordedWire;
   }
   let operatorAudit: InvestigationCaseRecord["operatorAudit"];
   if (value.attribution.operator_audit !== null && value.attribution.operator_audit !== undefined) {
@@ -321,14 +364,16 @@ function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecor
     };
   }
   const spec = value.spec as Record<string, unknown>;
+  const completionStatus = completionStatusProjection(lifecycle.completion_status);
+  if (completionStatus === null) return null;
   const record: InvestigationCaseRecord = {
     id,
     target,
     alert,
     phaseProgress: progress as Record<string, string>,
     conditions,
-    completionStatus: lifecycle.completion_status,
-    notRecorded: value.attribution.not_recorded,
+    completionStatus,
+    notRecorded,
   };
   const namespace = asOptionalString(value.namespace);
   if (namespace !== undefined) record.namespace = namespace;
@@ -473,6 +518,11 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
       }
       nextCursor = paging.next_cursor;
     }
+    // An issued continuation always advances past the served page: a page
+    // answering a cursor with the same cursor would loop forever.
+    if (request.cursor !== undefined && nextCursor === request.cursor) {
+      return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
+    }
     // completeness pairs with state per the contract; anything else is invalid.
     const completeness = (response.body as Record<string, unknown>).completeness;
     if (envelope.state === "partial" && completeness !== "partial") return { status: "unavailable", message: "The recorded-investigations read returned an invalid response." };
@@ -492,7 +542,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
 
   async function readCase(rrId: string): Promise<InvestigationCaseRead> {
     const id = rrId.trim();
-    if (!id || !RR_ID_PATTERN.test(id) || id.length > RR_ID_MAX_LENGTH) {
+    if (!id || !validCaseReference(id)) {
       return { status: "missing", message: "The requested recorded case reference is malformed." };
     }
     const deadlineId = { timedOut: false };
@@ -530,7 +580,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
 
   async function readWorkspace(rrId: string): Promise<InvestigationWorkspaceRead> {
     const id = rrId.trim();
-    if (!id || !RR_ID_PATTERN.test(id) || id.length > RR_ID_MAX_LENGTH) {
+    if (!id || !validCaseReference(id)) {
       return { status: "missing", message: "The requested recorded case reference is malformed." };
     }
     const deadlineId = { timedOut: false };
