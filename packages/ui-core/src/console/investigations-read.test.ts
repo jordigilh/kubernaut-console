@@ -1,255 +1,399 @@
-// Business-level tests for the #171 recorded-investigation read adapter.
+// Business-level tests for the #171 recorded-investigation REST adapter
+// (kubernaut#2763 contract).
 //
 // Control objectives (presentation adjuncts; the backend enforces the real
 // boundary): fail-securely on every error and malformed body (OWASP ASVS
 // V4.1/V14.4-adjacent), least-visibility mapping — a denied or missing read
 // withholds all data and counts (FedRAMP AC-6/SOC2 CC6.1) — and no fabricated
-// data: an unrecognized server phase renders verbatim, a structurally invalid
-// row is excluded and named, and no alert scope or lifecycle join is inferred.
+// data: the list is a loaded page with a conservative has_more and no total,
+// the case record binds to the exact requested id, and unverified/missing
+// workspace outcomes withhold all session data.
 
 import { describe, expect, it, vi } from "vitest";
-import { createInvestigationsRead } from "./investigations-read";
-import type { InvestigationsLiveCall } from "./investigations-read";
-import type { McpResult } from "../lib/mcp-client";
+import { createInvestigationsRead, INVESTIGATIONS_CASES_PATH } from "./investigations-read";
 
-function toolResult(payload: unknown): McpResult {
-  return { result: { content: [{ type: "text", text: JSON.stringify(payload) }] } };
+function jsonResponse(status: number, body: unknown) {
+  return { status, ok: status >= 200 && status < 300, json: async () => body };
 }
 
-function wireError(code: number, message: string): McpResult {
-  return { error: { code, message } };
+const observedAt = "2026-12-04T12:00:00Z";
+
+const listEnvelope = (overrides: Record<string, unknown> = {}) => ({
+  state: "success",
+  source: "remediation-request",
+  observed_at: observedAt,
+  completeness: "complete",
+  cases: [
+    { id: "rr-1", namespace: "kubernaut-system", phase: "Investigating", target: "Deployment/api-server", alert: { signal_name: "HighErrorRate", severity: "warning", signal_type: "prometheus" }, started_at: observedAt },
+    { id: "rr-2", namespace: "kubernaut-system", alert: { signal_name: "DiskPressure" } },
+  ],
+  paging: { limit: 50, has_more: false },
+  ...overrides,
+});
+
+const caseRecord = (overrides: Record<string, unknown> = {}) => ({
+  id: "rr-1",
+  namespace: "kubernaut-system",
+  name: "rr-1",
+  spec: {
+    target: { kind: "Deployment", name: "api-server", namespace: "kubernaut-system" },
+    cluster_id: "cluster-a",
+    alert: { signal_name: "HighErrorRate", severity: "warning", signal_type: "prometheus", signal_source: "alertmanager", signal_labels: { team: "platform" }, firing_time: observedAt },
+  },
+  lifecycle: {
+    overall_phase: "Investigating",
+    phase_progress: { processing_start_time: observedAt },
+    conditions: [{ type: "Progressing", status: "True", reason: "Active", last_transition_time: observedAt }],
+    completion_status: {},
+  },
+  attribution: {
+    operator_audit: { last_modified_by: "operator-a", last_modified_at: observedAt },
+    audit_recorded: { acting_users: ["operator-a", "operator-b"], truncated: false },
+    not_recorded: [],
+  },
+  ...overrides,
+});
+
+const caseEnvelope = (overrides: Record<string, unknown> = {}) => ({
+  state: "success",
+  source: "remediation-request",
+  observed_at: observedAt,
+  freshness: { state: "fresh", as_of: observedAt },
+  completeness: "complete",
+  case: caseRecord(),
+  ...overrides,
+});
+
+const workspaceEnvelope = (overrides: Record<string, unknown> = {}) => ({
+  state: "success",
+  source: "remediation-request",
+  observed_at: observedAt,
+  rr_id: "rr-1",
+  verification: { outcome: "verified", method: "owner-reference-gvk-name-uid" },
+  workspace: { session_name: "is-rr-1", phase: "Active", created_at: observedAt },
+  ...overrides,
+});
+
+function makeRead(fetchImpl: unknown) {
+  return createInvestigationsRead({ fetchImpl: fetchImpl as typeof fetch, timeoutMs: 2000 });
 }
 
-const rows = [
-  { id: "rr-1", namespace: "kubernaut-system", name: "rr-1", phase: "Investigating", kind: "Deployment", target: "api-server" },
-  { id: "rr-2", namespace: "kubernaut-system", name: "rr-2", phase: "", kind: "", target: "" },
-  { id: "rr-3", namespace: "kubernaut-system", name: "rr-3", phase: "SomeFuturePhase", kind: null, target: null },
-];
-
-function makeRead(overrides: { call?: InvestigationsLiveCall; onAuthLost?: () => void; timeoutMs?: number } = {}) {
-  const call = overrides.call ?? vi.fn().mockResolvedValue(toolResult({ remediations: rows, count: rows.length }));
-  const read = createInvestigationsRead({ call, onAuthLost: overrides.onAuthLost, timeoutMs: overrides.timeoutMs });
-  return { read, call };
-}
-
-describe("UT-CONSOLE-171-001: list wire mapping", () => {
-  it("maps a conformant list to ready with provenance and verbatim phases", async () => {
-    const { read } = makeRead();
-    const result = await read.readList();
-    expect(result.status).toBe("ready");
-    expect(result.rows).toHaveLength(3);
-    expect(result.rows?.[0]).toEqual({ id: "rr-1", namespace: "kubernaut-system", phase: "Investigating", targetKind: "Deployment", targetName: "api-server" });
-    // An empty phase is preserved verbatim (not-yet-reconciled), never coerced.
-    expect(result.rows?.[1]?.phase).toBe("");
-    // An unrecognized-but-string phase renders verbatim as server data.
-    expect(result.rows?.[2]?.phase).toBe("SomeFuturePhase");
-    expect(result.rows?.[2]?.targetKind).toBeNull();
-    expect(result.provenance?.source).toContain("kubernaut_list_remediations");
-    expect(typeof result.provenance?.observedAt).toBe("string");
-  });
-
-  it("maps an empty list to the honest empty state, not a failure", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [], count: 0 })) });
-    const result = await read.readList();
-    expect(result.status).toBe("empty");
-    expect(result.rows).toEqual([]);
-  });
-
-  it("excludes structurally malformed rows and names the loss as partial", async () => {
-    const mixed = [
-      { id: "rr-1", namespace: "ns", phase: "Investigating", kind: "Deployment", target: "api" },
-      { id: "", namespace: "ns", phase: "Investigating" },
-      { id: 7, namespace: "ns", phase: "Investigating" },
-      { id: "rr-4", namespace: "ns", phase: 42 },
-      "not-a-row",
-    ];
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: mixed, count: 5 })) });
-    const result = await read.readList();
-    expect(result.status).toBe("partial");
-    expect(result.rows?.map((row) => row.id)).toEqual(["rr-1"]);
-    expect(result.message).toContain("4 cases were excluded");
-    // The loaded count is the rendered rows; the wire count is not displayed.
-    expect(result.rows).toHaveLength(1);
-  });
-
-  it("maps a minimal row with absent optional fields without coercion", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [{ id: "rr-min", phase: "Done" }], count: 1 })) });
-    const result = await read.readList();
-    expect(result.status).toBe("ready");
-    expect(result.rows?.[0]).toEqual({ id: "rr-min", namespace: null, phase: "Done", targetKind: null, targetName: null });
-  });
-
-  it("maps empty-string optional fields to explicit nulls, never blank values", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [{ id: "rr-blank", namespace: "", phase: "", kind: "", target: "" }], count: 1 })) });
-    const result = await read.readList();
-    expect(result.status).toBe("ready");
-    expect(result.rows?.[0]).toEqual({ id: "rr-blank", namespace: null, phase: "", targetKind: null, targetName: null });
-  });
-
-  it("maps an empty-string phase and an absent phase key to the explicit not-yet-recorded value", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [{ id: "rr-absent", namespace: "ns", phase: undefined }, { id: "rr-blank", namespace: "ns", phase: "" }], count: 2 })) });
-    const result = await read.readList();
+describe("UT-CONSOLE-171-101: list wire mapping", () => {
+  it("maps a conformant first page to ready with provenance and alert summaries", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()));
+    const result = await makeRead(fetchImpl).readList();
+    expect(fetchImpl).toHaveBeenCalledWith(INVESTIGATIONS_CASES_PATH, expect.objectContaining({ method: "GET" }));
     expect(result.status).toBe("ready");
     expect(result.rows).toHaveLength(2);
-    expect(result.rows?.[0]?.phase).toBe("");
-    expect(result.rows?.[1]?.phase).toBe("");
+    expect(result.rows?.[0]).toMatchObject({ id: "rr-1", phase: "Investigating", target: "Deployment/api-server" });
+    expect(result.rows?.[0]?.alert).toEqual({ signalName: "HighErrorRate", severity: "warning", signalType: "prometheus" });
+    // An absent phase stays absent (the not-yet-reconciled marker), never coerced.
+    expect(result.rows?.[1]?.phase).toBeUndefined();
+    expect(result.provenance).toEqual({ source: "remediation-request", observedAt });
+    expect(result.hasMore).toBe(false);
+    expect(result.nextCursor).toBeUndefined();
   });
 
-  it("still excludes a present non-string phase as structurally malformed", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [{ id: "rr-null-phase", namespace: "ns", phase: null }], count: 1 })) });
-    const result = await read.readList();
+  it("carries the conservative has_more and the opaque cursor without a total", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 2, has_more: true, next_cursor: "v1:3" } })));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("ready");
+    expect(result.hasMore).toBe(true);
+    expect(result.nextCursor).toBe("v1:3");
+    const continuation = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 2, has_more: false } })))).readList({ cursor: "v1:3" });
+    expect(continuation.status).toBe("ready");
+  });
+
+  it("passes the cursor through encoded, never synthesized", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()));
+    await makeRead(fetchImpl).readList({ cursor: "v1:7" });
+    expect(fetchImpl).toHaveBeenCalledWith(`${INVESTIGATIONS_CASES_PATH}?cursor=v1%3A7`, expect.anything());
+  });
+
+  it("maps an empty first page to the honest empty state", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", cases: [], paging: { limit: 50, has_more: false } })));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("empty");
+    expect(result.rows).toEqual([]);
+    expect(result.hasMore).toBe(false);
+  });
+
+  it("maps the degraded DS enrichment to partial with data", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "partial", completeness: "partial", message: "attribution enrichment degraded" })));
+    const result = await makeRead(fetchImpl).readList();
     expect(result.status).toBe("partial");
-    expect(result.message).toContain("1 case was excluded");
+    expect(result.rows).toHaveLength(2);
+    expect(result.message).toContain("degraded");
   });
 
-  it("names a single excluded row in the singular", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ remediations: [{ phase: "Investigating" }], count: 1 })) });
-    const result = await read.readList();
-    expect(result.status).toBe("partial");
-    expect(result.message).toContain("1 case was excluded");
-  });
-
-  it("treats an error result without a typed code as an invalid response", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue({ error: { message: "shapeless" } } as unknown as McpResult) });
-    const result = await read.readList();
-    expect(result.status).toBe("unavailable");
-  });
-
-  it("fails closed on a malformed envelope", async () => {
-    for (const body of [toolResult({ count: 2 }), toolResult({ remediations: "no" }), { result: 42 }, { result: { content: [{ type: "text", text: "not json" }] } }]) {
-      const { read } = makeRead({ call: vi.fn().mockResolvedValue(body) });
-      const result = await read.readList();
+  it("fails closed on malformed envelopes and rows", async () => {
+    const invalid = [
+      listEnvelope({ state: "partial", completeness: "complete" }),
+      listEnvelope({ state: "success", completeness: "partial" }),
+      listEnvelope({ state: "empty", cases: [{ id: "rr-1", alert: { signal_name: "x" } }], paging: { limit: 50, has_more: false } }),
+      listEnvelope({ source: "something-else" }),
+      listEnvelope({ observed_at: "not-a-date" }),
+      listEnvelope({ cases: "no" }),
+      listEnvelope({ paging: { limit: 50 } }),
+      listEnvelope({ paging: { limit: 50, has_more: "yes" } }),
+      listEnvelope({ cases: [{ id: "", alert: { signal_name: "x" } }] }),
+      listEnvelope({ cases: [{ id: "rr-1" }] }),
+      listEnvelope({ cases: [{ id: "rr-1", alert: { signal_name: "x" }, started_at: "not-a-date" }] }),
+    ];
+    for (const body of invalid) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readList();
       expect(result.status).toBe("unavailable");
       expect(result.rows).toBeUndefined();
     }
   });
 
-  it("fails closed on null or non-object content entries instead of rejecting", async () => {
-    for (const content of [[null], ["text"], [{ type: "text" }], [null, { type: "text", text: JSON.stringify({ remediations: [], count: 0 }) }]]) {
-      const { read } = makeRead({ call: vi.fn().mockResolvedValue({ result: { content } }) });
-      const result = await read.readList();
-      // A null entry is skipped; a later valid entry may still supply the
-      // payload, but the read never rejects.
-      expect(["unavailable", "empty"]).toContain(result.status);
+  it("accepts a minimal case record with every optional field absent", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: {
+        id: "rr-1",
+        spec: { target: {}, alert: { signal_name: "Minimal" } },
+        lifecycle: { phase_progress: {}, conditions: [], completion_status: {} },
+        attribution: { operator_audit: null, not_recorded: ["operator_audit", "audit_recorded"] },
+      },
+    })));
+    const result = await makeRead(fetchImpl).readCase("rr-1");
+    expect(result.status).toBe("ready");
+    expect(result.record).toMatchObject({ id: "rr-1", alert: { signalName: "Minimal" }, target: {}, conditions: [], notRecorded: ["operator_audit", "audit_recorded"] });
+    expect(result.record?.namespace).toBeUndefined();
+    expect(result.record?.operatorAudit).toBeUndefined();
+    expect(result.record?.auditRecorded).toBeUndefined();
+  });
+
+  it("accepts list rows with optional fields present and absent", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      cases: [
+        { id: "rr-full", namespace: "ns", phase: "Completed", target: "Pod/x", alert: { signal_name: "A", severity: "critical", signal_type: "prom" }, started_at: observedAt, completed_at: observedAt },
+        { id: "rr-min", alert: { signal_name: "B" } },
+      ],
+      paging: { limit: 2, has_more: true },
+    })));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("ready");
+    expect(result.rows?.[0]).toMatchObject({ id: "rr-full", phase: "Completed", completedAt: observedAt });
+    expect(result.rows?.[1]).toMatchObject({ id: "rr-min" });
+    // has_more without next_cursor is legal (conservative unknown).
+    expect(result.hasMore).toBe(true);
+    expect(result.nextCursor).toBeUndefined();
+  });
+
+  it("maps the stale state to the data-bearing stale read", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "stale" })));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("stale");
+    expect(result.rows).toHaveLength(2);
+    const staleCase = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ state: "stale" })))).readCase("rr-1");
+    expect(staleCase.status).toBe("stale");
+    expect(staleCase.record?.id).toBe("rr-1");
+  });
+
+  it("fails closed on each malformed-record guard variant", async () => {
+    const variants: unknown[] = [
+      caseEnvelope({ case: { id: "rr-1", spec: { target: {}, alert: { signal_name: "x" } }, attribution: { operator_audit: null, not_recorded: [] } } }),
+      caseEnvelope({ case: caseRecord({ lifecycle: { phase_progress: {}, conditions: {}, completion_status: {} } }) }),
+      caseEnvelope({ case: caseRecord({ lifecycle: { phase_progress: {}, conditions: [{ type: "t" }], completion_status: {} } }) }),
+      caseEnvelope({ case: caseRecord({ lifecycle: { phase_progress: { processing_start_time: 7 }, conditions: [], completion_status: {} } }) }),
+      caseEnvelope({ case: caseRecord({ attribution: { operator_audit: 7, not_recorded: [] } }) }),
+      caseEnvelope({ case: caseRecord({ attribution: { operator_audit: null, audit_recorded: { acting_users: [], truncated: "yes" }, not_recorded: [] } }) }),
+      caseEnvelope({ case: caseRecord({ attribution: { operator_audit: null, audit_recorded: { acting_users: [7], truncated: false }, not_recorded: [] } }) }),
+      caseEnvelope({ case: caseRecord({ attribution: { operator_audit: null, not_recorded: [7] } }) }),
+      caseEnvelope({ case: caseRecord({ attribution: { operator_audit: null } }) }),
+      caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, target: "Deployment/api" } }) }),
+      caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, alert: { signal_name: "x", signal_labels: "no" } } }) }),
+      caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, alert: { signal_name: "x", signal_labels: { team: 7 } } } }) }),
+      caseEnvelope({ case: caseRecord({ attribution: { operator_audit: { last_modified_by: "a", last_modified_at: "not-a-date" }, not_recorded: [] } }) }),
+    ];
+    for (const body of variants) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readCase("rr-1");
+      expect(result.status).toBe("unavailable");
+      expect(result.record).toBeUndefined();
     }
   });
 
-  it("fails closed when the transport throws", async () => {
-    const { read } = makeRead({ call: vi.fn().mockRejectedValue(new Error("boom")) });
-    const result = await read.readList();
-    expect(result.status).toBe("unavailable");
+  it("maps typed HTTP failures to their honest states with no data", async () => {
+    for (const [status, expected] of [[401, "forbidden"], [403, "forbidden"], [404, "unavailable"], [400, "unavailable"], [503, "unavailable"], [500, "unavailable"]] as const) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(status, { state: "forbidden", message: "x" }))).readList();
+      expect(result.status).toBe(expected);
+      expect(result.rows).toBeUndefined();
+    }
   });
 
-  it("maps a hung transport to unavailable via the deadline", async () => {
-    const { read } = makeRead({ call: vi.fn().mockImplementation(() => new Promise<McpResult>(() => undefined)), timeoutMs: 5 });
-    const result = await read.readList();
-    expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("timed out");
+  it("maps a 200 body carrying a non-success state to that state with data withheld", async () => {
+    for (const [state, expected] of [["unavailable", "unavailable"], ["forbidden", "forbidden"], ["not_found", "missing"]] as const) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state, cases: undefined, paging: undefined })))).readList();
+      expect(result.status).toBe(expected);
+      expect(result.rows).toBeUndefined();
+    }
   });
 
-  it("contains a transport that rejects after the deadline", async () => {
-    const late = new Promise<McpResult>((_, reject) => setTimeout(() => reject(new Error("late boom")), 20));
-    const { read } = makeRead({ call: vi.fn().mockReturnValue(late), timeoutMs: 5 });
-    const result = await read.readList();
-    expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("timed out");
-    // Give the late rejection time to land inside the contained catch.
-    await new Promise((resolve) => setTimeout(resolve, 30));
+  it("fails closed when the transport throws or times out", async () => {
+    const thrown = await makeRead(vi.fn().mockRejectedValue(new Error("boom"))).readList();
+    expect(thrown.status).toBe("unavailable");
+    const hung = createInvestigationsRead({ fetchImpl: vi.fn().mockImplementation(() => new Promise<Response>(() => undefined)) as unknown as typeof fetch, timeoutMs: 5 });
+    const timedOut = await hung.readList();
+    expect(timedOut.status).toBe("unavailable");
+    expect(timedOut.message).toContain("timed out");
   });
 });
 
-describe("UT-CONSOLE-171-002: case wire mapping", () => {
-  it("reads the exact requested case and passes the exact rr_id", async () => {
-    const call = vi.fn().mockResolvedValue(toolResult({ id: "rr-1", namespace: "kubernaut-system", name: "rr-1", phase: "Investigating", kind: "Deployment", target: "api-server" }));
-    const read = createInvestigationsRead({ call });
-    const result = await read.readCase("rr-1");
-    expect(call).toHaveBeenCalledWith("kubernaut_get_remediation", { rr_id: "rr-1" });
+describe("UT-CONSOLE-171-102: case wire mapping", () => {
+  it("reads the exact requested case with alert scope, lifecycle and attribution", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope()));
+    const result = await makeRead(fetchImpl).readCase("rr-1");
+    expect(fetchImpl).toHaveBeenCalledWith(`${INVESTIGATIONS_CASES_PATH}/rr-1`, expect.anything());
     expect(result.status).toBe("ready");
     expect(result.record?.id).toBe("rr-1");
-    expect(result.record?.phase).toBe("Investigating");
+    expect(result.record?.alert).toMatchObject({ signalName: "HighErrorRate", severity: "warning", signalLabels: { team: "platform" } });
+    expect(result.record?.target).toEqual({ kind: "Deployment", name: "api-server", namespace: "kubernaut-system" });
+    expect(result.record?.phaseProgress).toEqual({ processing_start_time: observedAt });
+    expect(result.record?.conditions[0]).toMatchObject({ type: "Progressing", status: "True" });
+    expect(result.record?.operatorAudit).toEqual({ lastModifiedBy: "operator-a", lastModifiedAt: observedAt });
+    expect(result.record?.auditRecorded).toEqual({ initiator: undefined, actingUsers: ["operator-a", "operator-b"], truncated: false });
   });
 
-  it("trims the requested id and fails a blank request closed as missing without a call", async () => {
-    const call = vi.fn();
-    const read = createInvestigationsRead({ call });
-    const result = await read.readCase("   ");
-    expect(call).not.toHaveBeenCalled();
-    expect(result.status).toBe("missing");
+  it("renders the explicit not-recorded markers the server emits", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({ attribution: { operator_audit: null, not_recorded: ["operator_audit", "audit_recorded"] } }),
+    })));
+    const result = await makeRead(fetchImpl).readCase("rr-1");
+    expect(result.status).toBe("ready");
+    expect(result.record?.operatorAudit).toBeUndefined();
+    expect(result.record?.auditRecorded).toBeUndefined();
+    expect(result.record?.notRecorded).toEqual(["operator_audit", "audit_recorded"]);
   });
 
-  it("never falls back to another record when the body carries a different id", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ id: "rr-other", namespace: "ns", name: "rr-other", phase: "Investigating" })) });
-    const result = await read.readCase("rr-1");
+  it("never falls back to another record when the echoed id differs", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: caseRecord({ id: "rr-other" }) })));
+    const result = await makeRead(fetchImpl).readCase("rr-1");
     expect(result.status).toBe("missing");
     expect(result.record).toBeUndefined();
   });
 
-  it("fails closed on a malformed case body", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(toolResult({ id: "rr-1", phase: 42 })) });
-    const result = await read.readCase("rr-1");
-    expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("invalid response");
-    const unparseable = makeRead({ call: vi.fn().mockResolvedValue({ result: { content: [{ type: "text", text: "not json" }] } }) });
-    const unParsed = await unparseable.read.readCase("rr-1");
-    expect(unParsed.status).toBe("unavailable");
+  it("rejects malformed references without a request", async () => {
+    const fetchImpl = vi.fn();
+    for (const id of ["", "   ", "UPPER", "rr/1", "../etc"]) {
+      const result = await makeRead(fetchImpl).readCase(id);
+      expect(result.status).toBe("missing");
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("maps a hung case read to unavailable via the deadline", async () => {
-    const { read } = makeRead({ call: vi.fn().mockImplementation(() => new Promise<McpResult>(() => undefined)), timeoutMs: 5 });
-    const result = await read.readCase("rr-1");
-    expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("timed out");
+  it("maps the degraded enrichment pair to partial and rejects broken pairs", async () => {
+    const partial = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ state: "partial", completeness: "partial", message: "degraded" })))).readCase("rr-1");
+    expect(partial.status).toBe("partial");
+    expect(partial.record?.id).toBe("rr-1");
+    const broken = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ state: "partial", completeness: "complete" })))).readCase("rr-1");
+    expect(broken.status).toBe("unavailable");
+  });
+
+  it("fails closed on malformed records but keeps identity mismatch as missing", async () => {
+    const invalid = [
+      caseEnvelope({ case: { id: "rr-1" } }),
+      caseEnvelope({ case: caseRecord({ lifecycle: { overall_phase: "x" } }) }),
+      caseEnvelope({ case: caseRecord({ attribution: { not_recorded: "x" } }) }),
+      caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, alert: { severity: "x" } } }) }),
+      caseEnvelope({ case: caseRecord({ spec: { ...caseRecord().spec, firing_time: "not-a-date" } }) }),
+    ];
+    for (const body of invalid) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readCase("rr-1");
+      expect(result.status).toBe("unavailable");
+      expect(result.record).toBeUndefined();
+    }
+    // A well-formed record carrying a different id is missing, not invalid.
+    const mismatch = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ case: { id: "rr-other" } })))).readCase("rr-1");
+    expect(mismatch.status).toBe("missing");
+  });
+
+  it("maps 404 and 400 on detail to missing, 401/403 to forbidden", async () => {
+    for (const [status, expected] of [[404, "missing"], [400, "missing"], [401, "forbidden"], [403, "forbidden"]] as const) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(status, { state: "not_found", message: "x" }))).readCase("rr-1");
+      expect(result.status).toBe(expected);
+      expect(result.record).toBeUndefined();
+    }
   });
 });
 
-describe("UT-CONSOLE-171-003: typed error classification (no data on denial)", () => {
-  it("maps permission denied to forbidden with no rows or record", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(wireError(-32000, "permission denied: role lacks access to kubernaut_list_remediations")) });
-    const list = await read.readList();
-    expect(list.status).toBe("forbidden");
-    expect(list.rows).toBeUndefined();
-    const record = await read.readCase("rr-1");
-    expect(record.status).toBe("forbidden");
-    expect(record.record).toBeUndefined();
+describe("UT-CONSOLE-171-103: workspace wire mapping", () => {
+  it("maps a verified relationship with the session record and rr_id echo", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope()));
+    const result = await makeRead(fetchImpl).readWorkspace("rr-1");
+    expect(fetchImpl).toHaveBeenCalledWith(`${INVESTIGATIONS_CASES_PATH}/rr-1/workspace`, expect.anything());
+    expect(result.status).toBe("ready");
+    expect(result.outcome).toBe("verified");
+    expect(result.workspace).toEqual({ sessionName: "is-rr-1", phase: "Active", createdAt: observedAt });
   });
 
-  it("maps the verified upstream 401 signal to forbidden and observes auth loss once per read", async () => {
-    const onAuthLost = vi.fn();
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(wireError(401, "HTTP 401: Unauthorized")), onAuthLost });
-    const list = await read.readList();
-    expect(list.status).toBe("forbidden");
-    expect(list.message).toContain("Authentication is required");
-    expect(onAuthLost).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps -32002 as console-side parity for the same classification", async () => {
-    const onAuthLost = vi.fn();
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(wireError(-32002, "authentication required")), onAuthLost });
-    const list = await read.readList();
-    expect(list.status).toBe("forbidden");
-    expect(onAuthLost).toHaveBeenCalledTimes(1);
-  });
-
-  it("maps the verified not-found marker to missing with no data", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(wireError(-32000, "not found: the requested resource does not exist")) });
-    const result = await read.readCase("rr-gone");
-    expect(result.status).toBe("missing");
-    expect(result.record).toBeUndefined();
-  });
-
-  it("maps console-internal fence markers to unavailable without a ninth state", async () => {
-    for (const message of ["MCP client invalidated", "MCP session superseded", "MCP authorization unavailable", "Invalid or uncorrelated MCP response", "MCP response exceeds the configured size limit"]) {
-      const { read } = makeRead({ call: vi.fn().mockResolvedValue(wireError(-1, message)) });
-      const list = await read.readList();
-      expect(list.status).toBe("unavailable");
-      expect(list.rows).toBeUndefined();
+  it("withholds all session data on unverified and missing outcomes", async () => {
+    for (const outcome of ["unverified", "missing"] as const) {
+      const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ verification: { outcome, method: "owner-reference-gvk-name-uid" }, workspace: undefined })));
+      const result = await makeRead(fetchImpl).readWorkspace("rr-1");
+      expect(result.status).toBe("ready");
+      expect(result.outcome).toBe(outcome);
+      expect(result.workspace).toBeUndefined();
     }
   });
 
-  it("maps every other error to unavailable with its message", async () => {
-    const { read } = makeRead({ call: vi.fn().mockResolvedValue(wireError(-32000, "kubernetes cluster is not available — contact your administrator")) });
-    const list = await read.readList();
-    expect(list.status).toBe("unavailable");
-    expect(list.message).toContain("kubernetes cluster is not available");
+  it("fails closed when a withheld outcome carries workspace data (AC-6)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ verification: { outcome: "unverified", method: "x" } })));
+    const result = await makeRead(fetchImpl).readWorkspace("rr-1");
+    expect(result.status).toBe("unavailable");
+    expect(result.workspace).toBeUndefined();
+  });
+
+  it("fails closed when the rr_id echo does not match the request", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ rr_id: "rr-other" })));
+    const result = await makeRead(fetchImpl).readWorkspace("rr-1");
+    expect(result.status).toBe("missing");
+    expect(result.workspace).toBeUndefined();
+  });
+
+  it("accepts workspace variants: partial state, verified without optional fields", async () => {
+    const partial = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ state: "partial" })))).readWorkspace("rr-1");
+    expect(partial.status).toBe("partial");
+    expect(partial.outcome).toBe("verified");
+    const minimal = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ workspace: { session_name: "is-x" } })))).readWorkspace("rr-1");
+    expect(minimal.status).toBe("ready");
+    expect(minimal.workspace).toEqual({ sessionName: "is-x", phase: undefined, createdAt: undefined });
+  });
+
+  it("fails closed on malformed envelopes and maps typed HTTP errors", async () => {
+    const invalid = [
+      workspaceEnvelope({ verification: { outcome: "maybe" } }),
+      workspaceEnvelope({ workspace: { phase: "Active" } }),
+      workspaceEnvelope({ rr_id: 7 }),
+      { state: "success", source: "remediation-request", observed_at: observedAt, rr_id: "rr-1", verification: { outcome: "verified", method: "x" }, workspace: { session_name: "" } },
+    ];
+    for (const body of invalid) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readWorkspace("rr-1");
+      expect(result.status).toBe("unavailable");
+      expect(result.workspace).toBeUndefined();
+    }
+    for (const [status, expected] of [[404, "missing"], [403, "forbidden"], [401, "forbidden"]] as const) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(status, { state: "not_found" }))).readWorkspace("rr-1");
+      expect(result.status).toBe(expected);
+    }
+  });
+});
+
+describe("UT-CONSOLE-171-104: host auth seam", () => {
+  it("injects the Bearer token from the host provider", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()));
+    await createInvestigationsRead({ fetchImpl, getToken: async () => "token-1", timeoutMs: 2000 }).readList();
+    expect(fetchImpl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer token-1" }) }));
+  });
+
+  it("maps a rejecting token provider to forbidden inside the fail-closed boundary", async () => {
+    const result = await createInvestigationsRead({ fetchImpl: vi.fn(), getToken: () => Promise.reject(new Error("no")), timeoutMs: 2000 }).readList();
+    expect(result.status).toBe("forbidden");
+  });
+
+  it("composes the host wiring factory over the same reads", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()));
+    const service = { readList: createInvestigationsRead({ fetchImpl, timeoutMs: 2000 }).readList };
+    expect((await service.readList()).status).toBe("ready");
   });
 });

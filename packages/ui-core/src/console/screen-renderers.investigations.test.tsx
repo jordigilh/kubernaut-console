@@ -7,33 +7,53 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { consoleScreenRenderers } from "./screen-renderers";
 import type { InvestigationsReadService } from "./investigations-page";
-import type { InvestigationsListRead, InvestigationCaseRead } from "./investigations-read";
+import type { InvestigationCaseRead, InvestigationCaseRecord, InvestigationListRead, InvestigationWorkspaceRead } from "./investigations-read";
 import type { ConsoleRoute } from "./routes";
 
 const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
 const caseRoute: ConsoleRoute = { screenId: "investigations.case", params: { caseId: "rr-1" }, query: {} };
 
-const readyList: InvestigationsListRead = {
+const observedAt = "2026-12-04T12:00:00Z";
+
+const readyList: InvestigationListRead = {
   status: "ready",
-  rows: [{ id: "rr-1", namespace: "kubernaut-system", phase: "Investigating", targetKind: "Deployment", targetName: "api-server" }],
-  provenance: { source: "kubernaut_list_remediations", observedAt: "2026-12-02T12:00:00Z" },
+  rows: [{ id: "rr-1", namespace: "kubernaut-system", phase: "Investigating", target: "Deployment/api-server", alert: { signalName: "HighErrorRate" } }],
+  provenance: { source: "remediation-request", observedAt },
+  hasMore: false,
+};
+
+const record: InvestigationCaseRecord = {
+  id: "rr-1",
+  target: { kind: "Deployment", name: "api-server" },
+  alert: { signalName: "HighErrorRate" },
+  phaseProgress: {},
+  conditions: [],
+  completionStatus: {},
+  notRecorded: [],
 };
 
 const readyCase: InvestigationCaseRead = {
   status: "ready",
-  record: { id: "rr-1", namespace: "kubernaut-system", phase: "Investigating", targetKind: "Deployment", targetName: "api-server" },
-  provenance: { source: "kubernaut_get_remediation", observedAt: "2026-12-02T12:00:00Z" },
+  record,
+  provenance: { source: "remediation-request", observedAt },
+};
+
+const verifiedWorkspace: InvestigationWorkspaceRead = {
+  status: "ready",
+  outcome: "verified",
+  workspace: { sessionName: "is-rr-1", phase: "Active" },
+  provenance: { source: "remediation-request", observedAt },
 };
 
 const service: InvestigationsReadService = {
   readList: () => Promise.resolve(readyList),
   readCase: () => Promise.resolve(readyCase),
+  readWorkspace: () => Promise.resolve(verifiedWorkspace),
 };
 
 describe("UT-CONSOLE-171-030: renderer registry wiring", () => {
   it("renders the live list through the investigations context", async () => {
-    const navigate = vi.fn();
-    const node = consoleScreenRenderers["investigations.list"]?.(listRoute, { investigations: { read: service, onNavigate: navigate } });
+    const node = consoleScreenRenderers["investigations.list"]?.(listRoute, { investigations: { read: service, onNavigate: vi.fn() } });
     render(<>{node}</>);
     expect(await screen.findByText("Loaded cases: 1")).toBeVisible();
     expect(document.querySelector('[data-live="true"]')).not.toBeNull();
@@ -64,6 +84,7 @@ describe("UT-CONSOLE-171-030: renderer registry wiring", () => {
     const failing: InvestigationsReadService = {
       readList: () => Promise.resolve({ status: "unavailable", message: "backend down" }),
       readCase: () => Promise.resolve({ status: "unavailable", message: "backend down" }),
+      readWorkspace: () => Promise.resolve({ status: "unavailable" }),
     };
     const node = consoleScreenRenderers["investigations.list"]?.(listRoute, { investigations: { read: failing } });
     render(<>{node}</>);

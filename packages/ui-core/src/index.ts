@@ -48,10 +48,8 @@ export type { FixtureInvestigationsProps } from "./console/fixture-investigation
 // #171: production Investigations screens + live recorded-investigation reads.
 export { InvestigationsPage } from "./console/investigations-page";
 export type { InvestigationsPageProps, InvestigationsReadService } from "./console/investigations-page";
-export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE } from "./console/investigations-read";
-export type { InvestigationsLiveCall, InvestigationsReadOptions, InvestigationsListRead, InvestigationCaseRead, InvestigationCaseRow, InvestigationsReadProvenance } from "./console/investigations-read";
-export { InvestigationsSessionManager, createInvestigationsSession } from "./lib/investigations-session";
-export type { InvestigationsSessionOptions, InvestigationsScopedClientHandle } from "./lib/investigations-session";
+export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE, INVESTIGATIONS_CASES_PATH } from "./console/investigations-read";
+export type { InvestigationsReadFactoryOptions, InvestigationListRead, InvestigationCaseRead, InvestigationCaseRow, InvestigationCaseRecord, InvestigationTargetScope, InvestigationAlertScope, InvestigationAlertSummary, InvestigationWorkspaceRead } from "./console/investigations-read";
 export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";
 // #113: production-route Workflows catalog presentation reading the

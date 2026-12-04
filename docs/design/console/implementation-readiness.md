@@ -76,7 +76,23 @@ access gate still applies)
 keep the honest not-live-ready fallback; no fixture data is presented as live
 on any production route.
 
-### #171 Investigations production mount: scoped amendment (rev 1, pending design-owner sign-off)
+### #171 Investigations production mount: scoped amendment (rev 2)
+
+The kubernaut#2757 read contract landed as kubernaut PR #2763 (REST console
+reads behind consoleReadChain). The Investigations production routes
+(`investigations.list` and `investigations.case` only) now read it directly:
+`GET /api/v1/console/remediation-cases` (paged list, conservative has_more,
+opaque cursor, no total), `GET .../{rr_id}` (typed case with spec-sourced
+alert scope, lifecycle and mutation-only attribution; degraded DS enrichment
+is partial) and `GET .../{rr_id}/workspace` (verified relationship; session
+data only when verified). The scoped same-origin MCP seam these screens used
+interim was deleted with its session module. Two surfaces remain open and
+render explicit not-supplied markers: related-record projections
+(kubernaut#2565/#2589 follow-ups) and the operator
+`kubernaut-console-reader` ClusterRole update (tracked cross-repo follow-up;
+until it ships, installs without the capability grant fail closed to an
+honest forbidden state). The fixture-fallback mount terms of rev 1 are
+unchanged, still pending design-owner sign-off.
 
 The #171 work wires the Investigations production routes (`investigations.list`
 and `investigations.case` only) to the landed kubernaut typed MCP reads

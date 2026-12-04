@@ -40,7 +40,7 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
   return {
     mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
     MockApprovalsSessionManager,
-    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown },
+    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, investigations: undefined as unknown },
   };
 });
 
@@ -76,17 +76,17 @@ vi.mock("@kubernaut/ui-core", () => ({
     wiringOptions.policyScope = options;
     return async () => ({ status: "unavailable" as const });
   },
-  // #171: the investigations session/read are no-op mocks for these
-  // chat-gate tests (reads fail closed; no live data is expected here).
-  createInvestigationsSession: () => ({
-    call: async () => ({ error: { code: 401, message: "mocked session" } }),
-    dispose: () => undefined,
-    start: () => undefined,
-  }),
-  createInvestigationsReadService: () => ({
-    readList: async () => ({ status: "unavailable" as const }),
-    readCase: async () => ({ status: "unavailable" as const }),
-  }),
+  // #171: the investigations read service is a pass-through no-op mock for
+  // these chat-gate tests (reads fail closed; no live data is expected
+  // here); it captures its construction options like the other readers.
+  createInvestigationsReadService: (options: unknown) => {
+    wiringOptions.investigations = options;
+    return {
+      readList: async () => ({ status: "unavailable" as const }),
+      readCase: async () => ({ status: "unavailable" as const }),
+      readWorkspace: async () => ({ status: "unavailable" as const }),
+    };
+  },
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},

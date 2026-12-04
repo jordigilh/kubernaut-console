@@ -1,122 +1,163 @@
 import { expect, test, type Route } from "@playwright/test";
 
-// Cross-stack validation for #171: the real standalone app (production
-// entrypoint, real ConsoleApp routing, the investigations session wiring and
-// the scoped MCP seam) against contract-shaped JSON-RPC responses for the
-// landed kubernaut reads (kubernaut_list_remediations /
-// kubernaut_get_remediation). The network is fully mocked at the /mcp
-// surface — no real AF is available in this lane; deployed-stack validation
-// belongs to the live lane (#215).
+// Cross-stack validation for #171 / kubernaut#2763 (merged from issue #2757):
+// the real standalone app (production entrypoint, real ConsoleApp routing,
+// the createInvestigationsReadService wiring) against contract-shaped API
+// Frontend responses for the three REST console reads. The network is fully
+// mocked at the frozen-contract surface — no real AF is available in this
+// lane; the deployed-stack validation runs in the live lane (#215).
 
-const json = (body: unknown) => JSON.stringify(body);
+const CASES = "/api/v1/console/remediation-cases";
+const observedAt = "2026-12-04T12:00:00Z";
 
-/** Answers the scoped client's JSON-RPC handshake and tool calls. */
-function mcpHandler(toolResult: (name: string, args: Record<string, unknown>) => unknown): (route: Route) => Promise<void> {
-  return async (route) => {
-    const request = JSON.parse(route.request().postData() ?? "{}") as { id?: number; method?: string };
-    const headers = { "content-type": "application/json", "mcp-session-id": "e2e-session" };
-    if (request.method === "initialize") {
-      await route.fulfill({
-        status: 200,
-        headers,
-        body: json({
-          jsonrpc: "2.0",
-          id: request.id,
-          result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "af-e2e", version: "1.0.0" } },
-        }),
-      });
-      return;
-    }
-    if (request.method === "notifications/initialized") {
-      await route.fulfill({ status: 200, headers, body: "" });
-      return;
-    }
-    if (request.method === "tools/call") {
-      const params = (route.request().postDataJSON() as { params?: { name?: string; arguments?: Record<string, unknown> } }).params ?? {};
-      await route.fulfill({
-        status: 200,
-        headers,
-        body: json({
-          jsonrpc: "2.0",
-          id: request.id,
-          result: { content: [{ type: "text", text: json(toolResult(params.name ?? "", params.arguments ?? {})) }] },
-        }),
-      });
-      return;
-    }
-    await route.fulfill({ status: 200, headers, body: json({ jsonrpc: "2.0", id: request.id, result: {} }) });
-  };
-}
+const fulfill = (route: Route, status: number, body: unknown) =>
+  route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
-const listPayload = {
-  remediations: [
-    { id: "rr-e2e-a", namespace: "kubernaut-system", name: "rr-e2e-a", phase: "Investigating", kind: "Deployment", target: "api-server" },
-    { id: "rr-e2e-b", namespace: "kubernaut-system", name: "rr-e2e-b", phase: "", kind: null, target: null },
-  ],
-  count: 2,
-};
-
-const casePayload = { id: "rr-e2e-a", namespace: "kubernaut-system", name: "rr-e2e-a", phase: "Investigating", kind: "Deployment", target: "api-server" };
-
-test.beforeEach(({ page }) => {
-  // This lane must never reach a real service: unrouted requests fail closed.
-  page.route("**/api/**", (route) => route.fulfill({ status: 503, contentType: "application/json", body: json({ state: "unavailable", message: "unrouted" }) }));
-  page.route("**/mcp", (route) => route.fulfill({ status: 503, contentType: "application/json", body: json({ error: "unrouted" }) }));
+const contractCase = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: "rr-e2e-a",
+  namespace: "kubernaut-system",
+  name: "rr-e2e-a",
+  spec: {
+    target: { kind: "Deployment", name: "api-server", namespace: "kubernaut-system" },
+    cluster_id: "cluster-e2e",
+    alert: { signal_name: "HighErrorRate", severity: "warning", signal_type: "prometheus" },
+  },
+  lifecycle: {
+    overall_phase: "Investigating",
+    phase_progress: { processing_start_time: observedAt },
+    conditions: [{ type: "Progressing", status: "True" }],
+    completion_status: {},
+  },
+  attribution: {
+    operator_audit: { last_modified_by: "operator-a", last_modified_at: observedAt },
+    audit_recorded: { acting_users: ["operator-a"], truncated: false },
+    not_recorded: [],
+  },
+  ...overrides,
 });
 
-test("renders the live recorded-investigations list with honest paging and unknowns", async ({ page }) => {
-  await page.route("**/mcp", mcpHandler((name) => (name === "kubernaut_list_remediations" ? listPayload : casePayload)));
+// The list row schema is flat (ConsoleRemediationCaseSummary), unlike the
+// nested case detail; build rows separately for clarity.
+const listRow = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: "rr-e2e-a",
+  namespace: "kubernaut-system",
+  phase: "Investigating",
+  target: "Deployment/api-server",
+  alert: { signal_name: "HighErrorRate", severity: "warning" },
+  started_at: observedAt,
+  ...overrides,
+});
+
+const listEnvelope = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  state: "success",
+  source: "remediation-request",
+  observed_at: observedAt,
+  completeness: "complete",
+  cases: [listRow(), listRow({ id: "rr-e2e-b", phase: undefined, target: undefined, alert: { signal_name: "DiskPressure" }, started_at: undefined })],
+  paging: { limit: 50, has_more: false },
+  ...overrides,
+});
+
+const detailEnvelope = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  state: "success",
+  source: "remediation-request",
+  observed_at: observedAt,
+  freshness: { state: "fresh", as_of: observedAt },
+  completeness: "complete",
+  case: contractCase(),
+  ...overrides,
+});
+
+const workspaceEnvelope = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  state: "success",
+  source: "remediation-request",
+  observed_at: observedAt,
+  rr_id: "rr-e2e-a",
+  verification: { outcome: "verified", method: "owner-reference-gvk-name-uid" },
+  workspace: { session_name: "is-rr-e2e-a", phase: "Active", created_at: observedAt },
+  ...overrides,
+});
+
+test.beforeEach(({ page }) => {
+  // This lane must never reach a real service: every /api request is routed.
+  page.route("**/api/**", (route) => fulfill(route, 503, { state: "unavailable", message: "unrouted" }));
+});
+
+test("renders the live recorded-investigations list with honest paging", async ({ page }) => {
+  await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
   await page.goto("/investigations");
   await expect(page.getByRole("heading", { name: "Recorded remediation cases", level: 1 })).toBeVisible();
   await expect(page.getByText("Loaded cases: 2")).toBeVisible();
-  await expect(page.getByText(/one loaded page of authorized rows, not a total/)).toBeVisible();
-  await expect(page.getByRole("row", { name: /rr-e2e-a/ }).getByText("Deployment/api-server")).toBeVisible();
-  // An empty phase is an explicit marker, never a blank cell.
+  await expect(page.getByText(/not a total; no paging total exists/)).toBeVisible();
+  await expect(page.getByRole("row", { name: /rr-e2e-a/ }).getByText(/HighErrorRate/)).toBeVisible();
+  // An absent phase is an explicit marker, never a blank cell.
   await expect(page.getByRole("row", { name: /rr-e2e-b/ }).getByText("Not yet recorded")).toBeVisible();
-  // Alert scope is not supplied by the read: no inference from target.
-  await expect(page.getByText(/Per-case alert scope: not supplied by this read/)).toBeVisible();
-  // No workspace affordance exists.
+  // No workspace affordance on the list.
   await expect(page.getByRole("button", { name: /Open existing workspace/ })).toHaveCount(0);
 });
 
-test("drills in to the exact recorded case and states what is not supplied", async ({ page }) => {
-  await page.route("**/mcp", mcpHandler((name) => (name === "kubernaut_get_remediation" ? casePayload : listPayload)));
+test("appends continuation pages through the opaque cursor only", async ({ page }) => {
+  // Registration order matters (most recent wins): the cursor-specific route
+  // is registered last so it takes precedence over the bare first-page one.
+  await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope({ cases: [listRow(), listRow({ id: "rr-e2e-b", alert: { signal_name: "DiskPressure" } })], paging: { limit: 2, has_more: true, next_cursor: "v1:2" } })));
+  await page.route(`**${CASES}?cursor=v1%3A2`, (route) => fulfill(route, 200, listEnvelope({ cases: [listRow({ id: "rr-e2e-c" })], paging: { limit: 2, has_more: false } })));
+  await page.goto("/investigations");
+  await expect(page.getByText("Loaded cases: 2")).toBeVisible();
+  await expect(page.getByText(/More cases may exist/)).toBeVisible();
+  await page.getByRole("button", { name: "Load more cases" }).click();
+  await expect(page.getByText("Loaded cases: 3")).toBeVisible();
+});
+
+test("drills in to the exact recorded case and renders the verified workspace affordance", async ({ page }) => {
+  await page.route(`**${CASES}/rr-e2e-a`, (route) => fulfill(route, 200, detailEnvelope()));
+  await page.route(`**${CASES}/rr-e2e-a/workspace`, (route) => fulfill(route, 200, workspaceEnvelope()));
   await page.goto("/investigations/case/rr-e2e-a");
   await expect(page.getByRole("heading", { name: "Recorded case", level: 1 })).toBeVisible();
   await expect(page.getByText("RR ID: rr-e2e-a")).toBeVisible();
   await expect(page.getByText("Recorded lifecycle: Investigating")).toBeVisible();
-  await expect(page.getByText(/Original alert scope: not supplied by this read/)).toBeVisible();
-  await expect(page.getByText(/No verified existing-workspace relationship is supplied/)).toBeVisible();
+  await expect(page.getByText("HighErrorRate")).toBeVisible();
+  await expect(page.getByText(/operator-a at 2026-12-04T12:00:00Z \(mutation attribution only\)/)).toBeVisible();
+  await expect(page.getByText(/Related records: not supplied by this read/)).toBeVisible();
+  await expect(page.getByText(/Verified existing workspace: is-rr-e2e-a/)).toBeVisible();
+  await page.getByRole("button", { name: "Open existing workspace rr-e2e-a" }).click();
+  await expect(page.getByRole("heading", { name: "Interactive workspace", level: 1 })).toBeVisible();
+});
+
+test("renders no workspace affordance for unverified outcomes", async ({ page }) => {
+  await page.route(`**${CASES}/rr-e2e-a`, (route) => fulfill(route, 200, detailEnvelope()));
+  await page.route(`**${CASES}/rr-e2e-a/workspace`, (route) => fulfill(route, 200, workspaceEnvelope({ verification: { outcome: "unverified", method: "owner-reference-gvk-name-uid" }, workspace: undefined })));
+  await page.goto("/investigations/case/rr-e2e-a");
+  await expect(page.getByText(/No verified existing-workspace relationship/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Open existing workspace/ })).toHaveCount(0);
 });
 
 test("maps typed failures to their honest read states with no data leak", async ({ page }) => {
-  const errorEnvelope = (message: string) => async (route: Route) => {
-    const request = JSON.parse(route.request().postData() ?? "{}") as { id?: number; method?: string };
-    if (request.method === "initialize") {
-      await route.fulfill({ status: 200, contentType: "application/json", headers: { "mcp-session-id": "e2e-session" }, body: json({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "af-e2e", version: "1.0.0" } } }) });
-      return;
-    }
-    if (request.method === "notifications/initialized") {
-      await route.fulfill({ status: 200, headers: { "mcp-session-id": "e2e-session" }, body: "" });
-      return;
-    }
-    await route.fulfill({ status: 200, contentType: "application/json", headers: { "mcp-session-id": "e2e-session" }, body: json({ jsonrpc: "2.0", id: request.id, error: { code: -32000, message } }) });
-  };
-  // permission denied (checkRBAC marker): forbidden, nothing rendered.
-  await page.route("**/mcp", errorEnvelope("permission denied: role lacks access to kubernaut_list_remediations"));
+  // 403 forbidden: capability not granted (the pending operator ClusterRole
+  // follow-up renders exactly this state) — nothing is shown.
+  await page.route(`**${CASES}`, (route) => fulfill(route, 403, { state: "forbidden", message: "Capability not granted.", request_id: "r-1" }));
   await page.goto("/investigations");
   await expect(page.getByText(/Access denied/)).toBeVisible();
   await expect(page.getByText(/rr-e2e-|Loaded cases:/)).toHaveCount(0);
 
-  // not found (verified marker): missing, no fallback row.
-  await page.route("**/mcp", errorEnvelope("not found: the requested resource does not exist"));
+  // 404 on detail: never another record or the list.
+  await page.route(`**${CASES}/rr-gone`, (route) => fulfill(route, 404, { state: "not_found", message: "Unknown reference.", request_id: "r-2" }));
   await page.goto("/investigations/case/rr-gone");
   await expect(page.getByText(/Missing or out of scope/)).toBeVisible();
   await expect(page.getByText(/RR ID:/)).toHaveCount(0);
+
+  // 503 unavailable (endpoint not wired in this deployment): explicit retry,
+  // no fixture fallback.
+  await page.route(`**${CASES}`, (route) => fulfill(route, 503, { state: "unavailable", message: "Not wired.", request_id: "r-3" }));
+  await page.goto("/investigations");
+  await expect(page.getByText(/Unavailable/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry Investigation" })).toBeVisible();
+  await expect(page.getByText(/rr-e2e-|Loaded cases:|Synthetic fixture/)).toHaveCount(0);
 });
 
 test("keeps browser history semantics between list and case", async ({ page }) => {
-  await page.route("**/mcp", mcpHandler((name) => (name === "kubernaut_list_remediations" ? listPayload : casePayload)));
+  await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
+  await page.route(`**${CASES}/rr-e2e-a`, (route) => fulfill(route, 200, detailEnvelope()));
+  await page.route(`**${CASES}/rr-e2e-a/workspace`, (route) => fulfill(route, 200, workspaceEnvelope()));
   await page.goto("/investigations");
   await page.getByRole("button", { name: "Open case rr-e2e-a" }).click();
   await expect(page.getByRole("heading", { name: "Recorded case", level: 1 })).toBeVisible();

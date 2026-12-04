@@ -1,21 +1,27 @@
 // Production Investigations screens for kubernaut-console #171.
 //
-// Presents the recorded-investigation reads (kubernaut_list_remediations /
-// kubernaut_get_remediation, see investigations-read.ts) at the production
-// /investigations routes through the shared read-state presentation:
-// - the list is a loaded page, never a total; provenance is the read itself;
-// - per-row alert scope, lifecycle history and attribution are NOT supplied
-//   by the landed reads and render explicit not-supplied markers
-//   (upstream kubernaut#2757) — never inferred, never browser-joined;
+// Presents the recorded-investigation reads of the kubernaut#2763 REST
+// contract (see investigations-read.ts) at the production /investigations
+// routes through the shared read-state presentation:
+// - the list is a loaded page with a conservative has_more — never a total;
+//   Load More appends pages through the server-issued opaque cursor only;
+// - the case screen renders the RR-spec-sourced alert scope, the recorded
+//   lifecycle and the mutation-only attribution the server supplies, with
+//   explicit not-recorded markers; related records remain not supplied
+//   (kubernaut#2565/#2589 follow-ups) — no browser joins, no inference;
+// - the workspace relationship renders only what the server verified: a
+//   verified outcome shows the open affordance into the #170 route (which
+//   honestly renders not-live-ready until that work lands); unverified and
+//   missing withhold all session data; a failed relationship read renders
+//   its honest state without data;
 // - an exact requested case ID either matches or is missing; no fallback row;
-// - no workspace affordance: no verified-relationship surface exists;
 // - a failed read renders its honest fail-closed state, never fixture data.
 //
 // Without a host-supplied read, the synthetic FixtureInvestigations preview
-// mounts as a clearly-separated runtime fallback (synthetic-labeled, issue
-// linked). That mount is recorded in implementation-readiness.md with a
-// design-owner sign-off request (ADR-012 pattern); if ownership rejects it,
-// the fallback swaps to NotLiveReadyScreen.
+// mounts as a clearly-separated runtime fallback (synthetic-labeled). That
+// mount is recorded in implementation-readiness.md with a design-owner
+// sign-off request (ADR-012 pattern); if ownership rejects it, the fallback
+// swaps to NotLiveReadyScreen.
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ConsoleReadState } from "./foundation";
@@ -26,16 +32,20 @@ import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   INVESTIGATIONS_UPSTREAM_ISSUE,
   type InvestigationCaseRead,
-  type InvestigationsListRead,
+  type InvestigationCaseRow,
+  type InvestigationListRead,
+  type InvestigationWorkspaceRead,
 } from "./investigations-read";
+import type { ReadStatus } from "./foundation";
 
 /** The only valid fixture scope; any other value renders missing (fail closed). */
 const INVESTIGATIONS_FALLBACK_SCOPE = "fixture-scope-a";
 
 export interface InvestigationsReadService {
   /** Referentially stable live reads; a changed identity refetches. */
-  readList: () => Promise<InvestigationsListRead>;
+  readList: (request?: { cursor?: string }) => Promise<InvestigationListRead>;
   readCase: (rrId: string) => Promise<InvestigationCaseRead>;
+  readWorkspace: (rrId: string) => Promise<InvestigationWorkspaceRead>;
 }
 
 export interface InvestigationsPageProps {
@@ -49,28 +59,49 @@ export interface InvestigationsPageProps {
 // The request key is a discriminated shape, not an overloaded string: a
 // case literally named "list" must never collide with the list sentinel.
 type LiveRequest = { kind: "list" } | { kind: "case"; caseId: string };
-type LiveState = { request: LiveRequest; read: InvestigationsListRead | InvestigationCaseRead | null } | null;
+
+interface ListState {
+  request: { kind: "list" };
+  /** First-page read state; rows accumulate across pages. */
+  read: InvestigationListRead | null;
+  rows: readonly InvestigationCaseRow[];
+  nextCursor?: string;
+  hasMore: boolean;
+  loadingMore: boolean;
+}
+
+type CaseState = { request: { kind: "case"; caseId: string }; read: InvestigationCaseRead | null; workspace: InvestigationWorkspaceRead | null };
+type LiveState = ListState | CaseState | null;
 
 function caseRoute(caseId: string): string {
   return formatConsoleRoute("investigations.case", { caseId });
 }
 
-function PhaseValue({ phase }: { phase: string }) {
-  // An empty phase is a legitimate not-yet-reconciled record; it surfaces as
-  // an explicit marker, never a blank cell (stage-4 matrix item 5).
-  return <>{phase.trim() ? phase : "Not yet recorded"}</>;
+function workspaceRoute(rrId: string): string {
+  return formatConsoleRoute("investigations.workspace", { rrId });
 }
 
-function NotSupplied({ what, issue = INVESTIGATIONS_UPSTREAM_ISSUE }: { what: string; issue?: string }) {
-  return <p className="kn-inv-not-supplied">{what}: not supplied by this read ({issue}).</p>;
+function PhaseValue({ phase }: { phase?: string }) {
+  // An absent phase is a legitimate not-yet-reconciled record; it surfaces
+  // as an explicit marker, never a blank cell (stage-4 matrix item 5).
+  return <>{phase && phase.trim() ? phase : "Not yet recorded"}</>;
 }
 
-function liveReadState(read: InvestigationsListRead | InvestigationCaseRead | null): ConsoleReadState {
+function readState(read: { status: ReadStatus; message?: string; provenance?: { source: string; observedAt: string } } | null): ConsoleReadState {
   if (read === null) return { status: "loading" };
-  const provenance = read.provenance === undefined
-    ? undefined
-    : { source: read.provenance.source, observedAt: read.provenance.observedAt };
-  return { status: read.status, message: read.message, provenance };
+  return { status: read.status, message: read.message, provenance: read.provenance };
+}
+
+function AlertSummary({ alert }: { alert: InvestigationCaseRow["alert"] }) {
+  return <>{alert.signalName}{alert.severity ? <small> · {alert.severity}</small> : null}{alert.signalType ? <small> · {alert.signalType}</small> : null}</>;
+}
+
+function isListState(state: LiveState): state is ListState {
+  return state !== null && state.request.kind === "list";
+}
+
+function isCaseState(state: LiveState): state is CaseState {
+  return state !== null && state.request.kind === "case";
 }
 
 export function InvestigationsPage({ route, navigate, readInvestigations }: InvestigationsPageProps) {
@@ -81,11 +112,8 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
   // automatic replay.
   const [retryNonce, setRetryNonce] = useState(0);
 
-  // Cross-tab sign-out fence: a signout-started notification from another
-  // tab clears the loaded rows/record immediately and voids any in-flight
-  // read, so already-loaded investigation data does not stay visible after
-  // the session ended elsewhere. The next navigation refetches through the
-  // session manager, which fails reads closed until a revalidate.
+  // Cross-tab sign-out fence and principal-change refetch (see the
+  // subscription effect below).
   const signedOut = useRef(false);
 
   useEffect(() => {
@@ -96,18 +124,33 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
     // own cleanup — so the one-way signedOut latch only needs to void
     // outcomes of reads in flight when the sign-out arrived.
     signedOut.current = false;
-    const request: LiveRequest = isCase ? { kind: "case", caseId: caseId ?? "" } : { kind: "list" };
-    const apply = (read: InvestigationsListRead | InvestigationCaseRead | null) => {
-      if (!cancelled && !signedOut.current) setLive({ request, read });
-    };
     if (isCase) {
+      const request = { kind: "case" as const, caseId: caseId ?? "" };
+      const apply = (read: InvestigationCaseRead | null) => {
+        if (!cancelled && !signedOut.current) setLive({ request, read, workspace: null });
+      };
       apply(null);
-      readInvestigations.readCase(caseId ?? "").then(apply).catch(() => {
+      readInvestigations.readCase(caseId ?? "").then((read) => {
+        apply(read);
+      }).catch(() => {
         apply({ status: "unavailable", message: "The recorded-case read failed." });
       });
+      readInvestigations.readWorkspace(caseId ?? "").then((workspace) => {
+        if (!cancelled && !signedOut.current) {
+          setLive((previous) => previous && previous.request.kind === "case" && previous.request.caseId === (caseId ?? "") ? { ...previous, workspace } : previous);
+        }
+      }).catch(() => undefined);
     } else {
+      const request = { kind: "list" as const };
+      const apply = (read: InvestigationListRead | null) => {
+        if (!cancelled && !signedOut.current) {
+          setLive({ request, read, rows: read?.rows ?? [], nextCursor: read?.nextCursor, hasMore: read?.hasMore === true, loadingMore: false });
+        }
+      };
       apply(null);
-      readInvestigations.readList().then(apply).catch(() => {
+      readInvestigations.readList().then((read) => {
+        apply(read);
+      }).catch(() => {
         apply({ status: "unavailable", message: "The recorded-investigations read failed." });
       });
     }
@@ -120,31 +163,32 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
     if (!readInvestigations) return;
     // The handler captures the current request shape; the effect resubscribes
     // on route change so it never stores an outcome for a stale route.
-    const request: LiveRequest = isCase ? { kind: "case", caseId: caseId ?? "" } : { kind: "list" };
     return subscribeAuthLifecycleNotifications((notification) => {
       if (notification?.action === "signout-started") {
         signedOut.current = true;
         // Store a data-free forbidden outcome for the current request: the
         // screen shows the honest denied state (with its exits) instead of a
         // stuck Loading, and the latch still voids any in-flight read.
-        setLive({ request, read: { status: "forbidden", message: "Authentication is required for investigation reads." } });
+        const denied = { status: "forbidden" as const, message: "Authentication is required for investigation reads." };
+        setLive(isCase
+          ? { request: { kind: "case", caseId: caseId ?? "" }, read: denied, workspace: null }
+          : { request: { kind: "list" }, read: denied, rows: [], hasMore: false, loadingMore: false });
         return;
       }
       // A malformed cross-tab payload (undefined) is not a revalidate.
       if (notification === undefined) return;
       // A well-formed revalidate may carry a principal change — the chat
       // re-verifies and notifies without a signout — so retained data may
-      // belong to a previous principal. Refetch: the session manager retires
-      // its client on revalidate, so the next read uses the current
-      // principal's credentials and the server's authorization; the previous
-      // principal's data is replaced, never retained.
+      // belong to a previous principal. Refetch under the current
+      // credentials; the previous principal's data is replaced, never
+      // retained.
       setRetryNonce((nonce) => nonce + 1);
     });
   }, [readInvestigations, isCase, caseId]);
 
   if (!readInvestigations) {
-    // Clearly-separated runtime fallback (kubernaut#2757): synthetic-labeled,
-    // fail-closed, never presented as live. Internal fixture navigation only.
+    // Clearly-separated runtime fallback: synthetic-labeled, fail-closed,
+    // never presented as live. Internal fixture navigation only.
     return (
       <div className="kn-investigations-fallback" data-fixture-fallback="true">
         <p role="note" className="kn-inv-fallback-notice">
@@ -168,17 +212,42 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
     && (isCase
       ? live.request.kind === "case" && live.request.caseId === (caseId ?? "")
       : live.request.kind === "list");
-  const current = sameRequest ? live.read : null;
-  const state = liveReadState(current);
-  // Narrow the union: only the list read carries rows.
-  const listRead = current !== null && "rows" in current ? current : null;
-  const caseRead = current !== null && "record" in current ? current : null;
-  const heading = screenHeadings[route.screenId] ?? route.screenId;
+  const current = sameRequest ? live : null;
+  const currentList = isListState(current) ? current : null;
+  const currentCase = isCaseState(current) ? current : null;
+  const state = readState(currentList?.read ?? currentCase?.read ?? null);
   const onRetry = state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
+
+  const loadMore = async () => {
+    if (!readInvestigations || currentList === null) return;
+    const cursor = currentList.nextCursor;
+    if (!cursor || currentList.loadingMore) return;
+    setLive({ ...currentList, loadingMore: true });
+    try {
+      const page = await readInvestigations.readList({ cursor });
+      if (page.status !== "ready" && page.status !== "partial" && page.status !== "stale" && page.status !== "empty") {
+        // A failed continuation keeps the loaded rows and names the failure;
+        // it never replaces them with an error-only view.
+        setLive({ ...currentList, loadingMore: false });
+        return;
+      }
+      setLive({
+        ...currentList,
+        // Continuation rows append; the first page's status and provenance
+        // stay authoritative for the read.
+        rows: [...currentList.rows, ...(page.rows ?? [])],
+        nextCursor: page.nextCursor,
+        hasMore: page.hasMore === true,
+        loadingMore: false,
+      });
+    } catch {
+      setLive({ ...currentList, loadingMore: false });
+    }
+  };
 
   return (
     <section className="kn-console-screen kn-investigations-live" data-live="true" data-screen={route.screenId}>
-      <h1>{heading}</h1>
+      <h1>{screenHeadings[route.screenId] ?? route.screenId}</h1>
       {isCase && (
         <p>
           <a
@@ -196,36 +265,27 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
       )}
       <ReadStatePanel state={state} label="Investigation" onRetry={onRetry}>
         {isCase ? (
-          caseRead?.record ? (
-            <div className="kn-inv-case">
-              <p>RR ID: {caseRead.record.id}</p>
-              <p>Recorded lifecycle: <PhaseValue phase={caseRead.record.phase} /></p>
-              <p>Server-selected namespace: {caseRead.record.namespace ?? "Not supplied"}</p>
-              <p>RCA target: {caseRead.record.targetKind && caseRead.record.targetName ? `${caseRead.record.targetKind}/${caseRead.record.targetName}` : caseRead.record.targetKind ?? caseRead.record.targetName ?? "Not supplied"}</p>
-              <NotSupplied what="Original alert scope" />
-              <NotSupplied what="Recorded lifecycle history and attribution" />
-              {/* RAR-scoped related-record projection: cut from kubernaut#2757's
-                  slice (no bounded read path); tracked via the #2565/#2589
-                  follow-ups, not #2757. */}
-              <NotSupplied what="Related records" issue="kubernaut#2565/#2589 follow-ups" />
-              <p role="note">No verified existing-workspace relationship is supplied by this read; no workspace can be opened.</p>
-            </div>
+          currentCase && currentCase.read?.record ? (
+            <CaseView record={currentCase.read.record} caseRead={currentCase.read} workspace={currentCase.workspace} navigate={navigate} />
           ) : null
         ) : (
-          listRead?.rows ? (
+          currentList && currentList.read && (currentList.read.status === "ready" || currentList.read.status === "partial" || currentList.read.status === "stale" || currentList.read.status === "empty") ? (
             <>
-              <p>Loaded cases: {listRead.rows.length}</p>
-              <p className="kn-inv-loaded-note">This is one loaded page of authorized rows, not a total; no paging contract exists yet ({INVESTIGATIONS_UPSTREAM_ISSUE}).</p>
+              <p>Loaded cases: {currentList.rows.length}</p>
+              {currentList.hasMore
+                ? <p className="kn-inv-loaded-note">More cases may exist — this page is not a total; no count is fabricated.</p>
+                : <p className="kn-inv-loaded-note">This is the loaded page of authorized rows, not a total; no paging total exists.</p>}
               <div className="kn-inv-table-scroll">
                 <table>
                   <thead>
-                    <tr><th>Case</th><th>RCA target</th><th>Recorded lifecycle</th><th>Actions</th></tr>
+                    <tr><th>Case</th><th>Alert</th><th>RCA target</th><th>Recorded lifecycle</th><th>Actions</th></tr>
                   </thead>
                   <tbody>
-                    {listRead.rows.map((row) => (
+                    {currentList.rows.map((row) => (
                       <tr key={row.id}>
                         <th scope="row">{row.id}</th>
-                        <td>{row.targetKind && row.targetName ? `${row.targetKind}/${row.targetName}` : row.targetKind ?? row.targetName ?? "Not supplied"}</td>
+                        <td><AlertSummary alert={row.alert} /></td>
+                        <td>{row.target ?? "Not supplied"}</td>
                         <td><span className="kn-inv-phase"><PhaseValue phase={row.phase} /></span></td>
                         <td>
                           <div className="kn-inv-actions">
@@ -237,11 +297,94 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
                   </tbody>
                 </table>
               </div>
-              <NotSupplied what="Per-case alert scope" />
+              {currentList.hasMore && currentList.nextCursor && (
+                <button type="button" onClick={() => void loadMore()} disabled={currentList.loadingMore}>
+                  {currentList.loadingMore ? "Loading more…" : "Load more cases"}
+                </button>
+              )}
             </>
           ) : null
         )}
       </ReadStatePanel>
     </section>
   );
+}
+
+function CaseView({ record, caseRead, workspace, navigate }: {
+  record: NonNullable<InvestigationCaseRead["record"]>;
+  caseRead: InvestigationCaseRead;
+  workspace: InvestigationWorkspaceRead | null;
+  navigate: (path: string) => void;
+}) {
+  const target = [record.target.kind, record.target.name].filter(Boolean).join("/") || "Not supplied";
+  return (
+    <div className="kn-inv-case">
+      <p>RR ID: {record.id}</p>
+      <p>Recorded lifecycle: <PhaseValue phase={record.overallPhase} /></p>
+      <p>Server-selected namespace: {record.namespace ?? "Not supplied"}</p>
+      <p>RCA target: {target}{record.target.namespace ? ` (namespace ${record.target.namespace})` : ""}{record.clusterId ? ` · cluster ${record.clusterId}` : ""}</p>
+      <section className="kn-inv-scope"><h3>Original alert scope</h3><dl>
+        <dt>Signal</dt><dd>{record.alert.signalName}</dd>
+        {record.alert.severity && <><dt>Severity</dt><dd>{record.alert.severity}</dd></>}
+        {record.alert.signalType && <><dt>Type</dt><dd>{record.alert.signalType}</dd></>}
+        {record.alert.signalSource && <><dt>Source</dt><dd>{record.alert.signalSource}</dd></>}
+        {record.alert.signalFingerprint && <><dt>Fingerprint</dt><dd>{record.alert.signalFingerprint}</dd></>}
+        {record.alert.signalLabels && <><dt>Labels</dt><dd>{Object.entries(record.alert.signalLabels).map(([key, value]) => `${key}=${value}`).join(", ")}</dd></>}
+        {record.firingTime && <><dt>Firing</dt><dd>{record.firingTime}</dd></>}
+        {record.receivedTime && <><dt>Received</dt><dd>{record.receivedTime}</dd></>}
+      </dl></section>
+      <section className="kn-inv-scope"><h3>Recorded lifecycle history</h3><dl>
+        {record.startedAt && <><dt>Started</dt><dd>{record.startedAt}</dd></>}
+        {record.completedAt && <><dt>Completed</dt><dd>{record.completedAt}</dd></>}
+        {Object.entries(record.phaseProgress).map(([phase, time]) => (
+          <><dt key={phase}>{phase}</dt><dd>{time}</dd></>
+        ))}
+        {record.conditions.map((condition, index) => (
+          <><dt key={`${condition.type}-${index}`}>Condition {condition.type}</dt><dd>{condition.status}{condition.reason ? ` · ${condition.reason}` : ""}{condition.message ? ` · ${condition.message}` : ""}</dd></>
+        ))}
+        {Object.entries(record.completionStatus).map(([key, value]) => (
+          <><dt key={key}>{key}</dt><dd>{typeof value === "string" ? value : String(value)}</dd></>
+        ))}
+      </dl></section>
+      <section className="kn-inv-scope"><h3>Attribution</h3><dl>
+        <dt>Mutation audit</dt>
+        <dd>{record.operatorAudit?.lastModifiedBy
+          ? `${record.operatorAudit.lastModifiedBy}${record.operatorAudit.lastModifiedAt ? ` at ${record.operatorAudit.lastModifiedAt}` : ""} (mutation attribution only)`
+          : "Not recorded"}</dd>
+        {record.auditRecorded && <>
+          <dt>Acting users (bounded correlation)</dt>
+          <dd>{record.auditRecorded.actingUsers.length > 0 ? record.auditRecorded.actingUsers.join(", ") : "None recorded"}{record.auditRecorded.truncated ? " · list truncated — not complete" : ""}</dd>
+        </>}
+        {record.notRecorded.map((marker) => (
+          <><dt key={marker}>{marker}</dt><dd>Not recorded</dd></>
+        ))}
+      </dl></section>
+      <p className="kn-inv-not-supplied">Related records: not supplied by this read ({INVESTIGATIONS_UPSTREAM_ISSUE}).</p>
+      <WorkspaceRelationship caseId={record.id} workspace={workspace} caseStatus={caseRead.status} navigate={navigate} />
+    </div>
+  );
+}
+
+function WorkspaceRelationship({ caseId, workspace, caseStatus, navigate }: {
+  caseId: string;
+  workspace: InvestigationWorkspaceRead | null;
+  caseStatus: ReadStatus;
+  navigate: (path: string) => void;
+}) {
+  if (workspace === null) {
+    return <p role="note" className="kn-inv-workspace">Workspace relationship: {caseStatus === "ready" || caseStatus === "partial" || caseStatus === "stale" ? "loading" : "unavailable with the case read"}.</p>;
+  }
+  if (workspace.status === "ready" || workspace.status === "partial" || workspace.status === "stale") {
+    if (workspace.outcome === "verified" && workspace.workspace) {
+      return (
+        <p role="note" className="kn-inv-workspace">
+          Verified existing workspace: {workspace.workspace.sessionName}
+          {workspace.workspace.phase ? ` (${workspace.workspace.phase})` : ""}.
+          <button type="button" onClick={() => navigate(workspaceRoute(caseId))}>Open existing workspace {caseId}</button>
+        </p>
+      );
+    }
+    return <p role="note" className="kn-inv-workspace">No verified existing-workspace relationship ({workspace.outcome ?? "unknown"}); no workspace can be opened.</p>;
+  }
+  return <p role="note" className="kn-inv-workspace">Workspace relationship: {workspace.status} — no session data is shown.</p>;
 }

@@ -222,16 +222,18 @@ gate. Auth/further CR changes and #2570/parameter editing/V8 remain held.
 synthetic presentation. As of #171 it also serves as the clearly-separated
 runtime fallback for the production Investigations routes when a host does
 not supply the live read (scoped amendment in
-[implementation-readiness.md](implementation-readiness.md#171-investigations-production-mount-scoped-amendment-rev-1-pending-design-owner-sign-off),
-pending design-owner sign-off). The production routes otherwise render the
-landed typed MCP reads through `investigations-read.ts` /
-`investigations-page.tsx`: the list is a loaded page (never a total, no
-paging contract yet), server phases render verbatim (an empty phase is an
-explicit not-yet-recorded marker), alert scope and lifecycle/attribution
-joins are not supplied by the reads and render explicit not-supplied markers,
-exact-identity case reads never fall back to another record, and no workspace
-affordance exists (no verified-relationship surface; kubernaut#2757 tracks
-the missing surfaces).
+[implementation-readiness.md](implementation-readiness.md#171-investigations-production-mount-scoped-amendment-rev-2),
+pending design-owner sign-off). The production routes read the kubernaut#2763
+REST contract through `investigations-read.ts` / `investigations-page.tsx`:
+the list is a loaded page with a conservative has_more and cursor-only Load
+More (never a total), server phases render verbatim (an absent phase is an
+explicit not-yet-recorded marker), the case screen renders the spec-sourced
+alert scope, recorded lifecycle and mutation-only attribution the server
+supplies with explicit not-recorded markers, exact-identity case reads never
+fall back to another record, the workspace affordance appears only for a
+server-verified relationship (opening the #170 route, which honestly renders
+not-live-ready until that work lands), and related records remain not
+supplied (kubernaut#2565/#2589 follow-ups).
 
 `FixtureInvestigations` is exported from `@kubernaut/ui-core` for isolated
 synthetic presentation. It accepts only a fixture scope, an initial screen and

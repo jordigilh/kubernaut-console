@@ -38,8 +38,8 @@ export const screenHeadings: Readonly<Record<string, string>> = {
  * remains deferred upstream, so no approvals entry is listed here.
  */
 export const screenReadinessReasons: Readonly<Record<string, string>> = {
-  "investigations.list": "Live reads use kubernaut_list_remediations (loaded page, no paging/provenance envelope yet); missing surfaces are tracked in kubernaut#2757.",
-  "investigations.case": "Live reads use kubernaut_get_remediation (typed RR read); lifecycle/attribution joins and workspace relationships are not supplied (kubernaut#2757).",
+  "investigations.list": "Live reads use the kubernaut#2763 REST contract (/api/v1/console/remediation-cases): loaded page with conservative has_more, no total. The operator kubernaut-console-reader ClusterRole follow-up is pending — installs without the capability grant fail closed forbidden.",
+  "investigations.case": "Live reads use the kubernaut#2763 typed case contract (spec-sourced alert scope, lifecycle, mutation attribution); related-record projections remain tracked in the kubernaut#2565/#2589 follow-ups.",
   "investigations.workspace": "The interactive investigation workspace integration is tracked separately (#170); source-parity gates G1–G5 remain open.",
   "overview": "Overview needs authorized sanitized projections with explicit freshness and completeness; no dashboard aggregate is authorized.",
   "workflows.catalog": "An authorized read-only catalog summary read is not yet qualified.",
