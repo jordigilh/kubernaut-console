@@ -15,9 +15,27 @@ env:
   BASELINES_REGISTRY: quay.io/kubernaut-cicd/visual-baselines
 
 jobs:
-  visual:
+  resolve-image:
     runs-on: ubuntu-latest
-    container: mcr.microsoft.com/playwright:v1.65.1-noble
+    outputs:
+      image: ${{ steps.playwright.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve Playwright container image from lockfile
+        id: playwright
+        run: |
+          PW_VERSION=$(awk '/@playwright\/test.:$/{f=1;next} f && /version:/ {print $2; exit}' pnpm-lock.yaml)
+          if ! echo "$PW_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Could not resolve @playwright/test version from pnpm-lock.yaml (got '${PW_VERSION:-nothing}')"
+            exit 1
+          fi
+          echo "image=mcr.microsoft.com/playwright:v${PW_VERSION}-noble" >> "$GITHUB_OUTPUT"
+
+  visual:
+    needs: resolve-image
+    runs-on: ubuntu-latest
+    container: ${{ needs.resolve-image.outputs.image }}
     permissions:
       contents: read
       packages: read
@@ -113,9 +131,9 @@ jobs:
 
   push-baselines:
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.regenerate == true
-    needs: [visual]
+    needs: [resolve-image, visual]
     runs-on: ubuntu-latest
-    container: mcr.microsoft.com/playwright:v1.65.1-noble
+    container: ${{ needs.resolve-image.outputs.image }}
     permissions:
       contents: read
     steps:
