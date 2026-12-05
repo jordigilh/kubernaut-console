@@ -75,15 +75,15 @@ function EvaluationFields({ engine, navigate }: { engine: PolicyEngineContextRec
   }
   const auditHref = (caseId: string) => formatConsoleRoute("governance.audit", {}, { correlation: caseId });
   return <>
-    <ul>{engine.recentEvaluations.map((evaluation, index) => <li key={`${evaluation.source}:${evaluation.observedAt}:${index}`}>
+    <ul>{engine.recentEvaluations.map((evaluation, index) => { const caseId = evaluation.caseId; return <li key={`${evaluation.source}:${evaluation.observedAt}:${index}`}>
       <p>Source: {evaluation.source}</p>
       <p>Observed: {evaluation.observedAt}</p>
       <p>Policy hash: {evaluation.policyHash ?? "Unknown"}</p>
       <p>Decision: {evaluation.decision ?? "Unknown"}</p>
       <p>Matched rules: {evaluation.matchedRules.length === 0 ? "None recorded" : evaluation.matchedRules.join(", ")}</p>
-      {evaluation.caseId !== undefined && <p>Case: <a href={auditHref(evaluation.caseId)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(auditHref(evaluation.caseId!)); } }}>{evaluation.caseId}</a></p>}
+      {caseId !== undefined && <p>Case: <a href={auditHref(caseId)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(auditHref(caseId)); } }}>{caseId}</a></p>}
       {evaluation.caseLink !== undefined && <p>Authorized case link: {evaluation.caseLink}</p>}
-    </li>)}</ul>
+    </li>; })}</ul>
     <p>Historical evaluation is recorded evidence, not the deployed policy.</p>
   </>;
 }

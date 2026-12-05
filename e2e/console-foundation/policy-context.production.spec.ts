@@ -40,6 +40,10 @@ test("policy context maps a capability denial to the honest forbidden state", as
 });
 
 test("policy context renders the frozen two-engine projection with read-only disclosures", async ({ page }) => {
+  const requestUrls: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes(POLICY_CONTEXT_API)) requestUrls.push(request.url());
+  });
   const revision = `sha256:${"a".repeat(64)}`;
   await page.route(`**${POLICY_CONTEXT_API}`, (route) => fulfill(route, 200, {
     apiVersion: "console.kubernaut.ai/v1",
@@ -87,7 +91,11 @@ test("policy context renders the frozen two-engine projection with read-only dis
   const caseLink = page.getByRole("link", { name: "rr-e2e-01" });
   await expect(caseLink).toHaveAttribute("href", "/audit?correlation=rr-e2e-01");
   await expect(page.getByText(/Visibility is scoped by the policy-context capability, not per user/i)).toBeVisible();
-  // The read is a bare GET: no query parameter is ever sent.
+  // The read is a bare GET: the frozen contract rejects any query parameter,
+  // so the client must never send one. (The dev-server lane may double-fire
+  // the mount effect under StrictMode; only the request shape is pinned.)
+  expect(requestUrls.length).toBeGreaterThan(0);
+  for (const url of requestUrls) expect(url).not.toContain("?");
 });
 
 test("the retired /policies/approval URL fails closed with a hard 404 (#233)", async ({ page }) => {
