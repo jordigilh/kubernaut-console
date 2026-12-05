@@ -40,7 +40,7 @@ export const screenHeadings: Readonly<Record<string, string>> = {
 export const screenReadinessReasons: Readonly<Record<string, string>> = {
   "investigations.list": "Live reads use the kubernaut#2763 REST contract (/api/v1/console/remediation-cases): loaded page with conservative has_more, no total. The operator kubernaut-console-reader ClusterRole follow-up is pending — installs without the capability grant fail closed forbidden.",
   "investigations.case": "Live reads use the kubernaut#2763 typed case contract (spec-sourced alert scope, lifecycle, mutation attribution); related-record projections remain tracked in the kubernaut#2565/#2589 follow-ups.",
-  "investigations.workspace": "The interactive investigation workspace integration is tracked separately (#170); source-parity gates G1–G5 remain open.",
+  "investigations.workspace": "The workspace-relationship read is live via the kubernaut#2763 contract (verified relationship only; session data withheld unless verified). The interactive conversation surface in the workspace is not live-ready: source-parity gates G1–G5 and the scoped chat-owner contract (#168/#184) remain open; the dock is a separate decision.",
   "overview": "Overview needs authorized sanitized projections with explicit freshness and completeness; no dashboard aggregate is authorized.",
   "workflows.catalog": "An authorized read-only catalog summary read is not yet qualified.",
   "workflows.detail": "The exact-version workflow definition read is synthetic/unqualified, not a shipping endpoint.",

@@ -120,6 +120,29 @@ fallback is reachable only for hosts that do not. If design ownership rejects
 the sign-off, the fallback swaps to the honest not-live-ready state — a
 one-line change in `investigations-page.tsx`.
 
+### #236 Investigations workspace route: scoped amendment (rev 1)
+
+The `investigations.workspace` production route
+(`/investigations/workspace/:rrId`) now mounts reading the same
+kubernaut#2763 workspace-relationship read (`GET
+.../{rr_id}/workspace`) through the host-supplied investigations service.
+It is relationship-gated per the stage-4 matrix row: the recorded session
+context (session name, phase, creation time, verification method) renders
+only for a server-verified outcome — read provenance follows the shared
+read-state presentation on any data-bearing status (AU-6 read honesty, not
+session data); unverified,
+missing, denied and failed reads render their honest states with all
+session data withheld (AC-6), and the route never reads the case record or
+another record as a substitute. The interactive conversation surface inside
+the workspace renders an explicit not-live-ready note and mounts no second
+chat: the one-canonical-full-workspace layout waits on the existing chat's
+shared owner/presenter becoming investigation-scoped (G5 host contract,
+#168/#184), and the dock is a separate decision. Without the host-supplied
+read the route keeps the honest not-live-ready fallback — the #171
+fixture-fallback amendment (rev 2) covers the list and case routes only and
+is not extended here. No new upstream surface is required or faked; the
+conversation-surface gap remains tracked in the stage-4 matrix gates.
+
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
 
 Select an explicitly authorized implementation slice, register its actual requirement/test mappings and resolve applicable contracts before wiring live actions. Source-only frontend components/tests may use clearly separated typed fixtures while upstream contracts are unresolved, but must not be presented as live-ready. Real-device/virtual-keyboard/AT, alternate-browser, cross-user and deployed acceptance need their own evidence.

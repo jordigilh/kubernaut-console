@@ -133,8 +133,8 @@ export function ConsoleApp({
       headerActions={
         <>
           {/* Host-level affordance: the accepted navigation has no chat
-              destination (#170 owns the workspace route), so the shell header
-              keeps a visible return path to the mounted chat at "/". */}
+              destination, so the shell header keeps a visible return path
+              to the mounted chat at "/". */}
           <a
             href="/"
             aria-label="Chat"
