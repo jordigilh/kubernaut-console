@@ -495,26 +495,42 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         return;
       }
       const conversationGeneration = getConversationGeneration();
-      // Ensure the RR's discovery is present before selecting: the model's
-      // kubernaut_discover_workflows turn can be skipped entirely when the
-      // session enters presentation recovery (the checkpoint tool filter
-      // strips every tool except kubernaut_present_decision), leaving
+      // Select directly from the presented decision when one exists. The
+      // model's kubernaut_discover_workflows turn can be skipped entirely
+      // when the session enters presentation recovery (the checkpoint tool
+      // filter strips every tool except kubernaut_present_decision), leaving
       // driver.DiscoveryResult unset and the select failing with
-      // discovery_required. Refreshing discovery here is protocol-safe
-      // (idempotent catalog query by RR signal) and keeps the card's
-      // options honest at execute time.
-      const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: rrId }, mcpOptions);
-      if (isStaleMcpResult(discovery) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
-      if (discovery.error) {
-        setError(discovery.error.message);
-        setWorkflowResetToken((token) => token + 1);
-        return;
-      }
-      const res = await callMcpTool("kubernaut_select_workflow", {
+      // discovery_required — but re-discovering on EVERY execute is not
+      // protocol-safe: a re-read of the stored RCA can return a
+      // human-review result that overwrites the session's successful
+      // recommendation (kubernaut#2779 — the decision presented by
+      // kubernaut_present_decision is destroyed by the redundant discover).
+      // So: try the select first and only fall back to a discovery refresh
+      // when the backend reports the session has no usable discovery
+      // (discovery_required) or the workflow_id is stale (invalid_workflow).
+      const discoveryRequired = (message: string) =>
+        /discovery_required|discover_workflows must be called|invalid_workflow|not found in discovery results/.test(message);
+      let res = await callMcpTool("kubernaut_select_workflow", {
         rr_id: effectiveRrId,
         workflow_id: workflowId,
       }, mcpOptions);
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      if (res.error && discoveryRequired(res.error.message)) {
+        // The session had no usable discovery result (presentation
+        // recovery): refresh discovery once and retry the select.
+        const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: rrId }, mcpOptions);
+        if (isStaleMcpResult(discovery) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+        if (discovery.error) {
+          setError(discovery.error.message);
+          setWorkflowResetToken((token) => token + 1);
+          return;
+        }
+        res = await callMcpTool("kubernaut_select_workflow", {
+          rr_id: effectiveRrId,
+          workflow_id: workflowId,
+        }, mcpOptions);
+        if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      }
       if (res.error) {
         setError(res.error.message);
         // A failed selection must not leave the decision card permanently
