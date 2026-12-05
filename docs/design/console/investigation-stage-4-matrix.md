@@ -85,7 +85,7 @@ backend action or establish its outcome. Transport behavior, server response
 compatibility, authorization, logout and deployed concurrency remain unqualified.
 In addition to synthetic responses, an opt-in loopback test exercises a local AF
 MCP handler with a stub tool and no auth or backend; it does not qualify deployed
-behavior or close #168 or #170.
+behavior or close #168 or #236.
 
 At the review-evidence checkpoint before the scroll-position follow-up, the full
 UI-core suite reported 731 tests passed. A six-test-file coverage run applied thresholds to the **aggregate of two
@@ -231,9 +231,26 @@ explicit not-yet-recorded marker), the case screen renders the spec-sourced
 alert scope, recorded lifecycle and mutation-only attribution the server
 supplies with explicit not-recorded markers, exact-identity case reads never
 fall back to another record, the workspace affordance appears only for a
-server-verified relationship (opening the #170 route, which honestly renders
-not-live-ready until that work lands), and related records remain not
+server-verified relationship (opening the #236 route, which renders the
+relationship-gated workspace context below), and related records remain not
 supplied (kubernaut#2565/#2589 follow-ups).
+
+The #236 `investigations.workspace` route (`/investigations/workspace/:rrId`)
+is relationship-gated: it reads only the verified-workspace relationship for
+the exact requested rrId and renders the recorded session context (session
+name, phase, creation time, verification method) only for a
+server-verified outcome — read provenance follows the shared read-state
+presentation on any data-bearing status (AU-6 read honesty, not session
+data); unverified, missing, denied and failed reads render
+their honest states with all session data withheld. The interactive
+conversation surface inside the workspace renders an explicit not-live-ready
+note: the one-canonical-workspace layout requires the existing chat's shared
+owner/presenter to become investigation-scoped, which waits on the G5 host
+contract (#168/#184); no second chat is created and the mounted chat at "/"
+remains the canonical conversation. The dock layout is a separate decision.
+Without the host-supplied relationship read the route keeps the honest
+not-live-ready fallback — the #171 fixture-fallback amendment does not extend
+to it.
 
 `FixtureInvestigations` is exported from `@kubernaut/ui-core` for isolated
 synthetic presentation. It accepts only a fixture scope, an initial screen and

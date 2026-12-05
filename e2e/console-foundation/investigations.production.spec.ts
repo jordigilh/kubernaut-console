@@ -155,6 +155,56 @@ test("maps typed failures to their honest read states with no data leak", async 
   await expect(page.getByText(/rr-e2e-|Loaded cases:|Synthetic fixture/)).toHaveCount(0);
 });
 
+test("renders the workspace route's verified context with an honest conversation note", async ({ page }) => {
+  await page.route(`**${CASES}/rr-e2e-a/workspace`, (route) => fulfill(route, 200, workspaceEnvelope()));
+  await page.goto("/investigations/workspace/rr-e2e-a");
+  await expect(page.getByRole("heading", { name: "Interactive workspace", level: 1 })).toBeVisible();
+  await expect(page.getByText("RR ID: rr-e2e-a")).toBeVisible();
+  await expect(page.getByText("Workspace session: is-rr-e2e-a")).toBeVisible();
+  await expect(page.getByText("Session phase: Active")).toBeVisible();
+  await expect(page.getByText("Verification method: owner-reference-gvk-name-uid")).toBeVisible();
+  await expect(page.getByText(/Source: remediation-request · Observed: 2026-12-04T12:00:00Z/)).toBeVisible();
+  // The conversation surface is honestly not-live-ready; no second chat mounts.
+  await expect(page.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Back to case rr-e2e-a" })).toHaveAttribute("href", "/investigations/case/rr-e2e-a");
+});
+
+test("withholds all session data on the workspace route for unverified outcomes", async ({ page }) => {
+  await page.route(`**${CASES}/rr-e2e-a/workspace`, (route) => fulfill(route, 200, workspaceEnvelope({ verification: { outcome: "unverified", method: "owner-reference-gvk-name-uid" }, workspace: undefined })));
+  await page.goto("/investigations/workspace/rr-e2e-a");
+  await expect(page.getByText(/No verified existing-workspace relationship/)).toBeVisible();
+  await expect(page.getByText(/Workspace session:|Session phase:|Verification method:/)).toHaveCount(0);
+});
+
+test("fails the workspace route closed on denied and missing reads", async ({ page }) => {
+  await page.route(`**${CASES}/rr-secret/workspace`, (route) => fulfill(route, 403, { state: "forbidden", message: "Capability not granted.", request_id: "r-4" }));
+  await page.goto("/investigations/workspace/rr-secret");
+  await expect(page.getByText(/Access denied/)).toBeVisible();
+  await expect(page.getByText(/Workspace session:|RR ID:/)).toHaveCount(0);
+
+  await page.route(`**${CASES}/rr-gone/workspace`, (route) => fulfill(route, 404, { state: "not_found", message: "Unknown reference.", request_id: "r-5" }));
+  await page.goto("/investigations/workspace/rr-gone");
+  await expect(page.getByText(/Missing or out of scope/)).toBeVisible();
+  await expect(page.getByText(/Workspace session:|RR ID:/)).toHaveCount(0);
+});
+
+test("fails the workspace route closed on a mismatched rr_id echo (exact-identity binding)", async ({ page }) => {
+  // The envelope echoes a different rr_id than the request: the adapter
+  // fails closed as missing — never another record's session data.
+  await page.route(`**${CASES}/rr-e2e-a/workspace`, (route) => fulfill(route, 200, workspaceEnvelope({ rr_id: "rr-other" })));
+  await page.goto("/investigations/workspace/rr-e2e-a");
+  await expect(page.getByText(/Missing or out of scope/)).toBeVisible();
+  await expect(page.getByText(/Workspace session:|Verification method:/)).toHaveCount(0);
+});
+
+test("renders the honest unavailable state with explicit retry on the workspace route", async ({ page }) => {
+  await page.route(`**${CASES}/rr-e2e-a/workspace`, (route) => fulfill(route, 503, { state: "unavailable", message: "Not wired.", request_id: "r-6" }));
+  await page.goto("/investigations/workspace/rr-e2e-a");
+  await expect(page.getByText(/Unavailable/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry Investigation" })).toBeVisible();
+  await expect(page.getByText(/Workspace session:|RR ID:|Verification method:/)).toHaveCount(0);
+});
+
 test("keeps browser history semantics between list and case", async ({ page }) => {
   await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
   await page.route(`**${CASES}/rr-e2e-a`, (route) => fulfill(route, 200, detailEnvelope()));
@@ -164,4 +214,30 @@ test("keeps browser history semantics between list and case", async ({ page }) =
   await expect(page.getByRole("heading", { name: "Recorded case", level: 1 })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Recorded remediation cases", level: 1 })).toBeVisible();
+});
+
+test("keeps browser history semantics through the workspace route", async ({ page }) => {
+  await page.route(`**${CASES}/rr-e2e-a`, (route) => fulfill(route, 200, detailEnvelope()));
+  await page.route(`**${CASES}/rr-e2e-a/workspace`, (route) => fulfill(route, 200, workspaceEnvelope()));
+  await page.goto("/investigations/case/rr-e2e-a");
+  await page.getByRole("button", { name: "Open existing workspace rr-e2e-a" }).click();
+  await expect(page.getByRole("heading", { name: "Interactive workspace", level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Recorded case", level: 1 })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Interactive workspace", level: 1 })).toBeVisible();
+});
+
+test("fails a malformed rrId reference closed with no session data", async ({ page }) => {
+  // A malformed reference never reaches the network (the adapter rejects it
+  // before fetching); the catch-all route proves no request is attempted.
+  let requested = false;
+  await page.route("**/api/**", async (route) => {
+    requested = true;
+    fulfill(route, 503, { state: "unavailable", message: "unrouted" });
+  });
+  await page.goto("/investigations/workspace/BAD_ID");
+  await expect(page.getByText(/Missing or out of scope/)).toBeVisible();
+  await expect(page.getByText(/Workspace session:|RR ID:|Verification method:/)).toHaveCount(0);
+  expect(requested).toBe(false);
 });

@@ -41,6 +41,7 @@ const readyCase: InvestigationCaseRead = {
 const verifiedWorkspace: InvestigationWorkspaceRead = {
   status: "ready",
   outcome: "verified",
+  method: "owner-reference-gvk-name-uid",
   workspace: { sessionName: "is-rr-1", phase: "Active" },
   provenance: { source: "remediation-request", observedAt },
 };
@@ -90,5 +91,23 @@ describe("UT-CONSOLE-171-030: renderer registry wiring", () => {
     render(<>{node}</>);
     expect(await screen.findByText("Investigation: Unavailable")).toBeVisible();
     expect(screen.queryByText(/Loaded cases:/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-236-030: workspace renderer registry wiring", () => {
+  const workspaceRoute: ConsoleRoute = { screenId: "investigations.workspace", params: { rrId: "rr-1" }, query: {} };
+
+  it("renders the live workspace through the investigations context", async () => {
+    const node = consoleScreenRenderers["investigations.workspace"]?.(workspaceRoute, { investigations: { read: service, onNavigate: vi.fn() } });
+    render(<>{node}</>);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(document.querySelector('[data-live="true"]')).not.toBeNull();
+  });
+
+  it("returns no node without the host read so the honest not-live-ready fallback renders", () => {
+    // The #171 fixture-fallback amendment covers list/case only: the
+    // workspace route must never mount the synthetic preview.
+    expect(consoleScreenRenderers["investigations.workspace"]?.(workspaceRoute, {})).toBeUndefined();
+    expect(consoleScreenRenderers["investigations.workspace"]?.(workspaceRoute, undefined)).toBeUndefined();
   });
 });

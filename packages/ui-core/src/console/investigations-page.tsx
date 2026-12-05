@@ -10,23 +10,29 @@
 //   explicit not-recorded markers; related records remain not supplied
 //   (kubernaut#2565/#2589 follow-ups) — no browser joins, no inference;
 // - the workspace relationship renders only what the server verified: a
-//   verified outcome shows the open affordance into the #170 route (which
-//   honestly renders not-live-ready until that work lands); unverified and
+//   verified outcome shows the open affordance into the #236 route; the
+//   #236 workspace screen itself reads the same relationship read and
+//   renders the recorded session context ONLY for a verified outcome,
+//   with an honest not-live-ready note where the interactive conversation
+//   surface belongs (G1–G5 open; the canonical conversation stays the
+//   mounted chat at "/", no second chat is created); unverified and
 //   missing withhold all session data; a failed relationship read renders
 //   its honest state without data;
 // - an exact requested case ID either matches or is missing; no fallback row;
 // - a failed read renders its honest fail-closed state, never fixture data.
 //
 // Without a host-supplied read, the synthetic FixtureInvestigations preview
-// mounts as a clearly-separated runtime fallback (synthetic-labeled). That
-// mount is recorded in implementation-readiness.md with a design-owner
-// sign-off request (ADR-012 pattern); if ownership rejects it, the fallback
-// swaps to NotLiveReadyScreen.
+// mounts as a clearly-separated runtime fallback (synthetic-labeled) on the
+// list and case routes only; the workspace route (#236) keeps the honest
+// NotLiveReadyScreen. That mount is recorded in implementation-readiness.md
+// with a design-owner sign-off request (ADR-012 pattern); if ownership
+// rejects it, the fallback swaps to NotLiveReadyScreen.
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ConsoleReadState } from "./foundation";
 import { screenHeadings } from "./screen-content";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
+import { NotLiveReadyScreen } from "./console-screens";
 import { FixtureInvestigations } from "./fixture-investigations";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
@@ -58,7 +64,7 @@ export interface InvestigationsPageProps {
 
 // The request key is a discriminated shape, not an overloaded string: a
 // case literally named "list" must never collide with the list sentinel.
-type LiveRequest = { kind: "list" } | { kind: "case"; caseId: string };
+// (The per-state `request` literals below are self-describing.)
 
 interface ListState {
   request: { kind: "list" };
@@ -80,7 +86,9 @@ interface ListState {
 }
 
 type CaseState = { request: { kind: "case"; caseId: string }; read: InvestigationCaseRead | null; workspace: InvestigationWorkspaceRead | null };
-type LiveState = ListState | CaseState | null;
+/** #236: the workspace route reads only the relationship for the exact rrId. */
+type WorkspaceState = { request: { kind: "workspace"; rrId: string }; read: InvestigationWorkspaceRead | null };
+type LiveState = ListState | CaseState | WorkspaceState | null;
 
 function caseRoute(caseId: string): string {
   return formatConsoleRoute("investigations.case", { caseId });
@@ -115,9 +123,15 @@ function isCaseState(state: LiveState): state is CaseState {
   return state !== null && state.request.kind === "case";
 }
 
+function isWorkspaceState(state: LiveState): state is WorkspaceState {
+  return state !== null && state.request.kind === "workspace";
+}
+
 export function InvestigationsPage({ route, navigate, readInvestigations }: InvestigationsPageProps) {
   const isCase = route.screenId === "investigations.case";
   const caseId = isCase ? route.params.caseId : undefined;
+  const isWorkspace = route.screenId === "investigations.workspace";
+  const rrId = isWorkspace ? route.params.rrId : undefined;
   const [live, setLive] = useState<LiveState>(null);
   // Explicit retry for the unavailable state: a nonce refetch, never an
   // automatic replay.
@@ -170,6 +184,24 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
             : previous);
         }
       });
+    } else if (isWorkspace) {
+      // #236: the workspace route reads only the relationship for the exact
+      // requested rrId — the case read is a separate screen, never a
+      // prerequisite or an implicit join here.
+      const request = { kind: "workspace" as const, rrId: rrId ?? "" };
+      const apply = (read: InvestigationWorkspaceRead | null) => {
+        if (!cancelled && !signedOut.current) {
+          setLive((previous) => isWorkspaceState(previous) && previous.request.rrId === (rrId ?? "")
+            ? { ...previous, read }
+            : { request, read });
+        }
+      };
+      apply(null);
+      readInvestigations.readWorkspace(rrId ?? "").then((read) => {
+        apply(read);
+      }).catch(() => {
+        apply({ status: "unavailable", message: "The workspace-relationship read failed." });
+      });
     } else {
       const request = { kind: "list" as const };
       listEpoch.current += 1;
@@ -189,7 +221,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
     return () => {
       cancelled = true;
     };
-  }, [readInvestigations, isCase, caseId, retryNonce]);
+  }, [readInvestigations, isCase, caseId, isWorkspace, rrId, retryNonce]);
 
   useEffect(() => {
     if (!readInvestigations) return;
@@ -204,21 +236,40 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
         const denied = { status: "forbidden" as const, message: "Authentication is required for investigation reads." };
         setLive(isCase
           ? { request: { kind: "case", caseId: caseId ?? "" }, read: denied, workspace: null }
-          : { request: { kind: "list" }, epoch: listEpoch.current, read: denied, rows: [], hasMore: false, loadingMore: false });
+          : isWorkspace
+            ? { request: { kind: "workspace", rrId: rrId ?? "" }, read: denied }
+            : { request: { kind: "list" }, epoch: listEpoch.current, read: denied, rows: [], hasMore: false, loadingMore: false });
         return;
       }
       // A malformed cross-tab payload (undefined) is not a revalidate.
       if (notification === undefined) return;
       // A well-formed revalidate may carry a principal change — the chat
       // re-verifies and notifies without a signout — so retained data may
-      // belong to a previous principal. Refetch under the current
-      // credentials; the previous principal's data is replaced, never
-      // retained.
+      // belong to a previous principal. Clear the current request's data
+      // synchronously (the previous principal's data must not render during
+      // the refetch window, not even for the single render between this
+      // notification and the read effect's own reset), then refetch under
+      // the current credentials; the previous principal's data is replaced,
+      // never retained.
+      if (isCase) {
+        setLive({ request: { kind: "case", caseId: caseId ?? "" }, read: null, workspace: null });
+      } else if (isWorkspace) {
+        setLive({ request: { kind: "workspace", rrId: rrId ?? "" }, read: null });
+      } else {
+        // A new list generation: a continuation in flight for the previous
+        // epoch must never write its rows after this clear.
+        listEpoch.current += 1;
+        setLive({ request: { kind: "list" }, epoch: listEpoch.current, read: null, rows: [], hasMore: false, loadingMore: false });
+      }
       setRetryNonce((nonce) => nonce + 1);
     });
-  }, [readInvestigations, isCase, caseId]);
+  }, [readInvestigations, isCase, caseId, isWorkspace, rrId]);
 
   if (!readInvestigations) {
+    // #236: the #171 fixture-fallback amendment (rev 2) covers the list and
+    // case routes only — the workspace route without a host read keeps the
+    // honest not-live-ready state, never a synthetic workspace.
+    if (isWorkspace) return <NotLiveReadyScreen route={route} />;
     // Clearly-separated runtime fallback: synthetic-labeled, fail-closed,
     // never presented as live. Internal fixture navigation only.
     return (
@@ -243,11 +294,14 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
   const sameRequest = live !== null
     && (isCase
       ? live.request.kind === "case" && live.request.caseId === (caseId ?? "")
-      : live.request.kind === "list");
+      : isWorkspace
+        ? live.request.kind === "workspace" && live.request.rrId === (rrId ?? "")
+        : live.request.kind === "list");
   const current = sameRequest ? live : null;
   const currentList = isListState(current) ? current : null;
   const currentCase = isCaseState(current) ? current : null;
-  const state = readState(currentList?.read ?? currentCase?.read ?? null);
+  const currentWorkspace = isWorkspaceState(current) ? current : null;
+  const state = readState(currentList?.read ?? currentCase?.read ?? currentWorkspace?.read ?? null);
   const onRetry = state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
 
   const loadMore = async () => {
@@ -330,8 +384,31 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
           </a>
         </p>
       )}
+      {isWorkspace && rrId && (
+        <p>
+          <a
+            href={caseRoute(rrId)}
+            onClick={(event) => {
+              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+                event.preventDefault();
+                navigate(caseRoute(rrId));
+              }
+            }}
+          >
+            Back to case {rrId}
+          </a>
+        </p>
+      )}
       <ReadStatePanel state={state} label="Investigation" onRetry={onRetry}>
-        {isCase ? (
+        {isWorkspace ? (
+          // The workspace read carries no empty outcome: a successful read
+          // always carries the verification block (the adapter fails a
+          // state-only envelope closed as unavailable), so the data-bearing
+          // statuses are ready/partial/stale only.
+          currentWorkspace && currentWorkspace.read && (currentWorkspace.read.status === "ready" || currentWorkspace.read.status === "partial" || currentWorkspace.read.status === "stale") ? (
+            <WorkspaceView read={currentWorkspace.read} caseId={rrId ?? ""} />
+          ) : null
+        ) : isCase ? (
           currentCase && currentCase.read?.record ? (
             <CaseView record={currentCase.read.record} caseRead={currentCase.read} workspace={currentCase.workspace} navigate={navigate} />
           ) : null
@@ -452,7 +529,50 @@ function WorkspaceRelationship({ caseId, workspace, caseStatus, navigate }: {
         </p>
       );
     }
-    return <p role="note" className="kn-inv-workspace">No verified existing-workspace relationship ({workspace.outcome ?? "unknown"}); no workspace can be opened.</p>;
+    return <p role="note" className="kn-inv-workspace"><WithheldWorkspaceOutcome outcome={workspace.outcome} /></p>;
   }
   return <p role="note" className="kn-inv-workspace">Workspace relationship: {workspace.status} — no session data is shown.</p>;
+}
+
+/** The shared AC-6 withheld-outcome line (one copy, two mounts). */
+function WithheldWorkspaceOutcome({ outcome }: { outcome?: "verified" | "unverified" | "missing" }) {
+  return <>No verified existing-workspace relationship ({outcome ?? "unknown"}); no workspace can be opened.</>;
+}
+
+/**
+ * #236: the relationship-gated workspace screen. Renders ONLY the recorded
+ * context the server verified; the interactive conversation surface lands
+ * as an honest not-live-ready note (G1–G5 open — the scoped chat-owner
+ * contract does not exist yet), never a second chat and never a faked
+ * relationship to the mounted conversation at "/".
+ */
+function WorkspaceView({ read, caseId }: { read: InvestigationWorkspaceRead; caseId: string }) {
+  if (read.outcome !== "verified" || !read.workspace) {
+    // AC-6: unverified/missing withhold all session data; the adapter
+    // already fails closed on a withheld outcome carrying workspace data.
+    return (
+      <div className="kn-inv-workspace-view">
+        <p role="note"><WithheldWorkspaceOutcome outcome={read.outcome} /></p>
+      </div>
+    );
+  }
+  const workspace = read.workspace;
+  return (
+    <div className="kn-inv-workspace-view" data-workspace-verified="true">
+      <p>RR ID: {caseId}</p>
+      <p>Workspace session: {workspace.sessionName}</p>
+      <p>Session phase: {workspace.phase && workspace.phase.trim() ? workspace.phase : "Not yet recorded"}</p>
+      {workspace.createdAt && <p>Session created: {workspace.createdAt}</p>}
+      <p>Verification method: {read.method}</p>
+      <section className="kn-inv-scope" aria-label="Conversation status">
+        <h3>Conversation</h3>
+        <p role="note" className="kn-inv-not-supplied">
+          The interactive conversation surface is not live-ready in this workspace (source-parity gates G1–G5 open;
+          the scoped chat-owner contract is tracked in #168/#184). No second conversation is created here; the
+          canonical conversation remains the mounted chat, and the dock layout is a separate decision.
+        </p>
+      </section>
+      <p className="kn-inv-not-supplied">Chat and workflow actions inside the workspace are not supplied by a qualified surface; no actions render.</p>
+    </div>
+  );
 }

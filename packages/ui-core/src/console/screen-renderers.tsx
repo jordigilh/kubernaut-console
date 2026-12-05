@@ -108,4 +108,10 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // without the host service the synthetic-labeled fallback mounts.
   "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
   "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
+  // #236: the workspace screen mounts only with the host-supplied
+  // relationship read; without it the honest not-live-ready fallback
+  // renders (the #171 fixture-fallback amendment covers list/case only).
+  "investigations.workspace": (route, context) => context?.investigations?.read
+    ? <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context.investigations.read} />
+    : undefined,
 };

@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from "vitest";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { InvestigationsPage } from "./investigations-page";
 import type { InvestigationsReadService } from "./investigations-page";
-import { INVESTIGATIONS_UPSTREAM_ISSUE } from "./investigations-read";
+import { INVESTIGATIONS_UPSTREAM_ISSUE, createInvestigationsReadService } from "./investigations-read";
 import type { InvestigationCaseRead, InvestigationCaseRecord, InvestigationListRead, InvestigationWorkspaceRead } from "./investigations-read";
 import type { ConsoleRoute } from "./routes";
 
@@ -472,6 +472,29 @@ describe("UT-CONSOLE-171-113: auth lifecycle fencing", () => {
     expect(attempt).toBe(2);
   });
 
+  it("clears the previous principal's loaded rows synchronously on a revalidate", async () => {
+    // The list variant of the synchronous revalidate clear: the previous
+    // principal's rows must not render during the refetch window.
+    const refetched = deferred<InvestigationListRead>();
+    let attempt = 0;
+    const principalChange: InvestigationsReadService = {
+      readList: () => (attempt++ === 0 ? Promise.resolve(readyList) : refetched.promise),
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={principalChange} />);
+    expect(await screen.findByText("Loaded cases: 2")).toBeVisible();
+    await act(async () => {
+      notifyAuthLifecycleChanged();
+    });
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    expect(screen.queryByText(/rr-1|rr-2|Loaded cases: [12]/)).not.toBeInTheDocument();
+    await act(async () => {
+      refetched.resolve({ status: "empty", rows: [], provenance: { source: "remediation-request", observedAt }, hasMore: false });
+    });
+    expect(await screen.findByText("Investigation: No results")).toBeVisible();
+  });
+
   it("discards a late outcome from a superseded route", async () => {
     const pending = deferred<InvestigationListRead>();
     const { rerender } = render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service({ list: pending.promise })} />);
@@ -479,6 +502,35 @@ describe("UT-CONSOLE-171-113: auth lifecycle fencing", () => {
     pending.resolve({ status: "ready", rows: [{ id: "rr-stale", name: "rr-stale", namespace: "", alert: { signalName: "x" } }], provenance: { source: "s", observedAt } });
     await screen.findByText("RR ID: rr-1");
     expect(screen.queryByText("rr-stale")).not.toBeInTheDocument();
+  });
+
+  it("clears the previous principal's case and workspace data synchronously on a revalidate", async () => {
+    // The case variant of the synchronous revalidate clear: the previous
+    // principal's case record and workspace relationship must not render
+    // during the refetch window.
+    const refetchedCase = deferred<InvestigationCaseRead>();
+    const refetchedWorkspace = deferred<InvestigationWorkspaceRead>();
+    let caseAttempt = 0;
+    let workspaceAttempt = 0;
+    const principalChange: InvestigationsReadService = {
+      readList: () => Promise.resolve(readyList),
+      readCase: () => (caseAttempt++ === 0 ? Promise.resolve(readyCase) : refetchedCase.promise),
+      readWorkspace: () => (workspaceAttempt++ === 0 ? Promise.resolve(verifiedWorkspace) : refetchedWorkspace.promise),
+    };
+    render(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={principalChange} />);
+    expect(await screen.findByText("RR ID: rr-1")).toBeVisible();
+    expect(await screen.findByText(/Verified existing workspace: is-rr-1/)).toBeVisible();
+    await act(async () => {
+      notifyAuthLifecycleChanged();
+    });
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    expect(screen.queryByText(/RR ID: rr-1|Verified existing workspace:|HighErrorRate/)).not.toBeInTheDocument();
+    await act(async () => {
+      refetchedCase.resolve(readyCase);
+      refetchedWorkspace.resolve({ status: "ready", outcome: "missing", method: "owner-reference-gvk-name-uid", provenance: { source: "remediation-request", observedAt } });
+    });
+    expect(await screen.findByText("RR ID: rr-1")).toBeVisible();
+    expect(await screen.findByText(/No verified existing-workspace relationship/)).toBeVisible();
   });
 });
 
@@ -502,5 +554,223 @@ describe("UT-CONSOLE-171-114: clearly-separated fallback", () => {
     expect(await screen.findByText("The recorded-investigations read failed.")).toBeVisible();
     rerender(<InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={throwing} />);
     expect(await screen.findByText("The recorded-case read failed.")).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-236-110: workspace screen presentation", () => {
+  const workspaceRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
+
+  it("renders the verified session context with provenance and the honest conversation note", async () => {
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} />);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText("RR ID: rr-1")).toBeVisible();
+    expect(screen.getByText("Session phase: Active")).toBeVisible();
+    expect(screen.getByText("Session created: 2026-12-04T12:00:00Z")).toBeVisible();
+    expect(screen.getByText("Verification method: owner-reference-gvk-name-uid")).toBeVisible();
+    expect(screen.getByText(/Source: remediation-request · Observed: 2026-12-04T12:00:00Z/)).toBeVisible();
+    // The conversation surface is honestly not-live-ready; no second chat.
+    expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+    expect(screen.getByText(/G1–G5/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /send|cancel|approve/i })).not.toBeInTheDocument();
+  });
+
+  it("renders an absent session phase as an explicit marker, never a blank", async () => {
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve({ ...verifiedWorkspace, workspace: { sessionName: "is-rr-1" } }) })} />);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText("Session phase: Not yet recorded")).toBeVisible();
+  });
+
+  it("keeps the scoped back link to the exact case", async () => {
+    const navigate = vi.fn();
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={navigate} readInvestigations={service()} />);
+    const back = await screen.findByRole("link", { name: "Back to case rr-1" });
+    expect(back).toHaveAttribute("href", "/investigations/case/rr-1");
+    fireEvent.click(back);
+    expect(navigate).toHaveBeenCalledWith("/investigations/case/rr-1");
+    fireEvent.click(back, { ctrlKey: true });
+    expect(navigate).toHaveBeenCalledTimes(1);
+  });
+
+  it("withholds all session data for unverified and missing outcomes (AC-6)", async () => {
+    for (const outcome of ["unverified", "missing"] as const) {
+      const { unmount } = render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve({ status: "ready", outcome, method: "owner-reference-gvk-name-uid", provenance: { source: "remediation-request", observedAt } }) })} />);
+      await screen.findByText(/No verified existing-workspace relationship/);
+      expect(screen.queryByText(/Workspace session:|Session phase:|Session created:|Verification method:/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/not live-ready/)).not.toBeInTheDocument();
+      // Provenance is envelope metadata, not session data: it renders on any
+      // data-bearing status, including a withheld outcome (documented in the
+      // #236 readiness amendment).
+      expect(screen.getByText(/Source: remediation-request · Observed: 2026-12-04T12:00:00Z/)).toBeVisible();
+      unmount();
+    }
+  });
+
+  it("renders a partial verified read with its data and the partial banner", async () => {
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve({ ...verifiedWorkspace, status: "partial" }) })} />);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/Partial/)).toBeVisible();
+  });
+
+  it("renders distinct honest states for denied, missing and unavailable reads with no data leak", async () => {
+    const { rerender } = render(<InvestigationsPage route={workspaceRoute("rr-secret")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve({ status: "forbidden", message: "Capability not granted." }) })} />);
+    expect(await screen.findByText("Investigation: Access denied")).toBeVisible();
+    expect(screen.queryByText(/Workspace session:|RR ID:/)).not.toBeInTheDocument();
+    rerender(<InvestigationsPage route={workspaceRoute("rr-gone")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve({ status: "missing", message: "out of scope" }) })} />);
+    await screen.findByText("Investigation: Missing or out of scope");
+    expect(screen.queryByText(/Workspace session:|RR ID:/)).not.toBeInTheDocument();
+    rerender(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve({ status: "unavailable", message: "down" }) })} />);
+    await screen.findByText("Investigation: Unavailable");
+    expect(screen.getByRole("button", { name: "Retry Investigation" })).toBeVisible();
+    expect(screen.queryByText(/Workspace session:|RR ID:/)).not.toBeInTheDocument();
+  });
+
+  it("retries an unavailable relationship read only on explicit request", async () => {
+    let attempt = 0;
+    const reads = [Promise.resolve({ status: "unavailable", message: "down" } as InvestigationWorkspaceRead), Promise.resolve(verifiedWorkspace)];
+    const retryable: InvestigationsReadService = {
+      readList: () => Promise.resolve(readyList),
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => reads[attempt++] ?? Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={retryable} />);
+    const retry = await screen.findByRole("button", { name: "Retry Investigation" });
+    expect(attempt).toBe(1);
+    fireEvent.click(retry);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(attempt).toBe(2);
+  });
+
+  it("maps a rejected relationship read to the honest unavailable state", async () => {
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.reject(new Error("transport")) })} />);
+    expect(await screen.findByText("The workspace-relationship read failed.")).toBeVisible();
+    expect(screen.queryByText(/Workspace session:/)).not.toBeInTheDocument();
+  });
+
+  it("renders loading, never the previous route's data, across a route change", async () => {
+    const caseRead = deferred<InvestigationCaseRead>();
+    const delayed: InvestigationsReadService = {
+      readList: () => Promise.resolve(readyList),
+      readCase: () => caseRead.promise,
+      readWorkspace: () => Promise.resolve(verifiedWorkspace),
+    };
+    const { rerender } = render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={delayed} />);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    rerender(<InvestigationsPage route={caseRoute("rr-9")} navigate={() => undefined} readInvestigations={delayed} />);
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    expect(screen.queryByText(/Workspace session:|is-rr-1/)).not.toBeInTheDocument();
+    await act(async () => {
+      caseRead.resolve({ ...readyCase, record: { ...record, id: "rr-9" } });
+    });
+    expect(await screen.findByText("RR ID: rr-9")).toBeVisible();
+  });
+
+  it("replaces loaded workspace data with the denied state on cross-tab sign-out", async () => {
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} />);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    notifyAuthLifecycleChanged("signout-started");
+    expect(await screen.findByText("Investigation: Access denied")).toBeVisible();
+    expect(screen.queryByText(/Workspace session:|RR ID:/)).not.toBeInTheDocument();
+  });
+
+  it("refetches the relationship on a well-formed revalidate", async () => {
+    let attempt = 0;
+    const reads = [Promise.resolve(verifiedWorkspace), Promise.resolve({ status: "ready", outcome: "missing", method: "owner-reference-gvk-name-uid", provenance: { source: "remediation-request", observedAt } } as InvestigationWorkspaceRead)];
+    const refetchable: InvestigationsReadService = {
+      readList: () => Promise.resolve(readyList),
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => reads[attempt++] ?? Promise.resolve(verifiedWorkspace),
+    };
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={refetchable} />);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    notifyAuthLifecycleChanged();
+    await screen.findByText(/No verified existing-workspace relationship/);
+    expect(attempt).toBe(2);
+  });
+
+  it("clears the previous principal's session data synchronously on a revalidate", async () => {
+    // CodeRabbit merge-risk scenario: a revalidate may carry a principal
+    // change; the previous principal's session data must not render during
+    // the refetch window — not even for the single render between the
+    // notification and the read effect's own reset.
+    const refetched = deferred<InvestigationWorkspaceRead>();
+    let attempt = 0;
+    const principalChange: InvestigationsReadService = {
+      readList: () => Promise.resolve(readyList),
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: () => (attempt++ === 0 ? Promise.resolve(verifiedWorkspace) : refetched.promise),
+    };
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={principalChange} />);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    await act(async () => {
+      notifyAuthLifecycleChanged();
+    });
+    // The refetch is still in flight; the screen already shows loading with
+    // zero session data from the previous principal.
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    expect(screen.queryByText(/Workspace session:|Verification method:|RR ID:/)).not.toBeInTheDocument();
+    await act(async () => {
+      refetched.resolve({ status: "ready", outcome: "unverified", method: "owner-reference-gvk-name-uid", provenance: { source: "remediation-request", observedAt } });
+    });
+    expect(await screen.findByText(/No verified existing-workspace relationship/)).toBeVisible();
+  });
+
+  it("renders a stale verified read with its data and the stale banner", async () => {
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve({ ...verifiedWorkspace, status: "stale" }) })} />);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/Stale/)).toBeVisible();
+  });
+
+  it("fails a malformed rrId reference closed with no session data", async () => {
+    // The real adapter (not a stub) rejects a malformed reference before
+    // any fetch; the page renders the honest missing state with zero
+    // session data and no request leaves the host.
+    const fetchImpl = vi.fn();
+    const read = createInvestigationsReadService({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    render(<InvestigationsPage route={workspaceRoute("BAD_ID")} navigate={() => undefined} readInvestigations={read} />);
+    expect(await screen.findByText(/Missing or out of scope/)).toBeVisible();
+    expect(screen.queryByText(/Workspace session:|RR ID:|Verification method:/)).not.toBeInTheDocument();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("renders the honest not-live-ready state without a host read, never the fixture fallback", () => {
+    render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} />);
+    // The #171 fixture-fallback amendment covers list/case only.
+    expect(document.querySelector('[data-not-live="true"]')).not.toBeNull();
+    expect(document.querySelector('[data-fixture-fallback="true"]')).toBeNull();
+    expect(screen.queryByText(/Synthetic fixture/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Requested reference/)).toBeVisible();
+  });
+
+  it("never renders the previous rrId's workspace after a same-screen route change", async () => {
+    const first = deferred<InvestigationWorkspaceRead>();
+    const second = deferred<InvestigationWorkspaceRead>();
+    const perId: InvestigationsReadService = {
+      readList: () => Promise.resolve(readyList),
+      readCase: () => Promise.resolve(readyCase),
+      readWorkspace: (id) => (id === "rr-1" ? first.promise : second.promise),
+    };
+    const { rerender } = render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={perId} />);
+    first.resolve(verifiedWorkspace);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    // Direct link to another workspace while the first is loaded: the new
+    // request renders loading, never the previous rrId's session data.
+    rerender(<InvestigationsPage route={workspaceRoute("rr-2")} navigate={() => undefined} readInvestigations={perId} />);
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    expect(screen.queryByText(/is-rr-1|Workspace session:/)).not.toBeInTheDocument();
+    await act(async () => {
+      second.resolve({ ...verifiedWorkspace, workspace: { sessionName: "is-rr-2", phase: "Active", createdAt: observedAt } });
+    });
+    expect(await screen.findByText("Workspace session: is-rr-2")).toBeVisible();
+  });
+
+  it("ignores a workspace outcome that settles after unmount", async () => {
+    const pending = deferred<InvestigationWorkspaceRead>();
+    const { unmount } = render(<InvestigationsPage route={workspaceRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => pending.promise })} />);
+    expect(screen.getByText("Investigation: Loading")).toBeVisible();
+    unmount();
+    // The late outcome must not attempt a state write on the unmounted page.
+    await act(async () => {
+      pending.resolve(verifiedWorkspace);
+    });
   });
 });
