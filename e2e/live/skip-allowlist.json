@@ -1,4 +1,7 @@
 {
   "schemaVersion": 1,
-  "allowed": []
+  "allowed": [
+    "Approval gate — real MCP calls › dismiss path: real kubernaut_complete_no_action, no workflow executed",
+    "Consent gate — unsolicited investigation regressions › same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)"
+  ]
 }
