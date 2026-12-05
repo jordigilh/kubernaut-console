@@ -134,7 +134,7 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // every read fails closed to its honest state until the endpoint is
   // deployed. Without a host-injected read the honest not-live-ready
   // fallback renders.
-  "policies.approval": (route, context) => context?.policyContext?.readPolicyContext && context.policyContext.access && <PolicyContextScreen route={route} access={context.policyContext.access} navigate={context.policyContext.navigate} readPolicyContext={context.policyContext.readPolicyContext} />,
+  "policies.context": (route, context) => context?.policyContext?.readPolicyContext && context.policyContext.access && <PolicyContextScreen route={route} access={context.policyContext.access} navigate={context.policyContext.navigate} readPolicyContext={context.policyContext.readPolicyContext} />,
   // #173: read-only administration hub and settings screens. They mount with
   // the administration context and fail closed honestly when a qualified
   // read is absent — never a fixture fallback.

@@ -1,5 +1,5 @@
 // Business-level tests for the #173 policy-context screen
-// (route policies.approval, kubernaut#2772/DD-AF-021 read).
+// (route policies.context, kubernaut#2772/DD-AF-021 read).
 //
 // Control objectives: honest state reporting for every read state (loading,
 // ready, empty, partial, stale, unavailable + retry, forbidden — AC-6),
@@ -63,7 +63,7 @@ function readyData(engines?: Record<string, unknown>[]): PolicyContextData {
 }
 
 function renderScreen(options?: { accessOverride?: readonly string[]; read?: () => Promise<PolicyContextReadOutcome> }) {
-  const route = parseConsoleRoute("/policies/approval");
+  const route = parseConsoleRoute("/policies/context");
   if (route === null) throw new Error("route did not parse");
   const navigate = vi.fn();
   render(<PolicyContextScreen route={route} access={(options?.accessOverride ?? access) as typeof access} navigate={navigate} readPolicyContext={options?.read} />);
@@ -133,8 +133,7 @@ describe("UT-CONSOLE-173-PC-SCREEN: policy-context screen", () => {
     await waitFor(() => expect(screen.getByText(/Visibility is scoped by the policy-context capability, not per user/i)).toBeInTheDocument());
   });
 
-  it.each([["partial", /Policy-context read: Partial/i], ["stale", /Policy-context read: Stale/i], ["empty", /Policy-context read: No results/i]] as const)
-    ("renders the %s state honestly", async (status, text) => {
+  it.each([["partial", /Policy-context read: Partial/i], ["stale", /Policy-context read: Stale/i], ["empty", /Policy-context read: No results/i]] as const)("renders the %s state honestly", async (status, text) => {
       renderScreen({ read: () => Promise.resolve({ status, data: status === "empty" ? undefined : readyData() }) });
       await waitFor(() => expect(screen.getByText(text)).toBeInTheDocument());
     });
@@ -156,14 +155,16 @@ describe("UT-CONSOLE-173-PC-SCREEN: policy-context screen", () => {
   });
 
   it("renders a read identity change as loading, never the previous outcome", async () => {
-    const route = parseConsoleRoute("/policies/approval");
+    const route = parseConsoleRoute("/policies/context");
     if (route === null) throw new Error("route did not parse");
     const navigate = vi.fn();
     const first = () => Promise.resolve({ status: "ready", data: readyData() } as PolicyContextReadOutcome);
     const view = render(<PolicyContextScreen route={route} access={access} navigate={navigate} readPolicyContext={first} />);
     await waitFor(() => expect(screen.getByText("Source: policy-configmaps · Observed: " + RFC3339)).toBeInTheDocument());
     // A changed read identity (host rewiring) must not show the old outcome.
-    const second = () => new Promise<PolicyContextReadOutcome>(() => { /* never resolves */ });
+    const second = () => new Promise<PolicyContextReadOutcome>(() => {
+      // never resolves
+    });
     view.rerender(<PolicyContextScreen route={route} access={access} navigate={navigate} readPolicyContext={second} />);
     expect(screen.getByText(/Policy-context read: Loading/i)).toBeInTheDocument();
     expect(screen.queryByText("Source: policy-configmaps")).not.toBeInTheDocument();

@@ -46,12 +46,12 @@ describe("UT-CONSOLE-173-RENDERERS: #173 renderer registry entries", () => {
 
   it("mounts the policy-context screen only with the host-injected read", () => {
     const read = () => Promise.resolve({ status: "ready" } as PolicyContextReadOutcome);
-    const node = consoleScreenRenderers["policies.approval"]?.(route("/policies/approval"), { policyContext: { access, navigate: vi.fn(), readPolicyContext: read } });
+    const node = consoleScreenRenderers["policies.context"]?.(route("/policies/context"), { policyContext: { access, navigate: vi.fn(), readPolicyContext: read } });
     expect(node).toBeDefined();
     render(node as React.ReactElement);
     expect(screen.getByRole("heading", { name: "Policy context", level: 1 })).toBeInTheDocument();
-    expect(consoleScreenRenderers["policies.approval"]?.(route("/policies/approval"), {})).toBeUndefined();
-    expect(consoleScreenRenderers["policies.approval"]?.(route("/policies/approval"), { policyContext: { access, navigate: vi.fn() } })).toBeUndefined();
+    expect(consoleScreenRenderers["policies.context"]?.(route("/policies/context"), {})).toBeUndefined();
+    expect(consoleScreenRenderers["policies.context"]?.(route("/policies/context"), { policyContext: { access, navigate: vi.fn() } })).toBeUndefined();
   });
 
   it("passes the theme preview controls through to the console-settings screen", () => {

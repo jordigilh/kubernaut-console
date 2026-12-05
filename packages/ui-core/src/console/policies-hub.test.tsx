@@ -39,10 +39,10 @@ describe("UT-CONSOLE-173-022: policies hub", () => {
   it("links the policy-context read when the host wires it", () => {
     const navigate = renderHub({ readPolicyContext: () => Promise.resolve({ status: "ready" }) });
     const context = screen.getByRole("link", { name: "Open policy context" });
-    expect(context).toHaveAttribute("href", "/policies/approval");
+    expect(context).toHaveAttribute("href", "/policies/context");
     expect(screen.queryByText(/is not wired in this host/i)).not.toBeInTheDocument();
     fireEvent.click(context);
-    expect(navigate).toHaveBeenCalledWith("/policies/approval");
+    expect(navigate).toHaveBeenCalledWith("/policies/context");
   });
 
   it("fails closed without the policies area grant", () => {

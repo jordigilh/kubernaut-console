@@ -49,7 +49,7 @@ const patterns: readonly RoutePattern[] = [
   P("clusters.list", "/clusters"),
   P("clusters.detail", "/clusters/:clusterId"),
   P("governance.policies", "/policies"),
-  P("policies.approval", "/policies/approval"),
+  P("policies.context", "/policies/context"),
   P("policies.scope", "/policies/scope"),
   P("governance.audit", "/audit"),
   P("audit.event", "/audit/events/:eventId"),
@@ -199,7 +199,7 @@ export function sectionForScreen(screenId: ConsoleScreenId): NavigationId | unde
       return "resources";
     case "clusters.detail":
       return "clusters";
-    case "policies.approval":
+    case "policies.context":
     case "policies.scope":
     case "governance.audit":
     case "audit.event":

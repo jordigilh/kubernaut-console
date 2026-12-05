@@ -72,7 +72,7 @@ reads and applies no read or topology gate of its own, while the policies
 access gate still applies)
 ([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
 [governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
-`overview`, `policies.approval`, `administration` and the settings screens
+`overview`, `policies.context`, `administration` and the settings screens
 keep the honest not-live-ready fallback; no fixture data is presented as live
 on any production route.
 
