@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService, AuthenticationRequiredError, AuthenticationUnavailableError, type AccessContextReadOutcome } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -64,6 +64,44 @@ const resourcesRead = createManagedResourcesRead({ getToken: () => authProvider.
 
 // #173 / kubernaut#2584: live policy-scope read through the same seam.
 const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.getToken() });
+
+// #173 / kubernaut#2772 (DD-AF-021, merged as kubernaut#2775): live
+// two-engine policy-context read through the same console reverse-proxy
+// seam and auth boundary. The operator's kubernaut-console-reader role
+// (operator PR #705) grants the kubernaut_read_policy_context capability;
+// installs without the grant fail closed to an honest forbidden state —
+// never a fixture fallback.
+const policyContextRead = createPolicyContextRead({ getToken: () => authProvider.getToken() });
+
+// #173 settings.access: trusted identity context from the host's verified
+// auth contract. The principal key is a non-credential identity key; the
+// session generation is reported as recorded/not-recorded, never its value.
+// Display fields travel only to be labeled not-identity-evidence. A trusted
+// capability source is not wired yet (#168): capabilities stay honestly
+// unknown. Authentication denial and dependency failure are distinct safe
+// states; the read never falls back to unverified data.
+const readAccessContext = async (): Promise<AccessContextReadOutcome> => {
+  try {
+    const user = await sharedAuthProvider.getUser();
+    return {
+      status: "ready",
+      data: {
+        principalKey: user.principalKey,
+        authSessionRecorded: user.authSession !== undefined,
+        displayName: user.name,
+        email: user.email,
+      },
+    };
+  } catch (error) {
+    if (error instanceof AuthenticationRequiredError) {
+      return { status: "forbidden", message: "Authentication is required for the access context." };
+    }
+    if (error instanceof AuthenticationUnavailableError) {
+      return { status: "unavailable", message: "The identity source is temporarily unavailable." };
+    }
+    return { status: "unavailable", message: "The access context could not be read." };
+  }
+};
 
 // #171 / kubernaut#2763 (merged from issue #2757): live recorded-investigation
 // reads through the console REST seam (GET /api/v1/console/remediation-cases
@@ -155,6 +193,8 @@ function App() {
       workflowsRead={workflowsRead}
       resourcesRead={resourcesRead}
       policyScopeRead={policyScopeRead}
+      policyContextRead={policyContextRead}
+      readAccessContext={readAccessContext}
       investigationsRead={investigationsRead}
       approvals={{
         snapshot,

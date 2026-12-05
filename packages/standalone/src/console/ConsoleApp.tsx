@@ -32,8 +32,11 @@ import {
   type ConsoleRoute,
   type FleetClustersRequest,
   type NavigationId,
+  type PolicyContextReadOutcome,
   type PolicyScopeReadOutcome,
   type PolicyScopeRequest,
+  type AccessContextReadOutcome,
+  type PlatformSettingsReadOutcome,
   type ResourcesReadOutcome,
   type ResourcesRequest,
   type Topology,
@@ -74,6 +77,9 @@ export function ConsoleApp({
   clustersRead,
   resourcesRead,
   policyScopeRead,
+  policyContextRead,
+  readPlatformSettings,
+  readAccessContext,
   approvals,
   investigationsRead,
 }: {
@@ -90,6 +96,12 @@ export function ConsoleApp({
   resourcesRead?: (request: ResourcesRequest) => Promise<ResourcesReadOutcome>;
   /** Host-supplied live kubernaut#2584 policy-scope read (#173); absent ⇒ not-live-ready. */
   policyScopeRead?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
+  /** Host-supplied live kubernaut#2772 policy-context read (#173); absent ⇒ not-live-ready. */
+  policyContextRead?: () => Promise<PolicyContextReadOutcome>;
+  /** Host-supplied qualified sanitized platform-settings read (#173); absent ⇒ honest unavailable. */
+  readPlatformSettings?: () => Promise<PlatformSettingsReadOutcome>;
+  /** Host-supplied trusted identity read from the verified auth contract (#173); absent ⇒ honest unavailable. */
+  readAccessContext?: () => Promise<AccessContextReadOutcome>;
   /** Live approvals session surface handed down by the host (#163). */
   approvals?: ApprovalsSessionProps;
   /** Host-supplied live investigation reads (#171); absent ⇒ the synthetic-labeled fallback. */
@@ -193,6 +205,15 @@ export function ConsoleApp({
                 clusters: { topology, access, navigate, readClusters: clustersRead },
                 resources: { topology, access, navigate, readResources: resourcesRead },
                 policyScope: { topology, access, navigate, readPolicyScope: policyScopeRead },
+                policyContext: { access, navigate, readPolicyContext: policyContextRead },
+                administration: {
+                  access,
+                  navigate,
+                  theme,
+                  onPreviewTheme: () => setTheme(theme === "light" ? "dark" : "light"),
+                  readPlatformSettings,
+                  readAccessContext,
+                },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
               }) ?? <NotLiveReadyScreen route={route} />))
         )}
