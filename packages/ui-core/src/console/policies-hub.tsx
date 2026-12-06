@@ -3,12 +3,12 @@
 // not editable engine configuration. Policy read and audit read are separate
 // capabilities. No policy test/edit/deploy.").
 //
-// The hub links to the live scope-policy read (kubernaut#2584) and the live
-// correlation-ID audit trail (kubernaut#2749, wired in #114), and states the
-// policy-context read as honestly not live: no upstream policy-context read
-// for the AIAnalysis (approval.rego) and SignalProcessing (policy.rego)
-// engines exists yet, so that card names the gap instead of presenting
-// fixture data. Nothing on this screen mutates, tests or deploys policy.
+// The hub links to the live scope-policy read (kubernaut#2584), the live
+// correlation-ID audit trail (kubernaut#2749, wired in #114), and the live
+// two-engine policy-context read (kubernaut#2772, wired in #234). The
+// policy-context screen itself fails closed without the
+// `kubernaut_read_policy_context` capability. Nothing on this screen
+// mutates, tests or deploys policy.
 
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
@@ -39,6 +39,7 @@ export function PoliciesHubScreen({ route, access, navigate }: PoliciesHubProps)
     }
   };
   const scopePath = formatConsoleRoute("policies.scope");
+  const contextPath = formatConsoleRoute("policies.approval");
   const auditPath = formatConsoleRoute("governance.audit");
   return <div className="kn-console-policies-hub">
     <header><h1>Policies &amp; audit</h1><p>Read-only governance context. Policy ownership and scope are separate from audit access.</p></header>
@@ -50,7 +51,8 @@ export function PoliciesHubScreen({ route, access, navigate }: PoliciesHubProps)
       </section>
       <section className="kn-console-card">
         <h2>Policy context</h2>
-        <ReadStatePanel label="Policy context read" state={{ status: "unavailable", message: "No upstream policy-context read for the AIAnalysis (approval.rego) and SignalProcessing (policy.rego) engines exists yet." }} />
+        <p>Two-engine policy context — AIAnalysis (approval.rego) and SignalProcessing (policy.rego) — with loaded revisions, recorded decisions and read-only Rego source.</p>
+        <a href={contextPath} onClick={link(contextPath)}>Open policy context</a>
       </section>
       <section className="kn-console-card">
         <h2>Audit trail</h2>

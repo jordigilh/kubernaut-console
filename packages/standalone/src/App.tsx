@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -64,6 +64,14 @@ const resourcesRead = createManagedResourcesRead({ getToken: () => authProvider.
 
 // #173 / kubernaut#2584: live policy-scope read through the same seam.
 const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.getToken() });
+
+// #234 / kubernaut#2772 (merged as PR #2775): live two-engine policy-context
+// read through the same console reverse-proxy seam and auth boundary. The
+// endpoint is on kubernaut main, so deployments built from current main serve
+// the page real data; installs without the `kubernaut_read_policy_context`
+// capability grant (kubernaut-operator#704/#705, console-reader v1.6) fail
+// closed to an honest forbidden state — never a fixture fallback.
+const policyContextRead = createPolicyContextRead({ getToken: () => authProvider.getToken() });
 
 // #171 / kubernaut#2763 (merged from issue #2757): live recorded-investigation
 // reads through the console REST seam (GET /api/v1/console/remediation-cases
@@ -155,6 +163,7 @@ function App() {
       workflowsRead={workflowsRead}
       resourcesRead={resourcesRead}
       policyScopeRead={policyScopeRead}
+      policyContextRead={policyContextRead}
       investigationsRead={investigationsRead}
       approvals={{
         snapshot,

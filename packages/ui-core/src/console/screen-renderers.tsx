@@ -7,8 +7,9 @@
 //
 // The optional context carries host-supplied services (currently the
 // kubernaut#2749 audit lifecycle adapter, the kubernaut#2751 workflows
-// catalog read, the #112 clusters page host services, and the #172/#173
-// kubernaut#2584 managed-resources and policy-scope reads) and host SPA
+// catalog read, the #112 clusters page host services, the #172/#173
+// kubernaut#2584 managed-resources and policy-scope reads, and the #234
+// kubernaut#2772 policy-context read) and host SPA
 // navigation; renderers fall back to the honest not-live-ready state when a
 // service is absent.
 
@@ -26,6 +27,8 @@ import { ResourcesPage } from "./resources-page";
 import type { ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
 import { PolicyScopePage } from "./policies-scope-page";
 import type { PolicyScopeReadOutcome, PolicyScopeRequest } from "./policy-scope-read";
+import { PolicyContextPage } from "./policies-context-page";
+import type { PolicyContextReadOutcome } from "./policy-context-read";
 import { PoliciesHubScreen } from "./policies-hub";
 import type { NavigationId, Topology } from "./registry";
 
@@ -72,6 +75,13 @@ export interface ConsoleScreenContext {
     /** Live kubernaut#2584 policy-scope read; absent ⇒ not-live-ready. */
     readPolicyScope?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
   };
+  /** #234 policy-context host services; absent ⇒ the not-live-ready fallback. */
+  policyContext?: {
+    access: readonly NavigationId[];
+    navigate: (path: string) => void;
+    /** Live kubernaut#2772 policy-context read; absent ⇒ not-live-ready. */
+    readPolicyContext?: () => Promise<PolicyContextReadOutcome>;
+  };
   /** #171 Investigations live reads; absent ⇒ the synthetic-labeled fallback. */
   investigations?: {
     read: InvestigationsReadService;
@@ -104,6 +114,11 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // host-injected read.
   "governance.policies": (route, context) => context?.policyScope && <PoliciesHubScreen route={route} access={context.policyScope.access} navigate={context.policyScope.navigate} />,
   "policies.scope": (route, context) => context?.policyScope?.readPolicyScope && <PolicyScopePage route={route} topology={context.policyScope.topology} access={context.policyScope.access} navigate={context.policyScope.navigate} readPolicyScope={context.policyScope.readPolicyScope} />,
+  // #234: the Policy context screen reading the kubernaut#2772 contract;
+  // every read fails closed to its honest state until the endpoint serves
+  // and the capability is granted. Without a host-injected read the honest
+  // not-live-ready fallback renders.
+  "policies.approval": (route, context) => context?.policyContext?.readPolicyContext && <PolicyContextPage route={route} access={context.policyContext.access} navigate={context.policyContext.navigate} readPolicyContext={context.policyContext.readPolicyContext} />,
   // #171: recorded investigations reading the landed kubernaut MCP reads;
   // without the host service the synthetic-labeled fallback mounts.
   "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,

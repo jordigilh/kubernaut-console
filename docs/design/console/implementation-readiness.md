@@ -72,7 +72,14 @@ reads and applies no read or topology gate of its own, while the policies
 access gate still applies)
 ([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
 [governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
-`overview`, `policies.approval`, `administration` and the settings screens
+A third scoped exception follows the same terms: the #234
+`policies.approval` route mounts reading the kubernaut#2772 policy-context
+contract (merged upstream as kubernaut PR #2775; capability
+`kubernaut_read_policy_context` via kubernaut-operator#705, console-reader
+v1.6); the screen fails closed to its honest unavailable/forbidden states
+until the endpoint serves and the capability is granted
+([governance](governance-stage-5-fixtures.md#234-policy-context-production-mount-scoped-amendment-rev-1)).
+`overview`, `administration` and the settings screens
 keep the honest not-live-ready fallback; no fixture data is presented as live
 on any production route.
 
