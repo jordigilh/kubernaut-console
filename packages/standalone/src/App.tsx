@@ -1,9 +1,10 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService, AuthenticationRequiredError, AuthenticationUnavailableError, type AccessContextReadOutcome } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
 } from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
+import { createAccessContextReader } from "./console/access-context";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -74,34 +75,9 @@ const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.get
 const policyContextRead = createPolicyContextRead({ getToken: () => authProvider.getToken() });
 
 // #173 settings.access: trusted identity context from the host's verified
-// auth contract. The principal key is a non-credential identity key; the
-// session generation is reported as recorded/not-recorded, never its value.
-// Display fields travel only to be labeled not-identity-evidence. A trusted
-// capability source is not wired yet (#168): capabilities stay honestly
-// unknown. Authentication denial and dependency failure are distinct safe
-// states; the read never falls back to unverified data.
-const readAccessContext = async (): Promise<AccessContextReadOutcome> => {
-  try {
-    const user = await sharedAuthProvider.getUser();
-    return {
-      status: "ready",
-      data: {
-        principalKey: user.principalKey,
-        authSessionRecorded: user.authSession !== undefined,
-        displayName: user.name,
-        email: user.email,
-      },
-    };
-  } catch (error) {
-    if (error instanceof AuthenticationRequiredError) {
-      return { status: "forbidden", message: "Authentication is required for the access context." };
-    }
-    if (error instanceof AuthenticationUnavailableError) {
-      return { status: "unavailable", message: "The identity source is temporarily unavailable." };
-    }
-    return { status: "unavailable", message: "The access context could not be read." };
-  }
-};
+// auth contract (see console/access-context.ts for the safe-state
+// classification: denial vs dependency failure vs unexpected, fail-closed).
+const readAccessContext = createAccessContextReader(sharedAuthProvider);
 
 // #171 / kubernaut#2763 (merged from issue #2757): live recorded-investigation
 // reads through the console REST seam (GET /api/v1/console/remediation-cases

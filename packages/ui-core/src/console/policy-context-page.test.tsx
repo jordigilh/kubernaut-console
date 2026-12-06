@@ -177,4 +177,22 @@ describe("UT-CONSOLE-173-PC-SCREEN: policy-context screen", () => {
       expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
     }
   });
+
+  it("keeps modified case-link clicks native (new-tab semantics are the browser's)", async () => {
+    const navigate = renderScreen({ read: () => Promise.resolve({ status: "ready", data: readyData() }) });
+    await waitFor(() => expect(screen.getByRole("link", { name: "rr-demo-01" })).toBeInTheDocument());
+    for (const modifiers of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      fireEvent.click(screen.getByRole("link", { name: "rr-demo-01" }), modifiers);
+      fireEvent.click(screen.getByRole("link", { name: "Back to policies" }), modifiers);
+    }
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("renders an evaluation without a case reference without fabricating a link", async () => {
+    const data = readyData([aiEngine({ recentEvaluations: [{ source: "AIAnalysis", observedAt: RFC3339, matchedRules: [] }] }), spEngine()]);
+    renderScreen({ read: () => Promise.resolve({ status: "ready", data }) });
+    await waitFor(() => expect(screen.getByText("Matched rules: None recorded")).toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: /rr-demo/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Authorized case link:/i)).not.toBeInTheDocument();
+  });
 });

@@ -67,6 +67,27 @@ describe("UT-CONSOLE-173-ADMIN: administration hub", () => {
       expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
     }
   });
+
+  it("keeps modified settings and case links native across modifier keys", () => {
+    const navigate = vi.fn();
+    render(<AdministrationScreen route={routeFor("/administration")} access={access} navigate={navigate} />);
+    for (const modifiers of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      fireEvent.click(screen.getByRole("link", { name: "Open console settings" }), modifiers);
+      fireEvent.click(screen.getByRole("link", { name: "Open access context" }), modifiers);
+    }
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("renders a read identity change as loading, never the previous platform outcome", async () => {
+    const route = routeFor("/settings/platform");
+    const first = () => Promise.resolve({ status: "ready", data: { items: [{ id: "x", owner: "Operator", value: "1" }], observedAt: "2026-12-05T12:00:00Z" } } as PlatformSettingsReadOutcome);
+    const view = render(<SettingsPlatformScreen route={route} access={access} navigate={vi.fn()} readPlatformSettings={first} />);
+    await waitFor(() => expect(screen.getByText("Setting: x")).toBeInTheDocument());
+    const second = () => new Promise<PlatformSettingsReadOutcome>(() => { /* never resolves */ });
+    view.rerender(<SettingsPlatformScreen route={route} access={access} navigate={vi.fn()} readPlatformSettings={second} />);
+    expect(screen.getByText(/Platform settings read: Loading/i)).toBeInTheDocument();
+    expect(screen.queryByText("Setting: x")).not.toBeInTheDocument();
+  });
 });
 
 describe("UT-CONSOLE-173-SETTINGS-CONSOLE: browser preferences screen", () => {

@@ -539,3 +539,41 @@ describe("UT-CONSOLE-163-004: an active session with an unmounted chat renders n
     expect(screen.queryByText(/Sign in to continue/i)).not.toBeInTheDocument();
   });
 });
+
+describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and settings context", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders the administration hub and the settings destinations through the production routes", async () => {
+    renderApp();
+    await clickNav("Administration");
+    expect(screen.getByRole("heading", { name: "Administration", level: 1 })).toBeInTheDocument();
+    await act(async () => { screen.getByRole("link", { name: "Open console settings" }).click(); });
+    expect(screen.getByRole("heading", { name: "Console settings", level: 1 })).toBeInTheDocument();
+    // The browser-local theme preview is wired to the shell theme state and
+    // toggles both directions.
+    await act(async () => { screen.getByRole("button", { name: "Preview dark theme" }).click(); });
+    expect(document.querySelector(".kn-foundation")).toHaveAttribute("data-theme", "dark");
+    await act(async () => { screen.getByRole("button", { name: "Preview light theme" }).click(); });
+    expect(document.querySelector(".kn-foundation")).toHaveAttribute("data-theme", "light");
+    await act(async () => { screen.getByRole("link", { name: "Back to administration" }).click(); });
+    await act(async () => { screen.getByRole("link", { name: "Open platform settings" }).click(); });
+    expect(screen.getByText(/No authorized sanitized platform-configuration read exists yet/i)).toBeInTheDocument();
+  });
+
+  it("hands the access-context read to the settings.access screen and renders its trusted outcome", async () => {
+    window.history.replaceState(null, "", "/settings/access");
+    renderApp({ readAccessContext: () => Promise.resolve({ status: "ready", data: { principalKey: "user-test", authSessionRecorded: true, displayName: "T", email: undefined } }) });
+    await waitFor(() => expect(screen.getByText("Trusted principal: user-test")).toBeInTheDocument());
+    expect(screen.getByText("Verified session generation: recorded")).toBeInTheDocument();
+  });
+
+  it("hands the policy-context read to the policies.context screen", async () => {
+    window.history.replaceState(null, "", "/policies/context");
+    renderApp({ policyContextRead: () => Promise.resolve({ status: "unavailable", message: "not served" }) });
+    await waitFor(() => expect(screen.getByText(/Policy-context read: Unavailable/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/not served/i)).toBeInTheDocument());
+  });
+});
