@@ -4,6 +4,20 @@ import { AuthenticationRequiredError, AuthenticationSupersededError, Authenticat
 const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
 
 /**
+ * Bound on the userinfo verification so a stalled proxy response (headers
+ * or body) cannot hang the shared single-flight promise forever — a hang
+ * would leave every later getUser() joined to the dead request with no
+ * retry path (availability: the access screen and approvals verification
+ * both stay fail-closed-and-retryable instead of a perpetual Loading).
+ */
+const DEFAULT_USERINFO_TIMEOUT_MS = 10_000;
+
+export interface ProxyAuthProviderOptions {
+  /** Test seam for the userinfo deadline; production uses the 10s default. */
+  userinfoTimeoutMs?: number;
+}
+
+/**
  * Auth provider for oauth2-proxy mode. Token acquisition is a no-op since
  * the reverse proxy injects auth headers. User info is fetched from the
  * proxy's userinfo endpoint.
@@ -11,6 +25,11 @@ const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
 export class ProxyAuthProvider implements KubernautAuthProvider {
   private principal: { iss: string; sub: string; sid: string } | undefined;
   private revision = 0;
+  private readonly userinfoTimeoutMs: number;
+
+  constructor(options: ProxyAuthProviderOptions = {}) {
+    this.userinfoTimeoutMs = Math.max(1, options.userinfoTimeoutMs ?? DEFAULT_USERINFO_TIMEOUT_MS);
+  }
 
   async getToken(): Promise<string> {
     return "";
@@ -22,26 +41,49 @@ export class ProxyAuthProvider implements KubernautAuthProvider {
     }
 
     const revision = ++this.revision;
-    let res: Response;
-    try { res = await fetch("/oauth2/userinfo"); }
-    catch {
+    // One deadline covering both the response headers and the res.json()
+    // body read. The abort signal is handed to fetch (aborting also
+    // interrupts a stalled body read in the browser), and each awaited
+    // step is raced against the abort so a consumer that ignores the
+    // signal still fails at the deadline.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.userinfoTimeoutMs);
+    const raced = <T>(step: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new Error("userinfo verification timed out"));
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+      step.then((value) => { controller.signal.removeEventListener("abort", onAbort); resolve(value); },
+        (reason) => { controller.signal.removeEventListener("abort", onAbort); reject(reason); });
+    });
+    try {
+      let res: Response;
+      try { res = await raced(fetch("/oauth2/userinfo", { signal: controller.signal })); }
+      catch {
+        if (revision !== this.revision) throw new AuthenticationSupersededError();
+        if (controller.signal.aborted) throw new AuthenticationUnavailableError("Timed out verifying authentication");
+        throw new AuthenticationUnavailableError("Unable to verify authentication");
+      }
       if (revision !== this.revision) throw new AuthenticationSupersededError();
-      throw new AuthenticationUnavailableError("Unable to verify authentication");
-    }
-    if (revision !== this.revision) throw new AuthenticationSupersededError();
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          throw new AuthenticationRequiredError();
+        }
+        throw new AuthenticationUnavailableError(`HTTP ${res.status}`);
+      }
+      let data: unknown;
+      try {
+        data = await raced(res.json());
+      } catch {
+        if (revision !== this.revision) throw new AuthenticationSupersededError();
+        if (controller.signal.aborted) throw new AuthenticationUnavailableError("Timed out verifying authentication");
         throw new AuthenticationRequiredError();
       }
-      throw new AuthenticationUnavailableError(`HTTP ${res.status}`);
+      return this.parseUserinfo(data, revision);
+    } finally {
+      clearTimeout(timer);
     }
-    let data: unknown;
-    try {
-      data = await res.json();
-    } catch {
-      if (revision !== this.revision) throw new AuthenticationSupersededError();
-      throw new AuthenticationRequiredError();
-    }
+  }
+
+  private parseUserinfo(data: unknown, revision: number): KubernautUser {
     if (revision !== this.revision) throw new AuthenticationSupersededError();
     const record = data && typeof data === "object" ? data as Record<string, unknown> : undefined;
     const claims = record?.additionalClaims && typeof record.additionalClaims === "object"

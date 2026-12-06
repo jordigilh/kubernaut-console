@@ -1,9 +1,10 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
 } from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
+import { createAccessContextReader } from "./console/access-context";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -64,6 +65,19 @@ const resourcesRead = createManagedResourcesRead({ getToken: () => authProvider.
 
 // #173 / kubernaut#2584: live policy-scope read through the same seam.
 const policyScopeRead = createPolicyScopeRead({ getToken: () => authProvider.getToken() });
+
+// #173 / kubernaut#2772 (DD-AF-021, merged as kubernaut#2775): live
+// two-engine policy-context read through the same console reverse-proxy
+// seam and auth boundary. The operator's kubernaut-console-reader role
+// (operator PR #705) grants the kubernaut_read_policy_context capability;
+// installs without the grant fail closed to an honest forbidden state —
+// never a fixture fallback.
+const policyContextRead = createPolicyContextRead({ getToken: () => authProvider.getToken() });
+
+// #173 settings.access: trusted identity context from the host's verified
+// auth contract (see console/access-context.ts for the safe-state
+// classification: denial vs dependency failure vs unexpected, fail-closed).
+const readAccessContext = createAccessContextReader(sharedAuthProvider);
 
 // #171 / kubernaut#2763 (merged from issue #2757): live recorded-investigation
 // reads through the console REST seam (GET /api/v1/console/remediation-cases
@@ -155,6 +169,8 @@ function App() {
       workflowsRead={workflowsRead}
       resourcesRead={resourcesRead}
       policyScopeRead={policyScopeRead}
+      policyContextRead={policyContextRead}
+      readAccessContext={readAccessContext}
       investigationsRead={investigationsRead}
       approvals={{
         snapshot,

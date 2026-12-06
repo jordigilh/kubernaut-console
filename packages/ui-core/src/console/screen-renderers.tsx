@@ -26,7 +26,12 @@ import { ResourcesPage } from "./resources-page";
 import type { ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
 import { PolicyScopePage } from "./policies-scope-page";
 import type { PolicyScopeReadOutcome, PolicyScopeRequest } from "./policy-scope-read";
+import { PolicyContextScreen } from "./policy-context-page";
+import type { PolicyContextReadOutcome } from "./policy-context-read";
 import { PoliciesHubScreen } from "./policies-hub";
+import { AdministrationScreen } from "./administration-page";
+import { SettingsAccessScreen, SettingsConsoleScreen, SettingsPlatformScreen } from "./settings-screens";
+import type { AccessContextReadOutcome, PlatformSettingsReadOutcome } from "./settings-screens";
 import type { NavigationId, Topology } from "./registry";
 
 /**
@@ -72,6 +77,27 @@ export interface ConsoleScreenContext {
     /** Live kubernaut#2584 policy-scope read; absent ⇒ not-live-ready. */
     readPolicyScope?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
   };
+  /** #173 policy-context host services; absent ⇒ the not-live-ready fallback. */
+  policyContext?: {
+    access: readonly NavigationId[];
+    navigate: (path: string) => void;
+    /** Live kubernaut#2772 policy-context read; absent ⇒ not-live-ready. */
+    readPolicyContext?: () => Promise<PolicyContextReadOutcome>;
+  };
+  /** #173 administration/settings host services. The screens mount with the
+   * context and fail closed honestly when a read is absent. */
+  administration?: {
+    access: readonly NavigationId[];
+    navigate: (path: string) => void;
+    /** Current in-memory theme preview for the console-settings screen. */
+    theme?: "light" | "dark";
+    /** Preview another theme (browser-local, in-memory only). */
+    onPreviewTheme?: () => void;
+    /** Qualified sanitized platform-settings read; absent ⇒ honest unavailable. */
+    readPlatformSettings?: () => Promise<PlatformSettingsReadOutcome>;
+    /** Trusted identity read from the verified auth contract; absent ⇒ honest unavailable. */
+    readAccessContext?: () => Promise<AccessContextReadOutcome>;
+  };
   /** #171 Investigations live reads; absent ⇒ the synthetic-labeled fallback. */
   investigations?: {
     read: InvestigationsReadService;
@@ -102,8 +128,20 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // audit live via #2749, approval honestly not-live-ready). The hub renders
   // with the policies context; the scope page additionally requires the
   // host-injected read.
-  "governance.policies": (route, context) => context?.policyScope && <PoliciesHubScreen route={route} access={context.policyScope.access} navigate={context.policyScope.navigate} />,
+  "governance.policies": (route, context) => context?.policyScope && <PoliciesHubScreen route={route} access={context.policyScope.access} navigate={context.policyScope.navigate} readPolicyContext={context.policyContext?.readPolicyContext} />,
   "policies.scope": (route, context) => context?.policyScope?.readPolicyScope && <PolicyScopePage route={route} topology={context.policyScope.topology} access={context.policyScope.access} navigate={context.policyScope.navigate} readPolicyScope={context.policyScope.readPolicyScope} />,
+  // #173: two-engine policy context reading the kubernaut#2772 contract;
+  // every read fails closed to its honest state until the endpoint is
+  // deployed. Without a host-injected read the honest not-live-ready
+  // fallback renders.
+  "policies.context": (route, context) => context?.policyContext?.readPolicyContext && context.policyContext.access && <PolicyContextScreen route={route} access={context.policyContext.access} navigate={context.policyContext.navigate} readPolicyContext={context.policyContext.readPolicyContext} />,
+  // #173: read-only administration hub and settings screens. They mount with
+  // the administration context and fail closed honestly when a qualified
+  // read is absent — never a fixture fallback.
+  "administration": (route, context) => context?.administration && <AdministrationScreen route={route} access={context.administration.access} navigate={context.administration.navigate} />,
+  "settings.console": (route, context) => context?.administration && <SettingsConsoleScreen route={route} access={context.administration.access} navigate={context.administration.navigate} theme={context.administration.theme} onPreviewTheme={context.administration.onPreviewTheme} />,
+  "settings.platform": (route, context) => context?.administration && <SettingsPlatformScreen route={route} access={context.administration.access} navigate={context.administration.navigate} readPlatformSettings={context.administration.readPlatformSettings} />,
+  "settings.access": (route, context) => context?.administration && <SettingsAccessScreen route={route} access={context.administration.access} navigate={context.administration.navigate} readAccessContext={context.administration.readAccessContext} />,
   // #171: recorded investigations reading the landed kubernaut MCP reads;
   // without the host service the synthetic-labeled fallback mounts.
   "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,

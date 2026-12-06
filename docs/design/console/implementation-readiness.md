@@ -72,8 +72,10 @@ reads and applies no read or topology gate of its own, while the policies
 access gate still applies)
 ([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
 [governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
-`overview`, `policies.approval`, `administration` and the settings screens
-keep the honest not-live-ready fallback; no fixture data is presented as live
+`overview` keeps the honest not-live-ready fallback; `policies.context`
+mounts reading the kubernaut#2772 contract, and `administration` plus the
+settings screens mount purpose-built production screens that fail closed
+honestly where no qualified read exists; no fixture data is presented as live
 on any production route.
 
 ### #171 Investigations production mount: scoped amendment (rev 2)
