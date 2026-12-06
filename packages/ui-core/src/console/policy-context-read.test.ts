@@ -78,6 +78,14 @@ describe("UT-CONSOLE-234-010: policy-context read", () => {
     expect(outcome.data?.engines[1]).toMatchObject({ type: "signalProcessing", health: { status: "unknown", source: "not-recorded" }, recentEvaluations: [] });
   });
 
+  it("accepts the two engines in either order", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ engines: [signalEngine(), engineContext()] })));
+    const outcome = await readPolicyContext({ fetchFn });
+    expect(outcome.status).toBe("ready");
+    expect(outcome.data?.engines[0]?.type).toBe("signalProcessing");
+    expect(outcome.data?.engines[1]?.type).toBe("aiAnalysis");
+  });
+
   it("maps partial/stale to their honest data-bearing states and withholds data on empty and 200-body non-success states", async () => {
     for (const [state, expected] of [["partial", "partial"], ["stale", "stale"]] as const) {
       const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state })));
@@ -106,7 +114,9 @@ describe("UT-CONSOLE-234-010: policy-context read", () => {
       { apiVersion: "console.kubernaut.ai/v1", kind: "PolicyContext", source: "policy-configmaps", state: "success", observed_at: "2026-12-02T12:00:00Z", freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" }, completeness: "complete", engines: [] },
       contractPage({ engines: "nope" }),
       contractPage({ engines: [engineContext()] }),
-      contractPage({ engines: [engineContext(), engineContext(), signalEngine()] }),
+      contractPage({ engines: [engineContext(), engineContext()] }),
+      contractPage({ engines: [signalEngine(), signalEngine()] }),
+      contractPage({ engines: [engineContext(), signalEngine({ type: "aiAnalysis", configMapKey: "approval.rego" })] }),
       contractPage({ engines: [engineContext({ revision: "not-a-hash" }), signalEngine()] }),
       contractPage({ engines: [engineContext({ revisionSource: "evaluator-memory" }), signalEngine()] }),
       contractPage({ engines: [engineContext({ type: "gateway" }), signalEngine()] }),

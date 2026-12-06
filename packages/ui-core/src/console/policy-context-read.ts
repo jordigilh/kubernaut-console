@@ -274,6 +274,12 @@ export async function readPolicyContext(
     if (!Array.isArray(body.engines) || body.engines.length !== 2) {
       return outcome("unavailable", "Policy-context read returned an invalid response.");
     }
+    // The projection is definitionally one AIAnalysis and one SignalProcessing
+    // engine; a duplicate type is not the two-engine contract and fails closed.
+    const engineTypes = body.engines.map((engine) => (isRecord(engine) ? engine.type : undefined));
+    if (engineTypes.filter((type) => type === "aiAnalysis").length !== 1 || engineTypes.filter((type) => type === "signalProcessing").length !== 1) {
+      return outcome("unavailable", "Policy-context read returned an invalid response.");
+    }
 
     // A 200 body may carry a non-success projection state; map it directly
     // and withhold data.
