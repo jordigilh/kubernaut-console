@@ -149,6 +149,10 @@ export interface ApprovalReview {
   /** Null for the live name-based contract: the RAR name is canonical and no reviewer-facing UID exists. */
   uid: string | null;
   parentRequestId: string | null;
+  /** kubernaut#2760 (DD-AF-018): the reviewed-content binding token
+   * kubernaut_approve requires; null when the read predates the token
+   * contract. A decision must name the reviewed instance and content. */
+  reviewToken: string | null;
   target: ApprovalTarget;
   source: ApprovalSource;
   submitter: ApprovalActor | null;
@@ -339,6 +343,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     id: "rar-demo-01",
     requestNamespace: "demo-namespace",
     uid: "rar-demo-01-uid",
+    reviewToken: null,
     parentRequestId: "rr-demo-01",
     target: { kind: "Deployment", name: "checkout-api", namespace: "payments" },
     source: { clusterId: "spoke-a", environment: "Production" },
@@ -377,6 +382,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     id: "rar-demo-02",
     requestNamespace: "demo-namespace",
     uid: "rar-demo-02-uid",
+    reviewToken: null,
     parentRequestId: "rr-demo-02",
     target: { kind: "Deployment", name: "demo-operator", namespace: "demo-operator" },
     source: { clusterId: "spoke-a", environment: "Production" },
@@ -416,6 +422,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     id: "rar-demo-03",
     requestNamespace: "demo-namespace",
     uid: "rar-demo-03-uid",
+    reviewToken: null,
     parentRequestId: "rr-demo-03",
     target: { kind: "StatefulSet", name: "orders-db", namespace: "orders" },
     source: { clusterId: "spoke-b", environment: "Production" },
@@ -456,6 +463,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     id: "rar-demo-04",
     requestNamespace: "demo-namespace",
     uid: "rar-demo-04-uid",
+    reviewToken: null,
     parentRequestId: "rr-demo-04",
     target: { kind: "Deployment", name: "search-api", namespace: "search" },
     source: { clusterId: "spoke-b", environment: "Production" },

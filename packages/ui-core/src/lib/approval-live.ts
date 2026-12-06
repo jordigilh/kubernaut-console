@@ -335,6 +335,10 @@ function mapReview(name: string, dto: Record<string, unknown>): ApprovalReview {
     requestNamespace: asNullableString(dto.namespace),
     uid: null,
     parentRequestId: asString(dto.remediation_request) ?? parentProjection?.parentRequestId ?? null,
+    // kubernaut#2760 (DD-AF-018): the reviewed-content binding token
+    // kubernaut_approve requires; carried from the read that rendered the
+    // review so a later decision names what was read.
+    reviewToken: asNullableString(dto.review_token),
     // Target/source come only from the bounded server-resolved parent
     // projection; the RAR namespace is the object's own namespace and is
     // deliberately not borrowed as target scope (G4).
@@ -496,12 +500,28 @@ export function createApprovalLiveAdapter(options: ApprovalLiveAdapterOptions): 
     },
 
     async decide(input: ApprovalDecisionInput): Promise<ApprovalDecisionResult> {
+      // kubernaut#2760 (DD-AF-018): a decision must name the reviewed RAR
+      // instance and content. Read the request first and pass its
+      // review_token with the decision — the read IS the review evidence
+      // the token binds to.
+      let reviewToken: string | undefined;
+      try {
+        const reviewed = await readInternal(input.requestId);
+        if (reviewed.status === "ready" || reviewed.status === "partial" || reviewed.status === "stale") {
+          reviewToken = reviewed.data.reviewToken ?? undefined;
+        }
+      } catch {
+        // A failed pre-read leaves the token undefined; kubernaut_approve
+        // then denies with the reviewed-binding input error, which the
+        // existing error classification handles like any denial.
+      }
       let result: McpResult;
       try {
         result = await call("kubernaut_approve", {
           rar_name: input.requestId,
           decision: input.decision,
           reason: input.reason,
+          review_token: reviewToken,
         });
       } catch {
         // Transport exception: the write may have committed. Reconcile by read.
