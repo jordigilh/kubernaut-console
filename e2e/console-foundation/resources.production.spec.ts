@@ -52,13 +52,16 @@ test("scope policy fails closed on unknown topology without issuing a request", 
   expect(requests).toHaveLength(0);
 });
 
-test("the policies hub links the live reads and states the policy-context gap naming both engines", async ({ page }) => {
+test("the policies hub links the live reads including the policy context", async ({ page }) => {
   await page.goto("/policies");
   await expect(page.getByRole("heading", { name: "Policies & audit", level: 1 })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open scope policy" })).toHaveAttribute("href", "/policies/scope");
   await expect(page.getByRole("link", { name: "Open audit trail" })).toHaveAttribute("href", "/audit");
   await expect(page.getByRole("heading", { name: "Policy context", level: 2 })).toBeVisible();
-  await expect(page.getByText(/No upstream policy-context read for the AIAnalysis \(approval\.rego\) and SignalProcessing \(policy\.rego\) engines exists yet/i)).toBeVisible();
+  // #173: the kubernaut#2772 read is wired in the host, so the card links
+  // the live destination instead of naming an upstream gap.
+  await expect(page.getByRole("link", { name: "Open policy context" })).toHaveAttribute("href", "/policies/context");
+  await expect(page.getByText(/is not wired in this host/i)).toHaveCount(0);
 });
 
 test("a served deploymentMode flips the topology gate and issues the live read", async ({ page }) => {

@@ -57,9 +57,15 @@ export function createSingleFlightAuthProvider(provider: KubernautAuthProvider):
     getToken: () => provider.getToken(),
     getUser: () => {
       if (!inflight) {
-        inflight = provider.getUser().finally(() => {
-          inflight = null;
+        const flight = provider.getUser().finally(() => {
+          // #243: clear the reference only if this promise is still the
+          // current flight. A pre-boundary flight settling after
+          // beginNewFlight() started a newer one must not clobber the new
+          // flight's reference — otherwise a later caller would start a
+          // third request instead of joining the current flight.
+          if (inflight === flight) inflight = null;
         });
+        inflight = flight;
       }
       return inflight;
     },
@@ -136,6 +142,22 @@ export class ApprovalsSessionManager {
   private disposed = false;
   /** Bumped by every fence episode; stale-epoch verification results cannot lift a fence raised after they started. */
   private fenceEpoch = 0;
+  /**
+   * #243: notification revalidations currently in flight. A fence raised
+   * while one is pending must preserve the auth restriction (the replacing
+   * fence carries the auth cause) so reads stay gated until a verification
+   * completes; an incarnation-only fence with nothing pending stays
+   * readable.
+   */
+  private pendingAuthRevalidations = 0;
+  /**
+   * #243: bumped by every notification revalidation. Verifications that
+   * started before a newer revalidation (including flights joined from
+   * before the notification) are discarded: their pre-boundary completions
+   * must not publish or restore a session — the newest verification owns
+   * the outcome.
+   */
+  private verificationEpoch = 0;
 
   constructor(options: ApprovalsSessionOptions) {
     this.provider = options.provider;
@@ -191,7 +213,11 @@ export class ApprovalsSessionManager {
         this.fence(new Set(["auth"]), "Sign-out was started in another session.");
         return;
       }
-      void this.verify();
+      // #243: an auth-lifecycle notification may mean the session changed in
+      // another tab, so this revalidation demotes an active snapshot while
+      // it is in flight (see verify) instead of letting the console keep
+      // claiming a verified session with possibly-stale credentials.
+      void this.verify({ revalidate: true });
     });
     void this.verify();
   }
@@ -227,15 +253,24 @@ export class ApprovalsSessionManager {
     // start fresh provider calls instead of joining the pre-fence flight.
     this.fenceEpoch += 1;
     this.provider.beginNewFlight?.();
+    // #243: while a notification revalidation is pending, the replacing
+    // fence must not clear the auth restriction (e.g. a null-incarnation
+    // observation must not turn a demoted verifying session into a
+    // readable incarnation-only fence before getUser() settles): the auth
+    // cause is carried into the new fence. With nothing pending, the
+    // fence's own causes stand unchanged.
+    const effective: ReadonlySet<ApprovalsFenceCause> = this.pendingAuthRevalidations > 0
+      ? new Set([...causes, "auth"])
+      : causes;
     const current = this.snapshot;
     if (current.phase === "fenced") {
       // Per-episode once-only latch: merge causes, keep the first message.
-      const merged = new Set([...current.causes, ...causes]);
+      const merged = new Set([...current.causes, ...effective]);
       if (merged.size === current.causes.size) return;
       this.setSnapshot({ phase: "fenced", causes: merged, message: current.message });
       return;
     }
-    this.setSnapshot({ phase: "fenced", causes: new Set(causes), message });
+    this.setSnapshot({ phase: "fenced", causes: new Set(effective), message });
   }
 
   private liftCause(cause: ApprovalsFenceCause): void {
@@ -375,18 +410,71 @@ export class ApprovalsSessionManager {
     });
   }
 
-  private async verify(): Promise<void> {
+  /**
+   * #243: an auth-lifecycle revalidation (a possible cross-tab session
+   * change) gates reads while it is in flight, so consumers do not keep
+   * trusting the last-verified claim: an active snapshot is demoted to
+   * verifying, and an incarnation-only fence gains a transient auth cause
+   * (lifted again on success — the incarnation fence itself is never
+   * treated as an auth failure). A user-initiated retry keeps the
+   * documented last-verified-session behavior (a transient failure keeps
+   * the session with a note). On success the normal active path
+   * re-establishes the session (same or rotated generation); a transient
+   * Unavailable during a revalidation restores the last verified session
+   * with the note, exactly like the retry path — unless a fence episode was
+   * raised mid-flight, in which case the fence owns the outcome.
+   */
+  private async verify(options: { revalidate?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
+    if (options.revalidate) this.pendingAuthRevalidations += 1;
+    try {
+      await this.verifyInner(options);
+    } finally {
+      if (options.revalidate) this.pendingAuthRevalidations -= 1;
+    }
+  }
+
+  private async verifyInner(options: { revalidate?: boolean }): Promise<void> {
+    let demotedFrom: Extract<ApprovalsSessionSnapshot, { phase: "active" }> | null = null;
+    let gatedAuthCause = false;
+    if (options.revalidate) {
+      // #243: a notification is a session boundary for verification. The
+      // revalidation must not join a getUser() flight that started before
+      // the notification (the chat's verification, an access-context read
+      // or a retry already in flight): begin a fresh flight, and bump the
+      // verification epoch so verifications still running from before the
+      // boundary are discarded — their pre-boundary completions cannot
+      // publish or restore a session.
+      this.verificationEpoch += 1;
+      this.provider.beginNewFlight?.();
+      const current = this.snapshot;
+      if (current.phase === "active") {
+        demotedFrom = current;
+        this.setSnapshot({ phase: "verifying" });
+      } else if (current.phase === "fenced" && !current.causes.has("auth")) {
+        // #243: a possible cross-tab identity change must gate reads even
+        // while an incarnation-only fence is active. A transient auth cause
+        // is added WITHOUT raising a new fence episode (no fenceEpoch bump —
+        // this verification must stay the owner of its own outcome): a
+        // successful revalidation lifts it back to the incarnation-only
+        // fence; the incarnation fence itself is never treated as an auth
+        // failure.
+        gatedAuthCause = true;
+        this.setSnapshot({ phase: "fenced", causes: new Set([...current.causes, "auth"]), message: current.message });
+      }
+    }
     // A fence episode raised while this verification is in flight (e.g. a
     // signout-started notification) invalidates its result: the stale
     // success must not lift the fence, and the session must re-verify
     // across the boundary before it can return to active.
     const epochAtStart = this.fenceEpoch;
+    const verificationEpochAtStart = this.verificationEpoch;
     let user: KubernautUser;
     try {
       user = await this.provider.getUser();
     } catch (error) {
       if (this.disposed) return;
+      if (verificationEpochAtStart !== this.verificationEpoch) return; // a newer verification owns the outcome
       if (error instanceof AuthenticationSupersededError) return; // a newer verification owns the outcome
       if (error instanceof AuthenticationRequiredError) {
         if (!this.generation) {
@@ -400,6 +488,35 @@ export class ApprovalsSessionManager {
       if (error instanceof AuthenticationUnavailableError) {
         if (!this.generation) {
           this.setSnapshot({ phase: "retryable", message: "Your identity could not be verified. Retry to continue." });
+        } else if (epochAtStart !== this.fenceEpoch) {
+          // #243: a fence episode (e.g. signout-started) was raised while
+          // this revalidation was in flight. The fence owns the outcome: a
+          // transient failure must not restore the demoted-from active
+          // snapshot (re-enabling reads) or lift the transient auth cause
+          // without a post-fence verification. The fence stands; the
+          // re-verify affordance re-establishes the session.
+          return;
+        } else if (demotedFrom) {
+          // #243: the revalidation gave no evidence of a session change, so
+          // the last verified session returns with the transient note — the
+          // same semantics as the user-initiated retry path. The snapshot is
+          // rebuilt from the CURRENT manager fields: an incarnation change
+          // observed during the revalidation may have replaced the adapter,
+          // and restoring the captured one would publish an invalidated
+          // client as active.
+          if (!this.user || !this.generation || !this.activeAdapter) return;
+          this.setSnapshot({
+            phase: "active",
+            reviewer: this.reviewerActor(),
+            generation: this.generation!,
+            adapter: this.adapterForActive(),
+            reverifyNote: "Identity could not be re-verified; showing the last verified session.",
+          });
+        } else if (gatedAuthCause) {
+          // #243: a transient failure is no evidence of an identity change:
+          // the incarnation-only fence returns (the transient auth cause is
+          // lifted), matching the restore semantics of the active path.
+          this.liftCause("auth");
         } else if (this.snapshot.phase === "active") {
           // Transient: keep the current generation; reads fail closed.
           this.setSnapshot({ ...this.snapshot, reverifyNote: "Identity could not be re-verified; showing the last verified session." });
@@ -412,6 +529,12 @@ export class ApprovalsSessionManager {
       return;
     }
     if (this.disposed) return;
+    if (verificationEpochAtStart !== this.verificationEpoch) {
+      // This verification began before a newer revalidation (a session
+      // boundary): its pre-boundary result is discarded — the newest
+      // verification owns the outcome.
+      return;
+    }
     if (epochAtStart !== this.fenceEpoch) {
       // This verification began before a fence episode was raised: discard
       // its (possibly pre-sign-out) success and re-verify across the

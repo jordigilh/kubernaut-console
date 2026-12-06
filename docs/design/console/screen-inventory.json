@@ -470,9 +470,9 @@
       "acceptance": "Navigation accepted; per-screen runtime/AT/backend acceptance not implied"
     },
     {
-      "screenId": "policies.approval",
+      "screenId": "policies.context",
       "menu": "Policies & audit",
-      "prototypeRouteTemplate": "#policy/approval",
+      "prototypeRouteTemplate": "#policy/context",
       "routeKind": "offline hash study, not mandated production URL/API",
       "headingHint": "Policy context",
       "purpose": "Historical policy evaluation distinct from current revision",

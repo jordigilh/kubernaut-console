@@ -76,7 +76,7 @@ describe("read-only governance screens", () => {
     expect(screen.getByText("Actor: fixture-service")).toBeInTheDocument();
   });
   it("renders the two-engine policy context and keeps historical distinct from current per engine", () => {
-    render(<FixtureGovernance initialScreen={{ screen: "policies.approval", policyId: "aianalysis-fixture" }} />);
+    render(<FixtureGovernance initialScreen={{ screen: "policies.context", policyId: "aianalysis-fixture" }} />);
     expect(screen.getByRole("heading", { name: "Policy context", level: 1 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "AIAnalysis · approval.rego", level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "SignalProcessing · policy.rego", level: 2 })).toBeInTheDocument();
@@ -122,7 +122,7 @@ describe("read-only governance screens", () => {
     fireEvent.change(screen.getByLabelText("Outcome"), { target: { value: "recorded" } });
     expect(screen.getByText("Event ID: event-fixture-1")).toBeInTheDocument();
   });
-  it.each<FixtureGovernanceScreen>([{ screen: "governance.audit", caseId: "missing" }, { screen: "audit.event", eventId: "event-fixture-1", caseId: "missing" }, { screen: "policies.approval", policyId: "missing" }, { screen: "settings.platform", settingId: "access-fixture" }])("fails closed on invalid direct screen $screen", (initialScreen) => {
+  it.each<FixtureGovernanceScreen>([{ screen: "governance.audit", caseId: "missing" }, { screen: "audit.event", eventId: "event-fixture-1", caseId: "missing" }, { screen: "policies.context", policyId: "missing" }, { screen: "settings.platform", settingId: "access-fixture" }])("fails closed on invalid direct screen $screen", (initialScreen) => {
     render(<FixtureGovernance initialScreen={initialScreen} />);
     expect(screen.getByText(/Missing or out of scope/)).toBeInTheDocument();
     expect(screen.queryByText(/fixture-service|Synthetic governance fixture|Completeness:/)).not.toBeInTheDocument();

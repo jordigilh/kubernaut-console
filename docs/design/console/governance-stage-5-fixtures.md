@@ -1,7 +1,7 @@
 # Stage 5 — governance and administration fixtures
 
 `FixtureGovernance` is an isolated in-memory presentation for
-`governance.policies`, `policies.approval`, `policies.scope`,
+`governance.policies`, `policies.context`, `policies.scope`,
 `governance.audit`, `audit.event`, `administration`, `settings.console`,
 `settings.platform`, and `settings.access`. It does not mount in standalone.
 Its records and capabilities are synthetic, not upstream schemas, reads or
@@ -69,17 +69,21 @@ metadata separate from bounded historical evaluations, and pages only through
 the server-issued cursor. The scope page applies the same topology/cluster
 gate and fail-closed read-state discipline as #172; the hub itself mounts
 with the policies context and no topology or cluster gate (it links reads,
-it does not perform one). There is no fixture fallback on these routes. `policies.approval`, `administration`,
-`settings.console`, `settings.platform` and `settings.access` remain
-preview-only and unmounted: no upstream approval-policy, effective-config or
-trusted-identity read surface exists (#164 checklist, #168). Deployed-stack
-validation is the live lane (#215).
+it does not perform one). There is no fixture fallback on these routes. `policies.context` now has a
+production-mounted screen backed by the host reader (kubernaut#2772/DD-AF-021;
+the synthetic-fixture warning above still applies to the fixture preview
+only). `administration`, `settings.console`, `settings.platform` and
+`settings.access` also mount purpose-built production screens: the hub and
+browser-local console preferences need no server read, while the platform
+screen fails closed honestly (no qualified effective-config surface) and the
+access screen reads the host-verified identity (#168 seam; capabilities stay
+unknown). Deployed-stack validation is the live lane (#215).
 
-Amendment (#173): the `policies.approval` fixture view is retitled
+Amendment (#173): the `policies.context` fixture view is retitled
 'Policy context' (proposed rename of the screen heading, pending
 design-owner sign-off in the #173 PR) and its synthetic policy record is
 reshaped to the two-engine model — AIAnalysis (approval.rego, with
 threshold) and SignalProcessing (policy.rego, without) — while keeping the
-historical-vs-current separation per engine. The route/ID `policies.approval`
-is deliberately unchanged: renaming the screen ID touches routes, registry
-and e2e broadly and remains an explicit follow-up owner decision.
+historical-vs-current separation per engine. The route/ID is `policies.context`
+per #233 (renamed with the #173 read-views work; the old `/policies/approval`
+URL fails closed with a hard 404 — no silent redirect).

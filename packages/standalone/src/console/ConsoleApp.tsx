@@ -12,7 +12,7 @@
 // closed to its honest not-live-ready/unavailable state without a qualified
 // host-injected read. Nothing here presents fixture data as live.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, Fragment, type ReactNode } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
@@ -32,8 +32,11 @@ import {
   type ConsoleRoute,
   type FleetClustersRequest,
   type NavigationId,
+  type PolicyContextReadOutcome,
   type PolicyScopeReadOutcome,
   type PolicyScopeRequest,
+  type AccessContextReadOutcome,
+  type PlatformSettingsReadOutcome,
   type ResourcesReadOutcome,
   type ResourcesRequest,
   type Topology,
@@ -74,6 +77,9 @@ export function ConsoleApp({
   clustersRead,
   resourcesRead,
   policyScopeRead,
+  policyContextRead,
+  readPlatformSettings,
+  readAccessContext,
   approvals,
   investigationsRead,
 }: {
@@ -90,6 +96,12 @@ export function ConsoleApp({
   resourcesRead?: (request: ResourcesRequest) => Promise<ResourcesReadOutcome>;
   /** Host-supplied live kubernaut#2584 policy-scope read (#173); absent ⇒ not-live-ready. */
   policyScopeRead?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
+  /** Host-supplied live kubernaut#2772 policy-context read (#173); absent ⇒ not-live-ready. */
+  policyContextRead?: () => Promise<PolicyContextReadOutcome>;
+  /** Host-supplied qualified sanitized platform-settings read (#173); absent ⇒ honest unavailable. */
+  readPlatformSettings?: () => Promise<PlatformSettingsReadOutcome>;
+  /** Host-supplied trusted identity read from the verified auth contract (#173); absent ⇒ honest unavailable. */
+  readAccessContext?: () => Promise<AccessContextReadOutcome>;
   /** Live approvals session surface handed down by the host (#163). */
   approvals?: ApprovalsSessionProps;
   /** Host-supplied live investigation reads (#171); absent ⇒ the synthetic-labeled fallback. */
@@ -113,6 +125,21 @@ export function ConsoleApp({
 
   const isChat = route?.screenId === "chat";
   const section = route ? sectionForScreen(route.screenId) : undefined;
+  // #243 CodeRabbit (major): host reads are gated on auth verification,
+  // independently of the approvals-only backend-incarnation fence. While the
+  // session is verifying, retryable, or fenced for auth — e.g. a
+  // "signout-started" notification arrives before sign-out navigation
+  // completes, so cookie invalidation can still be pending — the
+  // policy-context and settings readers are withdrawn: the remounted
+  // screens issue no host reads and render no results (the honest
+  // unavailable state, never prior-session data). An incarnation-only fence
+  // leaves the auth session verified, so those reads continue. A missing
+  // approvals surface is no session contract; each screen still fails
+  // closed on its own reads.
+  const snapshot = approvals?.snapshot;
+  const authVerified = snapshot === undefined
+    || snapshot.phase === "active"
+    || (snapshot.phase === "fenced" && !snapshot.causes.has("auth"));
   // The focused route container is labelled by the screen it renders, so a
   // route change announces the destination rather than a generic label.
   const routeLabel = route === null
@@ -186,19 +213,46 @@ export function ConsoleApp({
           // #171 investigations screens read through the host-supplied reads.
           !isChat && (approvals && isApprovalsRoute(route.screenId)
             ? <LiveApprovalsRoute route={route} navigate={navigate} approvals={approvals} />
-            : (consoleScreenRenderers[route.screenId]?.(route, {
+            : // #167/#173: remount every live screen on a session-generation
+              // change (re-auth, principal or sid rotation, fence): cached
+              // read outcomes from a prior session must not survive into a
+              // newly verified one; the remounted screens re-read and fail
+              // closed until the new session's reads succeed.
+              <Fragment key={approvals ? approvalsSessionKey(approvals.snapshot) : "no-session"}>
+                {consoleScreenRenderers[route.screenId]?.(route, {
                 auditAdapter,
                 workflowsRead,
                 onNavigate: navigate,
                 clusters: { topology, access, navigate, readClusters: clustersRead },
                 resources: { topology, access, navigate, readResources: resourcesRead },
                 policyScope: { topology, access, navigate, readPolicyScope: policyScopeRead },
+                policyContext: { access, navigate, readPolicyContext: authVerified ? policyContextRead : undefined },
+                administration: {
+                  access,
+                  navigate,
+                  theme,
+                  onPreviewTheme: () => setTheme(theme === "light" ? "dark" : "light"),
+                  readPlatformSettings: authVerified ? readPlatformSettings : undefined,
+                  readAccessContext: authVerified ? readAccessContext : undefined,
+                },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
-              }) ?? <NotLiveReadyScreen route={route} />))
+              }) ?? <NotLiveReadyScreen route={route} />}
+              </Fragment>
+            )
         )}
       </div>
     </ConsoleShell>
   );
+}
+
+/**
+ * #167/#173: the session-generation key for live-screen remounts. An active
+ * session keys on its generation (iss/sub/sid); every other phase (verifying,
+ * retryable, fenced) is unverified, so a fence or re-verification remounts
+ * the screens and discards cached outcomes from the prior session.
+ */
+function approvalsSessionKey(snapshot: ApprovalsSessionSnapshot): string {
+  return snapshot.phase === "active" ? `active:${snapshot.generation}` : "unverified";
 }
 
 
