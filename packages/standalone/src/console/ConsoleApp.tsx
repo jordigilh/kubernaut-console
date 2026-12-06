@@ -12,7 +12,7 @@
 // closed to its honest not-live-ready/unavailable state without a qualified
 // host-injected read. Nothing here presents fixture data as live.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, Fragment, type ReactNode } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
@@ -198,7 +198,13 @@ export function ConsoleApp({
           // #171 investigations screens read through the host-supplied reads.
           !isChat && (approvals && isApprovalsRoute(route.screenId)
             ? <LiveApprovalsRoute route={route} navigate={navigate} approvals={approvals} />
-            : (consoleScreenRenderers[route.screenId]?.(route, {
+            : // #167/#173: remount every live screen on a session-generation
+              // change (re-auth, principal or sid rotation, fence): cached
+              // read outcomes from a prior session must not survive into a
+              // newly verified one; the remounted screens re-read and fail
+              // closed until the new session's reads succeed.
+              <Fragment key={approvals ? approvalsSessionKey(approvals.snapshot) : "no-session"}>
+                {consoleScreenRenderers[route.screenId]?.(route, {
                 auditAdapter,
                 workflowsRead,
                 onNavigate: navigate,
@@ -215,11 +221,23 @@ export function ConsoleApp({
                   readAccessContext,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
-              }) ?? <NotLiveReadyScreen route={route} />))
+              }) ?? <NotLiveReadyScreen route={route} />}
+              </Fragment>
+            )
         )}
       </div>
     </ConsoleShell>
   );
+}
+
+/**
+ * #167/#173: the session-generation key for live-screen remounts. An active
+ * session keys on its generation (iss/sub/sid); every other phase (verifying,
+ * retryable, fenced) is unverified, so a fence or re-verification remounts
+ * the screens and discards cached outcomes from the prior session.
+ */
+function approvalsSessionKey(snapshot: ApprovalsSessionSnapshot): string {
+  return snapshot.phase === "active" ? `active:${snapshot.generation}` : "unverified";
 }
 
 

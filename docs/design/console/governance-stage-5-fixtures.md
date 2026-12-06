@@ -69,11 +69,15 @@ metadata separate from bounded historical evaluations, and pages only through
 the server-issued cursor. The scope page applies the same topology/cluster
 gate and fail-closed read-state discipline as #172; the hub itself mounts
 with the policies context and no topology or cluster gate (it links reads,
-it does not perform one). There is no fixture fallback on these routes. `policies.context`, `administration`,
-`settings.console`, `settings.platform` and `settings.access` remain
-preview-only and unmounted: no upstream approval-policy, effective-config or
-trusted-identity read surface exists (#164 checklist, #168). Deployed-stack
-validation is the live lane (#215).
+it does not perform one). There is no fixture fallback on these routes. `policies.context` now has a
+production-mounted screen backed by the host reader (kubernaut#2772/DD-AF-021;
+the synthetic-fixture warning above still applies to the fixture preview
+only). `administration`, `settings.console`, `settings.platform` and
+`settings.access` also mount purpose-built production screens: the hub and
+browser-local console preferences need no server read, while the platform
+screen fails closed honestly (no qualified effective-config surface) and the
+access screen reads the host-verified identity (#168 seam; capabilities stay
+unknown). Deployed-stack validation is the live lane (#215).
 
 Amendment (#173): the `policies.context` fixture view is retitled
 'Policy context' (proposed rename of the screen heading, pending

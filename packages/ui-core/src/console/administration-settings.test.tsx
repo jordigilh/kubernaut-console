@@ -231,9 +231,16 @@ describe("UT-CONSOLE-173-SETTINGS-ACCESS: access context screen", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it("fails closed when the read throws", async () => {
-    render(<SettingsAccessScreen route={routeFor("/settings/access")} access={access} navigate={vi.fn()} readAccessContext={() => Promise.reject(new Error("boom"))} />);
+  it("fails closed when the read throws, including synchronously", async () => {
+    const rejected = render(<SettingsAccessScreen route={routeFor("/settings/access")} access={access} navigate={vi.fn()} readAccessContext={() => Promise.reject(new Error("boom"))} />);
     await waitFor(() => expect(screen.getByText(/Access context read: Unavailable/i)).toBeInTheDocument());
+    rejected.unmount();
+    const syncThrow: () => Promise<AccessContextReadOutcome> = () => { throw new Error("sync boom"); };
+    const view = render(<SettingsAccessScreen route={routeFor("/settings/access")} access={access} navigate={vi.fn()} readAccessContext={syncThrow} />);
+    await waitFor(() => expect(screen.getByText(/Access context read: Unavailable/i)).toBeInTheDocument());
+    view.unmount();
+    const platform = render(<SettingsPlatformScreen route={routeFor("/settings/platform")} access={access} navigate={vi.fn()} readPlatformSettings={syncThrow as () => Promise<PlatformSettingsReadOutcome>} />);
+    await waitFor(() => expect(screen.getByText(/Platform settings read: Unavailable/i)).toBeInTheDocument());
   });
 
   it("fails closed without the administration area grant", () => {

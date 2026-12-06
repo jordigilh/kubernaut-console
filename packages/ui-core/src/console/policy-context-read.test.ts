@@ -11,6 +11,7 @@
 // evaluations, capped Rego disclosure, bounded evaluation lists.
 
 import { describe, expect, it, vi } from "vitest";
+import { AuthenticationUnavailableError } from "../providers/auth";
 import { createPolicyContextRead, POLICY_CONTEXT_PATH, readPolicyContext, type PolicyContextData } from "./policy-context-read";
 import type { FetchFn } from "../providers/config";
 
@@ -222,6 +223,13 @@ describe("UT-CONSOLE-173-PC-FACTORY: policy-context host factory", () => {
     const read = createPolicyContextRead({ getToken: () => Promise.reject(new Error("auth required")), fetchImpl: fetchReturning([success]) });
     const outcome = await read();
     expect(outcome.status).toBe("forbidden");
+  });
+
+  it("maps an authentication dependency failure to unavailable, not forbidden", async () => {
+    const read = createPolicyContextRead({ getToken: () => Promise.reject(new AuthenticationUnavailableError("down")), fetchImpl: fetchReturning([success]) });
+    const outcome = await read();
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.message).toBe("Authentication is temporarily unavailable for the policy-context read.");
   });
 
   it("maps a hanging token acquisition to unavailable within the budget", async () => {

@@ -570,6 +570,19 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     expect(screen.getByText("Verified session generation: recorded")).toBeInTheDocument();
   });
 
+  it("remounts live screens on a session-generation change so prior-session outcomes cannot survive a fence", async () => {
+    const readPolicyContext = () => Promise.resolve({ status: "ready" } as const);
+    const active = { phase: "active", generation: "gen-1" } as never;
+    window.history.replaceState(null, "", "/policies/context");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: active, retry: () => {}, retryFence: () => {} }} policyContextRead={readPolicyContext} />);
+    await waitFor(() => expect(screen.getByText(/Policy-context read: Loading|Ready/i)).toBeInTheDocument());
+    // A fence (phase leaves active) changes the remount key: the screens
+    // remount and their cached outcomes are discarded.
+    const fenced = { phase: "fenced", generation: "gen-1" } as never;
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: fenced, retry: () => {}, retryFence: () => {} }} policyContextRead={readPolicyContext} />);
+    await waitFor(() => expect(screen.getByText(/Policy-context read: Loading/i)).toBeInTheDocument());
+  });
+
   it("hands the policy-context read to the policies.context screen", async () => {
     window.history.replaceState(null, "", "/policies/context");
     renderApp({ policyContextRead: () => Promise.resolve({ status: "unavailable", message: "not served" }) });

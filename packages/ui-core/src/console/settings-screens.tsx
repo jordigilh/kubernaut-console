@@ -86,11 +86,16 @@ function useReadOutcome<T extends { status: ReadStatus; message?: string }>(read
     }
     let cancelled = false;
     setLive({ read, nonce: retryNonce, outcome: { status: "loading" } as T });
-    read().then((outcome) => {
-      if (!cancelled) setLive({ read, nonce: retryNonce, outcome });
-    }).catch(() => {
-      if (!cancelled) setLive({ read, nonce: retryNonce, outcome: { status: "unavailable", message: "The read failed." } as T });
-    });
+    // A synchronous throw from the reader itself is handled by the same
+    // fail-closed path as a rejected promise.
+    Promise.resolve()
+      .then(() => read!())
+      .then((outcome) => {
+        if (!cancelled) setLive({ read, nonce: retryNonce, outcome });
+      })
+      .catch(() => {
+        if (!cancelled) setLive({ read, nonce: retryNonce, outcome: { status: "unavailable", message: "The read failed." } as T });
+      });
     return () => {
       cancelled = true;
     };

@@ -89,7 +89,7 @@ describe("UT-CONSOLE-173-PC-SCREEN: policy-context screen", () => {
     expect(screen.getByRole("heading", { name: /AIAnalysis \(approval\.rego\)/i, level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /SignalProcessing \(policy\.rego\)/i, level: 2 })).toBeInTheDocument();
     expect(screen.getAllByText(`Loaded revision: ${REVISION}`)).toHaveLength(2);
-    expect(screen.getByText("Threshold: 0.80 · confidence")).toBeInTheDocument();
+    expect(screen.getByText("Threshold: 0.8 · confidence")).toBeInTheDocument();
     expect(screen.getAllByText("Threshold: Not applicable — this engine has no approval threshold.")).toHaveLength(1);
     expect(screen.getByText(/Health: unknown — never treated as healthy/i)).toBeInTheDocument();
     expect(screen.getByText("Source: policy-configmaps · Observed: " + RFC3339)).toBeInTheDocument();
@@ -167,7 +167,7 @@ describe("UT-CONSOLE-173-PC-SCREEN: policy-context screen", () => {
     });
     view.rerender(<PolicyContextScreen route={route} access={access} navigate={navigate} readPolicyContext={second} />);
     expect(screen.getByText(/Policy-context read: Loading/i)).toBeInTheDocument();
-    expect(screen.queryByText("Source: policy-configmaps")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Source: policy-configmaps/)).not.toBeInTheDocument();
   });
 
   it("is read-only: no policy test/edit/deploy/save/restart affordances", async () => {
@@ -186,6 +186,25 @@ describe("UT-CONSOLE-173-PC-SCREEN: policy-context screen", () => {
       fireEvent.click(screen.getByRole("link", { name: "Back to policies" }), modifiers);
     }
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("settles to the honest unavailable state when the reader is absent, including after a successful read", async () => {
+    const route = parseConsoleRoute("/policies/context");
+    if (route === null) throw new Error("route did not parse");
+    const first = () => Promise.resolve({ status: "ready", data: readyData() } as PolicyContextReadOutcome);
+    const view = render(<PolicyContextScreen route={route} access={access} navigate={vi.fn()} readPolicyContext={first} />);
+    await waitFor(() => expect(screen.getByText("Source: policy-configmaps · Observed: " + RFC3339)).toBeInTheDocument());
+    view.rerender(<PolicyContextScreen route={route} access={access} navigate={vi.fn()} />);
+    expect(screen.getByText(/Policy-context read: Unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/The policy-context read is not wired in this host/i)).toBeInTheDocument();
+    // No retry affordance without a reader to retry.
+    expect(screen.queryByRole("button", { name: /Retry Policy-context read/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Source: policy-configmaps/)).not.toBeInTheDocument();
+  });
+
+  it("fails closed when the reader throws synchronously", async () => {
+    renderScreen({ read: (() => { throw new Error("sync boom"); }) as () => Promise<PolicyContextReadOutcome> });
+    await waitFor(() => expect(screen.getByText(/Policy-context read: Unavailable/i)).toBeInTheDocument());
   });
 
   it("renders an evaluation without a case reference without fabricating a link", async () => {

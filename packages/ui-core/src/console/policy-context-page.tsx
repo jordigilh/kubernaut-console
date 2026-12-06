@@ -47,7 +47,10 @@ function ThresholdFields({ engine }: { engine: PolicyEngineContextRecord }) {
   if (engine.type === "signalProcessing") {
     return <p>Threshold: Not applicable — this engine has no approval threshold.</p>;
   }
-  return <p>Threshold: {engine.threshold === undefined ? "Unknown" : `${engine.threshold.value.toFixed(2)} · confidence`}</p>;
+  // The wire value's own significant digits are preserved — no rounding, no
+  // invented precision; unknown stays unknown and schema constants never
+  // appear as copy.
+  return <p>Threshold: {engine.threshold === undefined ? "Unknown" : `${engine.threshold.value} · confidence`}</p>;
 }
 
 function HealthFields({ engine }: { engine: PolicyEngineContextRecord }) {
@@ -100,11 +103,16 @@ export function PolicyContextScreen({ route, access, navigate, readPolicyContext
     }
     let cancelled = false;
     setLive({ read: readPolicyContext, nonce: retryNonce, outcome: { status: "loading" } });
-    readPolicyContext().then((outcome) => {
-      if (!cancelled) setLive({ read: readPolicyContext!, nonce: retryNonce, outcome });
-    }).catch(() => {
-      if (!cancelled) setLive({ read: readPolicyContext!, nonce: retryNonce, outcome: { status: "unavailable", message: "Policy-context read failed." } });
-    });
+    // A synchronous throw from the reader itself is handled by the same
+    // fail-closed path as a rejected promise.
+    Promise.resolve()
+      .then(() => readPolicyContext!())
+      .then((outcome) => {
+        if (!cancelled) setLive({ read: readPolicyContext!, nonce: retryNonce, outcome });
+      })
+      .catch(() => {
+        if (!cancelled) setLive({ read: readPolicyContext!, nonce: retryNonce, outcome: { status: "unavailable", message: "Policy-context read failed." } });
+      });
     return () => {
       cancelled = true;
     };
@@ -117,8 +125,14 @@ export function PolicyContextScreen({ route, access, navigate, readPolicyContext
 
   // An outcome is only usable for the read identity that produced it: during
   // the render between a read change and its effect, the previous outcome
-  // renders as loading — never as plausible data for the new read.
-  const current: PolicyContextReadOutcome = live !== null && live.read === readPolicyContext && live.nonce === retryNonce ? live.outcome : { status: "loading" };
+  // renders as loading — never as plausible data for the new read. An absent
+  // reader (including one withdrawn after a successful read) settles to the
+  // honest unavailable state instead of a perpetual loading.
+  const current: PolicyContextReadOutcome = readPolicyContext === undefined
+    ? { status: "unavailable", message: "The policy-context read is not wired in this host." }
+    : live !== null && live.read === readPolicyContext && live.nonce === retryNonce
+      ? live.outcome
+      : { status: "loading" };
   const data = current.data;
   const hubPath = formatConsoleRoute("governance.policies");
 
@@ -132,7 +146,7 @@ export function PolicyContextScreen({ route, access, navigate, readPolicyContext
         provenance: data !== undefined ? { source: "policy-configmaps", observedAt: data.observedAt } : undefined,
         message: current.message,
       }}
-      onRetry={current.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
+      onRetry={current.status === "unavailable" && readPolicyContext !== undefined ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
     >
       {data !== undefined && <p>Freshness: {data.freshness.state} (as of {data.freshness.asOf}) · Completeness: {data.completeness}</p>}
       {data !== undefined && <div className="kn-console-policy-context-grid">

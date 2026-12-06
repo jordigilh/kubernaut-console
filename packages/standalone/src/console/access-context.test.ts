@@ -42,6 +42,12 @@ describe("UT-CONSOLE-173-ACCESS-READER: standalone access-context reader", () =>
     expect(outcome).toEqual({ status: "unavailable", message: "The identity source is temporarily unavailable." });
   });
 
+  it("bounds a stalled identity read so the screen cannot hang, failing closed as unavailable", async () => {
+    const getUser = () => new Promise(() => { /* never resolves */ });
+    const outcome = await createAccessContextReader({ getUser }, { timeoutMs: 5 })();
+    expect(outcome).toEqual({ status: "unavailable", message: "The identity source is temporarily unavailable." });
+  });
+
   it("fails closed to unavailable on superseded and unexpected failures", async () => {
     const superseded = await createAccessContextReader({ getUser: vi.fn().mockRejectedValue(new AuthenticationSupersededError()) })();
     expect(superseded).toEqual({ status: "unavailable", message: "The access context could not be read." });

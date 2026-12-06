@@ -15,6 +15,7 @@
 // adapter.
 
 import type { FetchFn } from "../providers/config";
+import { AuthenticationUnavailableError } from "../providers/auth";
 import type { ReadStatus } from "./foundation";
 
 export const POLICY_CONTEXT_PATH = "/api/v1/console/policies/context";
@@ -371,9 +372,14 @@ export function createPolicyContextRead({ getToken, fetchImpl = globalThis.fetch
         let acquired: string | null;
         try {
           acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
-        } catch {
+        } catch (error) {
           if (overdue()) {
             return outcome("unavailable", "Policy-context read timed out.");
+          }
+          // A temporarily unavailable auth dependency is not a denial: the
+          // read stays honestly unavailable (retryable), not forbidden.
+          if (error instanceof AuthenticationUnavailableError) {
+            return outcome("unavailable", "Authentication is temporarily unavailable for the policy-context read.");
           }
           return outcome("forbidden", "Authentication is required for the policy-context read.");
         }

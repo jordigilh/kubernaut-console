@@ -84,7 +84,7 @@ test("policy context renders the frozen two-engine projection with read-only dis
   await page.goto("/policies/context");
   await expect(page.getByRole("heading", { name: /AIAnalysis \(approval\.rego\)/i, level: 2 })).toBeVisible();
   await expect(page.getByRole("heading", { name: /SignalProcessing \(policy\.rego\)/i, level: 2 })).toBeVisible();
-  await expect(page.getByText("Threshold: 0.80 · confidence")).toBeVisible();
+  await expect(page.getByText("Threshold: 0.8 · confidence")).toBeVisible();
   await expect(page.getByText(/Health: unknown — never treated as healthy/i)).toBeVisible();
   // Least-privilege case link: navigates the console audit route, never the
   // raw server link.

@@ -19,10 +19,20 @@ import {
 
 export type AccessContextReader = () => Promise<AccessContextReadOutcome>;
 
-export function createAccessContextReader(provider: Pick<KubernautAuthProvider, "getUser">): AccessContextReader {
+/** Bound on the host identity read so a stalled userinfo fetch cannot hang the access screen. */
+const DEFAULT_ACCESS_CONTEXT_TIMEOUT_MS = 10_000;
+
+export function createAccessContextReader(provider: Pick<KubernautAuthProvider, "getUser">, options: { timeoutMs?: number } = {}): AccessContextReader {
+  const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_ACCESS_CONTEXT_TIMEOUT_MS);
   return async () => {
+    // The provider's own getUser may have no deadline (its single-flight
+    // promise keeps running for the chat path); the screen read is bounded
+    // independently and fails closed as an auth dependency failure.
+    const deadline = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new AuthenticationUnavailableError("identity read timed out")), timeoutMs);
+    });
     try {
-      const user = await provider.getUser();
+      const user = await Promise.race([provider.getUser(), deadline]);
       return {
         status: "ready",
         data: {
