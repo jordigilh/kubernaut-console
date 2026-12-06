@@ -60,6 +60,18 @@ fi
 target_kubectl() { kubectl_with_timeout --kubeconfig "$TARGET_KUBECONFIG" "$@"; }
 target_kubectl_wait() { kubectl_with_wait_timeout --kubeconfig "$TARGET_KUBECONFIG" "$@"; }
 
+# Fleet mode runs two kind clusters on one runner and the memory-eater
+# fixtures consume real node memory as they ramp; rollouts that come
+# after several of them can starve (run 47580448701 fleet: the LAST
+# crashloop fixture timed out at the 180s bound while the same fixture
+# passes on the local cluster every run). Widen the rollout bound in
+# fleet mode.
+if [[ "$MODE" == "fleet" ]]; then
+  ROLLOUT_TIMEOUT=600s
+else
+  ROLLOUT_TIMEOUT=180s
+fi
+
 create_namespace() {
   # $2 (optional): kubernaut.ai/environment value for selection-capable
   # fixtures. Omit it for inert fixtures: SP then classifies environment
@@ -86,7 +98,7 @@ apply_retargeted() {
 
 wait_deployment() {
   local namespace="$1" name="$2"
-  target_kubectl_wait rollout status "deployment/${name}" -n "$namespace" --timeout=180s >/dev/null
+  target_kubectl_wait rollout status "deployment/${name}" -n "$namespace" --timeout="$ROLLOUT_TIMEOUT" >/dev/null
 }
 
 setup_crashloop() {
@@ -181,9 +193,12 @@ chmod 600 "$STATE_FILE"
   echo "export LIVE_E2E_FIXTURE_MODE=${MODE}"
 } >> "$STATE_FILE"
 
-while IFS='|' read -r base type; do
-  [[ -z "$base" || "$base" == \#* ]] && continue
-  namespace="${base}-${SUFFIX}"
+# Two passes over the fixture list: memory-eaters ramp node memory
+# consumption continuously once started, so provision them LAST — every
+# other fixture rolls out first on a quiet node (run 47580448701 fleet:
+# a crashloop rollout timed out after four memory-eaters had ramped).
+provision_fixture() {
+  local base="$1" type="$2" namespace="${1}-${SUFFIX}"
   case "$type" in
     crashloop)
       echo "==> Provisioning crashloop fixture ${namespace}"
@@ -199,7 +214,7 @@ while IFS='|' read -r base type; do
       ;;
     none)
       echo "==> No fixture required for ${namespace}"
-      continue
+      return
       ;;
     *)
       echo "error: unknown fixture type ${type} for ${base}" >&2
@@ -207,6 +222,18 @@ while IFS='|' read -r base type; do
       ;;
   esac
   echo "# ${base} -> ${namespace}" >> "$STATE_FILE"
+}
+
+while IFS='|' read -r base type; do
+  [[ -z "$base" || "$base" == \#* ]] && continue
+  [[ "$type" == "memory-eater" ]] && continue
+  provision_fixture "$base" "$type"
+done < "$FIXTURES_LIST"
+
+while IFS='|' read -r base type; do
+  [[ -z "$base" || "$base" == \#* ]] && continue
+  [[ "$type" == "memory-eater" ]] || continue
+  provision_fixture "$base" "$type"
 done < "$FIXTURES_LIST"
 
 echo "Fixtures ready on ${MODE} target cluster; state file: ${STATE_FILE}"
