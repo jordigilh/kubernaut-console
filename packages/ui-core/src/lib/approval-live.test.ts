@@ -20,6 +20,9 @@ function pendingDetailDto(overrides: Record<string, unknown> = {}): Record<strin
     namespace: "kubernaut-system",
     remediation_request: "rr-1",
     decision: "Pending",
+    // kubernaut#2760 (DD-AF-018): the reviewed-content binding token the
+    // decide path must forward to kubernaut_approve.
+    review_token: "review-tok-1",
     required_by: "2027-01-01T00:00:00Z",
     expired: false,
     workflow_confidence: 0.9,
@@ -234,6 +237,8 @@ describe("approval-live read/list error classification (verified markers only)",
 describe("approval-live decide classification and acceptance", () => {
   it("accepts on decision-only identity with server-recorded attribution", async () => {
     const call = vi.fn()
+      // decide() pre-reads the request for its review_token (kubernaut#2760).
+      .mockResolvedValueOnce(toolResult(pendingDetailDto()))
       .mockResolvedValueOnce(toolResult({ status: "Approved", message: "ok" }))
       .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Approved", decided_by: "op-a", decided_at: "2026-12-02T10:00:00Z" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
@@ -249,23 +254,27 @@ describe("approval-live decide classification and acceptance", () => {
       expect(result.receipt.decidedAt).toBe("2026-12-02T10:00:00Z");
     }
     // The write is verified by an authoritative reread, not the tool result.
-    expect(call).toHaveBeenCalledTimes(2);
-    expect(call.mock.calls[1][0]).toBe("kubernaut_get_approval_request");
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(call.mock.calls[0][0]).toBe("kubernaut_get_approval_request");
+    expect(call.mock.calls[1][0]).toBe("kubernaut_approve");
+    expect(call.mock.calls[2][0]).toBe("kubernaut_get_approval_request");
   });
 
   it("sends only the name-based wire contract (never an override)", async () => {
     const call = vi.fn()
+      .mockResolvedValueOnce(toolResult(pendingDetailDto()))
       .mockResolvedValueOnce(toolResult({ status: "Approved" }))
       .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Approved", decided_by: "op-a" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
     await adapter.decide(decisionInput("rar-rr-1"));
-    const approveArgs = call.mock.calls[0];
+    const approveArgs = call.mock.calls[1];
     expect(approveArgs[0]).toBe("kubernaut_approve");
-    expect(approveArgs[1]).toEqual({ rar_name: "rar-rr-1", decision: "Approved", reason: "Recorded justification" });
+    expect(approveArgs[1]).toEqual({ rar_name: "rar-rr-1", decision: "Approved", reason: "Recorded justification", review_token: "review-tok-1" });
   });
 
   it("conflicts when the reread records a different terminal decision", async () => {
     const call = vi.fn()
+      .mockResolvedValueOnce(toolResult(pendingDetailDto()))
       .mockResolvedValueOnce(toolResult({ status: "Rejected" }))
       .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Rejected", decided_by: "someone-else" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
@@ -276,6 +285,7 @@ describe("approval-live decide classification and acceptance", () => {
 
   it("returns unknown when the reread is still pending (no replay)", async () => {
     const call = vi.fn()
+      .mockResolvedValueOnce(toolResult(pendingDetailDto()))
       .mockResolvedValueOnce(toolResult({ status: "Approved" }))
       .mockResolvedValueOnce(toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
@@ -286,6 +296,7 @@ describe("approval-live decide classification and acceptance", () => {
 
   it("returns unknown-blocked when the post-write reread is a non-data state", async () => {
     const call = vi.fn()
+      .mockResolvedValueOnce(toolResult(pendingDetailDto()))
       .mockResolvedValueOnce(toolResult({ status: "Approved" }))
       .mockResolvedValueOnce(errorResult(-1, "boom")) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
@@ -310,6 +321,7 @@ describe("approval-live decide classification and acceptance", () => {
       // Unknown-class outcomes reread before reporting: the reread finds the
       // request still pending, so the outcome stays unresolved-but-known.
       const call = vi.fn()
+        .mockResolvedValueOnce(toolResult(pendingDetailDto()))
         .mockResolvedValueOnce(result)
         .mockResolvedValueOnce(toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
       const adapter = createApprovalLiveAdapter({ call, onAuthLost });

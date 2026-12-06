@@ -95,6 +95,10 @@ export interface ApprovalRequest {
   alternativesConsidered?: Array<{ approach: string; prosCons: string }>;
   policyEvaluation?: { policyName: string; matchedRules: string[]; decision: string };
   requiredBy: string;
+  /** Binds the decision to the reviewed RAR instance and content
+   * (kubernaut#2760 / DD-AF-018): kubernaut_approve requires the
+   * review_token returned by kubernaut_get_approval_request. */
+  reviewToken?: string;
 }
 
 export interface ApprovalResolution {

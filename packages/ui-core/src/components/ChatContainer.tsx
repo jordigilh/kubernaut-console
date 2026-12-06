@@ -222,6 +222,11 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
 
   const [approvalDenied, setApprovalDenied] = useState(false);
   const approvalFetchedRef = useRef<string | null>(null);
+  // kubernaut#2760 (DD-AF-018): the review_token returned by
+  // kubernaut_get_approval_request when the card was rendered. Every
+  // kubernaut_approve decision must name the reviewed instance and
+  // content, so keep the token next to the fetch that read it.
+  const approvalReviewTokensRef = useRef<Record<string, string>>({});
   const clearConversation = useCallback(() => {
     // Cancel any pending debounced draft save before clearing: its callback
     // would otherwise write the old transcript under the new conversation id.
@@ -231,6 +236,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       // The unsent draft intentionally survives a successful reset — pinned
       // by IT-CONSOLE-170-004 (the retry flow depends on it).
       approvalFetchedRef.current = null;
+      approvalReviewTokensRef.current = {};
       setApprovalDenied(false);
       setCancellingInvestigation(false);
       setInvestigationCancelled(false);
@@ -298,7 +304,11 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         evidenceCollected: (data.evidenceCollected ?? data.evidence_collected) as string[] | undefined,
         policyEvaluation: (data.policyEvaluation ?? data.policy_evaluation) as ApprovalRequest["policyEvaluation"],
         requiredBy: (data.requiredBy as string) ?? (data.required_by as string) ?? new Date(Date.now() + 300_000).toISOString(),
+        reviewToken: (data.review_token as string) ?? (data.reviewToken as string) ?? undefined,
       };
+      if (approvalData.reviewToken) {
+        approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+      }
       setMessages((prev) => {
         // #115: converge onto the same message the chat SSE artifact stream
         // (useChat's "approval_request" handling) would update in place,
@@ -560,6 +570,10 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         rar_name: rarName,
         decision: "Approved",
         reason,
+        // kubernaut#2760 (DD-AF-018): the decision must name the reviewed
+        // RAR instance and content — pass the token captured when the card
+        // was rendered via kubernaut_get_approval_request.
+        review_token: approvalReviewTokensRef.current[rarName],
       }, mcpOptions);
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
       if (res.error) {
@@ -583,6 +597,9 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         rar_name: rarName,
         decision: "Rejected",
         reason,
+        // kubernaut#2760 (DD-AF-018): same reviewed-content binding as the
+        // approve path — the token captured at card render time.
+        review_token: approvalReviewTokensRef.current[rarName],
       }, mcpOptions);
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
       if (res.error) {
