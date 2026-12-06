@@ -71,6 +71,10 @@ if [[ "$MODE" == "fleet" ]]; then
 else
   ROLLOUT_TIMEOUT=180s
 fi
+# The kubectl process watchdog must exceed the rollout bound or it kills a
+# legitimately waiting rollout first (run 47611382058 fleet: the memory-eater
+# rollout was killed at the 240s process bound while its --timeout was 600s).
+export KIND_KUBECTL_WAIT_PROCESS_TIMEOUT_SECONDS=$(( ${ROLLOUT_TIMEOUT%s} + 60 ))
 
 create_namespace() {
   # $2 (optional): kubernaut.ai/environment value for selection-capable
@@ -151,6 +155,15 @@ setup_memory_eater() {
   sed "s/demo-telemetry/${namespace}/g" \
     "$SCENARIOS_DIR/scenarios/memory-leak/manifests/prometheus-rule.yaml" \
     | target_kubectl apply -f - >/dev/null
+  # Fleet mode runs two kind clusters on one runner and the memory-eaters
+  # are the dominant load (run 47611382058 fleet: with 2 replicas x 5-6
+  # namespaces, the node ran out of memory to START containers and the
+  # last eater's rollout could never complete — RunContainerError in the
+  # spoke kubelet log). One replica still fires the Prometheus prediction
+  # (the rule keys on the pod's utilization trend, not replica count).
+  if [[ "$MODE" == "fleet" ]]; then
+    target_kubectl scale deployment memory-eater -n "$namespace" --replicas=1 >/dev/null
+  fi
   wait_deployment "$namespace" memory-eater
 }
 
