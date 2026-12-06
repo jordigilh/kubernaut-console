@@ -24,6 +24,10 @@
 .kn-foundation-more { display: none; }
 .kn-foundation-main { min-width: 0; width: 100%; max-width: 1180px; margin: 0 auto; padding: 1.5rem; }
 .kn-foundation-read { overflow-wrap: anywhere; }
+/* #243: the policy-source disclosure keeps long Rego lines inside the
+   disclosure — the <pre> scrolls horizontally on narrow screens instead of
+   overflowing the page, preserving source whitespace. */
+.kn-console-policy-source pre { overflow-x: auto; max-width: 100%; }
 .kn-investigation-fixture li { margin-block: 1rem; }
 .kn-investigation-fixture button { margin: .25rem; padding: .5rem; font: inherit; }
 .kn-investigation-fixture dd { margin: 0 0 .5rem; }

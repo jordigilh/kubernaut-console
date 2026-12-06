@@ -455,6 +455,110 @@ describe("ApprovalsSessionManager notification dispatch and fence retry", () => 
     manager.dispose();
   });
 
+  // #243 CodeRabbit (major): an incarnation fence raised while a
+  // notification revalidation is pending must preserve the auth
+  // restriction — a null-incarnation observation must not turn the demoted
+  // verifying session into a readable incarnation-only fence before
+  // getUser() settles. A successful verification lifts the preserved auth
+  // cause again.
+  it("keeps the auth cause when an incarnation fence interrupts a pending revalidation, then lifts it on success", async () => {
+    const { provider, getUser, resolve } = deferredProvider();
+    const { factory, state } = scriptedClient([{}]);
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: true, createClient: factory });
+    manager.start();
+    resolve(user());
+    await settle();
+    if (manager.getSnapshot().phase !== "active") throw new Error("expected active");
+
+    // The notification revalidation demotes; its getUser stays in flight.
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", nonce: "n1" }),
+    }));
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect(manager.getSnapshot().phase).toBe("verifying");
+
+    // An outstanding approvals response reports a null incarnation while
+    // the revalidation is pending: the replacing fence must carry the auth
+    // cause (reads stay gated), not become a readable incarnation-only
+    // fence.
+    state.observer?.(null);
+    const fenced = manager.getSnapshot();
+    if (fenced.phase !== "fenced") throw new Error("expected fence");
+    expect([...fenced.causes].sort()).toEqual(["auth", "incarnation"]);
+
+    // The revalidation's success is stale (the fence bumped the epoch), so
+    // a fresh verification runs; its success lifts the preserved auth
+    // cause and returns the readable incarnation-only fence.
+    resolve(user());
+    await settle();
+    expect(getUser).toHaveBeenCalledTimes(3);
+    resolve(user());
+    await settle();
+    const after = manager.getSnapshot();
+    if (after.phase !== "fenced") throw new Error("expected incarnation fence after recovery");
+    expect([...after.causes]).toEqual(["incarnation"]);
+    manager.dispose();
+  });
+
+  // #243 CodeRabbit: the demoted-from restore must publish the CURRENT
+  // adapter — an incarnation change observed during the revalidation
+  // replaces the client, and restoring the captured snapshot would publish
+  // an invalidated client as the active session.
+  it("restores the active session with the current adapter when the incarnation changed during the revalidation", async () => {
+    const { provider, resolve, reject } = deferredProvider();
+    // Versioned clients: an invalidated client rejects every call, so the
+    // restored adapter is proven current by a successful read.
+    const state: { observer?: (incarnation: string | null) => void; clients: number; lastCallClient: number } = { clients: 0, lastCallClient: -1 };
+    const factory = (options: { onBackendIncarnation: (incarnation: string | null) => void }) => {
+      state.clients += 1;
+      const id = state.clients;
+      let invalidated = false;
+      state.observer = options.onBackendIncarnation;
+      return {
+        call: async () => {
+          if (invalidated) throw new Error("MCP client invalidated");
+          state.lastCallClient = id;
+          return { result: { content: [{ type: "text", text: "{}" }] } };
+        },
+        invalidate: () => { invalidated = true; },
+      };
+    };
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: true, createClient: factory });
+    manager.start();
+    resolve(user());
+    await settle();
+    if (manager.getSnapshot().phase !== "active") throw new Error("expected active");
+    expect(state.clients).toBe(1);
+
+    // The notification revalidation demotes; its getUser stays in flight.
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", nonce: "n1" }),
+    }));
+    expect(manager.getSnapshot().phase).toBe("verifying");
+
+    // An outstanding approvals response reports a CHANGED backend
+    // incarnation: the client is replaced (the old one invalidated) while
+    // the phase stays verifying — the replacement is not yet published.
+    state.observer?.("incarnation-a");
+    state.observer?.("incarnation-b");
+    expect(state.clients).toBe(2);
+    expect(manager.getSnapshot().phase).toBe("verifying");
+
+    // The revalidation fails transiently: the restore publishes the active
+    // session built from the CURRENT fields, so its adapter is the
+    // replacement client — a read through it succeeds.
+    reject(new AuthenticationUnavailableError("HTTP 503"));
+    await settle();
+    const restored = manager.getSnapshot();
+    if (restored.phase !== "active") throw new Error("expected restored active session");
+    expect(restored.reverifyNote).toContain("could not be re-verified");
+    await restored.adapter.list();
+    expect(state.lastCallClient).toBe(2);
+    manager.dispose();
+  });
+
   // #243 CodeRabbit: a transient failure of that revalidation is no
   // evidence of an identity change — the incarnation-only fence returns.
   it("restores the incarnation-only fence when the revalidation over it fails transiently", async () => {

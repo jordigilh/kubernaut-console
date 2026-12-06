@@ -136,6 +136,14 @@ export class ApprovalsSessionManager {
   private disposed = false;
   /** Bumped by every fence episode; stale-epoch verification results cannot lift a fence raised after they started. */
   private fenceEpoch = 0;
+  /**
+   * #243: notification revalidations currently in flight. A fence raised
+   * while one is pending must preserve the auth restriction (the replacing
+   * fence carries the auth cause) so reads stay gated until a verification
+   * completes; an incarnation-only fence with nothing pending stays
+   * readable.
+   */
+  private pendingAuthRevalidations = 0;
 
   constructor(options: ApprovalsSessionOptions) {
     this.provider = options.provider;
@@ -231,15 +239,24 @@ export class ApprovalsSessionManager {
     // start fresh provider calls instead of joining the pre-fence flight.
     this.fenceEpoch += 1;
     this.provider.beginNewFlight?.();
+    // #243: while a notification revalidation is pending, the replacing
+    // fence must not clear the auth restriction (e.g. a null-incarnation
+    // observation must not turn a demoted verifying session into a
+    // readable incarnation-only fence before getUser() settles): the auth
+    // cause is carried into the new fence. With nothing pending, the
+    // fence's own causes stand unchanged.
+    const effective: ReadonlySet<ApprovalsFenceCause> = this.pendingAuthRevalidations > 0
+      ? new Set([...causes, "auth"])
+      : causes;
     const current = this.snapshot;
     if (current.phase === "fenced") {
       // Per-episode once-only latch: merge causes, keep the first message.
-      const merged = new Set([...current.causes, ...causes]);
+      const merged = new Set([...current.causes, ...effective]);
       if (merged.size === current.causes.size) return;
       this.setSnapshot({ phase: "fenced", causes: merged, message: current.message });
       return;
     }
-    this.setSnapshot({ phase: "fenced", causes: new Set(causes), message });
+    this.setSnapshot({ phase: "fenced", causes: new Set(effective), message });
   }
 
   private liftCause(cause: ApprovalsFenceCause): void {
@@ -395,6 +412,15 @@ export class ApprovalsSessionManager {
    */
   private async verify(options: { revalidate?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
+    if (options.revalidate) this.pendingAuthRevalidations += 1;
+    try {
+      await this.verifyInner(options);
+    } finally {
+      if (options.revalidate) this.pendingAuthRevalidations -= 1;
+    }
+  }
+
+  private async verifyInner(options: { revalidate?: boolean }): Promise<void> {
     let demotedFrom: Extract<ApprovalsSessionSnapshot, { phase: "active" }> | null = null;
     let gatedAuthCause = false;
     if (options.revalidate) {
@@ -448,8 +474,19 @@ export class ApprovalsSessionManager {
         } else if (demotedFrom) {
           // #243: the revalidation gave no evidence of a session change, so
           // the last verified session returns with the transient note — the
-          // same semantics as the user-initiated retry path.
-          this.setSnapshot({ ...demotedFrom, reverifyNote: "Identity could not be re-verified; showing the last verified session." });
+          // same semantics as the user-initiated retry path. The snapshot is
+          // rebuilt from the CURRENT manager fields: an incarnation change
+          // observed during the revalidation may have replaced the adapter,
+          // and restoring the captured one would publish an invalidated
+          // client as active.
+          if (!this.user || !this.generation || !this.activeAdapter) return;
+          this.setSnapshot({
+            phase: "active",
+            reviewer: this.reviewerActor(),
+            generation: this.generation!,
+            adapter: this.adapterForActive(),
+            reverifyNote: "Identity could not be re-verified; showing the last verified session.",
+          });
         } else if (gatedAuthCause) {
           // #243: a transient failure is no evidence of an identity change:
           // the incarnation-only fence returns (the transient auth cause is
