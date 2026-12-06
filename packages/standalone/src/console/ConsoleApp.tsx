@@ -149,11 +149,13 @@ export function ConsoleApp({
   // - investigations reads keep their stronger service-level auth-lifecycle
   //   fence (#171, fenceInvestigationsReadService) in addition to the
   //   remount;
-  // - workflows reads CONTINUE during unverified phases: the page owns a
-  //   module-stable default HTTP adapter (#113 design), so withdrawing the
-  //   host read cannot fence that screen — same-origin GET with honest
-  //   fail-closed states and no cross-session persistence via the remount.
-  //   Host-owning that default adapter is the tracked follow-up.
+  // - workflows reads CONTINUE during unverified phases: the page falls
+  //   back to its own ungated module-stable default HTTP adapter (#113
+  //   design) whenever the read prop is absent, so withdrawing the
+  //   host-injected adapter only swaps in the identical default —
+  //   same-origin GET with honest fail-closed states and no cross-session
+  //   persistence via the remount. Host-owning that default adapter (read
+  //   absent ⇒ honest not-live-ready) is the tracked follow-up #252.
   const snapshot = approvals?.snapshot;
   const authVerified = snapshot === undefined
     || snapshot.phase === "active"

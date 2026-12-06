@@ -822,17 +822,25 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     };
     window.history.replaceState(null, "", "/audit");
     const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} auditAdapter={auditAdapter} />);
-    // While verified, the live audit surface mounts (reads are
-    // user-initiated, so none has fired yet).
+    // While verified, the live audit surface mounts and a user-initiated
+    // read fires (proving the read path works pre-fence).
     await waitFor(() => expect(screen.getByLabelText("Query by correlation ID")).toBeVisible());
     expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-live-1" } });
+    await act(async () => {
+      screen.getByRole("button", { name: "Read lifecycle" }).click();
+    });
+    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible());
+    expect(auditAdapter.read).toHaveBeenCalledTimes(1);
 
     // Auth fence: the adapter is withdrawn — the honest not-live-ready
-    // state renders and a user-initiated read can no longer fire.
+    // state renders and the read affordance is gone, so a second
+    // user-initiated read cannot fire.
     view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} auditAdapter={auditAdapter} />);
     await waitFor(() => expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument());
     expect(screen.queryByLabelText("Query by correlation ID")).not.toBeInTheDocument();
-    expect(auditAdapter.read).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Read lifecycle" })).not.toBeInTheDocument();
+    expect(auditAdapter.read).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the host reads available through an incarnation-only fence", async () => {
