@@ -455,6 +455,49 @@ describe("ApprovalsSessionManager notification dispatch and fence retry", () => 
     manager.dispose();
   });
 
+  // #243 CodeRabbit (round 5): a notification revalidation must not join a
+  // getUser() flight that started before the notification. A deferred
+  // pre-notification flight resolving with the previous identity must
+  // neither be joined nor restore/publish the session; a fresh
+  // post-notification verification owns the outcome.
+  it("starts a fresh verification across the notification boundary and discards earlier completions", async () => {
+    const deferreds: Array<{ resolve: (value: KubernautUser) => void; reject: (error: Error) => void }> = [];
+    const getUser = vi.fn(() => new Promise<KubernautUser>((resolve, reject) => { deferreds.push({ resolve, reject }); }));
+    const raw: KubernautAuthProvider = { getToken: async () => "", getUser };
+    const wrapper = createSingleFlightAuthProvider(raw);
+    const manager = new ApprovalsSessionManager({ provider: wrapper, requireBackendIncarnation: false });
+
+    // The manager's initial verification is in flight when the
+    // notification lands (its getUser is the pre-notification flight).
+    manager.start();
+    expect(getUser).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", nonce: "n1" }),
+    }));
+    // The revalidation begins a FRESH flight across the boundary instead
+    // of joining the pre-notification one.
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect(manager.getSnapshot().phase).toBe("verifying");
+
+    // The pre-notification flight now resolves with the PREVIOUS identity:
+    // the earlier verification is discarded — it must not publish the old
+    // active generation and re-enable the readers.
+    deferreds[0].resolve(user({ authSession: "sid-old" }));
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("verifying");
+
+    // The fresh post-notification verification resolves with the new
+    // identity and owns the outcome.
+    deferreds[1].resolve(user({ authSession: "sid-new" }));
+    await settle();
+    const snapshot = manager.getSnapshot();
+    if (snapshot.phase !== "active") throw new Error("expected active after fresh verification");
+    expect(snapshot.generation).toBe("iss\u0000sub-op-b\u0000sid-new");
+    manager.dispose();
+  });
+
   // #243 CodeRabbit (major): an incarnation fence raised while a
   // notification revalidation is pending must preserve the auth
   // restriction — a null-incarnation observation must not turn the demoted

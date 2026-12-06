@@ -144,6 +144,14 @@ export class ApprovalsSessionManager {
    * readable.
    */
   private pendingAuthRevalidations = 0;
+  /**
+   * #243: bumped by every notification revalidation. Verifications that
+   * started before a newer revalidation (including flights joined from
+   * before the notification) are discarded: their pre-boundary completions
+   * must not publish or restore a session — the newest verification owns
+   * the outcome.
+   */
+  private verificationEpoch = 0;
 
   constructor(options: ApprovalsSessionOptions) {
     this.provider = options.provider;
@@ -424,6 +432,15 @@ export class ApprovalsSessionManager {
     let demotedFrom: Extract<ApprovalsSessionSnapshot, { phase: "active" }> | null = null;
     let gatedAuthCause = false;
     if (options.revalidate) {
+      // #243: a notification is a session boundary for verification. The
+      // revalidation must not join a getUser() flight that started before
+      // the notification (the chat's verification, an access-context read
+      // or a retry already in flight): begin a fresh flight, and bump the
+      // verification epoch so verifications still running from before the
+      // boundary are discarded — their pre-boundary completions cannot
+      // publish or restore a session.
+      this.verificationEpoch += 1;
+      this.provider.beginNewFlight?.();
       const current = this.snapshot;
       if (current.phase === "active") {
         demotedFrom = current;
@@ -445,11 +462,13 @@ export class ApprovalsSessionManager {
     // success must not lift the fence, and the session must re-verify
     // across the boundary before it can return to active.
     const epochAtStart = this.fenceEpoch;
+    const verificationEpochAtStart = this.verificationEpoch;
     let user: KubernautUser;
     try {
       user = await this.provider.getUser();
     } catch (error) {
       if (this.disposed) return;
+      if (verificationEpochAtStart !== this.verificationEpoch) return; // a newer verification owns the outcome
       if (error instanceof AuthenticationSupersededError) return; // a newer verification owns the outcome
       if (error instanceof AuthenticationRequiredError) {
         if (!this.generation) {
@@ -504,6 +523,12 @@ export class ApprovalsSessionManager {
       return;
     }
     if (this.disposed) return;
+    if (verificationEpochAtStart !== this.verificationEpoch) {
+      // This verification began before a newer revalidation (a session
+      // boundary): its pre-boundary result is discarded — the newest
+      // verification owns the outcome.
+      return;
+    }
     if (epochAtStart !== this.fenceEpoch) {
       // This verification began before a fence episode was raised: discard
       // its (possibly pre-sign-out) success and re-verify across the
