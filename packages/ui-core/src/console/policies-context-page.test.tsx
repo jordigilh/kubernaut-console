@@ -117,6 +117,16 @@ describe("UT-CONSOLE-234-020: policy-context live read", () => {
     expect(screen.getByText(/operator-authored decision logic, shown read-only/)).toBeInTheDocument();
   });
 
+  it("renders data-bearing partial and stale states with their honest labels", async () => {
+    for (const status of ["partial", "stale"] as const) {
+      renderContextPage({ readPolicyContext: vi.fn().mockResolvedValue(readyContext({ status })) });
+      await waitFor(() => expect(screen.getByText(`Policy-context read: ${status === "partial" ? "Partial" : "Stale"}`)).toBeInTheDocument());
+      // A degraded read keeps its data and provenance, honestly labeled.
+      expect(screen.getAllByText(/Engine health: Degraded/).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/Source: policy-context read · Observed: 2026-12-02T12:00:00Z/).length).toBeGreaterThan(0);
+    }
+  });
+
   it("renders an honest empty state without synthesizing engine data", async () => {
     renderContextPage({ readPolicyContext: vi.fn().mockResolvedValue({ status: "empty", message: "The policy-context projection is empty." }) });
     await waitFor(() => expect(screen.getByText(/No results/)).toBeInTheDocument());

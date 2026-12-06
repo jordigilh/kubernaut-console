@@ -199,6 +199,17 @@ describe("UT-CONSOLE-234-010: policy-context read", () => {
     expect(outcome.data?.engines[0]?.recentEvaluations[0]?.caseId).toBeUndefined();
     expect(outcome.data?.engines[0]?.recentEvaluations[0]?.caseLink).toBeUndefined();
   });
+
+  it("rejects a caseLink that is not a uri-reference (spaces or control characters)", async () => {
+    for (const caseLink of ["has space", "con\ttrol", "nl\nchar"]) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({
+        engines: [engineContext({ recentEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", caseLink }] }), signalEngine()],
+      })));
+      const outcome = await readPolicyContext({ fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
 });
 
 describe("UT-CONSOLE-234-011: host wiring factory", () => {

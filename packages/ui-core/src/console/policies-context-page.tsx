@@ -59,7 +59,7 @@ function EngineStrip({ engine }: { engine: PolicyEngineContextRecord }) {
   return <section className="kn-console-policy-context-engine" data-engine={engine.type}>
     <h3>{ENGINE_NAMES[engine.type]}</h3>
     <p>Engine health: {engine.health.status === "healthy" ? "Healthy" : engine.health.status === "degraded" ? "Degraded" : "Unknown"}</p>
-    <p>Health source: {engine.health.source}{engine.health.observedAt !== undefined ? ` (observed ${engine.health.observedAt})` : ""}</p>
+    <p>Health source: {engine.health.source === "" ? "not-recorded" : engine.health.source}{engine.health.observedAt !== undefined ? ` (observed ${engine.health.observedAt})` : ""}</p>
     <p>Configuration reference: {engine.configMapName} / {engine.configMapKey}</p>
     <p>Loaded revision: {engine.revision}</p>
     <p>Threshold: {thresholdLine(engine)}</p>

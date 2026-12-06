@@ -67,8 +67,8 @@ export interface PolicyEngineContextRecord {
 export interface PolicyContextData {
   engines: readonly PolicyEngineContextRecord[];
   observedAt: string;
-  freshness: { state: string; asOf: string };
-  completeness: string;
+  freshness: { state: "fresh" | "stale"; asOf: string };
+  completeness: "complete" | "partial";
 }
 
 export interface PolicyContextReadOutcome {
@@ -98,19 +98,29 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+/** A uri-reference cannot contain spaces or control characters (RFC 3986). */
+function isUriReferenceShape(value: string): boolean {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
 function wireRecentEvaluation(value: unknown): PolicyContextEvaluationRecord | null {
   // The shared HistoricalEvaluation parser owns the common fields; this
   // contract adds the remediation correlation (caseId) and the server-issued
   // authorized audit-lifecycle case link. An empty caseId/caseLink carries
   // no record and is treated as absent (optionalString semantics) rather
   // than invalidating the evaluation: the frozen spec sets no minLength on
-  // either field, so an empty value is spec-valid.
+  // either field, so an empty value is spec-valid. A caseLink that is not a
+  // uri-reference shape (spaces or control characters) fails closed.
   const base = wireHistoricalEvaluation(value);
   if (base === null) return null;
   if (!isRecord(value)) return null;
   const { caseId, caseLink } = value;
   if (caseId !== undefined && (typeof caseId !== "string" || caseId.length > MAX_CASE_ID_LENGTH)) return null;
-  if (caseLink !== undefined && typeof caseLink !== "string") return null;
+  if (caseLink !== undefined && (typeof caseLink !== "string" || !isUriReferenceShape(caseLink))) return null;
   return { ...base, caseId: optionalString(caseId), caseLink: optionalString(caseLink) };
 }
 
@@ -161,7 +171,7 @@ function wireEngineContext(value: unknown): PolicyEngineContextRecord | null {
   };
 }
 
-function wireFreshness(value: unknown): { state: string; asOf: string } | null {
+function wireFreshness(value: unknown): { state: "fresh" | "stale"; asOf: string } | null {
   if (!isRecord(value)) return null;
   const { state, as_of } = value;
   if (typeof state !== "string" || (state !== "fresh" && state !== "stale")) return null;
@@ -224,6 +234,7 @@ export async function readPolicyContext(
     }
     if (response.status === 403) {
       const body = await readErrorBody();
+      if (timedOut) return outcome("unavailable", "Policy-context read timed out.");
       return outcome("forbidden", errorState(body).message ?? "Access denied.");
     }
     if (response.status === 400) {
@@ -231,6 +242,7 @@ export async function readPolicyContext(
     }
     if (response.status === 503) {
       const body = await readErrorBody();
+      if (timedOut) return outcome("unavailable", "Policy-context read timed out.");
       return outcome("unavailable", errorState(body).message ?? "Policy-context read unavailable.");
     }
     if (response.status !== 200) {
