@@ -600,6 +600,7 @@ function liveReview(overrides: Partial<ApprovalReview> = {}): ApprovalReview {
     id: "rar-rr-1",
     requestNamespace: "kubernaut-system",
     uid: null,
+    reviewToken: null,
     parentRequestId: "rr-1",
     target: { kind: "Deployment", name: "checkout-api", namespace: "payments" },
     source: { clusterId: "spoke-a", environment: "prometheus" },
