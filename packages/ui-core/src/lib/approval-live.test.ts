@@ -14,9 +14,14 @@ function errorResult(code: number, message: string): McpResult {
 
 const REVIEWER = { displayName: "Operator B", principal: "iss\u0000sub-op-b", role: "reviewer" as const };
 
+// kubernaut#2760 wire shape: opaque `v1:<64 hex>`, derived server-side from the
+// RAR instance and reviewed spec. The console never derives or validates it.
+const REVIEW_TOKEN = `v1:${"a1".repeat(32)}`;
+
 function pendingDetailDto(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     name: "rar-rr-1",
+    review_token: REVIEW_TOKEN,
     namespace: "kubernaut-system",
     remediation_request: "rr-1",
     decision: "Pending",
@@ -54,6 +59,7 @@ function decisionInput(requestId: string, decision: "Approved" | "Rejected" = "A
     decision,
     reason: "Recorded justification",
     reviewedContentVersion: "fingerprint",
+    reviewToken: REVIEW_TOKEN,
     reviewer: REVIEWER,
   };
 }
@@ -122,7 +128,7 @@ describe("approval-live read mapping", () => {
     expect(state.data.target.namespace).toBe("payments");
   });
 
-  it("maps the detail read with unknowns explicit and a display-only fingerprint", async () => {
+  it("maps the detail read with unknowns explicit, the server binding token, and a display-only fingerprint", async () => {
     const call = vi.fn(async () => toolResult(pendingDetailDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
     const adapter = createApprovalLiveAdapter({ call });
 
@@ -141,7 +147,18 @@ describe("approval-live read mapping", () => {
     expect(review.source).toEqual({ clusterId: "spoke-a", environment: "prometheus" });
     // Decision reason is not in the read: not-supplied, never fabricated.
     expect(review.decision.reason).toBeNull();
+    // The reviewed-content binding is the server's token, verbatim.
+    expect(review.reviewToken).toBe(REVIEW_TOKEN);
+    // The fingerprint stays local display copy; it is never the binding.
     expect(review.reviewedContentVersion).toBe(fingerprintApprovalReview(review));
+    expect(review.reviewedContentVersion).not.toBe(REVIEW_TOKEN);
+  });
+
+  it("maps a read without a review_token to a null binding, never a synthesized one", async () => {
+    const call = vi.fn(async () => toolResult(pendingDetailDto({ review_token: undefined }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const state = await createApprovalLiveAdapter({ call }).read("rar-rr-1");
+    if (state.status !== "ready") throw new Error("expected ready");
+    expect(state.data.reviewToken).toBeNull();
   });
 
   it("downgrades to partial only for missing workflowConfidence (notSupplied partition)", async () => {
@@ -253,7 +270,7 @@ describe("approval-live decide classification and acceptance", () => {
     expect(call.mock.calls[1][0]).toBe("kubernaut_get_approval_request");
   });
 
-  it("sends only the name-based wire contract (never an override)", async () => {
+  it("sends the name-based wire contract with the server review_token verbatim (#2783)", async () => {
     const call = vi.fn()
       .mockResolvedValueOnce(toolResult({ status: "Approved" }))
       .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Approved", decided_by: "op-a" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
@@ -261,7 +278,75 @@ describe("approval-live decide classification and acceptance", () => {
     await adapter.decide(decisionInput("rar-rr-1"));
     const approveArgs = call.mock.calls[0];
     expect(approveArgs[0]).toBe("kubernaut_approve");
-    expect(approveArgs[1]).toEqual({ rar_name: "rar-rr-1", decision: "Approved", reason: "Recorded justification" });
+    expect(approveArgs[1]).toEqual({
+      rar_name: "rar-rr-1",
+      decision: "Approved",
+      reason: "Recorded justification",
+      review_token: REVIEW_TOKEN,
+    });
+    // The browser-local display fingerprint is never part of the write.
+    expect(approveArgs[1]).not.toHaveProperty("reviewedContentVersion");
+  });
+
+  it("forwards the token returned by the read without rewriting it", async () => {
+    const wireToken = `v1:${"0f".repeat(32)}`;
+    const call = vi.fn()
+      .mockResolvedValueOnce(toolResult(pendingDetailDto({ review_token: wireToken })))
+      .mockResolvedValueOnce(toolResult({ status: "Approved" }))
+      .mockResolvedValueOnce(toolResult(pendingDetailDto({ decision: "Approved", decided_by: "op-a" }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+    const read = await adapter.read("rar-rr-1");
+    if (read.status !== "ready") throw new Error("expected ready");
+    expect(read.data.reviewToken).toBe(wireToken);
+    await adapter.decide({ ...decisionInput("rar-rr-1"), reviewToken: read.data.reviewToken });
+    expect(call.mock.calls.at(-2)?.[1]).toEqual({
+      rar_name: "rar-rr-1",
+      decision: "Approved",
+      reason: "Recorded justification",
+      review_token: wireToken,
+    });
+  });
+
+  it("never dispatches a write when the read supplied no review_token (#2783 fail-closed)", async () => {
+    for (const missing of [null, "", "   "]) {
+      const call = vi.fn(async () => toolResult({ status: "Approved" })) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+      const adapter = createApprovalLiveAdapter({ call });
+
+      const result = await adapter.decide({ ...decisionInput("rar-rr-1"), reviewToken: missing });
+      expect(result.status).toBe("stale");
+      expect(result.status === "stale" ? result.message : "").toMatch(/reviewed-content binding/i);
+      // No write left the console, so there is nothing to reconcile or replay.
+      expect(call).not.toHaveBeenCalled();
+    }
+  });
+
+  it("classifies a stale-review denial as stale and never replays the write (fresh read required)", async () => {
+    const call = vi.fn(async () => errorResult(
+      -32000,
+      "reviewed content is stale: the approval request changed since it was reviewed",
+    )) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const result = await adapter.decide(decisionInput("rar-rr-1"));
+    expect(result.status).toBe("stale");
+    expect(result.status === "stale" ? result.message : "").toMatch(/re-read/i);
+    // Exactly one write attempt: a definitive rejection is never replayed, and
+    // the read that refreshes the token happens on the caller's re-read path.
+    expect(call.mock.calls.filter((entry: unknown[]) => entry[0] === "kubernaut_approve")).toHaveLength(1);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("classifies a missing/malformed-token denial as stale (not an unresolved write)", async () => {
+    const call = vi.fn(async () => errorResult(
+      -32000,
+      "invalid input: review_token is required and must be the token returned by kubernaut_get_approval_request for this approval request",
+    )) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const result = await adapter.decide(decisionInput("rar-rr-1"));
+    expect(result.status).toBe("stale");
+    expect(result.status === "stale" ? result.message : "").toMatch(/re-read/i);
+    expect(call.mock.calls.filter((entry: unknown[]) => entry[0] === "kubernaut_approve")).toHaveLength(1);
   });
 
   it("conflicts when the reread records a different terminal decision", async () => {
@@ -346,7 +431,7 @@ describe("approval-live helpers", () => {
     expect(normalizeDisplayName("Op B")).toBe("Op B");
   });
 
-  it("fingerprints the reviewed content deterministically", () => {
+  it("fingerprints the reviewed content deterministically as display copy only", () => {
     const base: Pick<ApprovalReview, "id" | "parentRequestId" | "deadline" | "expired" | "workflowConfidence" | "rcaConfidence" | "workflow"> = {
       id: "rar-1",
       parentRequestId: "rr-1",
@@ -358,6 +443,9 @@ describe("approval-live helpers", () => {
     };
     expect(fingerprintApprovalReview(base)).toBe(fingerprintApprovalReview(base));
     expect(fingerprintApprovalReview(base)).not.toBe(fingerprintApprovalReview({ ...base, expired: true }));
+    // Display copy, not a wire credential: it never has the token's shape and
+    // the live adapter never sends it as the reviewed-content binding.
+    expect(fingerprintApprovalReview(base)).not.toMatch(/^v1:[0-9a-f]{64}$/);
   });
 });
 

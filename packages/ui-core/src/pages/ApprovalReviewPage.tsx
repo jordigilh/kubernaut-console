@@ -89,8 +89,23 @@ function reviewFingerprint(review: ApprovalReview): string {
     review.target.kind ?? "",
     review.target.name ?? "",
     review.target.namespace ?? "",
+    // The server binding changes when the reviewed instance or spec changes
+    // (including a delete/recreate of the same name), so a pending
+    // confirmation must not survive a different token.
+    review.reviewToken ?? "",
     review.reviewedContentVersion,
   ].join("\u0000");
+}
+
+/**
+ * Which reviewed-content binding the adapter's contract actually enforces.
+ * Live (kubernaut#2760): the server-issued `reviewToken`, without which the
+ * decision write cannot be bound. Fixture: its recorded
+ * `reviewedContentVersion`, unchanged.
+ */
+function hasDecisionBinding(review: ApprovalReview, source: "fixture" | "live"): boolean {
+  if (source === "live") return Boolean(review.reviewToken?.trim());
+  return Boolean(review.reviewedContentVersion.trim());
 }
 
 function receiptMatchesSnapshot(receipt: ApprovalDecisionReceipt, snapshot: ApprovalDecisionSnapshot): boolean {
@@ -124,6 +139,7 @@ function isDecisionEligible(
   requestId: string,
   reviewer: ApprovalActor,
   now: number,
+  source: "fixture" | "live",
 ): boolean {
   if (state.status !== "ready") return false;
   // Server-authoritative expiry always blocks. A supplied deadline must also
@@ -136,7 +152,7 @@ function isDecisionEligible(
     state.data.decision.status === "pending" &&
     hasReviewerIdentity(reviewer) &&
     hasExactWorkflow(state.data) &&
-    Boolean(state.data.reviewedContentVersion.trim())
+    hasDecisionBinding(state.data, source)
   );
 }
 
@@ -192,6 +208,7 @@ function getDecisionGuardMessages(
   requestId: string,
   reviewer: ApprovalActor,
   now: number,
+  source: "fixture" | "live",
 ): { alerts: string[]; notes: string[] } {
   if (!isDataState(state)) return { alerts: [], notes: [] };
   const alerts: string[] = [];
@@ -206,7 +223,13 @@ function getDecisionGuardMessages(
   for (const guard of deadlineGuards(state.data, now)) {
     (guard.severity === "alert" ? alerts : notes).push(guard.message);
   }
-  if (!state.data.reviewedContentVersion.trim()) alerts.push("The reviewed content version is unknown.");
+  if (!hasDecisionBinding(state.data, source)) {
+    alerts.push(
+      source === "live"
+        ? "The reviewed-content binding is missing from this read. Re-read the request before deciding."
+        : "The reviewed content version is unknown.",
+    );
+  }
   return { alerts, notes };
 }
 
@@ -283,7 +306,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
       readStateRef.current = next;
       setReadState(next);
       setLoadedScope(readScope);
-      setDecisionGate(isDecisionEligible(next, readScope.requestId, reviewerRef.current, adapterNow(readScope.adapter)) ? "ready" : "blocked");
+      setDecisionGate(isDecisionEligible(next, readScope.requestId, reviewerRef.current, adapterNow(readScope.adapter), readScope.adapter.source) ? "ready" : "blocked");
     }).catch(() => {
       const next: ApprovalReadState<ApprovalReview> = {
         status: "unavailable",
@@ -316,7 +339,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
       readStateRef.current = next;
       setReadState(next);
       setLoadedScope(readScope);
-      setDecisionGate(isDecisionEligible(next, readScope.requestId, reviewer, adapterNow(readScope.adapter)) ? "ready" : "blocked");
+      setDecisionGate(isDecisionEligible(next, readScope.requestId, reviewer, adapterNow(readScope.adapter), readScope.adapter.source) ? "ready" : "blocked");
       setSubmissionState("error");
     } catch {
       const next: ApprovalReadState<ApprovalReview> = {
@@ -371,10 +394,10 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
   const review = isDataState(currentReviewState) ? currentReviewState.data : null;
   const isPending = review?.decision.status === "pending";
   const now = adapterNow(adapter);
-  const guardBundles = isPending ? getDecisionGuardMessages(currentReviewState, requestId, reviewer, now) : { alerts: [], notes: [] };
+  const guardBundles = isPending ? getDecisionGuardMessages(currentReviewState, requestId, reviewer, now, adapter.source) : { alerts: [], notes: [] };
   const canDecide = Boolean(
     review &&
-      isDecisionEligible(currentReviewState, requestId, reviewer, now) &&
+      isDecisionEligible(currentReviewState, requestId, reviewer, now, adapter.source) &&
       decisionGate === "ready" &&
       submissionState !== "submitting" &&
       submissionState !== "reconciling",
@@ -407,6 +430,9 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         reviewer: Object.freeze({ ...reviewer }),
         reason: currentReason.trim(),
         reviewedContentVersion: review.reviewedContentVersion,
+        // Frozen binding: the confirm step forwards exactly the token of the
+        // read the reviewer saw, never a freshly derived or re-read one.
+        reviewToken: review.reviewToken,
         observedAt,
       }),
     });
@@ -415,7 +441,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
   const confirmDecision = async () => {
     if (!visiblePendingConfirmation || submissionLock.current || submissionState === "submitting" || submissionState === "reconciling") return;
     const { decision, snapshot, scope: decisionScope } = visiblePendingConfirmation;
-    if (!isCurrentReviewScope(decisionScope) || !isDecisionEligible(readStateRef.current, decisionScope.requestId, reviewerRef.current, adapterNow(decisionScope.adapter))) {
+    if (!isCurrentReviewScope(decisionScope) || !isDecisionEligible(readStateRef.current, decisionScope.requestId, reviewerRef.current, adapterNow(decisionScope.adapter), decisionScope.adapter.source)) {
       setPendingConfirmation(null);
       setDecisionGate("blocked");
       return;
@@ -430,6 +456,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         decision,
         reason: snapshot.reason,
         reviewedContentVersion: snapshot.reviewedContentVersion,
+        reviewToken: snapshot.reviewToken,
         reviewer: snapshot.reviewer,
       });
     } catch {
