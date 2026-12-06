@@ -149,10 +149,6 @@ export interface ApprovalReview {
   /** Null for the live name-based contract: the RAR name is canonical and no reviewer-facing UID exists. */
   uid: string | null;
   parentRequestId: string | null;
-  /** kubernaut#2760 (DD-AF-018): the reviewed-content binding token
-   * kubernaut_approve requires; null when the read predates the token
-   * contract. A decision must name the reviewed instance and content. */
-  reviewToken: string | null;
   target: ApprovalTarget;
   source: ApprovalSource;
   submitter: ApprovalActor | null;
@@ -174,7 +170,21 @@ export interface ApprovalReview {
   rcaConfidence: number | null;
   /** Qualitative level of the workflow-selection confidence. */
   confidenceLevel: string | null;
+  /**
+   * Display-only reviewed-content descriptor, never a binding and never sent
+   * on the live wire. The live adapter populates it with a browser-local
+   * fingerprint so the confirmation ledger can name what was reviewed; the
+   * authoritative binding is `reviewToken`.
+   */
   reviewedContentVersion: string;
+  /**
+   * Server-issued reviewed-content binding (`v1:<64 hex>`, kubernaut#2760).
+   * Opaque: the browser forwards it verbatim to `kubernaut_approve` and never
+   * derives, validates or synthesizes it. Null when this read supplies none
+   * (always null for the fixture contract, which binds on
+   * `reviewedContentVersion`).
+   */
+  reviewToken: string | null;
   relatedEvidence: ApprovalReadState<ApprovalRelatedEvidence>;
   decision: ApprovalDecisionState;
 }
@@ -185,8 +195,18 @@ export interface ApprovalDecisionInput {
   requestUid: string | null;
   decision: ApprovalDecision;
   reason: string;
-  /** Display-only reviewed-content fingerprint; never sent on the live wire. */
+  /**
+   * Fixture binding: the fixture adapter rejects a decision whose recorded
+   * content version differs. Live: display copy only, never sent on the wire
+   * (the live binding is `reviewToken`).
+   */
   reviewedContentVersion: string;
+  /**
+   * Live only: the `review_token` returned by `kubernaut_get_approval_request`
+   * for exactly this reviewed instance, forwarded verbatim. Null means no
+   * binding is in hand, so the live adapter refuses to dispatch the write.
+   */
+  reviewToken: string | null;
   reviewer: ApprovalActor;
 }
 
@@ -199,6 +219,8 @@ export interface ApprovalDecisionSnapshot {
   reviewer: ApprovalActor;
   reason: string;
   reviewedContentVersion: string;
+  /** Reviewed-content binding frozen at confirmation time; forwarded verbatim on the live write. */
+  reviewToken: string | null;
   /** Read-state observation time frozen at confirmation time. */
   observedAt: string;
 }

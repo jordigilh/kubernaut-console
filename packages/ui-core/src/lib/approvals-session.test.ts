@@ -242,6 +242,7 @@ describe("ApprovalsSessionManager fences and incarnation (scripted client)", () 
       decision: "Approved",
       reason: "r",
       reviewedContentVersion: "f",
+      reviewToken: `v1:${"ab".repeat(32)}`,
       reviewer: snapshot.reviewer,
     });
     expect(decision.status).toBe("authentication-required");
