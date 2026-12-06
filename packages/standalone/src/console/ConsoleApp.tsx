@@ -125,17 +125,35 @@ export function ConsoleApp({
 
   const isChat = route?.screenId === "chat";
   const section = route ? sectionForScreen(route.screenId) : undefined;
-  // #243 CodeRabbit (major): host reads are gated on auth verification,
-  // independently of the approvals-only backend-incarnation fence. While the
-  // session is verifying, retryable, or fenced for auth — e.g. a
-  // "signout-started" notification arrives before sign-out navigation
-  // completes, so cookie invalidation can still be pending — the
-  // policy-context and settings readers are withdrawn: the remounted
-  // screens issue no host reads and render no results (the honest
-  // unavailable state, never prior-session data). An incarnation-only fence
-  // leaves the auth session verified, so those reads continue. A missing
-  // approvals surface is no session contract; each screen still fails
-  // closed on its own reads.
+  // #249 (resolving the CodeRabbit major from #246): the cross-screen
+  // session fence is two layers, applied uniformly. Layer 1: every live
+  // screen remounts on a session-generation change (the Fragment key below),
+  // so cached read outcomes never survive a session transition. Layer 2:
+  // while the session is unverified — verifying, retryable, or fenced for
+  // auth (e.g. a "signout-started" notification arrives before sign-out
+  // navigation completes, so cookie invalidation can still be pending) —
+  // every host-injected live reader is withdrawn: the remounted screens
+  // issue no host reads and render their honest fallback (not-live-ready;
+  // the Clusters fixture presentation is synthetic-labeled under fleet
+  // topology and topology-withheld otherwise). This also blocks
+  // user-initiated reads (audit lookups) during unverified phases —
+  // intended: an unverified session trusts no read (AC-12/AC-6 presentation
+  // adjunct; the capability boundary stays server-side). An incarnation-only
+  // fence leaves the auth session verified, so reads continue. A missing
+  // approvals surface is no session contract; each screen still fails closed
+  // on its own reads.
+  //
+  // Documented exceptions (issue #249 decision record):
+  // - the chat stays mounted after the first verified session and owns its
+  //   document-level auth handling (#163); a fence never disposes it;
+  // - investigations reads keep their stronger service-level auth-lifecycle
+  //   fence (#171, fenceInvestigationsReadService) in addition to the
+  //   remount;
+  // - workflows reads CONTINUE during unverified phases: the page owns a
+  //   module-stable default HTTP adapter (#113 design), so withdrawing the
+  //   host read cannot fence that screen — same-origin GET with honest
+  //   fail-closed states and no cross-session persistence via the remount.
+  //   Host-owning that default adapter is the tracked follow-up.
   const snapshot = approvals?.snapshot;
   const authVerified = snapshot === undefined
     || snapshot.phase === "active"
@@ -220,12 +238,12 @@ export function ConsoleApp({
               // closed until the new session's reads succeed.
               <Fragment key={approvals ? approvalsSessionKey(approvals.snapshot) : "no-session"}>
                 {consoleScreenRenderers[route.screenId]?.(route, {
-                auditAdapter,
+                auditAdapter: authVerified ? auditAdapter : undefined,
                 workflowsRead,
                 onNavigate: navigate,
-                clusters: { topology, access, navigate, readClusters: clustersRead },
-                resources: { topology, access, navigate, readResources: resourcesRead },
-                policyScope: { topology, access, navigate, readPolicyScope: policyScopeRead },
+                clusters: { topology, access, navigate, readClusters: authVerified ? clustersRead : undefined },
+                resources: { topology, access, navigate, readResources: authVerified ? resourcesRead : undefined },
+                policyScope: { topology, access, navigate, readPolicyScope: authVerified ? policyScopeRead : undefined },
                 policyContext: { access, navigate, readPolicyContext: authVerified ? policyContextRead : undefined },
                 administration: {
                   access,
