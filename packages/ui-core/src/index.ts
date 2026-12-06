@@ -72,10 +72,14 @@ export type { ManagedResourceRecord, ManagedScopeRecord, ResourcesRequest, Resou
 // the kubernaut#2584 policy-scope contract.
 export { PolicyScopePage } from "./console/policies-scope-page";
 export type { PolicyScopePageProps } from "./console/policies-scope-page";
+export { PolicyContextPage } from "./console/policies-context-page";
+export type { PolicyContextPageProps } from "./console/policies-context-page";
 export { PoliciesHubScreen } from "./console/policies-hub";
 export type { PoliciesHubProps } from "./console/policies-hub";
 export { readPolicyScope, createPolicyScopeRead, POLICY_SCOPE_PATH } from "./console/policy-scope-read";
 export type { PolicyScopeItemRecord, PolicyMetadataRecord, HistoricalEvaluationRecord, PolicyScopeRequest, PolicyScopeReadOutcome, PolicyScopeListData, PolicyScopeReadFactoryOptions } from "./console/policy-scope-read";
+export { readPolicyContext, createPolicyContextRead, POLICY_CONTEXT_PATH } from "./console/policy-context-read";
+export type { PolicyEngineContextRecord, PolicyEngineHealthRecord, PolicyContextEvaluationRecord, PolicyContextData, PolicyContextReadOutcome, PolicyContextReadFactoryOptions } from "./console/policy-context-read";
 export { FixtureGovernance } from "./console/fixture-governance";
 export type { FixtureGovernanceProps, FixtureGovernanceScreen, FixtureGovernanceCapability } from "./console/fixture-governance";
 export { AuditTrailScreen, AuditEventScreen } from "./console/audit-screen";
