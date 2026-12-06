@@ -57,9 +57,15 @@ export function createSingleFlightAuthProvider(provider: KubernautAuthProvider):
     getToken: () => provider.getToken(),
     getUser: () => {
       if (!inflight) {
-        inflight = provider.getUser().finally(() => {
-          inflight = null;
+        const flight = provider.getUser().finally(() => {
+          // #243: clear the reference only if this promise is still the
+          // current flight. A pre-boundary flight settling after
+          // beginNewFlight() started a newer one must not clobber the new
+          // flight's reference — otherwise a later caller would start a
+          // third request instead of joining the current flight.
+          if (inflight === flight) inflight = null;
         });
+        inflight = flight;
       }
       return inflight;
     },

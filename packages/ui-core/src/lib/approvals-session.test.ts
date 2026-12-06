@@ -61,6 +61,36 @@ describe("createSingleFlightAuthProvider", () => {
     expect(getUser).toHaveBeenCalledTimes(2);
   });
 
+  // #243 CodeRabbit (round 6): a pre-boundary flight settling while the
+  // post-boundary flight is pending must clear only its own reference — a
+  // later caller joins the current flight instead of starting a third
+  // request (which could supersede an in-flight verification).
+  it("keeps the current flight when an earlier flight settles after the boundary", async () => {
+    const deferreds: Array<{ resolve: (value: KubernautUser) => void; reject: (error: Error) => void }> = [];
+    const getUser = vi.fn(() => new Promise<KubernautUser>((resolve, reject) => { deferreds.push({ resolve, reject }); }));
+    const raw: KubernautAuthProvider = { getToken: async () => "", getUser };
+    const wrapper = createSingleFlightAuthProvider(raw);
+
+    // Flight A (pre-boundary), then the boundary, then flight B.
+    const a = wrapper.getUser();
+    wrapper.beginNewFlight();
+    const b = wrapper.getUser();
+    expect(getUser).toHaveBeenCalledTimes(2);
+
+    // A settles while B is pending: it must not clear B's reference.
+    deferreds[0].resolve(user({ authSession: "sid-a" }));
+    await a;
+
+    // A later caller joins B rather than starting a third request.
+    const later = wrapper.getUser();
+    expect(getUser).toHaveBeenCalledTimes(2);
+    deferreds[1].resolve(user({ authSession: "sid-b" }));
+    const [bResult, laterResult] = await Promise.all([b, later]);
+    expect(bResult.authSession).toBe("sid-b");
+    expect(laterResult).toEqual(bResult);
+    expect(getUser).toHaveBeenCalledTimes(2);
+  });
+
   it("exposes the wrapped provider for host introspection", async () => {
     const { provider } = deferredProvider();
     const wrapper = createSingleFlightAuthProvider(provider);
