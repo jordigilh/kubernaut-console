@@ -117,6 +117,21 @@ assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propo
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
 assert ap["root_cause"] and ap["severity"] and ap["contributing_factors"] and ap["workflow_id"], "interactive chat selectors need typed RCA + workflow_id: the interactive-session discover re-extracts the RCA from the AF conversation, which matches the chat selector, and rcaOnlyJSON builds it from these typed fields"
+# Interactive investigate must carry the fleet cluster attribution: AF's
+# federated scope checker has no local fallback when Fleet is enabled
+# (DD-FLEET-015), so an unattributed investigate fails closed with
+# missing_cluster_attribution ("scope validation unavailable",
+# kubernaut#2787, run 47616757511: every fleet investigation died at RR
+# creation in 6ms).
+assert ap["tool_call"]["name"] == "kubernaut_investigate"
+assert ap["tool_call"]["arguments"]["cluster_id"] == "remote-cluster", (
+    "interactive investigate must carry cluster_id in fleet mode: "
+    "an unattributed investigate fails AF's scope check before the RR exists"
+)
+assert "description" not in ap["tool_call"]["arguments"], (
+    "the investigate arg block has no description field; cluster_id "
+    "emission must not splice one in"
+)
 args = sig["tool_call"]["arguments"]
 rca = args["root_cause_analysis"]
 assert rca["summary"] and rca["severity"] and rca["causal_chain"], "the scripted submit's arguments must carry a complete RCA (the DAG serves them verbatim on first/correction turns)"
