@@ -88,7 +88,7 @@ describe("UT-CONSOLE-173-PC-SCREEN: policy-context screen", () => {
     expect(screen.getByRole("heading", { name: "Policy context", level: 1 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /AIAnalysis \(approval\.rego\)/i, level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /SignalProcessing \(policy\.rego\)/i, level: 2 })).toBeInTheDocument();
-    expect(screen.getAllByText(`Loaded revision: ${REVISION}`)).toHaveLength(2);
+    expect(screen.getAllByText(`ConfigMap revision: ${REVISION}`)).toHaveLength(2);
     expect(screen.getByText("Threshold: 0.8 · confidence")).toBeInTheDocument();
     expect(screen.getAllByText("Threshold: Not applicable — this engine has no approval threshold.")).toHaveLength(1);
     expect(screen.getByText(/Health: unknown — never treated as healthy/i)).toBeInTheDocument();

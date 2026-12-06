@@ -144,9 +144,14 @@ export interface SettingsPlatformScreenProps {
 
 export function SettingsPlatformScreen({ route, access, navigate, readPlatformSettings }: SettingsPlatformScreenProps) {
   void route; // No route parameters.
+  // Least privilege: the reader is only invoked for authorized users. Passing
+  // undefined when the administration grant is absent keeps the host read
+  // (and anything it calls, e.g. provider.getUser()) from firing at all for
+  // a reader who would only ever see Access denied.
+  const admin = access.includes("administration");
   const [retryNonce, setRetryNonce] = useState(0);
-  const outcome = useReadOutcome(readPlatformSettings, retryNonce);
-  if (!access.includes("administration")) {
+  const outcome = useReadOutcome(admin ? readPlatformSettings : undefined, retryNonce);
+  if (!admin) {
     return <ReadStatePanel label="Platform settings" state={{ status: "forbidden", message: "The administration area is not available." }} />;
   }
   const effective: PlatformSettingsReadOutcome = readPlatformSettings === undefined
@@ -183,9 +188,13 @@ export interface SettingsAccessScreenProps {
 
 export function SettingsAccessScreen({ route, access, navigate, readAccessContext }: SettingsAccessScreenProps) {
   void route; // No route parameters.
+  // Least privilege: same deny-does-nothing gate as the platform screen — the
+  // access reader (which calls provider.getUser()) never fires without the
+  // administration grant, so a denied reader performs no host reads.
+  const admin = access.includes("administration");
   const [retryNonce, setRetryNonce] = useState(0);
-  const outcome = useReadOutcome(readAccessContext, retryNonce);
-  if (!access.includes("administration")) {
+  const outcome = useReadOutcome(admin ? readAccessContext : undefined, retryNonce);
+  if (!admin) {
     return <ReadStatePanel label="Access context" state={{ status: "forbidden", message: "The administration area is not available." }} />;
   }
   const effective: AccessContextReadOutcome = readAccessContext === undefined

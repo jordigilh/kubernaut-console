@@ -178,6 +178,13 @@ describe("UT-CONSOLE-173-SETTINGS-PLATFORM: platform settings screen", () => {
     render(<SettingsPlatformScreen route={routeFor("/settings/platform")} access={noAccess} navigate={vi.fn()} />);
     expect(screen.getByText(/Platform settings: Access denied/i)).toBeInTheDocument();
   });
+
+  it("invokes no host read without the administration area grant (deny does nothing)", async () => {
+    const read = vi.fn(() => new Promise<PlatformSettingsReadOutcome>(() => { /* never resolves */ }));
+    render(<SettingsPlatformScreen route={routeFor("/settings/platform")} access={noAccess} navigate={vi.fn()} readPlatformSettings={read} />);
+    await waitFor(() => expect(screen.getByText(/Platform settings: Access denied/i)).toBeInTheDocument());
+    expect(read).not.toHaveBeenCalled();
+  });
 });
 
 describe("UT-CONSOLE-173-SETTINGS-ACCESS: access context screen", () => {
@@ -246,6 +253,13 @@ describe("UT-CONSOLE-173-SETTINGS-ACCESS: access context screen", () => {
   it("fails closed without the administration area grant", () => {
     render(<SettingsAccessScreen route={routeFor("/settings/access")} access={noAccess} navigate={vi.fn()} />);
     expect(screen.getByText(/Access context: Access denied/i)).toBeInTheDocument();
+  });
+
+  it("invokes no host read (no provider.getUser) without the administration area grant", async () => {
+    const read = vi.fn(() => new Promise<AccessContextReadOutcome>(() => { /* never resolves */ }));
+    render(<SettingsAccessScreen route={routeFor("/settings/access")} access={noAccess} navigate={vi.fn()} readAccessContext={read} />);
+    await waitFor(() => expect(screen.getByText(/Access context: Access denied/i)).toBeInTheDocument());
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("offers no token/credential/session mutation affordances", async () => {

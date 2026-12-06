@@ -153,7 +153,7 @@ export function PolicyContextScreen({ route, access, navigate, readPolicyContext
         {data.engines.map((engine) => <section className="kn-console-card" key={engine.type} data-engine={engine.type}>
           <h2>{ENGINE_LABELS[engine.type]}</h2>
           <p>Configuration reference: {engine.configMapName} / {engine.configMapKey}</p>
-          <p>Loaded revision: {engine.revision}</p>
+          <p>ConfigMap revision: {engine.revision}</p>
           <p>Revision source: {engine.revisionSource} — a content fingerprint for change detection, not an assigned version.</p>
           <p>Updated: {engine.updatedAt ?? "Unknown"} (source: {engine.updatedAtSource ?? "not recorded"})</p>
           <ThresholdFields engine={engine} />
