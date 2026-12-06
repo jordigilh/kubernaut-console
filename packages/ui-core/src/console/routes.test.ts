@@ -131,9 +131,16 @@ describe("UT-CONSOLE-169-005: format is strict about required references", () =>
 
 describe("UT-CONSOLE-169-006: literal segments win over parameterized paths", () => {
   it("prefers the literal policy screens over the policies section route", () => {
-    expect(parseConsoleRoute("/policies/approval")?.screenId).toBe("policies.approval");
+    expect(parseConsoleRoute("/policies/context")?.screenId).toBe("policies.context");
     expect(parseConsoleRoute("/policies/scope")?.screenId).toBe("policies.scope");
     expect(parseConsoleRoute("/policies")?.screenId).toBe("governance.policies");
+  });
+
+  it("hard-404s the retired /policies/approval route (#233: no silent redirect)", () => {
+    // The old URL is gone: exact-match fail-closed routing means no redirect
+    // and no fallback — the unknown-route result drives the 404 screen.
+    expect(parseConsoleRoute("/policies/approval")).toBeNull();
+    expect(() => formatConsoleRoute("policies.approval" as never)).toThrow();
   });
 
   it("prefers the literal audit event route over the audit list", () => {
@@ -175,7 +182,7 @@ describe("UT-CONSOLE-169-007: sections map to canonical screens", () => {
       "clusters.list": "clusters",
       "clusters.detail": "clusters",
       "governance.policies": "policies",
-      "policies.approval": "policies",
+      "policies.context": "policies",
       "policies.scope": "policies",
       "governance.audit": "policies",
       "audit.event": "policies",

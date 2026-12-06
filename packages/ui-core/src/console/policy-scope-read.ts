@@ -104,11 +104,7 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-// Exported for the #234 policy-context read: PolicyThreshold and
-// HistoricalEvaluation are the same wire schemas in both contracts
-// (kubernaut#2772 reuses the #2584 definitions), so both adapters fail
-// closed independently but consistently — the wireResource precedent.
-export function wireThreshold(value: unknown): PolicyThresholdRecord | null {
+function wireThreshold(value: unknown): PolicyThresholdRecord | null {
   // PolicyThreshold on the wire: { value: number in (0,1], source:
   // "runtime-config", kind: "rego-approval" } — anything else is not this
   // contract and fails closed.
@@ -136,7 +132,7 @@ function wirePolicyMetadata(value: unknown): PolicyMetadataRecord | null {
   return { type, configMapName, configMapKey, revision, threshold: parsedThreshold };
 }
 
-export function wireHistoricalEvaluation(value: unknown): HistoricalEvaluationRecord | null {
+function wireHistoricalEvaluation(value: unknown): HistoricalEvaluationRecord | null {
   if (!isRecord(value)) return null;
   const { source, observedAt, policyHash, matchedRules, decision } = value;
   if (typeof source !== "string" || !EVALUATION_SOURCES.includes(source as (typeof EVALUATION_SOURCES)[number])) return null;

@@ -54,6 +54,11 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
   // are cleared/overwritten; consumed by the source-change cleanup branch.
   const pendingSweepRef = useRef<{ source: string; principal: string; keys: ChatHistoryKeys | undefined } | undefined>(undefined);
   const activeHistoryKeysRef = useRef<ChatHistoryKeys | undefined>(undefined);
+  // #167 (D11 race): the pre-derivation promise for the outgoing scope. A
+  // same-principal session rotation can arrive before deriveChatHistoryKeys
+  // settles; the auth-session-replaced cleanup then rides this promise so
+  // the outgoing session's own snapshot is still removed.
+  const historyKeysDerivationRef = useRef<Promise<ChatHistoryKeys | null> | null>(null);
   // #167 (D9 retry): a failed identity-loss sweep is retried from the
   // cleanup branch after the auth-error retry gate succeeds.
   const pendingHistorySweepRetryRef = useRef<{ mode: "all" | "restricted"; principalHash?: string; ownSnapshotKey?: string } | undefined>(undefined);
@@ -78,19 +83,36 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     // session-storage clear — if clearConsoleSessionState() throws, the
     // retry gate must still repeat the sweep once storage recovers.
     const ownSnapshotKey = activeHistoryKeysRef.current?.snapshot;
+    // Capture the outgoing scope's pending derivation before any ref clear:
+    // the deferred removal below may need it after this lifecycle ends.
+    const pendingDerivation = historyKeysDerivationRef.current;
     if (isIdentityLossSweepReason(reason)) {
       pendingHistorySweepRetryRef.current = reason === "principal-replaced"
         ? { mode: "restricted", principalHash: activeHistoryKeysRef.current?.tombstone }
         : { mode: "all", ownSnapshotKey };
-    } else if (reason === "auth-session-replaced" && ownSnapshotKey) {
+    } else if (reason === "auth-session-replaced") {
       // A verified session becoming unscoped (successor has no authSession,
       // so no mount-time stale-partition sweep will run) still cleans up the
       // outgoing session's own snapshot: delete and fence it (best-effort;
       // the TTL sweep remains the backstop).
-      try {
-        localStorage.removeItem(ownSnapshotKey);
-        addChatHistoryFence(localStorage, ownSnapshotKey, Date.now());
-      } catch { /* best-effort; TTL sweep covers */ }
+      const removeOwnSnapshot = (snapshotKey: string) => {
+        try {
+          localStorage.removeItem(snapshotKey);
+          addChatHistoryFence(localStorage, snapshotKey, Date.now());
+        } catch { /* best-effort; TTL sweep covers */ }
+      };
+      if (ownSnapshotKey) {
+        removeOwnSnapshot(ownSnapshotKey);
+      } else if (pendingDerivation) {
+        // #167 (D11 race): the rotation arrived before the pre-derivation
+        // settled. Ride the pending derivation for the OUTGOING scope — it
+        // can only ever resolve to that scope's keys, so a successor's
+        // partition is never touched.
+        void pendingDerivation.then((keys) => {
+          const snapshotKey = keys?.snapshot;
+          if (snapshotKey) removeOwnSnapshot(snapshotKey);
+        });
+      }
     }
 
     try {
@@ -143,6 +165,9 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
         if (!deferred) pendingHistorySweepRetryRef.current = undefined;
       }
       activeHistoryKeysRef.current = undefined;
+      // The pending derivation was captured above if the deferred
+      // auth-session-replaced removal needs it; drop the ref with the keys.
+      historyKeysDerivationRef.current = null;
     } catch {
       cleanupPendingRef.current = true;
       setAuthError("Unable to clear console session storage. Reload to retry.");
@@ -284,6 +309,7 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
           }
         }
         activeHistoryKeysRef.current = undefined;
+        historyKeysDerivationRef.current = null;
         cleanupPendingRef.current = false;
       } catch {
         // This effect is the boundary that can prove storage cleanup failed;
@@ -354,10 +380,13 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
       activeAuthSessionRef.current = resolvedUser.authSession;
       setUser(resolvedUser);
       // #167: pre-derive the history keys for the verified scope so the D9
-      // restricted sweep can run synchronously at invalidation time.
+      // restricted sweep can run synchronously at invalidation time. The
+      // promise is kept so a rotation racing the derivation can still
+      // remove the outgoing session's own snapshot (D11).
       if (resolvedUser.authSession) {
-        void deriveChatHistoryKeys({ source: config.backendUrl, principal: resolvedUser.principalKey, session: resolvedUser.authSession })
-          .then((keys) => { if (isCurrent()) activeHistoryKeysRef.current = keys ?? undefined; });
+        const derivation = deriveChatHistoryKeys({ source: config.backendUrl, principal: resolvedUser.principalKey, session: resolvedUser.authSession });
+        historyKeysDerivationRef.current = derivation;
+        void derivation.then((keys) => { if (isCurrent()) activeHistoryKeysRef.current = keys ?? undefined; });
       }
 
       if (USE_MOCK) {

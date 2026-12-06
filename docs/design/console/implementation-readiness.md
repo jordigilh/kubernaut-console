@@ -72,16 +72,25 @@ reads and applies no read or topology gate of its own, while the policies
 access gate still applies)
 ([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
 [governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
-A third scoped exception follows the same terms: the #234
-`policies.approval` route mounts reading the kubernaut#2772 policy-context
-contract (merged upstream as kubernaut PR #2775; capability
-`kubernaut_read_policy_context` via kubernaut-operator#705, console-reader
-v1.6); the screen fails closed to its honest unavailable/forbidden states
-until the endpoint serves and the capability is granted
-([governance](governance-stage-5-fixtures.md#234-policy-context-production-mount-scoped-amendment-rev-1)).
-`overview`, `administration` and the settings screens
-keep the honest not-live-ready fallback; no fixture data is presented as live
+`overview` keeps the honest not-live-ready fallback; `policies.context`
+mounts reading the kubernaut#2772 contract, and `administration` plus the
+settings screens mount purpose-built production screens that fail closed
+honestly where no qualified read exists; no fixture data is presented as live
 on any production route.
+
+PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
+addenda to the `policies.context` mount: (1) adapter hardening — semantic
+calendar/clock validation of every RFC 3339 timestamp field (impossible
+dates, hours/minutes/seconds and timezone-offset bounds), uri-reference
+shape validation of evaluation case links, a server-declared state-only 200
+body (`forbidden`/`unavailable`/`not_found`) is believed about its own state
+after the envelope identity consts instead of degrading to a generic
+invalid response (`empty` keeps the full-envelope path per the frozen
+single-200 schema), and a body read that crosses the deadline reports the
+honest timeout; (2) the source-only fixture lane
+(`console-foundation-browser.tsx`) gains a `policy-context` live view so the
+cross-stack page+adapter journey is covered by mocked e2e in both lanes,
+not only the production lane.
 
 ### #171 Investigations production mount: scoped amendment (rev 2)
 

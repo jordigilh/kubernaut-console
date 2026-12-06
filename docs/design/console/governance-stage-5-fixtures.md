@@ -1,7 +1,7 @@
 # Stage 5 — governance and administration fixtures
 
 `FixtureGovernance` is an isolated in-memory presentation for
-`governance.policies`, `policies.approval`, `policies.scope`,
+`governance.policies`, `policies.context`, `policies.scope`,
 `governance.audit`, `audit.event`, `administration`, `settings.console`,
 `settings.platform`, and `settings.access`. It does not mount in standalone.
 Its records and capabilities are synthetic, not upstream schemas, reads or
@@ -69,44 +69,21 @@ metadata separate from bounded historical evaluations, and pages only through
 the server-issued cursor. The scope page applies the same topology/cluster
 gate and fail-closed read-state discipline as #172; the hub itself mounts
 with the policies context and no topology or cluster gate (it links reads,
-it does not perform one). There is no fixture fallback on these routes. With
-the #234 amendment below, `policies.approval` also mounts at its production
-route reading the kubernaut#2772 contract. `administration`,
-`settings.console`, `settings.platform` and `settings.access` remain
-preview-only and unmounted: no upstream effective-config or
-trusted-identity read surface exists (#164 checklist, #168). Deployed-stack
-validation is the live lane (#215).
+it does not perform one). There is no fixture fallback on these routes. `policies.context` now has a
+production-mounted screen backed by the host reader (kubernaut#2772/DD-AF-021;
+the synthetic-fixture warning above still applies to the fixture preview
+only). `administration`, `settings.console`, `settings.platform` and
+`settings.access` also mount purpose-built production screens: the hub and
+browser-local console preferences need no server read, while the platform
+screen fails closed honestly (no qualified effective-config surface) and the
+access screen reads the host-verified identity (#168 seam; capabilities stay
+unknown). Deployed-stack validation is the live lane (#215).
 
-Amendment (#173): the `policies.approval` fixture view is retitled
+Amendment (#173): the `policies.context` fixture view is retitled
 'Policy context' (proposed rename of the screen heading, pending
 design-owner sign-off in the #173 PR) and its synthetic policy record is
 reshaped to the two-engine model — AIAnalysis (approval.rego, with
 threshold) and SignalProcessing (policy.rego, without) — while keeping the
-historical-vs-current separation per engine. The route/ID `policies.approval`
-is deliberately unchanged: renaming the screen ID touches routes, registry
-and e2e broadly and remains an explicit follow-up owner decision.
-
-## #234 policy-context production mount (scoped amendment, rev 1)
-
-The kubernaut#2772 read contract landed as kubernaut PR #2775
-(`GET /api/v1/console/policies/context`, frozen spec in
-`api/apifrontend/openapi/apifrontend-v1.yaml`; capability
-`kubernaut_read_policy_context`, a distinct name so scope-read holders do
-not silently gain Rego source disclosure — kubernaut-operator#704/#705,
-console-reader v1.6, DD-AF-021). The `policies.approval` production route
-now renders the purpose-built `PolicyContextPage` reading that contract
-through the same reverse-proxy seam and auth boundary as the other live
-reads (`createPolicyContextRead`; no second transport, no browser token
-storage). The screen is cluster-independent (GET-only, no query parameters,
-no topology gate) and follows the approved v9 design: per-engine summary
-strips (health per BR-AI-014 with provenance, sha256 content-fingerprint
-revision, threshold value+unit, ConfigMap update metadata), bounded recorded
-recent decisions with server-issued case links (displayed as provenance;
-navigation goes through the console investigations route), and read-only
-Rego source behind capped disclosures with the truncation marker. Every
-read fails closed to its honest state — 401/403 to forbidden, 503 and
-malformed shapes to unavailable, state-only 200 bodies mapped directly with
-data withheld, empty withheld rather than synthesized. No drift concept and
-no mutation surface. The unmounted synthetic fixture view is unchanged and
-remains preview-only. Deployed-stack validation is the live lane (#215
-family, tracked separately).
+historical-vs-current separation per engine. The route/ID is `policies.context`
+per #233 (renamed with the #173 read-views work; the old `/policies/approval`
+URL fails closed with a hard 404 — no silent redirect).

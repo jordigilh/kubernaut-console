@@ -4,15 +4,16 @@
 // capabilities. No policy test/edit/deploy.").
 //
 // The hub links to the live scope-policy read (kubernaut#2584), the live
-// correlation-ID audit trail (kubernaut#2749, wired in #114), and the live
-// two-engine policy-context read (kubernaut#2772, wired in #234). The
-// policy-context screen itself fails closed without the
-// `kubernaut_read_policy_context` capability. Nothing on this screen
-// mutates, tests or deploys policy.
+// correlation-ID audit trail (kubernaut#2749, wired in #114), and — when the
+// host supplies the policy-context read — the live two-engine policy context
+// (kubernaut#2772/DD-AF-021). Without that read the policy-context card
+// names the gap honestly instead of presenting fixture data. Nothing on this
+// screen mutates, tests or deploys policy.
 
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId } from "./registry";
+import type { PolicyContextReadOutcome } from "./policy-context-read";
 
 export interface PoliciesHubProps {
   route: ConsoleRoute;
@@ -20,13 +21,15 @@ export interface PoliciesHubProps {
   access: readonly NavigationId[];
   /** Host SPA navigation (useConsoleRoute.navigate). */
   navigate: (path: string) => void;
+  /** Live kubernaut#2772 policy-context read; absent ⇒ the honest gap card. */
+  readPolicyContext?: () => Promise<PolicyContextReadOutcome>;
 }
 
 function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
   return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
 }
 
-export function PoliciesHubScreen({ route, access, navigate }: PoliciesHubProps) {
+export function PoliciesHubScreen({ route, access, navigate, readPolicyContext }: PoliciesHubProps) {
   void route; // The hub has no route parameters.
   const policyAccess = access.includes("policies");
   if (!policyAccess) {
@@ -39,7 +42,7 @@ export function PoliciesHubScreen({ route, access, navigate }: PoliciesHubProps)
     }
   };
   const scopePath = formatConsoleRoute("policies.scope");
-  const contextPath = formatConsoleRoute("policies.approval");
+  const contextPath = formatConsoleRoute("policies.context");
   const auditPath = formatConsoleRoute("governance.audit");
   return <div className="kn-console-policies-hub">
     <header><h1>Policies &amp; audit</h1><p>Read-only governance context. Policy ownership and scope are separate from audit access.</p></header>
@@ -51,8 +54,12 @@ export function PoliciesHubScreen({ route, access, navigate }: PoliciesHubProps)
       </section>
       <section className="kn-console-card">
         <h2>Policy context</h2>
-        <p>Two-engine policy context — AIAnalysis (approval.rego) and SignalProcessing (policy.rego) — with loaded revisions, recorded decisions and read-only Rego source.</p>
-        <a href={contextPath} onClick={link(contextPath)}>Open policy context</a>
+        {readPolicyContext !== undefined
+          ? <>
+            <p>Two-engine policy context — AIAnalysis (approval.rego) and SignalProcessing (policy.rego) — with per-engine health, loaded revision and bounded recorded evaluations.</p>
+            <a href={contextPath} onClick={link(contextPath)}>Open policy context</a>
+          </>
+          : <ReadStatePanel label="Policy context read" state={{ status: "unavailable", message: "The policy-context read for the AIAnalysis (approval.rego) and SignalProcessing (policy.rego) engines is not wired in this host." }} />}
       </section>
       <section className="kn-console-card">
         <h2>Audit trail</h2>

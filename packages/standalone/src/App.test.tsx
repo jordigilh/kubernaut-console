@@ -76,13 +76,17 @@ vi.mock("@kubernaut/ui-core", () => ({
     wiringOptions.policyScope = options;
     return async () => ({ status: "unavailable" as const });
   },
-  // #234: same pass-through no-op treatment for the kubernaut#2772
+  // #173 (kubernaut#2772): same pass-through no-op treatment for the
   // policy-context reader; it captures its construction options for the
   // seam test.
   createPolicyContextRead: (options: unknown) => {
     wiringOptions.policyContext = options;
     return async () => ({ status: "unavailable" as const });
   },
+  // #173 settings.access: the access-context classifier distinguishes the
+  // host auth errors; minimal stand-ins keep App's wiring honest.
+  AuthenticationRequiredError: class AuthenticationRequiredError extends Error {},
+  AuthenticationUnavailableError: class AuthenticationUnavailableError extends Error {},
   // #171: the investigations read service is a pass-through no-op mock for
   // these chat-gate tests (reads fail closed; no live data is expected
   // here); it captures its construction options like the other readers.
@@ -225,19 +229,20 @@ describe("App auth-provider selection", () => {
     expect(wiringOptions.clusters).toBeDefined();
     await expect((wiringOptions.audit as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
     await expect((wiringOptions.clusters as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
+    // #173 (kubernaut#2772): the policy-context reader shares the same seam.
+    expect(wiringOptions.policyContext).toBeDefined();
+    await expect((wiringOptions.policyContext as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
   });
 
-  it("UT-CONSOLE-172-066: hands the #172/#173/#234 live reads the same App auth seam", async () => {
+  it("UT-CONSOLE-172-066: hands the #172/#173 live reads the same App auth seam", async () => {
     await renderAppWithToken("live-e2e-token");
-    // The managed-resource (#172), policy-scope (#173) and policy-context
-    // (#234) readers are constructed with the same auth provider getToken —
-    // one seam, no second transport or browser token storage.
+    // The managed-resource (#172) and policy-scope (#173) readers are
+    // constructed with the same auth provider getToken — one seam, no second
+    // transport or browser token storage.
     expect(wiringOptions.resources).toBeDefined();
     expect(wiringOptions.policyScope).toBeDefined();
-    expect(wiringOptions.policyContext).toBeDefined();
     await expect((wiringOptions.resources as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
     await expect((wiringOptions.policyScope as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
-    await expect((wiringOptions.policyContext as { getToken: () => Promise<string> }).getToken()).resolves.toBe("live-e2e-token");
   });
 
   it("UT-CONSOLE-113-030: hands the workflow-catalog read the same App auth seam (#113)", async () => {

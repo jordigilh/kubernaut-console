@@ -6,7 +6,7 @@ import { FixtureApprovalWorkspace } from "../console/fixture-approval";
 import { FixtureConsole } from "../console/fixture-console";
 import { ResourcesPage } from "../console/resources-page";
 import { PolicyScopePage } from "../console/policies-scope-page";
-import { PolicyContextPage } from "../console/policies-context-page";
+import { PolicyContextScreen } from "../console/policy-context-page";
 import { PoliciesHubScreen } from "../console/policies-hub";
 import { createManagedResourcesRead } from "../console/resources-read";
 import { createPolicyScopeRead } from "../console/policy-scope-read";
@@ -49,7 +49,7 @@ const livePolicyContextRead = createPolicyContextRead();
 function viewForScreen(screenId: string): string {
   if (screenId.startsWith("resources.")) return "resources";
   if (screenId === "policies.scope") return "policy-scope";
-  if (screenId === "policies.approval") return "policy-context";
+  if (screenId === "policies.context") return "policy-context";
   if (screenId === "governance.policies") return "policies-hub";
   // The audit screens are live in the production app but not mounted in
   // this harness; the hub's audit link lands on an explicit placeholder
@@ -95,9 +95,9 @@ function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "poli
     return <PoliciesHubScreen route={hubRoute} access={["policies"]} navigate={navigate} />;
   }
   if (screen === "policy-context") {
-    const contextRoute = parseConsoleRoute("/policies/approval");
+    const contextRoute = parseConsoleRoute("/policies/context");
     if (contextRoute === null) return <main><h1>Route not found</h1></main>;
-    return <PolicyContextPage route={contextRoute} access={["policies"]} navigate={navigate} readPolicyContext={livePolicyContextRead} />;
+    return <PolicyContextScreen route={contextRoute} access={["policies"]} navigate={navigate} readPolicyContext={livePolicyContextRead} />;
   }
   if (screen === "not-mounted") {
     return <main><h1>Not mounted in this harness</h1><p>The audit screens are live in the production app but are not part of this source-only fixture entry.</p></main>;
