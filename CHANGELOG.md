@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standalone Helm chart (`chart/`) — redundant with, and had drifted from, kubernaut-operator's and kubernaut's own chart's console deployment (#62). Production deploys use one of those two paths instead; see `docs/deployment.md`.
 
 ### Fixed
+- Approval decisions forward the server-issued reviewed-content `review_token` verbatim; a missing binding is never sent and a stale/missing-token denial now surfaces as a required re-read instead of an unresolved decision (kubernaut#2760, #2783)
 - Investigation timer not clearing on new session start
 - Phase indicator regression from stale status stream data
 - Status stream reconnection flashing before initial connection

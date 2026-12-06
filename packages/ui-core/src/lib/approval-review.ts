@@ -170,7 +170,21 @@ export interface ApprovalReview {
   rcaConfidence: number | null;
   /** Qualitative level of the workflow-selection confidence. */
   confidenceLevel: string | null;
+  /**
+   * Display-only reviewed-content descriptor, never a binding and never sent
+   * on the live wire. The live adapter populates it with a browser-local
+   * fingerprint so the confirmation ledger can name what was reviewed; the
+   * authoritative binding is `reviewToken`.
+   */
   reviewedContentVersion: string;
+  /**
+   * Server-issued reviewed-content binding (`v1:<64 hex>`, kubernaut#2760).
+   * Opaque: the browser forwards it verbatim to `kubernaut_approve` and never
+   * derives, validates or synthesizes it. Null when this read supplies none
+   * (always null for the fixture contract, which binds on
+   * `reviewedContentVersion`).
+   */
+  reviewToken: string | null;
   relatedEvidence: ApprovalReadState<ApprovalRelatedEvidence>;
   decision: ApprovalDecisionState;
 }
@@ -181,8 +195,18 @@ export interface ApprovalDecisionInput {
   requestUid: string | null;
   decision: ApprovalDecision;
   reason: string;
-  /** Display-only reviewed-content fingerprint; never sent on the live wire. */
+  /**
+   * Fixture binding: the fixture adapter rejects a decision whose recorded
+   * content version differs. Live: display copy only, never sent on the wire
+   * (the live binding is `reviewToken`).
+   */
   reviewedContentVersion: string;
+  /**
+   * Live only: the `review_token` returned by `kubernaut_get_approval_request`
+   * for exactly this reviewed instance, forwarded verbatim. Null means no
+   * binding is in hand, so the live adapter refuses to dispatch the write.
+   */
+  reviewToken: string | null;
   reviewer: ApprovalActor;
 }
 
@@ -195,6 +219,8 @@ export interface ApprovalDecisionSnapshot {
   reviewer: ApprovalActor;
   reason: string;
   reviewedContentVersion: string;
+  /** Reviewed-content binding frozen at confirmation time; forwarded verbatim on the live write. */
+  reviewToken: string | null;
   /** Read-state observation time frozen at confirmation time. */
   observedAt: string;
 }
@@ -360,6 +386,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
       parameters: null,
     },
     reviewedContentVersion: "rar-demo-01/review-v1",
+    reviewToken: null,
     relatedEvidence: {
       status: "ready",
       data: fixtureEvidenceState(FIXTURE_EVIDENCE["rar-demo-01"]),
@@ -400,6 +427,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
       parameters: null,
     },
     reviewedContentVersion: "rar-demo-02/review-v1",
+    reviewToken: null,
     relatedEvidence: {
       status: "unavailable",
       message: "Related evidence is unavailable. The loaded RAR context remains reviewable.",
@@ -438,6 +466,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
       parameters: null,
     },
     reviewedContentVersion: "rar-demo-03/review-v1",
+    reviewToken: null,
     relatedEvidence: {
       status: "partial",
       data: fixtureEvidenceState(FIXTURE_EVIDENCE["rar-demo-03"]),
@@ -478,6 +507,7 @@ const FIXTURE_REVIEWS: Record<string, ApprovalReview> = {
     rcaConfidence: 0,
     confidenceLevel: "High",
     reviewedContentVersion: "rar-demo-04/review-v1",
+    reviewToken: null,
     relatedEvidence: {
       status: "empty",
       observedAt: OBSERVED_AT,

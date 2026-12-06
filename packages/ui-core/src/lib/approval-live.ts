@@ -3,15 +3,17 @@
 // Speaks the landed kubernaut contract (PR #2589): the RAR name is the
 // canonical identity in the server-selected namespace, no reviewer-facing
 // UID exists, and kubernaut_approve is a conditional write whose outcome the
-// console never assumes. Verified wire markers are the ONLY strings matched;
-// conflicts are derived from an authoritative reread, never from error text.
-// Decision attribution always comes from the server record: the wire
-// decided_by is a deployment-variable derivation, never this console's
+// console never assumes. Since kubernaut#2760 that write also requires the
+// `review_token` returned by the read, which binds the decision to exactly the
+// reviewed instance and spec: the token is opaque, forwarded verbatim, and
+// never derived in the browser. Verified wire markers are the ONLY strings
+// matched; conflicts are derived from an authoritative reread, never from
+// error text. Decision attribution always comes from the server record: the
+// wire decided_by is a deployment-variable derivation, never this console's
 // principal key, so acceptance is decision-only and actor-agnostic.
 
 import type { McpResult } from "./mcp-client";
 import type {
-  ApprovalActor,
   ApprovalDecision,
   ApprovalDecisionInput,
   ApprovalDecisionResult,
@@ -39,7 +41,14 @@ export interface ApprovalLiveAdapterOptions {
 const PERMISSION_DENIED_PREFIX = "permission denied";
 const MCP_AUTHENTICATION_REJECTION_CODE = -32002;
 const DEADLINE_MARKER = "approval decision deadline has passed";
-const WRITE_UNKNOWN_MARKER = "approval decision write outcome is unknown";
+// kubernaut#2760 reviewed-content binding denials (verified wire markers,
+// pkg/apifrontend/tools/crd_tools.go verifyReviewedBinding):
+//   missing/malformed token -> `invalid input: review_token is required…`
+//   well-formed but mismatched -> `reviewed content is stale: …`
+// Both are definitive: no decision was recorded, so neither is an unresolved
+// write, and neither may be replayed.
+const REVIEW_CONTENT_STALE_MARKER = "reviewed content is stale";
+const REVIEW_TOKEN_REQUIRED_MARKER = "review_token is required";
 const FENCE_SESSION_MARKERS = [
   "MCP client invalidated",
   "MCP session superseded",
@@ -301,9 +310,10 @@ function mapDecisionAttribution(dto: Record<string, unknown>): {
 }
 
 /**
- * Display-only reviewed-content fingerprint. The live wire carries no
- * reviewed-content binding (upstream deferred it), so this never leaves the
- * browser; it only lets the confirmation snapshot show what was reviewed.
+ * Display-only reviewed-content fingerprint. It never leaves the browser and
+ * is never the decision binding: kubernaut#2760's binding is the opaque
+ * `review_token` the server returns on the read (`ApprovalReview.reviewToken`).
+ * This only lets the confirmation snapshot name what was reviewed.
  */
 export function fingerprintApprovalReview(review: Pick<ApprovalReview, "id" | "parentRequestId" | "deadline" | "expired" | "workflowConfidence" | "rcaConfidence" | "workflow">): string {
   const workflow = review.workflow ? `${review.workflow.id}@${review.workflow.version}` : "none";
@@ -352,6 +362,10 @@ function mapReview(name: string, dto: Record<string, unknown>): ApprovalReview {
     rcaConfidence,
     confidenceLevel: asNullableString(dto.confidence_level),
     reviewedContentVersion: "",
+    // kubernaut#2760: the server-issued reviewed-content binding, taken
+    // verbatim. Never derived here; an absent field stays null so the write
+    // path can fail closed instead of guessing.
+    reviewToken: asString(dto.review_token),
     relatedEvidence: parentEvidence,
     decision: {
       status: attribution.status,
@@ -391,6 +405,23 @@ function decideErrorClassification(error: WireError, onAuthLost?: () => void): A
   }
   if (error.message.includes(DEADLINE_MARKER)) {
     return { status: "expired", message: "The server rejected the decision: the approval deadline has passed." };
+  }
+  // Reviewed-content binding denials (kubernaut#2760). `stale` is the closest
+  // existing outcome and the honest one: the reviewed snapshot no longer binds
+  // this request, the server recorded nothing, and the only way forward is a
+  // fresh read (which yields a fresh token). It is deliberately not `unknown`/
+  // `unknown-blocked`, which mean "a write may have committed".
+  if (error.message.includes(REVIEW_CONTENT_STALE_MARKER)) {
+    return {
+      status: "stale",
+      message: "The server rejected the decision because the reviewed content is stale: this request changed, or was replaced, after it was read. Re-read the request and decide again from the current content.",
+    };
+  }
+  if (error.message.toLowerCase().includes(REVIEW_TOKEN_REQUIRED_MARKER)) {
+    return {
+      status: "stale",
+      message: "The server rejected the decision because the reviewed-content binding was missing or malformed. Re-read the request and decide again from the current read.",
+    };
   }
   // Verified ambiguity marker, client fence markers (a fence after dispatch
   // may hide a committed write), and every unclassified error all reconcile
@@ -458,6 +489,8 @@ export function createApprovalLiveAdapter(options: ApprovalLiveAdapterOptions): 
     const payload = extractToolPayload(result);
     if (!payload) return { status: "unavailable", message: "The approval request read returned an unreadable response." };
     const review = mapReview(requestId, payload);
+    // Display copy only: a browser-local descriptor of what was reviewed. The
+    // decision binding is review.reviewToken, taken verbatim from the server.
     review.reviewedContentVersion = fingerprintApprovalReview(review);
     return reviewReadState(review);
   }
@@ -496,12 +529,26 @@ export function createApprovalLiveAdapter(options: ApprovalLiveAdapterOptions): 
     },
 
     async decide(input: ApprovalDecisionInput): Promise<ApprovalDecisionResult> {
+      // kubernaut#2760: kubernaut_approve binds the decision to the reviewed
+      // instance and content through a required `review_token`. Without one in
+      // hand there is nothing honest to send, so fail closed: no write is
+      // dispatched, nothing can have committed, and a fresh read is the only
+      // way forward.
+      const reviewToken = input.reviewToken && input.reviewToken.trim() ? input.reviewToken : null;
+      if (reviewToken === null) {
+        return {
+          status: "stale",
+          message: "The reviewed-content binding is missing for this request, so no decision was sent. Re-read the request to obtain a current binding before deciding.",
+        };
+      }
       let result: McpResult;
       try {
         result = await call("kubernaut_approve", {
           rar_name: input.requestId,
           decision: input.decision,
           reason: input.reason,
+          // Verbatim server token: never derived, normalized or re-fingerprinted.
+          review_token: reviewToken,
         });
       } catch {
         // Transport exception: the write may have committed. Reconcile by read.

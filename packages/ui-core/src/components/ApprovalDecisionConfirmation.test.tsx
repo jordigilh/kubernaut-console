@@ -12,6 +12,7 @@ const snapshot: ApprovalDecisionSnapshot = {
   reviewer: FIXTURE_REVIEWER,
   reason: "Reviewing the recorded proposal.",
   reviewedContentVersion: "rar-demo-02/review-v1",
+  reviewToken: null,
   observedAt: "2026-10-31T14:00:00Z",
 };
 
