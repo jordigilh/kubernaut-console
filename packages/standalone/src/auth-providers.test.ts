@@ -185,7 +185,7 @@ describe("ProxyAuthProvider", () => {
       const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
 
       await expect(new ProxyAuthProvider().getUser()).resolves.toEqual(expectedUser);
-      expect(fetchMock).toHaveBeenCalledWith("/oauth2/userinfo");
+      expect(fetchMock).toHaveBeenCalledWith("/oauth2/userinfo", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     },
   );
 
@@ -278,5 +278,110 @@ describe("UT-CONSOLE-167: authSession and claims hardening", () => {
     ));
     const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
     await expect(new ProxyAuthProvider().getUser()).resolves.toMatchObject({ authSession: "sess-42", principalKey: "issuer\u0000subject" });
+  });
+});
+
+// #243 CodeRabbit (availability): the userinfo verification itself must be
+// bounded — a stalled /oauth2/userinfo must fail closed as an
+// AuthenticationUnavailableError (retryable dependency failure), never hang
+// the shared single-flight promise so every later getUser() joins a dead
+// request with no retry path. Control objectives: fail-closed availability
+// with a working retry; no perpetual Loading on the access screen.
+describe("UT-CONSOLE-243-USERINFO-DEADLINE: ProxyAuthProvider bounds the userinfo verification", () => {
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("fails closed as unavailable when the response headers never arrive", async () => {
+    // The fetch never settles: only the provider's own deadline can end it.
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => { /* stalled proxy */ })));
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    const provider = new ProxyAuthProvider({ userinfoTimeoutMs: 10 });
+
+    await expect(provider.getUser()).rejects.toThrow("Timed out verifying authentication");
+  });
+
+  it("fails closed as unavailable when the response body never arrives", async () => {
+    // Headers arrive, but the body read (res.json()) never settles: the
+    // deadline must cover the body, not only the headers.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => new Promise<unknown>(() => { /* stalled body */ }),
+    } as unknown as Response));
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    const provider = new ProxyAuthProvider({ userinfoTimeoutMs: 10 });
+
+    await expect(provider.getUser()).rejects.toThrow("Timed out verifying authentication");
+  });
+
+  it("resolves normally when the userinfo read completes inside the deadline", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ user: "jane", additionalClaims: { iss: "issuer", sub: "subject", sid: "session" } }), { status: 200 }),
+    ));
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    const provider = new ProxyAuthProvider({ userinfoTimeoutMs: 5_000 });
+
+    await expect(provider.getUser()).resolves.toMatchObject({ name: "jane", principalKey: "issuer\u0000subject" });
+  });
+
+  it("reports supersession, not unavailability, when a newer verification owns the outcome", async () => {
+    // The first (stalled) flight's deadline fires only after a newer
+    // verification took over: the timeout must classify as superseded so
+    // it cannot fail the successor's session state.
+    vi.stubGlobal("fetch", vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>(() => { /* stalled proxy */ }))
+      .mockImplementation(() => Promise.resolve(
+        new Response(JSON.stringify({ user: "jane", additionalClaims: { iss: "issuer", sub: "subject", sid: "session" } }), { status: 200 }),
+      )));
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    const provider = new ProxyAuthProvider({ userinfoTimeoutMs: 10 });
+
+    const stalled = provider.getUser();
+    await expect(provider.getUser()).resolves.toMatchObject({ name: "jane" });
+    await expect(stalled).rejects.toThrow("Authentication verification superseded");
+  });
+});
+
+// #243 CodeRabbit (availability): the retry path must actually start a new
+// request. The single-flight wrapper keeps its inflight promise until it
+// settles; a deadline rejection settles it, so the next getUser() begins a
+// fresh provider call instead of re-joining the stalled flight.
+describe("UT-CONSOLE-243-RETRY-FLIGHT: a timed-out userinfo flight lets retry start a new request", () => {
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("clears the shared inflight promise on a timed-out settlement so the next getUser() refetches", async () => {
+    const { ProxyAuthProvider } = await loadProxyAuthProvider(false);
+    const { createSingleFlightAuthProvider } = await import("@kubernaut/ui-core");
+    // First flight stalls forever; the retry's fetch resolves. If the
+    // wrapper re-joined the settled stalled flight, the retry would reject
+    // immediately instead of issuing (and resolving) a new request.
+    vi.stubGlobal("fetch", vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>(() => { /* stalled proxy */ }))
+      .mockImplementation(() => Promise.resolve(
+        new Response(JSON.stringify({ user: "jane", additionalClaims: { iss: "issuer", sub: "subject", sid: "session" } }), { status: 200 }),
+      )));
+    const provider = new ProxyAuthProvider({ userinfoTimeoutMs: 10 });
+    const wrapper = createSingleFlightAuthProvider(provider);
+
+    await expect(wrapper.getUser()).rejects.toThrow("Timed out verifying authentication");
+    await expect(wrapper.getUser()).resolves.toMatchObject({ name: "jane" });
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
   });
 });
