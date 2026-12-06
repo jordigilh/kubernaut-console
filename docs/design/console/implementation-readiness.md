@@ -78,6 +78,20 @@ settings screens mount purpose-built production screens that fail closed
 honestly where no qualified read exists; no fixture data is presented as live
 on any production route.
 
+PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
+addenda to the `policies.context` mount: (1) adapter hardening — semantic
+calendar/clock validation of every RFC 3339 timestamp field (impossible
+dates, hours/minutes/seconds and timezone-offset bounds), uri-reference
+shape validation of evaluation case links, a server-declared state-only 200
+body (`forbidden`/`unavailable`/`not_found`) is believed about its own state
+after the envelope identity consts instead of degrading to a generic
+invalid response (`empty` keeps the full-envelope path per the frozen
+single-200 schema), and a body read that crosses the deadline reports the
+honest timeout; (2) the source-only fixture lane
+(`console-foundation-browser.tsx`) gains a `policy-context` live view so the
+cross-stack page+adapter journey is covered by mocked e2e in both lanes,
+not only the production lane.
+
 ### #171 Investigations production mount: scoped amendment (rev 2)
 
 The kubernaut#2757 read contract landed as kubernaut PR #2763 (REST console

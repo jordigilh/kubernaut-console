@@ -247,3 +247,77 @@ describe("UT-CONSOLE-173-PC-FACTORY: policy-context host factory", () => {
     expect(url).toBe(`https://af.example${POLICY_CONTEXT_PATH}`);
   });
 });
+
+describe("UT-CONSOLE-234-HARDEN: policy-context adapter hardening (PR #246 over #243)", () => {
+  const successPage = () => page([engine("aiAnalysis"), engine("signalProcessing")]);
+
+  it("rejects impossible calendar dates and clock values in every timestamp field", async () => {
+    // The whole-string pathological case plus one targeted violation per
+    // field: the syntax pattern alone accepts all of these.
+    const impossible = "2026-02-30T25:70:80+99:99";
+    const cases: Array<Record<string, unknown>> = [
+      { observedAt: impossible },
+      { freshness: { state: "fresh", as_of: "2027-02-29T00:00:00Z" } }, // non-leap Feb 29
+      { engines: [engine("aiAnalysis", { updatedAt: "2026-04-31T00:00:00Z" }), engine("signalProcessing")] },
+      { engines: [engine("aiAnalysis", { health: { status: "healthy", source: "s", observedAt: "2026-01-01T24:00:00Z" } }), engine("signalProcessing")] },
+      { engines: [engine("aiAnalysis", { updatedAt: "2026-01-01T00:60:00Z" }), engine("signalProcessing")] },
+      { engines: [engine("aiAnalysis", { updatedAt: "2026-01-01T00:00:61Z" }), engine("signalProcessing")] },
+      { engines: [engine("aiAnalysis", { updatedAt: "2026-01-01T00:00:00+24:00" }), engine("signalProcessing")] },
+      { engines: [engine("aiAnalysis", { updatedAt: "2026-01-01T00:00:00+00:60" }), engine("signalProcessing")] },
+      { engines: [engine("aiAnalysis", { recentEvaluations: [{ source: "AIAnalysis", observedAt: "2026-13-01T00:00:00Z" }] }), engine("signalProcessing")] },
+    ];
+    for (const overrides of cases) {
+      const fetchFn = fetchReturning([jsonResponse(200, { ...successPage(), ...overrides })]);
+      const outcome = await readPolicyContext({ fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("accepts the lenient-but-real timestamp forms: leap-year Feb 29, leap second, lowercase and space separator", async () => {
+    const fetchFn = fetchReturning([jsonResponse(200, page([engine("aiAnalysis", { updatedAt: "2028-02-29t23:59:60z" }), engine("signalProcessing")], { observedAt: "2026-12-05 12:00:00Z" }))]);
+    const outcome = await readPolicyContext({ fetchFn });
+    expect(outcome.status).toBe("ready");
+  });
+
+  it("believes a server-declared state-only 200 body instead of degrading it to an invalid response", async () => {
+    // A state-only body without observedAt/freshness/completeness/engines:
+    // identity consts and the state enum still gate the dispatch.
+    const stateOnly = (state: string) => ({ apiVersion: "console.kubernaut.ai/v1", kind: "PolicyContext", source: "policy-configmaps", state });
+    for (const [state, expected] of [["forbidden", "forbidden"], ["unavailable", "unavailable"], ["not_found", "missing"]] as const) {
+      const fetchFn = fetchReturning([jsonResponse(200, stateOnly(state))]);
+      const outcome = await readPolicyContext({ fetchFn });
+      expect(outcome.status).toBe(expected);
+      expect(outcome.data).toBeUndefined();
+    }
+    // A foreign envelope never reaches the dispatch.
+    const foreign = fetchReturning([jsonResponse(200, { ...stateOnly("forbidden"), source: "somewhere-else" })]);
+    expect((await readPolicyContext({ fetchFn: foreign })).status).toBe("unavailable");
+    // `empty` keeps the full-envelope path: the frozen single-200 schema
+    // requires engines[2], so an empty page without the envelope is not
+    // this contract.
+    const emptyNoEnvelope = fetchReturning([jsonResponse(200, stateOnly("empty"))]);
+    expect((await readPolicyContext({ fetchFn: emptyNoEnvelope })).status).toBe("unavailable");
+    const emptyFull = fetchReturning([jsonResponse(200, { ...successPage(), state: "empty" })]);
+    expect((await readPolicyContext({ fetchFn: emptyFull })).status).toBe("empty");
+  });
+
+  it("rejects a caseLink that is not a uri-reference (spaces or control characters)", async () => {
+    for (const caseLink of ["has space", "con\ttrol", "nl\nchar"]) {
+      const fetchFn = fetchReturning([jsonResponse(200, page([engine("aiAnalysis", { recentEvaluations: [{ source: "AIAnalysis", observedAt: RFC3339, caseLink }] }), engine("signalProcessing")]))]);
+      const outcome = await readPolicyContext({ fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("reports the honest timeout when the deadline fires during the 200-body read", async () => {
+    // A response whose JSON body never arrives: the deadline wins the race
+    // and the outcome must say so rather than "invalid response".
+    const hangingBody = { status: 200, json: () => new Promise<unknown>(() => { /* never */ }) } as unknown as Response;
+    const fetchFn = vi.fn(() => Promise.resolve(hangingBody)) as unknown as FetchFn;
+    const outcome = await readPolicyContext({ fetchFn, timeoutMs: 5 });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.message).toBe("Policy-context read timed out.");
+  });
+});

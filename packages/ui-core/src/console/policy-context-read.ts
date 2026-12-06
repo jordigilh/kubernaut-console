@@ -94,6 +94,49 @@ const DEFAULT_POLICY_CONTEXT_TIMEOUT_MS = 10_000;
 /** RFC 3339 date-time, lenient on case and optional fractional seconds. */
 const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
+/**
+ * RFC 3339 timestamp with semantic calendar/clock validation: the syntax
+ * pattern above stays lenient (space separator, lowercase t/z — the
+ * repo-wide adapter convention), and this check rejects values the pattern
+ * alone would accept but no real timestamp can carry: impossible calendar
+ * dates (February 30, April 31, February 29 outside leap years), hours
+ * above 23, minutes above 59, seconds above 60 (60 is kept for RFC 3339
+ * leap seconds, at any minute — a bounded lenience), and timezone offsets
+ * with hours above 23 or minutes above 59. Year 0000 (ISO 8601 1 BCE) and
+ * the -00:00 unknown-local-offset are accepted. Native Date parsing is not
+ * used: it normalizes impossible dates instead of rejecting them.
+ */
+function isValidTimestamp(value: string): boolean {
+  if (!RFC3339_PATTERN.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  const hour = Number(value.slice(11, 13));
+  const minute = Number(value.slice(14, 16));
+  const second = Number(value.slice(17, 19));
+  if (month < 1 || month > 12) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day < 1 || day > daysInMonth[month - 1]) return false;
+  if (hour > 23 || minute > 59 || second > 60) return false;
+  const tail = value.slice(-6);
+  if (tail.startsWith("+") || tail.startsWith("-")) {
+    const offsetHour = Number(tail.slice(1, 3));
+    const offsetMinute = Number(tail.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
+  return true;
+}
+
+/** A uri-reference cannot contain spaces or control characters (RFC 3986). */
+function isUriReferenceShape(value: string): boolean {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -127,7 +170,7 @@ function wireHealth(value: unknown): PolicyEngineHealthRecord | null {
   const { status, source, observedAt } = value;
   if (typeof status !== "string" || !HEALTH_STATUSES.includes(status as (typeof HEALTH_STATUSES)[number])) return null;
   if (typeof source !== "string" || source === "" || source.length > MAX_HEALTH_SOURCE_LENGTH) return null;
-  if (observedAt !== undefined && (typeof observedAt !== "string" || !RFC3339_PATTERN.test(observedAt))) return null;
+  if (observedAt !== undefined && (typeof observedAt !== "string" || !isValidTimestamp(observedAt))) return null;
   return { status, source, observedAt: optionalString(observedAt) };
 }
 
@@ -135,11 +178,13 @@ function wireEvaluation(value: unknown): PolicyContextEvaluationRecord | null {
   if (!isRecord(value)) return null;
   const { source, observedAt, policyHash, matchedRules, decision, caseId, caseLink } = value;
   if (typeof source !== "string" || !EVALUATION_SOURCES.includes(source as (typeof EVALUATION_SOURCES)[number])) return null;
-  if (typeof observedAt !== "string" || !RFC3339_PATTERN.test(observedAt)) return null;
+  if (typeof observedAt !== "string" || !isValidTimestamp(observedAt)) return null;
   if (policyHash !== undefined && typeof policyHash !== "string") return null;
   if (decision !== undefined && typeof decision !== "string") return null;
   if (caseId !== undefined && (typeof caseId !== "string" || caseId.length > MAX_CASE_ID_LENGTH)) return null;
-  if (caseLink !== undefined && typeof caseLink !== "string") return null;
+  // caseLink is a uri-reference on the wire: a value containing spaces or
+  // control characters is not this contract and fails closed.
+  if (caseLink !== undefined && (typeof caseLink !== "string" || !isUriReferenceShape(caseLink))) return null;
   if (matchedRules !== undefined) {
     if (!Array.isArray(matchedRules) || matchedRules.length > MAX_MATCHED_RULES) return null;
     for (const rule of matchedRules) {
@@ -170,7 +215,7 @@ function wireEngine(value: unknown): PolicyEngineContextRecord | null {
   let parsedUpdatedAt: string | undefined;
   let parsedUpdatedAtSource: string | undefined;
   if (updatedAt !== undefined || updatedAtSource !== undefined) {
-    if (typeof updatedAt !== "string" || !RFC3339_PATTERN.test(updatedAt)) return null;
+    if (typeof updatedAt !== "string" || !isValidTimestamp(updatedAt)) return null;
     if (typeof updatedAtSource !== "string" || !UPDATED_AT_SOURCES.includes(updatedAtSource as (typeof UPDATED_AT_SOURCES)[number])) return null;
     parsedUpdatedAt = updatedAt;
     parsedUpdatedAtSource = updatedAtSource;
@@ -205,7 +250,7 @@ function wireFreshness(value: unknown): { state: string; asOf: string } | null {
   if (!isRecord(value)) return null;
   const { state, as_of } = value;
   if (typeof state !== "string" || (state !== "fresh" && state !== "stale")) return null;
-  if (typeof as_of !== "string" || !RFC3339_PATTERN.test(as_of)) return null;
+  if (typeof as_of !== "string" || !isValidTimestamp(as_of)) return null;
   return { state, asOf: as_of };
 }
 
@@ -266,6 +311,9 @@ export async function readPolicyContext(
     }
     if (response.status === 403) {
       const body = await readErrorBody();
+      // A body read that crosses the deadline reports the honest timeout,
+      // not a generic denial message.
+      if (timedOut) return outcome("unavailable", "Policy-context read timed out.");
       return outcome("forbidden", errorState(body).message ?? "Access denied.");
     }
     if (response.status === 400) {
@@ -275,6 +323,7 @@ export async function readPolicyContext(
     }
     if (response.status === 503) {
       const body = await readErrorBody();
+      if (timedOut) return outcome("unavailable", "Policy-context read timed out.");
       return outcome("unavailable", errorState(body).message ?? "Policy-context read unavailable.");
     }
     if (response.status !== 200) {
@@ -283,7 +332,9 @@ export async function readPolicyContext(
 
     const body: unknown = await Promise.race([response.json(), deadline]).catch(() => null);
     if (!isRecord(body)) {
-      return outcome("unavailable", INVALID);
+      // A body read that crosses the deadline reports the honest timeout,
+      // not a generic invalid-response message.
+      return outcome("unavailable", timedOut ? "Policy-context read timed out." : INVALID);
     }
     // camelCase envelope with pinned apiVersion/kind/source consts; anything
     // else is not this contract and fails closed.
@@ -293,7 +344,24 @@ export async function readPolicyContext(
     if (typeof body.state !== "string" || !WIRE_STATES.includes(body.state as ConsoleWireState)) {
       return outcome("unavailable", INVALID);
     }
-    if (typeof body.observedAt !== "string" || !RFC3339_PATTERN.test(body.observedAt)) {
+    // A 200 body may carry a server-declared non-success projection state;
+    // map it directly and withhold data. The dispatch intentionally precedes
+    // the success-only metadata (observedAt/freshness/completeness/engines):
+    // a server that declares forbidden/unavailable/not_found is believed
+    // about its own state rather than degraded to a generic invalid
+    // response. `empty` keeps the full-envelope path below — the frozen
+    // single-200 schema requires engines[2], so an empty page still carries
+    // the complete envelope and withholds data rather than inventing engines.
+    const stateOnly: Partial<Record<ConsoleWireState, ReadStatus>> = {
+      unavailable: "unavailable",
+      forbidden: "forbidden",
+      not_found: "missing",
+    };
+    const stateOnlyStatus = stateOnly[body.state as ConsoleWireState];
+    if (stateOnlyStatus !== undefined) {
+      return outcome(stateOnlyStatus, `Policy-context read returned ${(body.state as string).replace("_", " ")}.`);
+    }
+    if (typeof body.observedAt !== "string" || !isValidTimestamp(body.observedAt)) {
       return outcome("unavailable", INVALID);
     }
     const freshness = wireFreshness(body.freshness);
@@ -318,17 +386,6 @@ export async function readPolicyContext(
       return outcome("unavailable", INVALID);
     }
 
-    // A 200 body may carry a non-success projection state; map it directly
-    // and withhold data.
-    const stateOnly: Partial<Record<ConsoleWireState, ReadStatus>> = {
-      unavailable: "unavailable",
-      forbidden: "forbidden",
-      not_found: "missing",
-    };
-    const stateOnlyStatus = stateOnly[body.state as ConsoleWireState];
-    if (stateOnlyStatus !== undefined) {
-      return outcome(stateOnlyStatus, `Policy-context read returned ${(body.state as string).replace("_", " ")}.`);
-    }
     if (body.state === "empty") {
       // The contract requires engines[2], so an empty page cannot honestly
       // carry data; keep the server's empty label without inventing engines.

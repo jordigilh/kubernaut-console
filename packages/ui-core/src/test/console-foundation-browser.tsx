@@ -6,9 +6,11 @@ import { FixtureApprovalWorkspace } from "../console/fixture-approval";
 import { FixtureConsole } from "../console/fixture-console";
 import { ResourcesPage } from "../console/resources-page";
 import { PolicyScopePage } from "../console/policies-scope-page";
+import { PolicyContextScreen } from "../console/policy-context-page";
 import { PoliciesHubScreen } from "../console/policies-hub";
 import { createManagedResourcesRead } from "../console/resources-read";
 import { createPolicyScopeRead } from "../console/policy-scope-read";
+import { createPolicyContextRead } from "../console/policy-context-read";
 import { parseConsoleRoute, formatConsoleRoute } from "../console/routes";
 import type { Topology } from "../console/registry";
 import "../console/foundation.css";
@@ -42,17 +44,19 @@ export function ReadStatesFixture() {
 // fixed fixture.html path, not the production router.
 const liveResourcesRead = createManagedResourcesRead();
 const livePolicyScopeRead = createPolicyScopeRead();
+const livePolicyContextRead = createPolicyContextRead();
 /** Maps a destination console route to this harness's view param. */
 function viewForScreen(screenId: string): string {
   if (screenId.startsWith("resources.")) return "resources";
   if (screenId === "policies.scope") return "policy-scope";
+  if (screenId === "policies.context") return "policy-context";
   if (screenId === "governance.policies") return "policies-hub";
   // The audit screens are live in the production app but not mounted in
   // this harness; the hub's audit link lands on an explicit placeholder
   // instead of a wrong view.
   return "not-mounted";
 }
-function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "policies-hub" }) {
+function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "policy-context" | "policies-hub" }) {
   const cluster = params.get("cluster") ?? undefined;
   const resourceId = params.get("resourceId");
   // A malformed resourceId (empty, ".", "..") fails closed to not-found —
@@ -90,6 +94,11 @@ function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "poli
     if (hubRoute === null) return <main><h1>Route not found</h1></main>;
     return <PoliciesHubScreen route={hubRoute} access={["policies"]} navigate={navigate} />;
   }
+  if (screen === "policy-context") {
+    const contextRoute = parseConsoleRoute("/policies/context");
+    if (contextRoute === null) return <main><h1>Route not found</h1></main>;
+    return <PolicyContextScreen route={contextRoute} access={["policies"]} navigate={navigate} readPolicyContext={livePolicyContextRead} />;
+  }
   if (screen === "not-mounted") {
     return <main><h1>Not mounted in this harness</h1><p>The audit screens are live in the production app but are not part of this source-only fixture entry.</p></main>;
   }
@@ -99,7 +108,7 @@ function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "poli
 }
 
 createRoot(document.getElementById("root")!).render(
-  params.get("view") === "routing" ? <FixtureConsole topology={topologyParam === null ? "fleet" : topology} theme={theme} /> : params.get("view") === "read-states" ? <ReadStatesFixture /> : params.get("view") === "approvals" ? <FixtureApprovalWorkspace initialRequestId={params.get("requestId") ?? undefined} /> : params.get("view") === "resources" ? <LiveReadView screen="resources" /> : params.get("view") === "policy-scope" ? <LiveReadView screen="policy-scope" /> : params.get("view") === "policies-hub" ? <LiveReadView screen="policies-hub" /> : (
+  params.get("view") === "routing" ? <FixtureConsole topology={topologyParam === null ? "fleet" : topology} theme={theme} /> : params.get("view") === "read-states" ? <ReadStatesFixture /> : params.get("view") === "approvals" ? <FixtureApprovalWorkspace initialRequestId={params.get("requestId") ?? undefined} /> : params.get("view") === "resources" ? <LiveReadView screen="resources" /> : params.get("view") === "policy-scope" ? <LiveReadView screen="policy-scope" /> : params.get("view") === "policy-context" ? <LiveReadView screen="policy-context" /> : params.get("view") === "policies-hub" ? <LiveReadView screen="policies-hub" /> : (
     <ConsoleShell
       access={["approvals", "investigations", "overview", "workflows", "resources", "clusters", "policies", "administration"]}
       topology={topology}
