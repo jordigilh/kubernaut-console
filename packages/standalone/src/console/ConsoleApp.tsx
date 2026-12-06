@@ -125,6 +125,21 @@ export function ConsoleApp({
 
   const isChat = route?.screenId === "chat";
   const section = route ? sectionForScreen(route.screenId) : undefined;
+  // #243 CodeRabbit (major): host reads are gated on auth verification,
+  // independently of the approvals-only backend-incarnation fence. While the
+  // session is verifying, retryable, or fenced for auth — e.g. a
+  // "signout-started" notification arrives before sign-out navigation
+  // completes, so cookie invalidation can still be pending — the
+  // policy-context and settings readers are withdrawn: the remounted
+  // screens issue no host reads and render no results (the honest
+  // unavailable state, never prior-session data). An incarnation-only fence
+  // leaves the auth session verified, so those reads continue. A missing
+  // approvals surface is no session contract; each screen still fails
+  // closed on its own reads.
+  const snapshot = approvals?.snapshot;
+  const authVerified = snapshot === undefined
+    || snapshot.phase === "active"
+    || (snapshot.phase === "fenced" && !snapshot.causes.has("auth"));
   // The focused route container is labelled by the screen it renders, so a
   // route change announces the destination rather than a generic label.
   const routeLabel = route === null
@@ -211,14 +226,14 @@ export function ConsoleApp({
                 clusters: { topology, access, navigate, readClusters: clustersRead },
                 resources: { topology, access, navigate, readResources: resourcesRead },
                 policyScope: { topology, access, navigate, readPolicyScope: policyScopeRead },
-                policyContext: { access, navigate, readPolicyContext: policyContextRead },
+                policyContext: { access, navigate, readPolicyContext: authVerified ? policyContextRead : undefined },
                 administration: {
                   access,
                   navigate,
                   theme,
                   onPreviewTheme: () => setTheme(theme === "light" ? "dark" : "light"),
-                  readPlatformSettings,
-                  readAccessContext,
+                  readPlatformSettings: authVerified ? readPlatformSettings : undefined,
+                  readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
               }) ?? <NotLiveReadyScreen route={route} />}

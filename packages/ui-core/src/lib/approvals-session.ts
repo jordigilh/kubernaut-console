@@ -191,7 +191,11 @@ export class ApprovalsSessionManager {
         this.fence(new Set(["auth"]), "Sign-out was started in another session.");
         return;
       }
-      void this.verify();
+      // #243: an auth-lifecycle notification may mean the session changed in
+      // another tab, so this revalidation demotes an active snapshot while
+      // it is in flight (see verify) instead of letting the console keep
+      // claiming a verified session with possibly-stale credentials.
+      void this.verify({ revalidate: true });
     });
     void this.verify();
   }
@@ -375,8 +379,24 @@ export class ApprovalsSessionManager {
     });
   }
 
-  private async verify(): Promise<void> {
+  /**
+   * #243: an auth-lifecycle revalidation (a possible cross-tab session
+   * change) demotes an active snapshot to verifying while it is in flight,
+   * so consumers gate reads on verification instead of trusting the
+   * last-verified claim. A user-initiated retry keeps the documented
+   * last-verified-session behavior (a transient failure keeps the session
+   * with a note). On success the normal active path re-establishes the
+   * session (same or rotated generation); a transient Unavailable during a
+   * revalidation restores the last verified session with the note, exactly
+   * like the retry path.
+   */
+  private async verify(options: { revalidate?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
+    let demotedFrom: Extract<ApprovalsSessionSnapshot, { phase: "active" }> | null = null;
+    if (options.revalidate && this.snapshot.phase === "active") {
+      demotedFrom = this.snapshot;
+      this.setSnapshot({ phase: "verifying" });
+    }
     // A fence episode raised while this verification is in flight (e.g. a
     // signout-started notification) invalidates its result: the stale
     // success must not lift the fence, and the session must re-verify
@@ -400,6 +420,11 @@ export class ApprovalsSessionManager {
       if (error instanceof AuthenticationUnavailableError) {
         if (!this.generation) {
           this.setSnapshot({ phase: "retryable", message: "Your identity could not be verified. Retry to continue." });
+        } else if (demotedFrom) {
+          // #243: the revalidation gave no evidence of a session change, so
+          // the last verified session returns with the transient note — the
+          // same semantics as the user-initiated retry path.
+          this.setSnapshot({ ...demotedFrom, reverifyNote: "Identity could not be re-verified; showing the last verified session." });
         } else if (this.snapshot.phase === "active") {
           // Transient: keep the current generation; reads fail closed.
           this.setSnapshot({ ...this.snapshot, reverifyNote: "Identity could not be re-verified; showing the last verified session." });

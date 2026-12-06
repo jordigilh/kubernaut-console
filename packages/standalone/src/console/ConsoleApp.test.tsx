@@ -576,11 +576,13 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     window.history.replaceState(null, "", "/policies/context");
     const view = render(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: active, retry: () => {}, retryFence: () => {} }} policyContextRead={readPolicyContext} />);
     await waitFor(() => expect(screen.getByText(/Policy-context read: Loading|Ready/i)).toBeInTheDocument());
-    // A fence (phase leaves active) changes the remount key: the screens
-    // remount and their cached outcomes are discarded.
-    const fenced = { phase: "fenced", generation: "gen-1" } as never;
+    // An auth fence (phase leaves active) changes the remount key AND —
+    // #243 — withdraws the reader: the remounted screen issues no new read
+    // and falls back to the honest not-live-ready state, never prior data.
+    const fenced = { phase: "fenced", causes: new Set(["auth"]), message: "fenced" } as never;
     view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: fenced, retry: () => {}, retryFence: () => {} }} policyContextRead={readPolicyContext} />);
-    await waitFor(() => expect(screen.getByText(/Policy-context read: Loading/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument());
+    expect(screen.queryByText(/Policy-context read:/i)).not.toBeInTheDocument();
   });
 
   it("hands the policy-context read to the policies.context screen", async () => {
@@ -590,38 +592,73 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     await waitFor(() => expect(screen.getByText(/not served/i)).toBeInTheDocument());
   });
 
-  // #243 CodeRabbit (major): a read that started before an auth fence must
-  // not commit afterward — its outcome belongs to the prior session and
-  // cannot survive the remount (no stale cross-session data exposure;
-  // FedRAMP AC-2(3)/SOC2 CC6.1 session isolation).
-  it("discards a policy-context read that resolves after the session fenced", async () => {
-    // Each call gets its own deferred promise; only the FIRST (pre-fence)
-    // read is ever resolved. The remounted instance's fresh read stays
-    // pending, so any "Ready" on screen could only come from the
-    // prior-session read committing after the fence.
+  // #243 CodeRabbit (major): reads and their results are gated on auth
+  // verification, not only remounted. While the session is fenced for auth
+  // (signout-started can arrive before cookie invalidation completes), the
+  // screens must issue no host reads and render no results — a post-fence
+  // read that would return prior-session data must neither fire nor render
+  // — and a verified recovery must trigger a fresh read (no stale
+  // cross-session data exposure; FedRAMP AC-2(3)/SOC2 CC6.1).
+  it("issues and renders no policy-context read while fenced; recovery re-reads", async () => {
+    // Each call gets its own deferred promise. Only calls made while the
+    // session is verified are ever resolved: the pre-fence call (resolved
+    // after the fence to prove it cannot commit) and the post-recovery call.
     const resolvers: Array<(outcome: { status: string }) => void> = [];
     const deferredRead = () => new Promise<{ status: string }>((resolve) => { resolvers.push(resolve); });
     const active = { phase: "active", generation: "gen-1" } as never;
     window.history.replaceState(null, "", "/policies/context");
     const view = render(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: active, retry: () => {}, retryFence: () => {} }} policyContextRead={deferredRead as never} />);
+    await waitFor(() => expect(resolvers.length).toBe(1));
     await waitFor(() => expect(screen.getByText(/Policy-context read: Loading/i)).toBeInTheDocument());
-    // The fence arrives while the read is in flight…
+
+    // The fence arrives while the verified session's read is in flight…
     const fenced = { phase: "fenced", causes: new Set(["auth"]), message: "fenced" } as never;
     view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: fenced, retry: () => {}, retryFence: () => {} }} policyContextRead={deferredRead as never} />);
-    await waitFor(() => expect(resolvers.length).toBe(2));
-    await waitFor(() => expect(screen.getByText(/Policy-context read: Loading/i)).toBeInTheDocument());
-    // …and the prior-session read resolves only now: its outcome must not
-    // commit — the remounted screen keeps its fresh loading state.
+    // …so no new read may issue while fenced, even though the reader is
+    // still supplied: the gate withdraws it, so the route falls back to the
+    // honest not-live-ready screen (no read, no data).
+    await act(async () => { await Promise.resolve(); });
+    expect(resolvers.length).toBe(1);
+    expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument();
+    // The prior-session read resolves only now: its outcome must not
+    // commit or render while the fence is active.
     resolvers[0]({ status: "ready" });
     await act(async () => { await Promise.resolve(); });
-    expect(screen.getByText(/Policy-context read: Loading/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Policy-context read: Ready/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Policy-context read:/i)).not.toBeInTheDocument();
+
+    // Verified recovery (new session generation): the reader returns and a
+    // fresh read fires for the new session. The ready banner is not
+    // rendered by design, so readiness is asserted through the screen's
+    // read-state attribute.
+    const recovered = { phase: "active", generation: "gen-2" } as never;
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: recovered, retry: () => {}, retryFence: () => {} }} policyContextRead={deferredRead as never} />);
+    await waitFor(() => expect(resolvers.length).toBe(2));
+    resolvers[1]({ status: "ready" });
+    await waitFor(() => expect(document.querySelector(".kn-console-policy-context")).toHaveAttribute("data-read-state", "ready"));
   });
 
-  // #243 CodeRabbit (major): the access settings screen must not keep the
-  // previous user's principal key, display name or email visible after the
-  // session changes; the new session's read re-populates it after recovery.
-  it("remounts the settings.access screen on a session-generation change so the prior user's identity cannot survive", async () => {
+  // #243: the gate is on auth verification, not on the approvals-only
+  // backend-incarnation fence — an incarnation-only fence keeps the auth
+  // session verified, so the reads continue.
+  it("keeps the policy-context read available through an incarnation-only fence", async () => {
+    const readPolicyContext = () => Promise.resolve({ status: "ready" } as const);
+    const active = { phase: "active", generation: "gen-1" } as never;
+    window.history.replaceState(null, "", "/policies/context");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: active, retry: () => {}, retryFence: () => {} }} policyContextRead={readPolicyContext} />);
+    await waitFor(() => expect(screen.getByText(/Policy-context read: Loading|Ready/i)).toBeInTheDocument());
+    const incarnationFenced = { phase: "fenced", causes: new Set(["incarnation"]), message: "backend restarted" } as never;
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: incarnationFenced, retry: () => {}, retryFence: () => {} }} policyContextRead={readPolicyContext} />);
+    await waitFor(() => expect(screen.getByText(/Policy-context read: Loading|Ready/i)).toBeInTheDocument());
+    expect(screen.queryByText(/The policy-context read is not wired in this host/i)).not.toBeInTheDocument();
+  });
+
+  // #243 CodeRabbit (major): the settings.access screen must not issue or
+  // render identity reads while the session is fenced for auth, and a
+  // verified recovery must re-read: the prior user's principal key,
+  // display name and email can neither persist nor reappear via a
+  // post-fence read.
+  it("gates the settings.access read on auth verification and re-reads after recovery", async () => {
     const readUserA = () => Promise.resolve({ status: "ready" as const, data: { principalKey: "iss\u0000user-a", authSessionRecorded: true, displayName: "User A", email: "a@example.com" } });
     const active = { phase: "active", generation: "gen-1" } as never;
     window.history.replaceState(null, "", "/settings/access");
@@ -629,13 +666,48 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     await waitFor(() => expect(screen.getByText("Trusted principal: iss\u0000user-a")).toBeInTheDocument());
     expect(screen.getByText(/Display name: User A/)).toBeInTheDocument();
 
-    // Session change (sid rotation → new generation): the prior user's
-    // trusted principal, display name and email must leave the screen.
+    // Auth fence: the reader is withdrawn — no new read fires, and the
+    // prior user's identity fields leave the screen entirely.
+    const fenced = { phase: "fenced", causes: new Set(["auth"]), message: "fenced" } as never;
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: fenced, retry: () => {}, retryFence: () => {} }} readAccessContext={readUserA} />);
+    await waitFor(() => expect(screen.getByText(/Access context read: Unavailable/i)).toBeInTheDocument());
+    expect(screen.queryByText(/user-a|User A|a@example.com/)).not.toBeInTheDocument();
+
+    // Verified recovery: the reader returns and the new session's read
+    // re-populates the screen.
     const readUserB = () => Promise.resolve({ status: "ready" as const, data: { principalKey: "iss\u0000user-b", authSessionRecorded: true, displayName: "User B", email: "b@example.com" } });
-    const rotated = { phase: "active", generation: "gen-2" } as never;
-    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: rotated, retry: () => {}, retryFence: () => {} }} readAccessContext={readUserB} />);
+    const recovered = { phase: "active", generation: "gen-2" } as never;
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: recovered, retry: () => {}, retryFence: () => {} }} readAccessContext={readUserB} />);
     await waitFor(() => expect(screen.getByText("Trusted principal: iss\u0000user-b")).toBeInTheDocument());
     expect(screen.queryByText(/user-a|User A|a@example.com/)).not.toBeInTheDocument();
+  });
+
+  // #243 CodeRabbit: the rerender must change ONLY the session generation —
+  // if the reader identity changed too, the settings hook's own
+  // reader-identity guard would discard the outcome and the test could pass
+  // without the session-keyed remount. One stable mock reader returns User A
+  // for the first (pre-rotation) read and User B for the second, so User B
+  // can only appear through a fresh read on a remounted screen.
+  it("remounts the settings.access screen on a session-generation change so the prior user's identity cannot survive", async () => {
+    const read = vi.fn()
+      .mockResolvedValueOnce({ status: "ready" as const, data: { principalKey: "iss\u0000user-a", authSessionRecorded: true, displayName: "User A", email: "a@example.com" } })
+      .mockResolvedValueOnce({ status: "ready" as const, data: { principalKey: "iss\u0000user-b", authSessionRecorded: true, displayName: "User B", email: "b@example.com" } });
+    const active = { phase: "active", generation: "gen-1" } as never;
+    window.history.replaceState(null, "", "/settings/access");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: active, retry: () => {}, retryFence: () => {} }} readAccessContext={read } />);
+    await waitFor(() => expect(screen.getByText("Trusted principal: iss\u0000user-a")).toBeInTheDocument());
+    expect(screen.getByText(/Display name: User A/)).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Session change (sid rotation → new generation) with the SAME reader:
+    // only the generation changed. The prior user's trusted principal,
+    // display name and email must leave the screen via the remount's fresh
+    // read.
+    const rotated = { phase: "active", generation: "gen-2" } as never;
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: rotated, retry: () => {}, retryFence: () => {} }} readAccessContext={read} />);
+    await waitFor(() => expect(screen.getByText("Trusted principal: iss\u0000user-b")).toBeInTheDocument());
+    expect(screen.queryByText(/user-a|User A|a@example.com/)).not.toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("remounts the policy-context screen on an active-to-active generation change (sid rotation)", async () => {

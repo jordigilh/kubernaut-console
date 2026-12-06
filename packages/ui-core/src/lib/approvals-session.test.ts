@@ -296,6 +296,86 @@ describe("ApprovalsSessionManager notification dispatch and fence retry", () => 
     manager.dispose();
   });
 
+  // #243 CodeRabbit (major): an auth-lifecycle notification may mean the
+  // session changed in another tab. While such a revalidation is in flight
+  // the snapshot must not keep claiming an active (verified) session.
+  it("demotes an active session to verifying while a notification revalidation is in flight", async () => {
+    const { provider, getUser, resolve } = deferredProvider();
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false });
+    manager.start();
+    resolve(user());
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("active");
+
+    // The notification lands; the revalidation's getUser stays in flight.
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", nonce: "n1" }),
+    }));
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect(manager.getSnapshot().phase).toBe("verifying");
+
+    // The revalidation succeeds with the same identity: the session is
+    // re-established as active (same generation).
+    resolve(user());
+    await settle();
+    const snapshot = manager.getSnapshot();
+    expect(snapshot.phase).toBe("active");
+    if (snapshot.phase === "active") expect(snapshot.generation).toBe("iss\u0000sub-op-b\u0000sid-1");
+    manager.dispose();
+  });
+
+  it("restores the last verified session when a notification revalidation fails transiently", async () => {
+    let call = 0;
+    const provider: KubernautAuthProvider = {
+      getToken: async () => "",
+      getUser: () => {
+        call += 1;
+        if (call === 1) return Promise.resolve(user());
+        return Promise.reject(new AuthenticationUnavailableError("HTTP 503"));
+      },
+    };
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false });
+    manager.start();
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("active");
+
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", nonce: "n1" }),
+    }));
+    expect(manager.getSnapshot().phase).toBe("verifying");
+    await settle();
+    // A transient failure is no evidence of a session change: the last
+    // verified session returns with the note (retry-path semantics).
+    const snapshot = manager.getSnapshot();
+    expect(snapshot.phase).toBe("active");
+    if (snapshot.phase === "active") expect(snapshot.reverifyNote).toContain("could not be re-verified");
+    manager.dispose();
+  });
+
+  it("keeps an active session through a user-initiated retry re-verification (no demotion)", async () => {
+    let call = 0;
+    const provider: KubernautAuthProvider = {
+      getToken: async () => "",
+      getUser: () => {
+        call += 1;
+        if (call === 1) return Promise.resolve(user());
+        return new Promise<KubernautUser>(() => { /* in flight */ });
+      },
+    };
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false });
+    manager.start();
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("active");
+
+    // A user-initiated retry does not demote: the last verified session
+    // stays visible while the re-verification is in flight.
+    manager.retry();
+    expect(manager.getSnapshot().phase).toBe("active");
+    manager.dispose();
+  });
+
   it("fences the approvals session on a signout-started notification", async () => {
     const { provider, resolve } = deferredProvider();
     const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false });
