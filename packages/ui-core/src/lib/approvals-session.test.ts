@@ -376,6 +376,114 @@ describe("ApprovalsSessionManager notification dispatch and fence retry", () => 
     manager.dispose();
   });
 
+  // #243 CodeRabbit: a signout-started fence raised while a notification
+  // revalidation is in flight owns the outcome — a transient failure of
+  // that revalidation must not restore the demoted-from active snapshot
+  // (which would re-enable reads without a post-fence verification).
+  it("keeps the signout fence when the in-flight revalidation fails transiently", async () => {
+    const { provider, getUser, resolve, reject } = deferredProvider();
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false });
+    manager.start();
+    resolve(user());
+    await settle();
+    expect(manager.getSnapshot().phase).toBe("active");
+
+    // The notification revalidation demotes; its getUser stays in flight.
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", nonce: "n1" }),
+    }));
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect(manager.getSnapshot().phase).toBe("verifying");
+
+    // The sign-out fence lands while the revalidation is in flight…
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", action: "signout-started", nonce: "n2" }),
+    }));
+    const fenced = manager.getSnapshot();
+    if (fenced.phase !== "fenced") throw new Error("expected signout fence");
+    expect([...fenced.causes]).toEqual(["auth"]);
+
+    // …and the revalidation's getUser now fails transiently: the fence must
+    // stand — no restore of the prior active snapshot.
+    reject(new AuthenticationUnavailableError("HTTP 503"));
+    await settle();
+    const after = manager.getSnapshot();
+    expect(after.phase).toBe("fenced");
+    if (after.phase === "fenced") expect([...after.causes]).toEqual(["auth"]);
+    manager.dispose();
+  });
+
+  // #243 CodeRabbit: a notification revalidation over an incarnation-only
+  // fence gates reads (a transient auth cause is added) without treating
+  // the incarnation fence itself as an auth failure; success lifts the
+  // transient cause back to the incarnation-only fence.
+  it("gates reads during a notification revalidation over an incarnation-only fence, then restores it", async () => {
+    const { provider, getUser, resolve } = deferredProvider();
+    const { factory, state } = scriptedClient([{}]);
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: true, createClient: factory });
+    manager.start();
+    resolve(user());
+    await settle();
+    if (manager.getSnapshot().phase !== "active") throw new Error("expected active");
+
+    // Incarnation-only fence (auth still verified: reads stay available).
+    state.observer?.(null);
+    let snapshot = manager.getSnapshot();
+    if (snapshot.phase !== "fenced" || !snapshot.causes.has("incarnation")) throw new Error("expected incarnation fence");
+    expect(snapshot.causes.has("auth")).toBe(false);
+
+    // The notification revalidation adds a transient auth cause while its
+    // getUser is in flight: reads gate on auth verification.
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", nonce: "n1" }),
+    }));
+    expect(getUser).toHaveBeenCalledTimes(2);
+    snapshot = manager.getSnapshot();
+    if (snapshot.phase !== "fenced") throw new Error("expected fenced during revalidation");
+    expect([...snapshot.causes].sort()).toEqual(["auth", "incarnation"]);
+
+    // Success lifts the transient auth cause: the incarnation-only fence
+    // returns (the revalidation proved the identity unchanged).
+    resolve(user());
+    await settle();
+    snapshot = manager.getSnapshot();
+    if (snapshot.phase !== "fenced") throw new Error("expected incarnation fence after success");
+    expect([...snapshot.causes]).toEqual(["incarnation"]);
+    manager.dispose();
+  });
+
+  // #243 CodeRabbit: a transient failure of that revalidation is no
+  // evidence of an identity change — the incarnation-only fence returns.
+  it("restores the incarnation-only fence when the revalidation over it fails transiently", async () => {
+    const { provider, resolve, reject } = deferredProvider();
+    const { factory, state } = scriptedClient([{}]);
+    const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: true, createClient: factory });
+    manager.start();
+    resolve(user());
+    await settle();
+    if (manager.getSnapshot().phase !== "active") throw new Error("expected active");
+
+    state.observer?.(null);
+    if (manager.getSnapshot().phase !== "fenced") throw new Error("expected incarnation fence");
+
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "kubernaut-console-auth-changed", nonce: "n1" }),
+    }));
+    const gated = manager.getSnapshot();
+    if (gated.phase !== "fenced" || !gated.causes.has("auth")) throw new Error("expected transient auth cause");
+
+    reject(new AuthenticationUnavailableError("HTTP 503"));
+    await settle();
+    const after = manager.getSnapshot();
+    if (after.phase !== "fenced") throw new Error("expected incarnation fence after transient failure");
+    expect([...after.causes]).toEqual(["incarnation"]);
+    manager.dispose();
+  });
+
   it("fences the approvals session on a signout-started notification", async () => {
     const { provider, resolve } = deferredProvider();
     const manager = new ApprovalsSessionManager({ provider, requireBackendIncarnation: false });

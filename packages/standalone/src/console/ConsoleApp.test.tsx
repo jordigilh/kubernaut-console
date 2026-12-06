@@ -651,6 +651,14 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: incarnationFenced, retry: () => {}, retryFence: () => {} }} policyContextRead={readPolicyContext} />);
     await waitFor(() => expect(screen.getByText(/Policy-context read: Loading|Ready/i)).toBeInTheDocument());
     expect(screen.queryByText(/The policy-context read is not wired in this host/i)).not.toBeInTheDocument();
+
+    // #243: a notification revalidation over the incarnation-only fence adds
+    // a transient auth cause — the read gates (no reads, no results) until
+    // the revalidation succeeds and lifts it.
+    const gated = { phase: "fenced", causes: new Set(["incarnation", "auth"]), message: "backend restarted" } as never;
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={{ snapshot: gated, retry: () => {}, retryFence: () => {} }} policyContextRead={readPolicyContext} />);
+    await waitFor(() => expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument());
+    expect(screen.queryByText(/Policy-context read:/i)).not.toBeInTheDocument();
   });
 
   // #243 CodeRabbit (major): the settings.access screen must not issue or

@@ -381,21 +381,38 @@ export class ApprovalsSessionManager {
 
   /**
    * #243: an auth-lifecycle revalidation (a possible cross-tab session
-   * change) demotes an active snapshot to verifying while it is in flight,
-   * so consumers gate reads on verification instead of trusting the
-   * last-verified claim. A user-initiated retry keeps the documented
-   * last-verified-session behavior (a transient failure keeps the session
-   * with a note). On success the normal active path re-establishes the
-   * session (same or rotated generation); a transient Unavailable during a
-   * revalidation restores the last verified session with the note, exactly
-   * like the retry path.
+   * change) gates reads while it is in flight, so consumers do not keep
+   * trusting the last-verified claim: an active snapshot is demoted to
+   * verifying, and an incarnation-only fence gains a transient auth cause
+   * (lifted again on success — the incarnation fence itself is never
+   * treated as an auth failure). A user-initiated retry keeps the
+   * documented last-verified-session behavior (a transient failure keeps
+   * the session with a note). On success the normal active path
+   * re-establishes the session (same or rotated generation); a transient
+   * Unavailable during a revalidation restores the last verified session
+   * with the note, exactly like the retry path — unless a fence episode was
+   * raised mid-flight, in which case the fence owns the outcome.
    */
   private async verify(options: { revalidate?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
     let demotedFrom: Extract<ApprovalsSessionSnapshot, { phase: "active" }> | null = null;
-    if (options.revalidate && this.snapshot.phase === "active") {
-      demotedFrom = this.snapshot;
-      this.setSnapshot({ phase: "verifying" });
+    let gatedAuthCause = false;
+    if (options.revalidate) {
+      const current = this.snapshot;
+      if (current.phase === "active") {
+        demotedFrom = current;
+        this.setSnapshot({ phase: "verifying" });
+      } else if (current.phase === "fenced" && !current.causes.has("auth")) {
+        // #243: a possible cross-tab identity change must gate reads even
+        // while an incarnation-only fence is active. A transient auth cause
+        // is added WITHOUT raising a new fence episode (no fenceEpoch bump —
+        // this verification must stay the owner of its own outcome): a
+        // successful revalidation lifts it back to the incarnation-only
+        // fence; the incarnation fence itself is never treated as an auth
+        // failure.
+        gatedAuthCause = true;
+        this.setSnapshot({ phase: "fenced", causes: new Set([...current.causes, "auth"]), message: current.message });
+      }
     }
     // A fence episode raised while this verification is in flight (e.g. a
     // signout-started notification) invalidates its result: the stale
@@ -420,11 +437,24 @@ export class ApprovalsSessionManager {
       if (error instanceof AuthenticationUnavailableError) {
         if (!this.generation) {
           this.setSnapshot({ phase: "retryable", message: "Your identity could not be verified. Retry to continue." });
+        } else if (epochAtStart !== this.fenceEpoch) {
+          // #243: a fence episode (e.g. signout-started) was raised while
+          // this revalidation was in flight. The fence owns the outcome: a
+          // transient failure must not restore the demoted-from active
+          // snapshot (re-enabling reads) or lift the transient auth cause
+          // without a post-fence verification. The fence stands; the
+          // re-verify affordance re-establishes the session.
+          return;
         } else if (demotedFrom) {
           // #243: the revalidation gave no evidence of a session change, so
           // the last verified session returns with the transient note — the
           // same semantics as the user-initiated retry path.
           this.setSnapshot({ ...demotedFrom, reverifyNote: "Identity could not be re-verified; showing the last verified session." });
+        } else if (gatedAuthCause) {
+          // #243: a transient failure is no evidence of an identity change:
+          // the incarnation-only fence returns (the transient auth cause is
+          // lifted), matching the restore semantics of the active path.
+          this.liftCause("auth");
         } else if (this.snapshot.phase === "active") {
           // Transient: keep the current generation; reads fail closed.
           this.setSnapshot({ ...this.snapshot, reverifyNote: "Identity could not be re-verified; showing the last verified session." });
