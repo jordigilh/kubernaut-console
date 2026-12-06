@@ -8,7 +8,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { createAccessContextReader } from "./access-context";
-import { AuthenticationRequiredError, AuthenticationSupersededError, AuthenticationUnavailableError } from "@kubernaut/ui-core";
+import { AuthenticationRequiredError, AuthenticationSupersededError, AuthenticationUnavailableError, type KubernautUser } from "@kubernaut/ui-core";
 
 const verifiedUser = { name: "Alice", email: "alice@example.com", initials: "A", principalKey: "iss\u0000sub" };
 
@@ -43,7 +43,7 @@ describe("UT-CONSOLE-173-ACCESS-READER: standalone access-context reader", () =>
   });
 
   it("bounds a stalled identity read so the screen cannot hang, failing closed as unavailable", async () => {
-    const getUser = () => new Promise(() => { /* never resolves */ });
+    const getUser = (): Promise<KubernautUser> => new Promise(() => { /* never resolves */ });
     const outcome = await createAccessContextReader({ getUser }, { timeoutMs: 5 })();
     expect(outcome).toEqual({ status: "unavailable", message: "The identity source is temporarily unavailable." });
   });
