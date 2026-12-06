@@ -120,7 +120,7 @@ describe("UT-CONSOLE-234-010: policy-context read", () => {
       contractPage({ engines: [engineContext({ sourceTruncated: "yes" }), signalEngine()] }),
       contractPage({ engines: [engineContext({ recentEvaluations: Array.from({ length: 21 }, () => ({ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z" })) }), signalEngine()] }),
       contractPage({ engines: [engineContext({ recentEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", caseId: "x".repeat(254) }] }), signalEngine()] }),
-      contractPage({ engines: [engineContext({ recentEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", caseLink: " " }] }), signalEngine()] }),
+      contractPage({ engines: [engineContext({ recentEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", caseLink: 7 }] }), signalEngine()] }),
       contractPage({ engines: [engineContext({ recentEvaluations: [{ source: "Elsewhere", observedAt: "2026-12-01T10:00:00Z" }] }), signalEngine()] }),
       contractPage({ freshness: { state: "sometimes", as_of: "2026-12-02T12:00:00Z" } }),
       contractPage({ completeness: "total" }),
@@ -186,6 +186,18 @@ describe("UT-CONSOLE-234-010: policy-context read", () => {
     expect(engine?.threshold).toBeUndefined();
     expect(engine?.source).toBe("");
     expect(engine?.recentEvaluations).toEqual([]);
+  });
+
+  it("treats spec-valid empty caseId/caseLink values as absent rather than invalidating the evaluation", async () => {
+    // The frozen spec sets no minLength on either field; an empty value
+    // carries no record and renders as not-recorded — the read stays usable.
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({
+      engines: [engineContext({ recentEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", caseId: "", caseLink: "" }] }), signalEngine()],
+    })));
+    const outcome = await readPolicyContext({ fetchFn });
+    expect(outcome.status).toBe("ready");
+    expect(outcome.data?.engines[0]?.recentEvaluations[0]?.caseId).toBeUndefined();
+    expect(outcome.data?.engines[0]?.recentEvaluations[0]?.caseLink).toBeUndefined();
   });
 });
 

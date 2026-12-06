@@ -101,13 +101,16 @@ function optionalString(value: unknown): string | undefined {
 function wireRecentEvaluation(value: unknown): PolicyContextEvaluationRecord | null {
   // The shared HistoricalEvaluation parser owns the common fields; this
   // contract adds the remediation correlation (caseId) and the server-issued
-  // authorized audit-lifecycle case link.
+  // authorized audit-lifecycle case link. An empty caseId/caseLink carries
+  // no record and is treated as absent (optionalString semantics) rather
+  // than invalidating the evaluation: the frozen spec sets no minLength on
+  // either field, so an empty value is spec-valid.
   const base = wireHistoricalEvaluation(value);
   if (base === null) return null;
   if (!isRecord(value)) return null;
   const { caseId, caseLink } = value;
   if (caseId !== undefined && (typeof caseId !== "string" || caseId.length > MAX_CASE_ID_LENGTH)) return null;
-  if (caseLink !== undefined && (typeof caseLink !== "string" || caseLink.trim() === "")) return null;
+  if (caseLink !== undefined && typeof caseLink !== "string") return null;
   return { ...base, caseId: optionalString(caseId), caseLink: optionalString(caseLink) };
 }
 
@@ -236,7 +239,7 @@ export async function readPolicyContext(
 
     const body: unknown = await Promise.race([response.json(), deadline]).catch(() => null);
     if (!isRecord(body)) {
-      return outcome("unavailable", "Policy-context read returned an invalid response.");
+      return outcome("unavailable", timedOut ? "Policy-context read timed out." : "Policy-context read returned an invalid response.");
     }
     // camelCase envelope with pinned apiVersion/kind/source consts; anything
     // else is not this contract and fails closed.

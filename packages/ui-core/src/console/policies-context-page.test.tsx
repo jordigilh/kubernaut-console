@@ -167,6 +167,19 @@ describe("UT-CONSOLE-234-020: policy-context live read", () => {
     }
   });
 
+  it("renders a non-navigable caseId as plain text instead of crashing the render", async () => {
+    // "." and ".." are wire-valid (no pattern on caseId) but rejected by the
+    // route model; the page must stay mounted and honest (ASVS V14.2 adjunct).
+    const outcome = readyContext();
+    outcome.data!.engines[0]!.recentEvaluations = [
+      { source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: `sha256:${"0".repeat(64)}`, matchedRules: [], decision: "manual-review", caseId: ".", caseLink: undefined },
+    ];
+    renderContextPage({ readPolicyContext: vi.fn().mockResolvedValue(outcome) });
+    await waitFor(() => expect(screen.getByText("Case: .")).toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: "Case ." })).not.toBeInTheDocument();
+    expect(screen.getByText(/Engine health: Degraded/)).toBeInTheDocument();
+  });
+
   it("renders absent evaluation fields as explicit unknowns, never fabricated", async () => {
     const outcome = readyContext();
     outcome.data!.engines[0]!.recentEvaluations = [

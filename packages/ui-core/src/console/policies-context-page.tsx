@@ -40,7 +40,7 @@ const ENGINE_NAMES: Readonly<Record<PolicyEngineContextRecord["type"], string>> 
 };
 
 function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
+  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.defaultPrevented && event.button === 0;
 }
 
 /** Threshold renders as value + unit only; the wire constants stay off-screen. */
@@ -77,13 +77,27 @@ function PolicySourceDisclosure({ engine }: { engine: PolicyEngineContextRecord 
   </details>;
 }
 
+function casePathFor(caseId: string): string | null {
+  // "." and ".." are rejected by the route model (format/parse symmetry);
+  // a wire-valid but non-navigable caseId renders as plain text instead of
+  // crashing the render — the read stays honest, the link just does not
+  // exist.
+  try {
+    return formatConsoleRoute("investigations.case", { caseId });
+  } catch {
+    return null;
+  }
+}
+
 function CaseLink({ evaluation, navigate }: { evaluation: PolicyContextEvaluationRecord; navigate: (path: string) => void }) {
   if (evaluation.caseId === undefined) {
     return <p>Case: None recorded</p>;
   }
-  const casePath = formatConsoleRoute("investigations.case", { caseId: evaluation.caseId });
+  const casePath = casePathFor(evaluation.caseId);
   return <>
-    <p>Case: <a href={casePath} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(casePath); } }}>Case {evaluation.caseId}</a></p>
+    <p>Case: {casePath === null
+      ? evaluation.caseId
+      : <a href={casePath} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(casePath); } }}>Case {evaluation.caseId}</a>}</p>
     {evaluation.caseLink !== undefined && <p>Authorized case link: {evaluation.caseLink}</p>}
   </>;
 }
@@ -116,7 +130,7 @@ function RecentDecisions({ engines, navigate }: { engines: readonly PolicyEngine
 
 export function PolicyContextPage({ route, access, navigate, readPolicyContext }: PolicyContextPageProps) {
   void route; // The policy-context read is cluster-independent with no route parameters.
-  const [live, setLive] = useState<{ nonce: number; outcome: PolicyContextReadOutcome } | null>(null);
+  const [live, setLive] = useState<PolicyContextReadOutcome | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
@@ -125,18 +139,18 @@ export function PolicyContextPage({ route, access, navigate, readPolicyContext }
       return;
     }
     let cancelled = false;
-    setLive({ nonce: retryNonce, outcome: { status: "loading" } });
+    setLive({ status: "loading" });
     readPolicyContext().then((outcome) => {
-      if (!cancelled) setLive({ nonce: retryNonce, outcome });
+      if (!cancelled) setLive(outcome);
     }).catch(() => {
-      if (!cancelled) setLive({ nonce: retryNonce, outcome: { status: "unavailable", message: "Policy-context read failed." } });
+      if (!cancelled) setLive({ status: "unavailable", message: "Policy-context read failed." });
     });
     return () => {
       cancelled = true;
     };
   }, [readPolicyContext, retryNonce]);
 
-  const current: PolicyContextReadOutcome = live !== null ? live.outcome : { status: "loading" };
+  const current: PolicyContextReadOutcome = live !== null ? live : { status: "loading" };
   const data = current.data;
 
   if (!access.includes("policies")) {
