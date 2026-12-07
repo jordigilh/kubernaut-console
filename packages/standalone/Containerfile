@@ -1,5 +1,5 @@
 # registry.access.redhat.com/ubi9/nodejs-22-minimal:1-1791924375 (linux/amd64, linux/arm64)
-FROM registry.access.redhat.com/ubi9/nodejs-22-minimal:1795236167@sha256:b90855a16ee7e7e94fc9e70d1d83b7be048f2fa5dc273304d1e8dfbc3f2a5e09 AS build
+FROM registry.access.redhat.com/ubi9/nodejs-22-minimal:1796214305@sha256:3f125bfff796e9d288959ad572cdb63744518f5b6b8414d2ed3e5d5c73b6c679 AS build
 # Root is limited to build-time dependency installation; the runtime stage is non-root.
 USER 0
 WORKDIR /build
@@ -20,7 +20,7 @@ RUN pnpm --filter @kubernaut/ui-core build \
 # registry.access.redhat.com/ubi10/nginx-126:1795479895 (linux/amd64, linux/arm64)
 # RHEL 10 package set: the image ships full `curl` (not `curl-minimal`) and
 # has no `glibc-locale-source` subpackage; `glibc-langpack-en` covers locales.
-FROM registry.access.redhat.com/ubi10/nginx-126:1795479895@sha256:8e85a835878b40710c812342de5a05d3e40d494440157962c9b17f4b04fef096
+FROM registry.access.redhat.com/ubi10/nginx-126:1796645786@sha256:475ed85c11bc6b6f6f880c71b077ca024a1703d553456b0fde595ebe9703ee12
 # Keep security upgrades at build time so rebuilds consume current UBI
 # advisory fixes between vendor image refreshes; the running container remains
 # USER 1001 below. Plain full upgrade, not --security: UBI repos ship no
