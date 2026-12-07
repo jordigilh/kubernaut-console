@@ -313,6 +313,43 @@ if [[ "$MODE" == "fleet" ]]; then
   else
     fail "Thanos bridge endpoint thanos-sidecar-remote is stale or missing (endpoint: '${thanos_endpoint_ip:-none}', spoke node IP: '${spoke_node_ip:-unknown}') — AF severity triage will see no spoke alerts (kubernaut#2787 family, run 47715950901)"
   fi
+  # Readiness gate for the data plane (kubernaut#2787 mechanism 2, run
+  # 47735398055): the bridge ENDPOINT can be correctly wired while the
+  # spoke's alert data has not yet propagated through the thanos sidecar /
+  # store into the querier's view — every triager query still succeeds
+  # (zero transport errors) and every investigate dies at severity triage
+  # with "no correlated alert or rule". Bounded-wait until the querier
+  # serves at least one spoke rule, so the suite starts only after the
+  # data pipeline has demonstrably caught up.
+  # Query mechanism: port-forward the querier service and curl the
+  # Prometheus API — kubectl --raw --server against the in-cluster service
+  # fails on TLS (service cert not verifiable with the kubeconfig CA) and
+  # would silently look like "no rules found" (run 47771863272's false
+  # failure).
+  spoke_rule_visible=""
+  querier_pf_pid=""
+  for _ in $(seq 1 60); do
+    if [[ -z "$querier_pf_pid" ]]; then
+      kubectl --kubeconfig "$HUB_KUBECONFIG" port-forward -n monitoring svc/thanos-querier-svc 19099:9090 >/dev/null 2>&1 &
+      querier_pf_pid=$!
+      sleep 2
+    fi
+    if curl -sf "http://127.0.0.1:19099/api/v1/rules" 2>/dev/null \
+      | jq -e '[.data.groups[]?.rules[]? | select(.labels.namespace // "" | startswith("console-e2e-"))] | length > 0' >/dev/null 2>&1; then
+      spoke_rule_visible="yes"
+      break
+    fi
+    sleep 5
+  done
+  if [[ -n "$querier_pf_pid" ]]; then
+    kill "$querier_pf_pid" 2>/dev/null || true
+    wait "$querier_pf_pid" 2>/dev/null || true
+  fi
+  if [[ "$spoke_rule_visible" == "yes" ]]; then
+    pass "Thanos querier serves spoke fixture rules (data plane propagated)"
+  else
+    fail "Thanos querier has no spoke fixture rules after 300s — data-plane propagation lag; AF severity triage will see no spoke alerts (kubernaut#2787 mechanism 2, run 47735398055)"
+  fi
   gateway_type="$EXPECTED_GATEWAY_TYPE"
   if [[ -z "$gateway_type" ]] && hub get deployment mcp-gateway -n "$EXPECTED_GATEWAY_NAMESPACE" >/dev/null 2>&1; then
     gateway_type="kuadrant"
