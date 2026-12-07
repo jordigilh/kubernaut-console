@@ -220,7 +220,9 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     renderScopePage("/policies/scope?cluster=%20", { topology: "fleet", readPolicyScope });
     await waitFor(() => expect(readPolicyScope).toHaveBeenCalledWith({ clusterId: " " }));
     await waitFor(() => expect(screen.getByText(/A cluster context is required/)).toBeInTheDocument());
-    expect(screen.queryByText(/^Cluster filter: $/)).not.toBeInTheDocument();
+    // No blank "Cluster filter:" line renders (strong form: any rendered
+    // "Cluster filter:" text would match, whitespace normalization aside).
+    expect(screen.queryByText(/^Cluster filter:/)).not.toBeInTheDocument();
   });
 
   it("sends the explicit fleet cluster filter when present", async () => {

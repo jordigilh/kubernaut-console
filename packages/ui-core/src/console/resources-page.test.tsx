@@ -140,8 +140,9 @@ describe("UT-CONSOLE-172-021: topology and cluster-filter gates", () => {
     renderPage("/resources?cluster=%20", { topology: "fleet", readResources });
     await waitFor(() => expect(readResources).toHaveBeenCalledWith({ kind: "list", clusterId: " " }));
     await waitFor(() => expect(screen.getByText(/A cluster context is required/)).toBeInTheDocument());
-    // No blank "Cluster filter:" line renders alongside the honest state.
-    expect(screen.queryByText(/^Cluster filter: $/)).not.toBeInTheDocument();
+    // No blank "Cluster filter:" line renders (strong form: any rendered
+    // "Cluster filter:" text would match, whitespace normalization aside).
+    expect(screen.queryByText(/^Cluster filter:/)).not.toBeInTheDocument();
   });
 
   it("sends the explicit fleet cluster filter and preserves it on back navigation", async () => {
