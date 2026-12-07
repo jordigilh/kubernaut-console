@@ -732,3 +732,127 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     await waitFor(() => expect(screen.getByText(/Policy-context read: Loading/i)).toBeInTheDocument());
   });
 });
+
+// #249: the session fence is uniform across the host-injected readers —
+// while the session is unverified (fenced for auth, verifying, retryable),
+// no host-owned read fires and each screen renders its honest fallback;
+// an incarnation-only fence keeps reads; recovery re-reads. Control
+// objectives: AC-12/AC-6 presentation adjunct (an unverified session trusts
+// no read; the capability boundary stays server-side), SOC2 CC6.1, and the
+// ASVS V14.2 fail-closed client discipline. The #249 gate tests extend the
+// #243 pattern to the remaining readers.
+describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers", () => {
+  const active = (generation = "gen-1") => ({ phase: "active", generation } as never);
+  const authFenced = { phase: "fenced", causes: new Set(["auth"]), message: "fenced" } as never;
+  const incarnationFenced = { phase: "fenced", causes: new Set(["incarnation"]), message: "backend restarted" } as never;
+  const approvalsProps = (snapshot: never) => ({ snapshot, retry: () => {}, retryFence: () => {} });
+
+  it("issues and renders no managed-resources read while fenced for auth; recovery re-reads", async () => {
+    const resolvers: Array<(outcome: { status: string }) => void> = [];
+    const deferredRead = (request: unknown) => { void request; return new Promise<{ status: string }>((resolve) => { resolvers.push(resolve); }); };
+    window.history.replaceState(null, "", "/resources");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} topology="local" resourcesRead={deferredRead as never} />);
+    await waitFor(() => expect(resolvers.length).toBe(1));
+
+    // The fence arrives while the verified session's read is in flight: no
+    // new read may issue, the route falls back to the honest not-live-ready
+    // screen, and the prior-session read's outcome must not commit.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} topology="local" resourcesRead={deferredRead as never} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(resolvers.length).toBe(1);
+    await waitFor(() => expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument());
+    resolvers[0]({ status: "ready" });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Resource ID:/i)).not.toBeInTheDocument();
+
+    // Verified recovery (new generation): a fresh read fires.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active("gen-2"))} topology="local" resourcesRead={deferredRead as never} />);
+    await waitFor(() => expect(resolvers.length).toBe(2));
+  });
+
+  it("issues and renders no policy-scope read while fenced for auth", async () => {
+    const read = vi.fn(async () => ({ status: "ready" as const }));
+    window.history.replaceState(null, "", "/policies/scope");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} topology="local" policyScopeRead={read as never} />);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} topology="local" policyScopeRead={read as never} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(read).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument());
+    expect(screen.queryByText(/Effective scope:/i)).not.toBeInTheDocument();
+  });
+
+  it("renders the synthetic-labeled Clusters fixture without a host read while fenced for auth", async () => {
+    const read = vi.fn(async () => ({ status: "ready" as const, rows: [] }));
+    window.history.replaceState(null, "", "/clusters");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} topology="fleet" clustersRead={read as never} />);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+    // #249 decision (ADR-012 precedent): the clusters context keeps its
+    // presentation surfaces, but the read is withdrawn — the fixture-backed
+    // synthetic-labeled presentation renders and no host read fires.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} topology="fleet" clustersRead={read as never} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(read).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText(/Synthetic fixture — read-only/i)).toBeInTheDocument());
+    expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+  });
+
+  it("gates the audit adapter on auth verification, blocking user-initiated reads while fenced", async () => {
+    const auditAdapter = {
+      read: vi.fn(async () => ({
+        status: "ready" as const,
+        correlationId: "corr-live-1",
+        lifecycle: {
+          correlationId: "corr-live-1",
+          caseId: "case-live-1",
+          events: [{
+            id: "evt-live-1", caseId: "case-live-1", correlationId: "corr-live-1", version: "1.0",
+            time: "2026-02-01T09:10:00Z", phase: "Approval", category: "approval", action: "approval.decided", outcome: "approved",
+            actor: { kind: "human" as const, name: "live-operator" },
+          }],
+        },
+        completeness: "complete",
+        retention: "Minimum 90 days",
+        paging: "1 event on record",
+        hasMore: false,
+      })),
+    };
+    window.history.replaceState(null, "", "/audit");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} auditAdapter={auditAdapter} />);
+    // While verified, the live audit surface mounts and a user-initiated
+    // read fires (proving the read path works pre-fence).
+    await waitFor(() => expect(screen.getByLabelText("Query by correlation ID")).toBeVisible());
+    expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-live-1" } });
+    await act(async () => {
+      screen.getByRole("button", { name: "Read lifecycle" }).click();
+    });
+    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible());
+    expect(auditAdapter.read).toHaveBeenCalledTimes(1);
+
+    // Auth fence: the adapter is withdrawn — the honest not-live-ready
+    // state renders and the read affordance is gone, so a second
+    // user-initiated read cannot fire.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} auditAdapter={auditAdapter} />);
+    await waitFor(() => expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument());
+    expect(screen.queryByLabelText("Query by correlation ID")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Read lifecycle" })).not.toBeInTheDocument();
+    expect(auditAdapter.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the host reads available through an incarnation-only fence", async () => {
+    const read = vi.fn(async () => ({ status: "ready" as const }));
+    window.history.replaceState(null, "", "/resources");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} topology="local" resourcesRead={read as never} />);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+    // An incarnation-only fence leaves the auth session verified, so the
+    // remounted screen re-reads (#243 semantics, now uniform).
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(incarnationFenced)} topology="local" resourcesRead={read as never} />);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+  });
+});
