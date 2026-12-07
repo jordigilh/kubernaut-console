@@ -43,14 +43,18 @@ function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
 }
 
 function clusterForRead(topology: Topology, filter: string | undefined): { clusterId?: string; reason?: string } {
+  // Only a truly empty filter is absent (absent/empty = hub selection).
+  // A whitespace-only filter is present-but-blank: never silently rerouted
+  // to the hub — rejected in local mode, fails closed in fleet.
+  if (filter === "") filter = undefined;
   if (topology === "local") {
     // An explicit filter in local mode is out of scope and is rejected
     // honestly (no request), never silently dropped to the hub.
-    if (filter !== undefined && filter.trim() !== "") return { reason: "A cluster filter cannot be applied in local mode." };
+    if (filter !== undefined) return { reason: "A cluster filter cannot be applied in local mode." };
     return {};
   }
   if (topology === "unknown") return { reason: "Topology unknown; the policy-scope read is not available." };
-  if (filter === undefined || filter.trim() === "") return { reason: "A cluster filter is required for the policy-scope read." };
+  if (filter === undefined) return { reason: "A cluster filter is required for the policy-scope read." };
   return { clusterId: filter };
 }
 

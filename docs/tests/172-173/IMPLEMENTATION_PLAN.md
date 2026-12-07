@@ -44,6 +44,9 @@ Contract facts that shape the client (both verified against the spec):
 - `cluster_id` is **required** on every list/exact/policy-scope request;
   `local` maps to the hub. Non-local managed-resource lists dispatch to FMC
   (state-only `unavailable` when unconfigured; `403` on SAR denial).
+  **[Superseded by the #263 amendment above: `cluster_id` is optional;
+  absent/empty = the hub; `cluster_id=local` is ordinary fleet routing
+  after kubernaut#2796.]**
 - `ManagedResourcePage` is **snake_case** (`observed_at`, `next_cursor`,
   `state`, `freshness {state, as_of}`, `completeness`, `items[]`).
   `PolicyScopePage` is **camelCase** (`apiVersion`, `kind: PolicyScopeList`,
@@ -76,14 +79,15 @@ Contract facts that shape the client (both verified against the spec):
 | Detail 200 shape | The detail 200 body is a **bare `ManagedResource`** (`serveInventoryGet` returns `inventory.Resource` directly) — strict record shape check, no envelope state mapping, no 200-non-success branch, and **no observed-at/freshness provenance on the detail screen** (the panel shows the record only) | Verified in spec + handler; the clusters envelope/provenance pattern does not apply to detail |
 | Provenance fields | Neither `ManagedResourcePage` nor `PolicyScopePage` carries a `source` field (unlike the clusters envelope). The read panel shows observed_at/freshness/completeness from the wire; the label is the static client-side read label, never a synthesized server provenance value | `additionalProperties: false` envelopes with no `source` member |
 | Error mapping deltas vs clusters-read | Detail `400` → `missing` (matching clusters-read.ts:175-178 exactly); list `400` → `unavailable`. The client does **not** special-case non-local clusters — the server owns 403-forbidden (non-local namespace-list SAR denial) and state-only unavailable (FMC unconfigured) | Mapping is 1:1 with clusters-read, including its detail-400 branch |
-| `policies.scope` → inventory link | Render the server-supplied `inventoryLink` provenance but navigate via the console route `/resources/{item.resource.id}?cluster={item.resource.cluster_id}` (same-origin proxy seam) | No direct browser access to internal services; the console route keeps one transport and normal Back semantics |
+| `policies.scope` → inventory link | Render the server-supplied `inventoryLink` provenance but navigate via the console route `/resources/{item.resource.id}?cluster={item.resource.cluster_id}` (same-origin proxy seam). **[Superseded for local mode by the #263 amendment above: hub-context links carry no `?cluster=`.]** | No direct browser access to internal services; the console route keeps one transport and normal Back semantics |
 | `governance.policies` hub | Purpose-built `PoliciesHubScreen`: scope card live-links to `/policies/scope`, approval card renders the honest not-live-ready reason inline, audit card links to the already-live `/audit` | #164 checklist "Add the policy-to-inventory navigation"; screen contract: "Policy read and audit read are separate capabilities" |
 | Fixture fallback | **None.** Live reads fail closed to their honest read states; fixture waves stay in the fixture-only preview entry, unmounted in standalone | ADR-012/#113 precedent: "never a fixture fallback" once the contract read is wired |
 | Transport | Reuse the clusters-read pattern: `fetchFn` + `AbortController` deadline, `createXRead({ getToken })` host factory, Bearer when the deployment uses one, `credentials: same-origin`, `cache: no-store`, no retry/cache/fallback | Same reverse-proxy seam and auth boundary as #114/#218 wiring in `App.tsx` |
 
 ## 2. Files
 
-**New (ui-core):**
+**New (ui-core):** *(field lists below predate the #263 amendment — `clusterId`
+is optional on both request types as of #263; see the amendment above.)*
 1. `packages/ui-core/src/console/resources-read.ts` — typed client for the
    managed-resources list/detail contract (snake_case envelope). Exports
    `ManagedResourceRecord`, `ManagedScopeRecord`, `ResourcesRequest`

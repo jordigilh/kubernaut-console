@@ -13,7 +13,7 @@
 // fleet topology requires an explicit `?cluster=` filter (a fleet list
 // without one renders the honest missing state and issues no request — never
 // a synthesized default that would widen scope); unknown topology never
-// topology never silently becomes local. A fleet/unknown direct-linked detail
+// silently becomes local. A fleet/unknown direct-linked detail
 // without `?cluster=` has nothing valid to send and fails closed the same
 // way; a local detail link without one addresses the hub. An explicit
 // `?cluster=` filter in local mode is out of scope: rejected honestly, never
@@ -94,7 +94,11 @@ function ScopeFields({ resource }: { resource: ManagedResourceRecord }) {
  * and fails closed.
  */
 function clusterForRead(topology: Topology, filter: string | undefined, detail: boolean): { clusterId?: string; reason?: string } {
-  if (filter !== undefined && filter.trim() === "") filter = undefined;
+  // Only a truly empty filter is absent (absent/empty = hub selection).
+  // A whitespace-only filter is present-but-blank: never silently rerouted
+  // to the hub (the N04 twin of "absent never silently becomes a named
+  // cluster") — it is rejected in local mode and fails closed in fleet.
+  if (filter === "") filter = undefined;
   if (topology === "local") {
     if (filter !== undefined) return { reason: "A cluster filter cannot be applied in local mode." };
     return {};

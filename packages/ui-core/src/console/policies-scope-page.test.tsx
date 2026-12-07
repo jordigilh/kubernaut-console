@@ -195,6 +195,13 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     expect(readPolicyScope).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects a whitespace-only cluster filter in local mode — present-but-blank never becomes the hub", async () => {
+    const readPolicyScope = vi.fn();
+    renderScopePage("/policies/scope?cluster=%20", { readPolicyScope });
+    expect(screen.getByText(/A cluster filter cannot be applied in local mode\./)).toBeInTheDocument();
+    expect(readPolicyScope).not.toHaveBeenCalled();
+  });
+
   it("rejects an explicit cluster filter in local mode, issuing no request", async () => {
     // A named selection never silently becomes the hub (N04, both
     // directions): the out-of-scope filter is rejected honestly.

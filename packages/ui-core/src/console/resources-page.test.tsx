@@ -142,6 +142,13 @@ describe("UT-CONSOLE-172-021: topology and cluster-filter gates", () => {
     expect(navigate).toHaveBeenCalledWith("/resources/res-1?cluster=spoke-a");
   });
 
+  it("rejects a whitespace-only cluster filter in local mode — present-but-blank never becomes the hub", async () => {
+    const readResources = vi.fn();
+    renderPage("/resources?cluster=%20", { readResources });
+    expect(screen.getByText(/A cluster filter cannot be applied in local mode\./)).toBeInTheDocument();
+    expect(readResources).not.toHaveBeenCalled();
+  });
+
   it("rejects an explicit cluster filter in local mode, issuing no request", async () => {
     // A named selection never silently becomes the hub (N04, both
     // directions): the out-of-scope filter is rejected honestly.
