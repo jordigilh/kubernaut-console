@@ -328,7 +328,7 @@ if [[ "$MODE" == "fleet" ]]; then
   # failure).
   spoke_rule_visible=""
   querier_pf_pid=""
-  for _ in $(seq 1 24); do
+  for _ in $(seq 1 60); do
     if [[ -z "$querier_pf_pid" ]]; then
       kubectl --kubeconfig "$HUB_KUBECONFIG" port-forward -n monitoring svc/thanos-querier-svc 19099:9090 >/dev/null 2>&1 &
       querier_pf_pid=$!
@@ -348,7 +348,7 @@ if [[ "$MODE" == "fleet" ]]; then
   if [[ "$spoke_rule_visible" == "yes" ]]; then
     pass "Thanos querier serves spoke fixture rules (data plane propagated)"
   else
-    fail "Thanos querier has no spoke fixture rules after 120s — data-plane propagation lag; AF severity triage will see no spoke alerts (kubernaut#2787 mechanism 2, run 47735398055)"
+    fail "Thanos querier has no spoke fixture rules after 300s — data-plane propagation lag; AF severity triage will see no spoke alerts (kubernaut#2787 mechanism 2, run 47735398055)"
   fi
   gateway_type="$EXPECTED_GATEWAY_TYPE"
   if [[ -z "$gateway_type" ]] && hub get deployment mcp-gateway -n "$EXPECTED_GATEWAY_NAMESPACE" >/dev/null 2>&1; then
