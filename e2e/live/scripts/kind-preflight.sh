@@ -313,6 +313,30 @@ if [[ "$MODE" == "fleet" ]]; then
   else
     fail "Thanos bridge endpoint thanos-sidecar-remote is stale or missing (endpoint: '${thanos_endpoint_ip:-none}', spoke node IP: '${spoke_node_ip:-unknown}') — AF severity triage will see no spoke alerts (kubernaut#2787 family, run 47715950901)"
   fi
+  # Readiness gate for the data plane (kubernaut#2787 mechanism 2, run
+  # 47735398055): the bridge ENDPOINT can be correctly wired while the
+  # spoke's alert data has not yet propagated through the thanos sidecar /
+  # store into the querier's view — every triager query still succeeds
+  # (zero transport errors) and every investigate dies at severity triage
+  # with "no correlated alert or rule". Bounded-wait until the querier
+  # serves at least one spoke rule, so the suite starts only after the
+  # data pipeline has demonstrably caught up.
+  spoke_rule_visible=""
+  for _ in $(seq 1 24); do
+    # The fixture namespaces carry the run suffix; any alert rule from one
+    # of them reaching the querier proves the spoke->hub data path.
+    if hub get --raw "/api/v1/rules" --server="https://thanos-querier-svc.monitoring.svc.cluster.local:9090" 2>/dev/null \
+      | jq -e '[.data.groups[]?.rules[]? | select(.labels.namespace // "" | startswith("console-e2e-"))] | length > 0' >/dev/null 2>&1; then
+      spoke_rule_visible="yes"
+      break
+    fi
+    sleep 5
+  done
+  if [[ "$spoke_rule_visible" == "yes" ]]; then
+    pass "Thanos querier serves spoke fixture rules (data plane propagated)"
+  else
+    fail "Thanos querier has no spoke fixture rules after 120s — data-plane propagation lag; AF severity triage will see no spoke alerts (kubernaut#2787 mechanism 2, run 47735398055)"
+  fi
   gateway_type="$EXPECTED_GATEWAY_TYPE"
   if [[ -z "$gateway_type" ]] && hub get deployment mcp-gateway -n "$EXPECTED_GATEWAY_NAMESPACE" >/dev/null 2>&1; then
     gateway_type="kuadrant"
