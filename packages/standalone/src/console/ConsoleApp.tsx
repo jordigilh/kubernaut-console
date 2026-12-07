@@ -12,7 +12,7 @@
 // closed to its honest not-live-ready/unavailable state without a qualified
 // host-injected read. Nothing here presents fixture data as live.
 
-import { useEffect, useRef, useState, Fragment, type ReactNode } from "react";
+import { useEffect, useRef, useState, Fragment } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
