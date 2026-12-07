@@ -296,6 +296,23 @@ if [[ "$MODE" == "fleet" ]]; then
   # in the CR's namespace when Fleet is enabled — not in the gateway
   # namespace with the fleet-core infra.
   check_deployment "Fleet metadata cache" "$HUB_KUBECONFIG" "$PLATFORM_NS" fleetmetadatacache
+  # Thanos severity-triage bridge (kubernaut#2787 family, run 47715950901):
+  # the spoke's fixture alerts only reach AF's severity triager through the
+  # hub's thanos-querier, whose view of the spoke rides on the
+  # thanos-sidecar-remote Endpoints object in the monitoring namespace —
+  # manually reconciled to the spoke node's IP by the demo-scenarios fleet
+  # bridge. If that reconciliation raced the spoke node IP / sidecar
+  # readiness, the endpoint goes stale or empty, every triager query still
+  # SUCCEEDS (zero transport errors) and every investigate dies at severity
+  # triage with "no correlated alert or rule" — 11 x 300s of opaque suite
+  # timeouts. Fail that loudly here, at the topology layer, in seconds.
+  thanos_endpoint_ip="$(hub get endpoints thanos-sidecar-remote -n monitoring -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null || true)"
+  spoke_node_ip="$(spoke get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
+  if [[ -n "$thanos_endpoint_ip" && "$thanos_endpoint_ip" == "$spoke_node_ip" ]]; then
+    pass "Thanos bridge endpoint thanos-sidecar-remote targets the spoke node IP (${spoke_node_ip})"
+  else
+    fail "Thanos bridge endpoint thanos-sidecar-remote is stale or missing (endpoint: '${thanos_endpoint_ip:-none}', spoke node IP: '${spoke_node_ip:-unknown}') — AF severity triage will see no spoke alerts (kubernaut#2787 family, run 47715950901)"
+  fi
   gateway_type="$EXPECTED_GATEWAY_TYPE"
   if [[ -z "$gateway_type" ]] && hub get deployment mcp-gateway -n "$EXPECTED_GATEWAY_NAMESPACE" >/dev/null 2>&1; then
     gateway_type="kuadrant"
