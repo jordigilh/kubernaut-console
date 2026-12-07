@@ -21,12 +21,25 @@
   border-radius: 4px 4px 0 0;
   padding: 0.375rem 0.75rem;
   background: transparent;
+  /* #175: native button text defaults to the UA light palette (near-black);
+     the paired dark theme needs the shell text color. */
+  color: var(--kn-text, #172b3a);
   cursor: pointer;
 }
 
 .kn-workflows-page [role="tab"][aria-selected="true"] {
   font-weight: 600;
   text-decoration: underline;
+  color: var(--kn-link, #06636d);
+}
+
+/* #175: bare links take PatternFly base blue and selects take its light
+   form palette; both fail on the dark canvas. Use the shell tokens. */
+.kn-workflows-page a { color: var(--kn-link, #06636d); }
+
+.kn-workflows-page select {
+  color: var(--kn-text, #172b3a);
+  background-color: var(--kn-surface, #fff);
 }
 
 .kn-workflows-page .kn-workflows-filters {
