@@ -295,14 +295,14 @@ test.describe("Standalone Mode E2E", () => {
     // dist was built with VITE_MOCK_A2A=true (e.g. by the console-production
     // lane) and the route mocks above are inert — rebuild unflagged (pnpm build).
     const rcaMetadata = page.getByTestId("rca-metadata");
+    // Exact full-line match: substring assertions like "Tool calls: 5" would
+    // also pass for 50, so assert the complete post-#197 projection.
     await expect(
       rcaMetadata,
       "ui-core dist appears built with VITE_MOCK_A2A=true, so the in-browser mock stream bypassed these route mocks; rebuild unflagged (env -u VITE_MOCK_A2A pnpm build) and rerun",
-    ).toContainText("Target: demo-webui/v1/ConfigMap/app-config");
-    await expect(rcaMetadata).toContainText("Confidence: 0.92");
-    await expect(rcaMetadata).toContainText("Tool calls: 5");
-    await expect(rcaMetadata).toContainText("LLM Turns: 3");
-    await expect(rcaMetadata).toContainText("Tokens: 1,650 (1,200 in / 450 out)");
+    ).toHaveText(
+      "Target: demo-webui/v1/ConfigMap/app-config | Confidence: 0.92 | Tool calls: 5 | LLM Turns: 3 | Tokens: 1,650 (1,200 in / 450 out)",
+    );
     await expect(rcaMetadata).not.toContainText("RR:");
   });
 });
