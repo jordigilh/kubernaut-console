@@ -226,7 +226,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   return <div className="kn-console-policy-scope" data-read-state={combined?.status ?? current.status}>
     <header><h1>Scope policy</h1><p>Server-effective inclusion/exclusion precedence and provenance, supplied by the policy-scope read — not computed here.</p></header>
     <p><a href={hubPath} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(hubPath); } }}>Back to policies</a></p>
-    {filter !== undefined && request.clusterId === filter && <p>Cluster filter: {filter}</p>}
+    {filter !== undefined && filter.trim() !== "" && request.clusterId === filter && <p>Cluster filter: {filter}</p>}
     <ReadStatePanel
       label="Policy-scope read"
       state={{

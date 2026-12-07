@@ -212,6 +212,17 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     expect(screen.queryByText(/Effective scope:/)).not.toBeInTheDocument();
   });
 
+  it("passes a whitespace-only fleet filter through to the adapter unchanged — no page-side hub coercion", async () => {
+    // Pins the round-2 bidirectional rule: the page never trims a
+    // present-but-blank selection into an absent one (which would silently
+    // reroute to the hub); the adapter owns the fail-closed missing state.
+    const readPolicyScope = vi.fn().mockResolvedValue({ status: "missing", message: "A cluster context is required for the policy-scope read." } as PolicyScopeReadOutcome);
+    renderScopePage("/policies/scope?cluster=%20", { topology: "fleet", readPolicyScope });
+    await waitFor(() => expect(readPolicyScope).toHaveBeenCalledWith({ clusterId: " " }));
+    await waitFor(() => expect(screen.getByText(/A cluster context is required/)).toBeInTheDocument());
+    expect(screen.queryByText(/^Cluster filter: $/)).not.toBeInTheDocument();
+  });
+
   it("sends the explicit fleet cluster filter when present", async () => {
     const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
     renderScopePage("/policies/scope?cluster=spoke-a", { topology: "fleet", readPolicyScope });

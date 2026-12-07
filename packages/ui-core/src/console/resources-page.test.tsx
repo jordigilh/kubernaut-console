@@ -132,6 +132,18 @@ describe("UT-CONSOLE-172-021: topology and cluster-filter gates", () => {
     expect(readResources).not.toHaveBeenCalled();
   });
 
+  it("passes a whitespace-only fleet filter through to the adapter unchanged — no page-side hub coercion", async () => {
+    // Pins the round-2 bidirectional rule: the page never trims a
+    // present-but-blank selection into an absent one (which would silently
+    // reroute to the hub); the adapter owns the fail-closed missing state.
+    const readResources = vi.fn().mockResolvedValue({ status: "missing", message: "A cluster context is required for the managed-resource read." } as ResourcesReadOutcome);
+    renderPage("/resources?cluster=%20", { topology: "fleet", readResources });
+    await waitFor(() => expect(readResources).toHaveBeenCalledWith({ kind: "list", clusterId: " " }));
+    await waitFor(() => expect(screen.getByText(/A cluster context is required/)).toBeInTheDocument());
+    // No blank "Cluster filter:" line renders alongside the honest state.
+    expect(screen.queryByText(/^Cluster filter: $/)).not.toBeInTheDocument();
+  });
+
   it("sends the explicit fleet cluster filter and preserves it on back navigation", async () => {
     const readResources = vi.fn().mockResolvedValue(readyList());
     const navigate = renderPage("/resources?cluster=spoke-a", { topology: "fleet", readResources });

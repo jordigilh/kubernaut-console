@@ -264,7 +264,7 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
 
   return <div className="kn-console-resources" data-read-state={combined?.status ?? current.status}>
     <header><h1>{detail ? "Resource detail" : "Managed resources"}</h1><p>Authorized managed-resource identity and effective scope, including recorded exclusions; not every Kubernetes object.</p></header>
-    {!detail && filter !== undefined && request.clusterId === filter && <p>Cluster filter: {filter}</p>}
+    {!detail && filter !== undefined && filter.trim() !== "" && request.clusterId === filter && <p>Cluster filter: {filter}</p>}
     {detail && <p><a href={listHref(filter)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(listHref(filter)); } }}>Back to managed resources{filter !== undefined && request.clusterId === filter ? ` (${filter})` : ""}</a></p>}
     <ReadStatePanel
       label="Managed-resource read"
