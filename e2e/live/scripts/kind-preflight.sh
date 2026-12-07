@@ -321,17 +321,30 @@ if [[ "$MODE" == "fleet" ]]; then
   # with "no correlated alert or rule". Bounded-wait until the querier
   # serves at least one spoke rule, so the suite starts only after the
   # data pipeline has demonstrably caught up.
+  # Query mechanism: port-forward the querier service and curl the
+  # Prometheus API — kubectl --raw --server against the in-cluster service
+  # fails on TLS (service cert not verifiable with the kubeconfig CA) and
+  # would silently look like "no rules found" (run 47771863272's false
+  # failure).
   spoke_rule_visible=""
+  querier_pf_pid=""
   for _ in $(seq 1 24); do
-    # The fixture namespaces carry the run suffix; any alert rule from one
-    # of them reaching the querier proves the spoke->hub data path.
-    if hub get --raw "/api/v1/rules" --server="https://thanos-querier-svc.monitoring.svc.cluster.local:9090" 2>/dev/null \
+    if [[ -z "$querier_pf_pid" ]]; then
+      kubectl --kubeconfig "$HUB_KUBECONFIG" port-forward -n monitoring svc/thanos-querier-svc 19099:9090 >/dev/null 2>&1 &
+      querier_pf_pid=$!
+      sleep 2
+    fi
+    if curl -sf "http://127.0.0.1:19099/api/v1/rules" 2>/dev/null \
       | jq -e '[.data.groups[]?.rules[]? | select(.labels.namespace // "" | startswith("console-e2e-"))] | length > 0' >/dev/null 2>&1; then
       spoke_rule_visible="yes"
       break
     fi
     sleep 5
   done
+  if [[ -n "$querier_pf_pid" ]]; then
+    kill "$querier_pf_pid" 2>/dev/null || true
+    wait "$querier_pf_pid" 2>/dev/null || true
+  fi
   if [[ "$spoke_rule_visible" == "yes" ]]; then
     pass "Thanos querier serves spoke fixture rules (data plane propagated)"
   else
