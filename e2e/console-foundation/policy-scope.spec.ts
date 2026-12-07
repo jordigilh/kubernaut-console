@@ -13,7 +13,7 @@ const contractItem = (overrides: Record<string, unknown> = {}): Record<string, u
   id: "scope-item-1",
   resource: {
     id: "res-e2e-a",
-    cluster_id: "local",
+    cluster_id: "spoke-a",
     group: "apps",
     version: "v1",
     kind: "Deployment",
@@ -23,7 +23,7 @@ const contractItem = (overrides: Record<string, unknown> = {}): Record<string, u
   },
   currentPolicies: [{ type: "aiAnalysis", configMapName: "kubernaut-policy", configMapKey: "approval.rego", revision: `sha256:${"0".repeat(64)}`, threshold: { value: 0.85, source: "runtime-config", kind: "rego-approval" } }],
   historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a"], decision: "manual-review" }],
-  inventoryLink: "/api/v1/console/inventory/managed-resources/res-e2e-a?cluster_id=local",
+  inventoryLink: "/api/v1/console/inventory/managed-resources/res-e2e-a",
   ...overrides,
 });
 
@@ -46,9 +46,16 @@ test.beforeEach(({ page }) => {
 });
 
 test("renders server-derived precedence and provenance from the frozen contract", async ({ page }) => {
-  await page.route(`**${API}?*`, (route) => fulfill(route, 200, contractPage()));
+  const requests: string[] = [];
+  await page.route(`**${API}*`, async (route) => {
+    requests.push(route.request().url());
+    await fulfill(route, 200, contractPage());
+  });
   await page.goto(PAGE);
   await expect(page.getByRole("heading", { name: "Scope policy", level: 1 })).toBeVisible();
+  // #263 / DD-AF-022 v2: local topology addresses the hub by omitting
+  // cluster_id entirely — never `cluster_id=local`.
+  expect(requests[0]).toBe(new URL(requests[0]).origin + API);
   await expect(page.getByText("Effective scope: Managed")).toBeVisible();
   await expect(page.getByText("Scope source: resource-label")).toBeVisible();
   // A boolean alone is not provenance: the invalid namespace label is shown
@@ -65,28 +72,28 @@ test("renders server-derived precedence and provenance from the frozen contract"
   await expect(page.getByText(/Historical evaluation is recorded evidence, not the deployed policy\./)).toBeVisible();
 });
 
-test("links the inventory through the console route with the cluster context", async ({ page }) => {
-  await page.route(`**${API}?*`, (route) => fulfill(route, 200, contractPage()));
+test("links the inventory through the console route, hub context carrying no cluster filter", async ({ page }) => {
+  await page.route(`**${API}*`, (route) => fulfill(route, 200, contractPage()));
   await page.goto(PAGE);
   const link = page.getByRole("link", { name: "Open inventory record api" });
-  await expect(link).toHaveAttribute("href", "/resources/res-e2e-a?cluster=local");
+  await expect(link).toHaveAttribute("href", "/resources/res-e2e-a");
   // The server-supplied link is displayed as provenance, never fetched by the browser.
   await expect(page.getByText(/Authorized inventory link: \/api\/v1\/console\/inventory\/managed-resources\/res-e2e-a/)).toBeVisible();
 });
 
 test("maps the typed fail-closed errors to their honest read states", async ({ page }) => {
-  await page.route(`**${API}?*`, (route) => fulfill(route, 403, { state: "forbidden", message: "SAR denied.", request_id: "r-1" }));
+  await page.route(`**${API}*`, (route) => fulfill(route, 403, { state: "forbidden", message: "SAR denied.", request_id: "r-1" }));
   await page.goto(PAGE);
   await expect(page.getByText(/Access denied/)).toBeVisible();
   await expect(page.getByText(/Effective scope:/)).toHaveCount(0);
 
-  await page.route(`**${API}?*`, (route) => fulfill(route, 503, { state: "unavailable", message: "Source unavailable.", request_id: "r-2" }));
+  await page.route(`**${API}*`, (route) => fulfill(route, 503, { state: "unavailable", message: "Source unavailable.", request_id: "r-2" }));
   await page.goto(PAGE);
   await expect(page.getByText(/Unavailable/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry Policy-scope read" })).toBeVisible();
 
   // A camelCase envelope with the wrong kind is not this contract: fail closed.
-  await page.route(`**${API}?*`, (route) => fulfill(route, 200, contractPage({ kind: "PolicyScope" })));
+  await page.route(`**${API}*`, (route) => fulfill(route, 200, contractPage({ kind: "PolicyScope" })));
   await page.goto(PAGE);
   await expect(page.getByText(/invalid response/)).toBeVisible();
   await expect(page.getByText(/Effective scope:/)).toHaveCount(0);

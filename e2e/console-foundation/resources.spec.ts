@@ -12,7 +12,7 @@ const PAGE = "/e2e/console-foundation/fixture.html?view=resources&topology=local
 
 const contractResource = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: "res-e2e-a",
-  cluster_id: "local",
+  cluster_id: "spoke-a",
   group: "apps",
   version: "v1",
   kind: "Deployment",
@@ -43,7 +43,7 @@ test.beforeEach(({ page }) => {
 });
 
 test("renders the live managed-resource inventory from the frozen contract", async ({ page }) => {
-  await page.route(`**${API}?*`, (route) => fulfill(route, 200, contractPage()));
+  await page.route(`**${API}*`, (route) => fulfill(route, 200, contractPage()));
   await page.goto(PAGE);
   await expect(page.getByRole("heading", { name: "Managed resources", level: 1 })).toBeVisible();
   await expect(page.getByText("Resource ID: res-e2e-a")).toBeVisible();
@@ -54,9 +54,38 @@ test("renders the live managed-resource inventory from the frozen contract", asy
   await expect(page.getByText("Namespace: Not applicable — cluster-scoped")).toBeVisible();
 });
 
+test("local topology addresses the hub with no cluster_id and links carry no cluster filter", async ({ page }) => {
+  const requests: string[] = [];
+  await page.route(`**${API}*`, async (route) => {
+    requests.push(route.request().url());
+    await fulfill(route, 200, contractPage());
+  });
+  await page.goto(PAGE);
+  await expect(page.getByText("Resource ID: res-e2e-a")).toBeVisible();
+  // #263 / DD-AF-022 v2: the hub has no name — the local-mode read omits
+  // cluster_id entirely (never `cluster_id=local`, which would be ordinary
+  // fleet routing after kubernaut#2796).
+  expect(requests[0]).toBe(new URL(requests[0]).origin + API);
+  // Absence-of-selection: local rows link without a ?cluster= filter.
+  await expect(page.getByRole("link", { name: "Open resource api" })).toHaveAttribute("href", "/resources/res-e2e-a");
+  await expect(page.getByText(/Cluster filter:/)).toHaveCount(0);
+});
+
+test("drills in to the hub detail without a cluster context in local mode", async ({ page }) => {
+  await page.route(`**${API}`, (route) => fulfill(route, 200, contractPage()));
+  await page.route(`**${API}/res-e2e-a`, (route) => fulfill(route, 200, contractResource()));
+  await page.goto(PAGE);
+  await page.getByRole("link", { name: "Open resource api" }).click();
+  await expect(page.getByRole("heading", { name: "Resource detail", level: 1 })).toBeVisible();
+  await expect(page.getByText("Resource ID: res-e2e-a")).toBeVisible();
+  // Back through the screen's own link keeps the hub context (no filter).
+  await page.getByRole("link", { name: "Back to managed resources" }).click();
+  await expect(page.getByRole("heading", { name: "Managed resources", level: 1 })).toBeVisible();
+});
+
 test("pages forward only through the server-issued cursor", async ({ page }) => {
   const requests: string[] = [];
-  await page.route(`**${API}?*`, async (route) => {
+  await page.route(`**${API}*`, async (route) => {
     requests.push(route.request().url());
     const cursor = new URL(route.request().url()).searchParams.get("cursor");
     await fulfill(route, 200, cursor === null
@@ -89,21 +118,22 @@ test("drills in to the exact record and back preserves the cluster filter", asyn
 
 test("maps the typed fail-closed errors to their honest read states", async ({ page }) => {
   // 403 forbidden: server-authoritative denial (AC-6).
-  await page.route(`**${API}?*`, (route) => fulfill(route, 403, { state: "forbidden", message: "Capability not granted.", request_id: "r-1" }));
+  await page.route(`**${API}*`, (route) => fulfill(route, 403, { state: "forbidden", message: "Capability not granted.", request_id: "r-1" }));
   await page.goto(PAGE);
   await expect(page.getByText(/Access denied/)).toBeVisible();
   await expect(page.getByText(/Resource ID:/)).toHaveCount(0);
 
   // 503 unavailable: explicit user retry, no fixture fallback.
-  await page.route(`**${API}?*`, (route) => fulfill(route, 503, { state: "unavailable", message: "Inventory source unavailable.", request_id: "r-2" }));
+  await page.route(`**${API}*`, (route) => fulfill(route, 503, { state: "unavailable", message: "Inventory source unavailable.", request_id: "r-2" }));
   await page.goto(PAGE);
   await expect(page.getByText(/Unavailable/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry Managed-resource read" })).toBeVisible();
   await expect(page.getByText(/Resource ID:|res-fixture/)).toHaveCount(0);
 
-  // Detail 404: absent or denied — never another record or the list.
-  await page.route(`**${API}/res-x?*`, (route) => fulfill(route, 404, { state: "not_found", message: "Resource not found or out of scope.", request_id: "r-3" }));
-  await page.goto(`${PAGE}&resourceId=res-x&cluster=local`);
+  // Detail 404 on the hub (no cluster context, local topology): absent or
+  // denied — never another record or the list.
+  await page.route(`**${API}/res-x`, (route) => fulfill(route, 404, { state: "not_found", message: "Resource not found or out of scope.", request_id: "r-3" }));
+  await page.goto(`${PAGE}&resourceId=res-x`);
   await expect(page.getByText(/Missing or out of scope/)).toBeVisible();
   await expect(page.getByText(/Resource ID:/)).toHaveCount(0);
 });

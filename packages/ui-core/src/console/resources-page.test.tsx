@@ -2,10 +2,12 @@
 //
 // Control objectives (presentation-layer adjuncts; the backend is the
 // enforcement boundary): unknown topology never silently becomes local and
-// fleet lists require an explicit cluster filter (design contract), direct
-// detail links without a cluster fail closed, data and provenance withheld on
-// denied/missing states (AC-6), back navigation preserves the cluster filter,
-// paging only via the server cursor, read-only surface (AU-9).
+// fleet lists require an explicit cluster filter (design contract), local
+// mode addresses the hub with no cluster_id at all (DD-AF-022 v2 / #263),
+// fleet/unknown direct detail links without a cluster fail closed, data and
+// provenance withheld on denied/missing states (AC-6), back navigation
+// preserves the cluster filter, paging only via the server cursor,
+// read-only surface (AU-9).
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +26,7 @@ function renderPage(path: string, props: Partial<Parameters<typeof ResourcesPage
   return navigate;
 }
 
-const listRecord = (id: string, name: string) => ({ id, clusterId: "local", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name, scope: { included: true, resourceLabel: "true", namespaceLabel: "true", source: "resource-label", clusterScoped: false } });
+const listRecord = (id: string, name: string) => ({ id, clusterId: "spoke-a", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name, scope: { included: true, resourceLabel: "true", namespaceLabel: "true", source: "resource-label", clusterScoped: false } });
 
 const listPage = (resources: ReturnType<typeof listRecord>[], nextCursor?: string): ResourcesReadOutcome => ({
   status: "ready",
@@ -50,11 +52,13 @@ afterEach(() => {
 });
 
 describe("UT-CONSOLE-172-020: live managed-resource list", () => {
-  it("renders identity and server-derived scope with provenance, local mode reading local", async () => {
+  it("renders identity and server-derived scope with provenance, local mode reading the hub with no cluster_id", async () => {
     const readResources = vi.fn().mockResolvedValue(readyList());
     renderPage("/resources", { readResources });
     await waitFor(() => expect(screen.getByText("api")).toBeInTheDocument());
-    expect(readResources).toHaveBeenCalledWith({ kind: "list", clusterId: "local" });
+    // #263 / DD-AF-022 v2: local topology addresses the hub by omitting
+    // cluster_id entirely — never a `local` default.
+    expect(readResources).toHaveBeenCalledWith({ kind: "list" });
     expect(screen.getByText(/Effective scope: Managed/)).toBeInTheDocument();
     expect(screen.getByText(/Effective scope: Not managed/)).toBeInTheDocument();
     expect(screen.getAllByText(/Scope source: resource-label/)).toHaveLength(2);
@@ -98,7 +102,7 @@ describe("UT-CONSOLE-172-020: live managed-resource list", () => {
       fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     });
     await waitFor(() => expect(screen.getByText("worker")).toBeInTheDocument());
-    expect(readResources).toHaveBeenLastCalledWith({ kind: "list", clusterId: "local", cursor: "1" });
+    expect(readResources).toHaveBeenLastCalledWith({ kind: "list", cursor: "1" });
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 
@@ -148,19 +152,19 @@ describe("UT-CONSOLE-172-021: topology and cluster-filter gates", () => {
 });
 
 describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
-  it("renders the exact record from a cluster-scoped detail link and back preserves the filter", async () => {
+  it("renders the exact record from a cluster-filtered detail link and back preserves the filter", async () => {
     const readResources = vi.fn().mockResolvedValue({
       status: "ready",
       data: { kind: "detail", record: listRecord("res-1", "api") },
     } as ResourcesReadOutcome);
-    const navigate = renderPage("/resources/res-1?cluster=local", { readResources });
+    const navigate = renderPage("/resources/res-1?cluster=spoke-a", { topology: "fleet", readResources });
     await waitFor(() => expect(screen.getByText("Resource detail")).toBeInTheDocument());
-    expect(readResources).toHaveBeenCalledWith({ kind: "detail", clusterId: "local", resourceId: "res-1" });
+    expect(readResources).toHaveBeenCalledWith({ kind: "detail", clusterId: "spoke-a", resourceId: "res-1" });
     expect(screen.getByText(/Resource ID: res-1/)).toBeInTheDocument();
-    const back = screen.getByRole("link", { name: /Back to managed resources \(local\)/ });
-    expect(back).toHaveAttribute("href", "/resources?cluster=local");
+    const back = screen.getByRole("link", { name: /Back to managed resources \(spoke-a\)/ });
+    expect(back).toHaveAttribute("href", "/resources?cluster=spoke-a");
     fireEvent.click(back);
-    expect(navigate).toHaveBeenCalledWith("/resources?cluster=local");
+    expect(navigate).toHaveBeenCalledWith("/resources?cluster=spoke-a");
   });
 
   it("is read-only: no mutation affordances anywhere", async () => {
@@ -172,10 +176,13 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     }
   });
 
-  it("withholds a missing detail record without falling back to the list", async () => {
+  it("withholds a missing hub detail record without falling back to the list", async () => {
     const readResources = vi.fn().mockResolvedValue({ status: "missing", message: "Resource not found or out of scope." } as ResourcesReadOutcome);
-    renderPage("/resources/res-x?cluster=local", { readResources });
+    renderPage("/resources/res-x", { readResources });
     await waitFor(() => expect(screen.getByText(/Missing or out of scope/)).toBeInTheDocument());
+    // A local-topology direct detail link addresses the hub with no
+    // cluster_id (#263); the missing record is withheld honestly.
+    expect(readResources).toHaveBeenCalledWith({ kind: "detail", resourceId: "res-x" });
     expect(screen.queryByText(/Resource ID:/)).not.toBeInTheDocument();
   });
 
@@ -257,12 +264,14 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     expect(screen.getByText(/Completeness: partial/)).toBeInTheDocument();
   });
 
-  it("fails closed a local-topology direct detail link without a cluster context", async () => {
-    const readResources = vi.fn();
+  it("issues the hub read without a cluster context on a local-topology direct detail link", async () => {
+    const readResources = vi.fn().mockResolvedValue({
+      status: "ready",
+      data: { kind: "detail", record: listRecord("res-1", "api") },
+    } as ResourcesReadOutcome);
     renderPage("/resources/res-1", { readResources });
-    expect(screen.getByText(/A cluster context is required for the managed-resource read\./)).toBeInTheDocument();
-    expect(readResources).not.toHaveBeenCalled();
-    expect(screen.queryByText(/Resource ID:/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/Resource ID: res-1/)).toBeInTheDocument());
+    expect(readResources).toHaveBeenCalledWith({ kind: "detail", resourceId: "res-1" });
   });
 
   it("does not bleed a late append into a different cluster context", async () => {

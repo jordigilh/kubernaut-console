@@ -7,14 +7,17 @@
 // non-ready state; there is no fixture fallback, no browser-side scope
 // computation, and no join across reads.
 //
-// Topology/cluster gate (design-and-navigation.md): local topology reads
-// `cluster_id=local` directly; fleet topology requires an explicit `?cluster=`
-// filter (a fleet list without one renders the honest missing state and
-// issues no request — never a synthesized default that would widen scope);
-// unknown topology never silently becomes local. A direct-linked detail
-// without `?cluster=` has nothing valid to send and fails closed the same
-// way. The server remains the authorization boundary (AC-6): a denied or
-// absent record is indistinguishable on purpose.
+// Topology/cluster gate (design-and-navigation.md, DD-AF-022 v2 / #263):
+// local topology reads the hub with **no** cluster_id — the hub has no name,
+// so the parameter is omitted entirely, never sent as `cluster_id=local`;
+// fleet topology requires an explicit `?cluster=` filter (a fleet list
+// without one renders the honest missing state and issues no request — never
+// a synthesized default that would widen scope); unknown topology never
+// silently becomes local. A fleet/unknown direct-linked detail without
+// `?cluster=` has nothing valid to send and fails closed the same way; a
+// local detail link without one addresses the hub. The server remains the
+// authorization boundary (AC-6): a denied or absent record is
+// indistinguishable on purpose.
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
@@ -37,8 +40,8 @@ export interface ResourcesPageProps {
   readResources?: (request: ResourcesRequest) => Promise<ResourcesReadOutcome>;
 }
 
-function resourceHref(resource: ManagedResourceRecord, cluster: string): string {
-  return formatConsoleRoute("resources.detail", { resourceId: resource.id }, { cluster });
+function resourceHref(resource: ManagedResourceRecord, cluster: string | undefined): string {
+  return formatConsoleRoute("resources.detail", { resourceId: resource.id }, cluster === undefined ? {} : { cluster });
 }
 
 function listHref(cluster: string | undefined): string {
@@ -78,19 +81,22 @@ function ScopeFields({ resource }: { resource: ManagedResourceRecord }) {
 
 /**
  * Resolves the cluster_id a read may send, or the honest reason it may not.
- * Lists: `local` only when the authoritative topology is local; `unknown` and
- * fleet-without-filter never issue a request. Detail reads always require the
- * explicit `?cluster=` context — a direct-linked detail without one has
- * nothing valid to send and fails closed in every topology, never defaulting
- * to `local`.
+ * Lists: local topology addresses the hub with **no** cluster_id (#263 /
+ * DD-AF-022 v2 — the hub has no name, so nothing is sent, never `local`);
+ * `unknown` and fleet-without-filter never issue a request. Detail reads
+ * send the explicit `?cluster=` context when present (ordinary fleet
+ * routing); a local-topology detail without one addresses the hub, while
+ * fleet/unknown without one has nothing valid to send and fails closed —
+ * never defaulting to a named cluster.
  */
 function clusterForRead(topology: Topology, filter: string | undefined, detail: boolean): { clusterId?: string; reason?: string } {
   if (filter !== undefined && filter.trim() === "") filter = undefined;
   if (detail) {
-    if (filter === undefined) return { reason: "A cluster context is required for the managed-resource read." };
-    return { clusterId: filter };
+    if (filter !== undefined) return { clusterId: filter };
+    if (topology === "local") return {};
+    return { reason: "A cluster context is required for the managed-resource read." };
   }
-  if (topology === "local") return { clusterId: "local" };
+  if (topology === "local") return {};
   if (topology === "unknown") return { reason: "Topology unknown; the managed-resource read is not available." };
   if (filter === undefined) return { reason: "A cluster filter is required for the managed-resource read." };
   return { clusterId: filter };
@@ -109,11 +115,11 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   const resourceId = detail ? route.params.resourceId : undefined;
   const filter = route.query.cluster;
   const request = clusterForRead(topology, filter, detail);
-  const readRequest: ResourcesRequest | null = request.clusterId === undefined
+  const readRequest: ResourcesRequest | null = request.reason !== undefined
     ? null
     : detail
-      ? { kind: "detail", clusterId: request.clusterId, resourceId: resourceId ?? "" }
-      : { kind: "list", clusterId: request.clusterId };
+      ? { kind: "detail", ...(request.clusterId !== undefined ? { clusterId: request.clusterId } : {}), resourceId: resourceId ?? "" }
+      : { kind: "list", ...(request.clusterId !== undefined ? { clusterId: request.clusterId } : {}) };
   const requestKey = readRequest === null ? "" : JSON.stringify(readRequest);
 
   const [live, setLive] = useState<{ key: string; outcome: ResourcesReadOutcome } | null>(null);
@@ -221,7 +227,7 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
       setAppendFailed(true);
     };
     try {
-      const outcome = await readResources({ kind: "list", clusterId: readRequest.clusterId, cursor: nextCursor });
+      const outcome = await readResources({ kind: "list", ...(readRequest.clusterId !== undefined ? { clusterId: readRequest.clusterId } : {}), cursor: nextCursor });
       if (fetchEpochRef.current !== startEpoch) return; // route changed under the append
       const data = outcome.data;
       // A successful page — including an honestly-empty one (records can be
@@ -264,7 +270,7 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
         {(resources ?? []).map((item) => <li key={item.id}>
           <h2>{item.name}</h2>
           <ScopeFields resource={item} />
-          <a href={resourceHref(item, request.clusterId ?? "")} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(resourceHref(item, request.clusterId ?? "")); } }}>Open resource {item.name}</a>
+          <a href={resourceHref(item, request.clusterId)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(resourceHref(item, request.clusterId)); } }}>Open resource {item.name}</a>
         </li>)}
       </ul>}
       {record !== undefined && <section><h2>Resource identity and scope</h2><ScopeFields resource={record} /></section>}

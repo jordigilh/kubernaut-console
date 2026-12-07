@@ -3,6 +3,15 @@
 Worktree `feat/172-173-scope-governance-live-reads` from `origin/main`. Ephemeral
 plan; the readiness-register amendments below are the durable record.
 
+> **Amendment (#263, DD-AF-022 v2 / kubernaut#2796):** the "Cluster selection"
+> rows in §1 are superseded for local topology. `cluster_id` is now **optional**
+> on every managed-resources / policy-scope request: local mode omits the
+> parameter entirely (the hub has no name and no token — never
+> `cluster_id=local`, which is ordinary fleet routing after kubernaut#2796);
+> a local-topology detail link without `?cluster=` addresses the hub, while
+> fleet/unknown still require an explicit context and fail closed. Fleet-mode
+> behavior is unchanged. See `docs/tests/263/IMPLEMENTATION_PLAN.md`.
+
 ## 0. Preflight verdict (the #164 gate)
 
 **The #164 dependency has landed upstream.** kubernaut#2584 is CLOSED, merged as

@@ -9,10 +9,12 @@
 // shown from the wire, and unknowns stay unknown. No raw Rego or ConfigMap
 // contents exist in the projection and none are synthesized.
 //
-// Topology gate mirrors the Managed Resources page: `local` only when the
-// authoritative topology is local, an explicit `?cluster=` in fleet mode,
-// honest fail-closed otherwise. Inventory links navigate through the console
-// route (one transport, normal Back semantics), never the raw uri-reference.
+// Topology gate mirrors the Managed Resources page: local topology addresses
+// the hub with **no** cluster_id (#263 / DD-AF-022 v2 — the hub has no name,
+// so the parameter is omitted entirely, never `cluster_id=local`); fleet
+// mode requires an explicit `?cluster=`, honest fail-closed otherwise.
+// Inventory links navigate through the console route (one transport, normal
+// Back semantics), never the raw uri-reference.
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
@@ -40,7 +42,7 @@ function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
 }
 
 function clusterForRead(topology: Topology, filter: string | undefined): { clusterId?: string; reason?: string } {
-  if (topology === "local") return { clusterId: "local" };
+  if (topology === "local") return {};
   if (topology === "unknown") return { reason: "Topology unknown; the policy-scope read is not available." };
   if (filter === undefined || filter.trim() === "") return { reason: "A cluster filter is required for the policy-scope read." };
   return { clusterId: filter };
@@ -86,7 +88,9 @@ function CurrentPolicyFields({ item }: { item: PolicyScopeItemRecord }) {
 export function PolicyScopePage({ route, topology, access, navigate, readPolicyScope }: PolicyScopePageProps) {
   const filter = route.query.cluster;
   const request = clusterForRead(topology, filter);
-  const readRequest: PolicyScopeRequest | null = request.clusterId === undefined ? null : { clusterId: request.clusterId };
+  const readRequest: PolicyScopeRequest | null = request.reason !== undefined
+    ? null
+    : { ...(request.clusterId !== undefined ? { clusterId: request.clusterId } : {}) };
   const requestKey = readRequest === null ? "" : JSON.stringify(readRequest);
 
   const [live, setLive] = useState<{ key: string; outcome: PolicyScopeReadOutcome } | null>(null);
@@ -182,7 +186,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
       setAppendFailed(true);
     };
     try {
-      const outcome = await readPolicyScope({ clusterId: readRequest.clusterId, cursor: nextCursor });
+      const outcome = await readPolicyScope({ ...(readRequest.clusterId !== undefined ? { clusterId: readRequest.clusterId } : {}), cursor: nextCursor });
       if (fetchEpochRef.current !== startEpoch) return; // route changed under the append
       const data = outcome.data;
       // A successful page — including an honestly-empty one — appends with
@@ -207,7 +211,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   }
 
   const hubPath = formatConsoleRoute("governance.policies");
-  const inventoryHref = (item: PolicyScopeItemRecord) => formatConsoleRoute("resources.detail", { resourceId: item.resource.id }, { cluster: item.resource.clusterId });
+  const inventoryHref = (item: PolicyScopeItemRecord) => formatConsoleRoute("resources.detail", { resourceId: item.resource.id }, request.clusterId === undefined ? {} : { cluster: item.resource.clusterId });
 
   return <div className="kn-console-policy-scope" data-read-state={combined?.status ?? current.status}>
     <header><h1>Scope policy</h1><p>Server-effective inclusion/exclusion precedence and provenance, supplied by the policy-scope read — not computed here.</p></header>
