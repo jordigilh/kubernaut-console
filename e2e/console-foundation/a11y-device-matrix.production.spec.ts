@@ -400,15 +400,27 @@ test.describe("zoom and responsive widths", () => {
         // Clusters is the fixture-backed registry page (no live read in this
         // lane); settings/console renders the browser-local theme preview;
         // an unknown path renders the honest route-not-found screen. None
-        // may overflow the document at supported widths.
+        // may overflow the document at supported widths. The shell always
+        // boots light, so the requested theme is applied (and proven via
+        // data-theme) before each route is measured.
+        const applyTheme = async () => {
+          const shell = page.locator(".kn-foundation");
+          if (theme === "dark" && (await shell.getAttribute("data-theme")) !== "dark") {
+            await page.getByRole("button", { name: "Switch to dark theme" }).click();
+          }
+          await expect(shell).toHaveAttribute("data-theme", theme);
+        };
         await page.setViewportSize({ width, height: 844 });
         await page.goto("/clusters");
+        await applyTheme();
         await expect(page.getByRole("heading", { name: "Clusters", level: 1 })).toBeVisible();
         await noDocumentOverflow(page);
         await page.goto("/settings/console");
+        await applyTheme();
         await expect(page.getByRole("heading", { name: "Console settings", level: 1 })).toBeVisible();
         await noDocumentOverflow(page);
         await page.goto("/not-a-real-route");
+        await applyTheme();
         await expect(page.getByRole("heading", { name: /not found/i })).toBeVisible();
         await noDocumentOverflow(page);
       });
@@ -507,16 +519,25 @@ test.describe("contrast and color-vision across paired themes", () => {
     // Geometry alone cannot detect forced-colors adaptation dropping or
     // blanking content: the link must also keep a visible computed style —
     // rendered, not clipped, and with a forced-adjusted color that differs
-    // from the forced canvas background (a link that vanished into the
-    // background would fail here).
+    // from the painted canvas behind it. The canvas is found by walking up
+    // to the nearest ancestor with an opaque background (comparing against
+    // the element's own backgroundColor would be trivially true: it is
+    // transparent), so text that collapsed to the canvas color fails.
     const forcedStyle = await link.evaluate((el) => {
+      const effectiveBackground = (node: HTMLElement): string => {
+        for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+          const bg = getComputedStyle(ancestor).backgroundColor;
+          if (bg !== "rgba(0, 0, 0, 0)") return bg;
+        }
+        return getComputedStyle(document.documentElement).backgroundColor;
+      };
       const style = getComputedStyle(el);
       const rect = el.getBoundingClientRect();
       return {
         visibility: style.visibility,
         display: style.display,
         color: style.color,
-        backgroundColor: style.backgroundColor,
+        canvas: effectiveBackground(el),
         width: rect.width,
         height: rect.height,
       };
@@ -525,15 +546,21 @@ test.describe("contrast and color-vision across paired themes", () => {
     expect(forcedStyle.display).not.toBe("none");
     expect(forcedStyle.width).toBeGreaterThan(0);
     expect(forcedStyle.height).toBeGreaterThan(0);
-    expect(forcedStyle.color).not.toBe(forcedStyle.backgroundColor);
+    expect(forcedStyle.color).not.toBe(forcedStyle.canvas);
     // The heading text and the filter control also survive the emulation.
     const heading = page.getByRole("heading", { name: "Workflows", level: 1 });
     await expect(heading).toBeVisible();
-    const headingStyle = await heading.evaluate((el) => ({
-      color: getComputedStyle(el).color,
-      backgroundColor: getComputedStyle(el).backgroundColor,
-    }));
-    expect(headingStyle.color).not.toBe(headingStyle.backgroundColor);
+    const headingStyle = await heading.evaluate((el) => {
+      const effectiveBackground = (node: HTMLElement): string => {
+        for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+          const bg = getComputedStyle(ancestor).backgroundColor;
+          if (bg !== "rgba(0, 0, 0, 0)") return bg;
+        }
+        return getComputedStyle(document.documentElement).backgroundColor;
+      };
+      return { color: getComputedStyle(el).color, canvas: effectiveBackground(el) };
+    });
+    expect(headingStyle.color).not.toBe(headingStyle.canvas);
     await expect(page.getByLabel("Status")).toBeVisible();
     await page.emulateMedia({ forcedColors: "none" });
   });
