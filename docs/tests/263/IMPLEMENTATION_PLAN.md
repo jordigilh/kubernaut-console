@@ -93,3 +93,33 @@ mandates), discounted for (a) the unmerged upstream spec — hub record
 spec-verified; (b) the local-mode detail-without-filter gate change is a
 consequence, not an explicit issue line item. Both are flagged for the
 pre-merge re-verification gate in §3.
+
+## 5. Post-PR CodeRabbit round (PR #266, comment 4830154524)
+
+Finding (Minor · Functional Correctness, validated): in
+`e2e/console-foundation/policy-scope.spec.ts` the hub-omission test asserts
+`requests[0]` immediately after the "Scope policy" **heading** check — the
+heading renders before the read effect fires, so the route callback may not
+have recorded the request yet; `new URL(requests[0])` can throw on
+`undefined` (intermittent failure).
+
+Sibling audit (facts — no other racy instance of the pattern;
+`policy-context.spec.ts:132-141` uses the same request-array pattern but
+behind the data-dependent `Health: degraded` wait, and the chat fixture
+specs guard with `expect.poll` before indexing):
+- `resources.spec.ts` "local topology addresses the hub…": `requests[0]` is
+  accessed only after `Resource ID: res-e2e-a` is visible — data-dependent
+  (the read completed), safe.
+- `resources.spec.ts` "pages forward…": `requests[1]` accessed after the
+  appended page's record is visible, safe.
+- `resources.production.spec.ts` #226 gate: the `cluster_id`-absent loop runs
+  after `Resource ID: res-e2e-a` is visible, safe.
+
+Plan:
+1. Move the `requests[0]` assertion in the policy-scope hub-omission test
+   below the auto-waiting `Effective scope: Managed` check (CodeRabbit's
+   suggested diff — read data implies the request was recorded), and use
+   the robust expected-value form `new URL(PAGE, page.url()).origin + API`
+   so the assertion cannot throw a raw TypeError if the array is ever
+   empty again — it would produce a Playwright diff instead.
+2. No other code change; reply inline to comment 4830154524 with the action.

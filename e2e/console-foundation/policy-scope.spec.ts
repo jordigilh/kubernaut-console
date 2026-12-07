@@ -53,10 +53,12 @@ test("renders server-derived precedence and provenance from the frozen contract"
   });
   await page.goto(PAGE);
   await expect(page.getByRole("heading", { name: "Scope policy", level: 1 })).toBeVisible();
-  // #263 / DD-AF-022 v2: local topology addresses the hub by omitting
-  // cluster_id entirely — never `cluster_id=local`.
-  expect(requests[0]).toBe(new URL(requests[0]).origin + API);
   await expect(page.getByText("Effective scope: Managed")).toBeVisible();
+  // #263 / DD-AF-022 v2: local topology addresses the hub by omitting
+  // cluster_id entirely — never `cluster_id=local`. Asserted after the
+  // data-dependent wait above: read data visible ⇒ the request was
+  // recorded (the route handler pushes before fulfilling).
+  expect(requests[0]).toBe(new URL(PAGE, page.url()).origin + API);
   await expect(page.getByText("Scope source: resource-label")).toBeVisible();
   // A boolean alone is not provenance: the invalid namespace label is shown
   // as recorded, never coerced — and the inheritance effect stays unknown.
