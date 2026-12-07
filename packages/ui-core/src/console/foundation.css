@@ -33,6 +33,18 @@
 .kn-investigation-fixture dd { margin: 0 0 .5rem; }
 .kn-investigation-fixture dt { font-weight: 700; }
 .kn-foundation :focus-visible { outline: 2px solid var(--kn-focus); outline-offset: 2px; }
+/* #175 dark-theme contrast qualification: controls without component-level
+   color rules fall back to UA/PatternFly light palettes (blue links, black
+   button text on gray chrome) and become unreadable on the paired dark
+   canvas. Header links and host header-action buttons carry the theme's own
+   link/text colors so both themes keep WCAG 1.4.3 contrast (AC-6/AC-12
+   presentation adjuncts). */
+.kn-foundation-header a { color: var(--kn-link); }
+.kn-foundation-header-actions button {
+  color: var(--kn-text);
+  background: var(--kn-surface);
+  border: 1px solid var(--kn-edge);
+}
 @media (max-width: 699px) {
   .kn-foundation-layout { display: block; }
   .kn-foundation-header { min-height: 4.5rem; padding: .75rem 1rem; }
