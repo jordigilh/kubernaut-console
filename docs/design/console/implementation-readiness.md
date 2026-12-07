@@ -60,7 +60,7 @@ mounted on its production routes reading the kubernaut#2751 REST contract
 (`createWorkflowsRead`, the same reverse-proxy seam as the #114/#112 reads),
 failing closed to unavailable or forbidden where the endpoint or capability
 is absent, under the terms recorded in
-[workflow-stage-5-fixtures.md](workflow-stage-5-fixtures.md#113-workflows-catalog-production-mount-scoped-amendment-rev-3);
+[workflow-stage-5-fixtures.md](workflow-stage-5-fixtures.md#113-workflows-catalog-production-mount-scoped-amendment-rev-4);
 it authorizes no other fixture-backed or contract-backed mount. Two further
 scoped exceptions follow the same terms: the #172 Managed Resources routes
 (`resources.list`/`resources.detail` only) mount reading the kubernaut#2584
