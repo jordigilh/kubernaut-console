@@ -88,7 +88,7 @@ export function ConsoleApp({
   topology?: Topology;
   /** Host-supplied live kubernaut#2749 audit lifecycle read; absent ⇒ not-live-ready. */
   auditAdapter?: AuditLifecycleAdapter;
-  /** Read adapter for the Workflows catalog (#113/kubernaut#2751); absent ⇒ the HTTP contract adapter. */
+  /** Host-supplied live kubernaut#2751 workflows catalog read (#113); absent ⇒ not-live-ready (#252). */
   workflowsRead?: WorkflowsReadAdapter;
   /** Host-supplied live kubernaut#2750 fleet-registry read; absent ⇒ fixture-backed Clusters. */
   clustersRead?: (request: FleetClustersRequest) => Promise<ClustersReadOutcome>;
@@ -149,13 +149,10 @@ export function ConsoleApp({
   // - investigations reads keep their stronger service-level auth-lifecycle
   //   fence (#171, fenceInvestigationsReadService) in addition to the
   //   remount;
-  // - workflows reads CONTINUE during unverified phases: the page falls
-  //   back to its own ungated module-stable default HTTP adapter (#113
-  //   design) whenever the read prop is absent, so withdrawing the
-  //   host-injected adapter only swaps in the identical default —
-  //   same-origin GET with honest fail-closed states and no cross-session
-  //   persistence via the remount. Host-owning that default adapter (read
-  //   absent ⇒ honest not-live-ready) is the tracked follow-up #252.
+  // - workflows reads were the last exception (#113 page-owned default HTTP
+  //   adapter); #252 closed it — the read is host-owned like every other
+  //   reader, so an unverified session renders the honest not-live-ready
+  //   state and no workflow catalog read issues.
   const snapshot = approvals?.snapshot;
   const authVerified = snapshot === undefined
     || snapshot.phase === "active"
@@ -241,7 +238,7 @@ export function ConsoleApp({
               <Fragment key={approvals ? approvalsSessionKey(approvals.snapshot) : "no-session"}>
                 {consoleScreenRenderers[route.screenId]?.(route, {
                 auditAdapter: authVerified ? auditAdapter : undefined,
-                workflowsRead,
+                workflowsRead: authVerified ? workflowsRead : undefined,
                 onNavigate: navigate,
                 clusters: { topology, access, navigate, readClusters: authVerified ? clustersRead : undefined },
                 resources: { topology, access, navigate, readResources: authVerified ? resourcesRead : undefined },

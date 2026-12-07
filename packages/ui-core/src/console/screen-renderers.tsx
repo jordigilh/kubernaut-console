@@ -49,7 +49,7 @@ function browserInvestigationsNavigate(path: string): void {
 export interface ConsoleScreenContext {
   /** Live kubernaut#2749 correlation-ID lifecycle read; absent ⇒ not-live-ready. */
   auditAdapter?: AuditLifecycleAdapter;
-  /** kubernaut#2751 workflow catalog read; absent ⇒ the page's HTTP contract adapter. */
+  /** kubernaut#2751 workflow catalog read; absent ⇒ the honest not-live-ready state (#252). */
   workflowsRead?: WorkflowsReadAdapter;
   /** Host SPA navigation for ordinary unmodified link clicks. */
   onNavigate?: (path: string) => void;

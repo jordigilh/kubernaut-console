@@ -13,14 +13,15 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { actionTypeSummaries, catalogRows, filterCatalogRows, type WorkflowCatalogRow } from "./workflows-catalog";
-import { createHttpWorkflowsReadAdapter, type WorkflowsReadAdapter, type WorkflowDetailResult, type WorkflowListResult, type WorkflowReadProvenance, type WorkflowRecord } from "./workflows-read";
+import { NotLiveReadyScreen } from "./console-screens";
+import { type WorkflowsReadAdapter, type WorkflowDetailResult, type WorkflowListResult, type WorkflowReadProvenance, type WorkflowRecord } from "./workflows-read";
 import "./workflows-page.css";
 
 export interface WorkflowsPageProps {
   route: ConsoleRoute;
   /** Host SPA navigation for ordinary unmodified link clicks; undefined keeps native anchor behavior. */
   onNavigate?: (path: string) => void;
-  /** Read adapter for the workflow catalog; defaults to the HTTP #2751 contract adapter. */
+  /** Host-owned read adapter for the workflow catalog; absent ⇒ the honest not-live-ready state (#252). */
   read?: WorkflowsReadAdapter;
 }
 
@@ -185,9 +186,6 @@ function ActionTypesTable({ workflows }: { workflows: readonly WorkflowRecord[] 
   );
 }
 
-/** Module-stable default: the read adapter is an effect dependency, so a per-render default would re-fetch forever. */
-const HTTP_WORKFLOWS_READ = createHttpWorkflowsReadAdapter();
-
 type TabId = "catalog" | "action-types";
 const TABS: readonly { id: TabId; label: string }[] = [
   { id: "catalog", label: "Workflows catalog" },
@@ -337,10 +335,19 @@ function DetailView({ read, route, onNavigate }: { read: WorkflowsReadAdapter; r
   );
 }
 
-/** Workflows catalog page for the production routes, reading the #2751 contract. */
-export function WorkflowsPage({ route, onNavigate, read = HTTP_WORKFLOWS_READ }: WorkflowsPageProps) {
+/**
+ * Workflows catalog page for the production routes, reading the #2751 contract.
+ *
+ * #252: the read is host-owned — with no injected adapter the page renders the
+ * honest not-live-ready state and issues no read of its own, so the #249
+ * session fence gates this screen like every other host-owned reader (an
+ * unverified session withdraws the adapter; the page never falls back to a
+ * page-level HTTP default). AC-12/AC-6 presentation adjunct: fail closed.
+ */
+export function WorkflowsPage({ route, onNavigate, read }: WorkflowsPageProps) {
   // Keying the detail view by workflowId remounts it (resetting read state)
   // when the reference changes; the catalog view keeps its filter state.
+  if (!read) return <NotLiveReadyScreen route={route} />;
   return route.screenId === "workflows.detail"
     ? <DetailView key={route.params.workflowId} read={read} route={route} onNavigate={onNavigate} />
     : <CatalogView read={read} route={route} onNavigate={onNavigate} />;

@@ -31,7 +31,16 @@ contracts, authorization, ownership, logout and concurrency evidence. G1–G5,
 NAV, RAR, investigation/ownership, supported browser/device/AT and deployed
 acceptance remain open. This fixture wave closes no live acceptance gate.
 
-## #113 Workflows catalog production mount (scoped amendment, rev 3)
+## #113 Workflows catalog production mount (scoped amendment, rev 4)
+
+Rev 4 (2026-12-06, #252): the read is host-owned. The rev-3 mount terms
+are unchanged except that `WorkflowsPage` no longer carries a page-level
+default HTTP adapter — an absent `read` prop renders the honest
+not-live-ready state and issues no read, and `ConsoleApp` withdraws the
+host-injected read while the session is unverified (the #249/#253 uniform
+session fence), closing the last documented fence exception. The raw
+`createHttpWorkflowsReadAdapter` remains a host-facing escape hatch;
+`createWorkflowsRead` (token deadline) is the normal host wiring.
 
 Rev 3 (2026-12-02): the upstream endpoint is merged — kubernaut#2752, commit
 `8f85efc53` — and the console host wiring is complete. This revision records

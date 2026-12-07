@@ -206,6 +206,12 @@ async function fetchJson(
   }
 }
 
+/**
+ * The raw same-origin HTTP adapter for the #2751 contract. Host-facing
+ * escape hatch (#252): a host that wants the HTTP read without
+ * createWorkflowsRead's token-acquisition deadline wraps this itself; the
+ * WorkflowsPage never defaults to it (absent read ⇒ not-live-ready).
+ */
 export function createHttpWorkflowsReadAdapter(options?: HttpWorkflowsReadAdapterOptions): WorkflowsReadAdapter {
   const fetchImpl = options?.fetchImpl ?? ((input, init) => fetch(input, init));
   const baseUrl = options?.baseUrl ?? "/api/v1/console/workflows";
