@@ -286,7 +286,23 @@ test.describe("Standalone Mode E2E", () => {
     // which triggers the status stream subscription.
     // The status stream returns phase transitions; banner should show "Verifying".
     await expect(page.locator(".kn-phase-label")).toHaveText("Verifying", { timeout: 15000 });
-    await expect(page.getByTestId("rca-metadata")).toContainText("Tokens: 1,650 (1,200 in / 450 out)");
-    await expect(page.getByTestId("rca-metadata")).not.toContainText("RR:");
+
+    // #197: RCA metadata is projected as Target | Confidence | Tool calls |
+    // LLM Turns | Tokens, from the artifact delivered over the (route-mocked)
+    // A2A stream. The asserted values (0.92 / 5 / 3) are deliberately distinct
+    // from the in-browser mock payload (0.95 / 19 / 17) so this also guards
+    // the lane's precondition: if it fails with the mock values, ui-core's
+    // dist was built with VITE_MOCK_A2A=true (e.g. by the console-production
+    // lane) and the route mocks above are inert — rebuild unflagged (pnpm build).
+    const rcaMetadata = page.getByTestId("rca-metadata");
+    await expect(
+      rcaMetadata,
+      "ui-core dist appears built with VITE_MOCK_A2A=true, so the in-browser mock stream bypassed these route mocks; rebuild unflagged (pnpm build) and rerun",
+    ).toContainText("Target: demo-webui/v1/ConfigMap/app-config");
+    await expect(rcaMetadata).toContainText("Confidence: 0.92");
+    await expect(rcaMetadata).toContainText("Tool calls: 5");
+    await expect(rcaMetadata).toContainText("LLM Turns: 3");
+    await expect(rcaMetadata).toContainText("Tokens: 1,650 (1,200 in / 450 out)");
+    await expect(rcaMetadata).not.toContainText("RR:");
   });
 });
