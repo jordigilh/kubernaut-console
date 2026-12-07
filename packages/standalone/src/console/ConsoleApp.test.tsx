@@ -843,6 +843,31 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     expect(auditAdapter.read).toHaveBeenCalledTimes(1);
   });
 
+  it("issues and renders no workflows read while fenced for auth; recovery re-reads (#252)", async () => {
+    const read = {
+      list: vi.fn(async () => ({ status: "ready" as const, provenance: { source: "Kubernaut workflow catalog read", observedAt: "2026-12-01T12:00:00Z" }, records: [] })),
+      get: vi.fn(async () => ({ status: "ready" as const })),
+    };
+    window.history.replaceState(null, "", "/workflows");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} workflowsRead={read as never} />);
+    await waitFor(() => expect(read.list).toHaveBeenCalledTimes(1));
+
+    // #252 closed the last #249 exception: the workflows read is host-owned,
+    // so the auth fence withdraws it — the remounted page renders the honest
+    // not-live-ready state (no page-level HTTP default) and no read issues.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} workflowsRead={read as never} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(read.list).toHaveBeenCalledTimes(1);
+    expect(read.get).toHaveBeenCalledTimes(0);
+    await waitFor(() => expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument());
+    expect(screen.queryByText(/Observed: 2026-12-01T12:00:00Z/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+
+    // Verified recovery (new generation): a fresh read fires.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active("gen-2"))} workflowsRead={read as never} />);
+    await waitFor(() => expect(read.list).toHaveBeenCalledTimes(2));
+  });
+
   it("keeps the host reads available through an incarnation-only fence", async () => {
     const read = vi.fn(async () => ({ status: "ready" as const }));
     window.history.replaceState(null, "", "/resources");

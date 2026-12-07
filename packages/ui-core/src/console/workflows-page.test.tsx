@@ -214,6 +214,29 @@ describe("UT-CONSOLE-113-012: detail resolution is exact and fails closed", () =
   });
 });
 
+describe("UT-CONSOLE-252-001: host-owned read — no page-level HTTP default", () => {
+  afterEach(cleanup);
+
+  it.each([
+    ["workflows.catalog", catalogRoute, /host-owned: without a host-injected read/i],
+    ["workflows.detail", detailRoute("wf-a"), /host-owned: without a host-injected read/i],
+  ])("renders the honest not-live-ready state on %s without a host-injected read", (_name, route, reason) => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    render(<WorkflowsPage route={route} />);
+    // AC-12/AC-6 presentation adjunct, ASVS V14.2 fail-closed: an unhosted
+    // read never fabricates its own network read, and no record or
+    // provenance renders — the honest not-live-ready state, not the #113
+    // page-owned default HTTP adapter. The readiness reason must state the
+    // host-ownership cause (#252), never stale not-yet-qualified copy.
+    expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.queryByText(ANY_RECORD)).not.toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockRestore();
+  });
+});
+
 describe("UT-CONSOLE-113-013: catalog list read states", () => {
   afterEach(cleanup);
 
