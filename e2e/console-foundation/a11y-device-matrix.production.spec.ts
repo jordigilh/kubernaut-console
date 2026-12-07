@@ -169,7 +169,12 @@ test.describe("keyboard navigation and focus behavior", () => {
     await page.goto("/");
     await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
     // Derive the bound from the actual in-page tabbable count so the sweep
-    // provably covers the whole order (plus wrap-around slack).
+    // provably covers the whole order (plus wrap-around slack). Assumptions:
+    // offsetParent !== null also excludes position:fixed tabbables (none
+    // exist on these routes today — the only fixed element is the modal
+    // backdrop), and wrap detection relies on headless Chromium moving
+    // focus to <body> after the last tabbable, which is deterministic in
+    // this lane.
     const tabbableCount = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
         .filter((el) => el.offsetParent !== null).length,
@@ -436,7 +441,14 @@ test.describe("virtual keyboard at phone widths", () => {
     // scrolling must reveal the focused control inside the viewport
     // (design-and-navigation.md focus geometry).
     const lastLink = page.getByRole("link", { name: /^Open workflow/ }).last();
-    for (let i = 0; i < 60; i += 1) {
+    // Same derived-bound discipline as 006/007: the sweep must provably
+    // reach the last tabbable, not a fixed guess.
+    const tabbableCount = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
+        .filter((el) => el.offsetParent !== null).length,
+    );
+    expect(tabbableCount).toBeGreaterThan(0);
+    for (let i = 0; i < tabbableCount + 5; i += 1) {
       if (await lastLink.evaluate((el) => el === document.activeElement)) break;
       await page.keyboard.press("Tab");
     }

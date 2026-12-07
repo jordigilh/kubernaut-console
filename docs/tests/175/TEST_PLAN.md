@@ -29,10 +29,11 @@ Matrix dimensions and the surfaces they qualify:
    720×360), stated as emulation with its limit (011); route focus after
    navigation stays fully inside the viewport against a real (record-bearing)
    catalog, and the focused heading is on screen (013).
-3. **Virtual keyboard at phone widths** — at 390×844 and a VKB-covered
-   390×375 viewport, focusing the chat composer keeps the input fully inside
-   the visual viewport (nothing the user must type into is hidden below the
-   fold); tabbable controls below the fold scroll into view on focus.
+3. **Virtual keyboard at phone widths** — at a VKB-covered 390×375 viewport,
+   focusing the chat composer keeps the input fully inside the remaining
+   visual viewport and it accepts input (020); composer geometry at 390×844
+   is covered by the 006 per-stop bounds, and below-the-fold controls scroll
+   into view on focus (021).
 4. **Contrast and color-vision across paired themes** — axe `color-contrast`
    (serious+critical) on the chat and catalog routes in both `data-theme`
    values via the shell's real theme toggle, measured after entrance
@@ -57,7 +58,8 @@ discipline the tiers stay distinct:
 
 | Tier | Artifact | What it proves here |
 | --- | --- | --- |
-| Browser (this change) | `e2e/console-foundation/a11y-device-matrix.production.spec.ts` | Real Chromium against the production-entrypoint app with mocked `/api` responses: the matrix above, per-test `E2E-CONSOLE-175-XXX` IDs. || Existing source/unit/component/integration | unchanged | Source truth, adapters, fixture suites (e.g. `navigation.spec.ts` source-only lane, axe suite) are not duplicated; this spec only cross-validates the composed production app. |
+| Browser (this change) | `e2e/console-foundation/a11y-device-matrix.production.spec.ts` | Real Chromium against the production-entrypoint app with mocked `/api` responses: the matrix above, per-test `E2E-CONSOLE-175-XXX` IDs. |
+| Existing source/unit/component/integration | unchanged | Source truth, adapters, fixture suites (e.g. `navigation.spec.ts` source-only lane, axe suite) are not duplicated; this spec only cross-validates the composed production app. |
 
 If qualification finds a real gap, it is fixed as a small change with tests
 placed at the lowest tier that can verify the business behavior (unit or
