@@ -41,8 +41,10 @@ describe("chat composer keyboard focus indicator (#175)", () => {
   it("carries a visible focus ring on the delegate wrapper after the inner textarea strips its own", () => {
     // The delegate rules intentionally remove every indicator from the
     // textarea; without the wrapper ring the composer — the chat's principal
-    // control — has no visible focus at all (WCAG 2.4.7).
-    expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\] textarea:focus-visible\s*\{[\s\S]*outline: none !important;/);
-    expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\]:focus-within\s*\{[\s\S]*outline: 2px solid var\(--kn-teal-600\);/);
+    // control — has no visible focus at all (WCAG 2.4.7). Both regexes are
+    // bounded to their block so a sibling rule with the same declaration
+    // cannot satisfy them.
+    expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\] textarea:focus-visible\s*\{[^}]*outline: none !important;/);
+    expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\]:focus-within\s*\{[^}]*outline: 2px solid var\(--kn-teal-600\);/);
   });
 });

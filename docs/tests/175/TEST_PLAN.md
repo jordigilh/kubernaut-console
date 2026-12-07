@@ -36,9 +36,14 @@ Matrix dimensions and the surfaces they qualify:
 4. **Contrast and color-vision across paired themes** — axe `color-contrast`
    (serious+critical) on the chat and catalog routes in both `data-theme`
    values via the shell's real theme toggle, measured after entrance
-   animations settle (030); forced-colors (Windows High Contrast) emulation
-   keeps primary content and controls rendered with a visible, non-blank
-   computed style (031); status/meaning is never conveyed by color alone
+   animations settle (030). Scope note: the chat surface itself is
+   theme-invariant (`.kn-chat` keeps its white surface in both shell themes;
+   only the approval console carries a paired dark surface today), so the
+   dark-theme chat run re-measures the same light chat palette inside the
+   dark shell — theming the chat surface is a recorded follow-up, not a
+   claim made here. Forced-colors (Windows High Contrast) emulation keeps
+   primary content and controls rendered with a visible, non-blank computed
+   style (031); status/meaning is never conveyed by color alone
    (Active/Deprecated and read-state labels carry text, 032).
 5. **Long-label/truncation behavior** — contract-shaped records with very
    long workflow names/IDs/descriptions render without document overflow or

@@ -168,9 +168,16 @@ test.describe("keyboard navigation and focus behavior", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
     await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
-    // Every keyboard stop on the chat route is visible, inside the viewport,
-    // and shows a solid focus outline (not just a DOM rect).
-    for (let i = 0; i < 25; i += 1) {
+    // Derive the bound from the actual in-page tabbable count so the sweep
+    // provably covers the whole order (plus wrap-around slack).
+    const tabbableCount = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
+        .filter((el) => el.offsetParent !== null).length,
+    );
+    expect(tabbableCount).toBeGreaterThan(0);
+    let sawComposer = false;
+    let wrapped = false;
+    for (let i = 0; i < tabbableCount + 5 && !wrapped; i += 1) {
       await page.keyboard.press("Tab");
       const stop = await page.evaluate(() => {
         const el = document.activeElement as HTMLElement | null;
@@ -181,6 +188,7 @@ test.describe("keyboard navigation and focus behavior", () => {
         const style = getComputedStyle(indicator);
         const rect = el.getBoundingClientRect();
         return {
+          isComposer: el.tagName === "TEXTAREA",
           outline: style.outlineStyle,
           outlineWidth: style.outlineWidth,
           visible: getComputedStyle(el).visibility === "visible" && rect.width > 0 && rect.height > 0,
@@ -190,13 +198,18 @@ test.describe("keyboard navigation and focus behavior", () => {
       });
       // Focus reaching the document body means the tab order wrapped past
       // the last in-page control (the composer): the traversal is complete.
-      if (stop === null) break;
+      if (stop === null) { wrapped = true; break; }
+      if (stop.isComposer) sawComposer = true;
       expect(stop!.visible, "tab stop " + i).toBe(true);
       expect(stop!.top).toBeGreaterThanOrEqual(0);
       expect(stop!.bottom).toBeLessThanOrEqual(844.5);
       expect(["solid", "auto"]).toContain(stop!.outline);
       expect(parseFloat(stop!.outlineWidth)).toBeGreaterThan(0);
     }
+    // The full order was walked (wrapped past the last control) and the
+    // composer — the chat's principal control — was reachable by keyboard.
+    expect(wrapped).toBe(true);
+    expect(sawComposer).toBe(true);
   });
 
   test("E2E-CONSOLE-175-007: phone-width traversal across a routed screen keeps focus visible and outside hidden chat", async ({ page }) => {
@@ -204,24 +217,36 @@ test.describe("keyboard navigation and focus behavior", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/workflows");
     await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
-    for (let i = 0; i < 20; i += 1) {
+    // Same derived-bound discipline as 006: the sweep must cover the routed
+    // screen's full tab order, not a fixed guess.
+    const tabbableCount = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
+        .filter((el) => el.offsetParent !== null).length,
+    );
+    expect(tabbableCount).toBeGreaterThan(0);
+    let wrapped = false;
+    for (let i = 0; i < tabbableCount + 5 && !wrapped; i += 1) {
       await page.keyboard.press("Tab");
       const stop = await page.evaluate(() => {
         const el = document.activeElement as HTMLElement | null;
         if (!el || el === document.body) return null;
         const indicator = el.closest("[data-focus-delegate]") ?? el;
+        const style = getComputedStyle(indicator);
         const rect = el.getBoundingClientRect();
         return {
           inHiddenChat: el.closest(".kn-console-chat[hidden]") !== null,
           visible: getComputedStyle(el).visibility === "visible" && rect.width > 0,
-          outline: getComputedStyle(indicator).outlineStyle,
+          outline: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
         };
       });
-      if (stop === null) break; // tab order wrapped past the last control
+      if (stop === null) { wrapped = true; break; } // tab order wrapped
       expect(stop!.inHiddenChat, "tab stop " + i).toBe(false);
       expect(stop!.visible, "tab stop " + i).toBe(true);
       expect(["solid", "auto"]).toContain(stop!.outline);
+      expect(parseFloat(stop!.outlineWidth)).toBeGreaterThan(0);
     }
+    expect(wrapped).toBe(true);
   });
 
   test("E2E-CONSOLE-175-004: phone More menu opens, escapes, outside-clicks and keeps focus on visible controls", async ({ page }) => {
@@ -340,21 +365,21 @@ test.describe("zoom and responsive widths", () => {
     // the viewport — below the shell header, above the fold — even though
     // the route content below it scrolls. A container taller than the
     // viewport is expected with real records; what must never happen is its
-    // focused top being hidden behind shell chrome.
+    // focused top being hidden behind shell chrome. Focus transfer is
+    // asserted FIRST so the captured geometry is the route container's, not
+    // the clicked link's.
+    const route = page.locator(".kn-console-route");
+    await expect(route).toBeFocused();
     const focusedGeometry = () => page.evaluate(() => {
       const el = document.activeElement as HTMLElement | null;
       if (!el) return null;
       const rect = el.getBoundingClientRect();
       return { top: rect.top, bottom: rect.bottom, height: rect.height };
     });
-    await expect.poll(focusedGeometry, { timeout: 3000 }).not.toBe(null);
     const geometry = await focusedGeometry();
     expect(geometry!.top).toBeGreaterThanOrEqual(0);
     expect(geometry!.top).toBeLessThan(844);
-    // The focused container is the labelled route, and its heading (what the
-    // operator reads first) is fully on screen.
-    const route = page.locator(".kn-console-route");
-    await expect(route).toBeFocused();
+    // The heading (what the operator reads first) is fully on screen.
     await expectInsideViewport(page, page.getByRole("heading", { name: "Workflows", level: 1 }));
     // Returning to the chat keeps the focused destination on screen too.
     await page.getByRole("link", { name: "Chat", exact: true }).click();
@@ -433,7 +458,7 @@ test.describe("contrast and color-vision across paired themes", () => {
       // links is what an operator must read.
       const results = await new AxeBuilder({ page })
         .withRules(["color-contrast"])
-        .exclude(".pf-chatbot__messagebox") // mounted-hidden chat
+        .exclude(".kn-console-chat[hidden]") // mounted-hidden chat while the catalog route shows
         .analyze();
       const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
       expect(serious).toEqual([]);
