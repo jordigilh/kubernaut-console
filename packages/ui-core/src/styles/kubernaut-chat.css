@@ -60,6 +60,18 @@
   border: 0 !important;
 }
 
+/* #175 keyboard-focus qualification: the delegate rules above strip every
+   indicator from the inner textarea, which left the composer — the chat's
+   principal control — with no visible focus ring at all (WCAG 2.4.7). The
+   wrapper carries the ring instead: focus-within fires for keyboard and
+   pointer focus alike and does not double-draw on the textarea. No
+   border-radius here — the outline follows the wrapper's own resting shape
+   (1.5rem); changing radius on focus would visibly morph the control. */
+.kn-chat [data-focus-delegate]:focus-within {
+  outline: 2px solid var(--kn-teal-600);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kn-chat *, .kn-chat *::before, .kn-chat *::after {
     animation-duration: 0.01ms !important;
