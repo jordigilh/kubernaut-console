@@ -3,6 +3,7 @@ import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type Approva
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
+import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isPastDecisionPhase, isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
 import { DEFAULT_SHOW_RAW_THINKING, getShowRawThinking, setShowRawThinking } from "../lib/preferences";
 import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
@@ -53,53 +54,6 @@ interface ChatOwnerHistory {
 }
 
 const RESTORED_READ_ONLY_ERROR = "This conversation was restored from this browser and is read-only. Send a message to reconnect first.";
-
-/** Extracts the JSON payload of a kubernaut_get_approval_request tool result. */
-function parseApprovalToolResult(result: unknown): Record<string, unknown> {
-  // A success-shaped response may still carry no payload; treat it as empty
-  // rather than throwing, so a failed re-read surfaces as "no binding".
-  if (!result || typeof result !== "object") return {};
-  const rawResult = result as { content?: Array<{ type: string; text: string }> } | Record<string, unknown>;
-  if ("content" in rawResult && Array.isArray(rawResult.content)) {
-    const textEntry = rawResult.content.find((c: { type: string; text: string }) => c.type === "text");
-    try {
-      return textEntry?.text ? JSON.parse(textEntry.text) : {};
-    } catch {
-      return {};
-    }
-  }
-  return rawResult as Record<string, unknown>;
-}
-
-/**
- * Maps a parsed kubernaut_get_approval_request payload onto the chat card's
- * ApprovalRequest. Shared by the card-render fetch and the binding refresh
- * that follows a reviewed-content denial, so both read the same wire shape.
- */
-function toApprovalRequest(parsed: Record<string, unknown>, rarName: string): ApprovalRequest {
-  const spec = (parsed.spec as Record<string, unknown>) ?? undefined;
-  const data = spec ?? parsed;
-  const meta = parsed.metadata as Record<string, unknown> | undefined;
-  return {
-    name: (meta?.name as string) ?? (data.name as string) ?? rarName,
-    namespace: (meta?.namespace as string) ?? (data.namespace as string) ?? undefined,
-    remediationRequestName: (data.remediationRequestRef as { name?: string })?.name
-      ?? (data.remediation_request as string) ?? (data.remediationRequest as string) ?? undefined,
-    confidence: (data.confidence as number) ?? 0,
-    confidenceLevel: (data.confidence_level as string) ?? (data.confidenceLevel as string) ?? "Medium",
-    reason: (data.reason as string) ?? (data.whyApprovalRequired as string)
-      ?? (data.why_approval_required as string) ?? "Workflow execution requires human approval.",
-    whyApprovalRequired: (data.whyApprovalRequired as string) ?? (data.why_approval_required as string) ?? undefined,
-    recommendedWorkflow: (data.recommendedWorkflow ?? data.recommended_workflow) as ApprovalRequest["recommendedWorkflow"],
-    recommendedActions: (data.recommendedActions ?? data.recommended_actions) as ApprovalRequest["recommendedActions"],
-    alternativesConsidered: (data.alternativesConsidered ?? data.alternatives_considered) as ApprovalRequest["alternativesConsidered"],
-    investigationSummary: (data.investigationSummary as string) ?? (data.investigation_summary as string) ?? undefined,
-    evidenceCollected: (data.evidenceCollected ?? data.evidence_collected) as string[] | undefined,
-    policyEvaluation: (data.policyEvaluation ?? data.policy_evaluation) as ApprovalRequest["policyEvaluation"],
-    requiredBy: (data.requiredBy as string) ?? (data.required_by as string) ?? new Date(Date.now() + 300_000).toISOString(),
-    reviewToken: (data.review_token as string) ?? (data.reviewToken as string) ?? undefined,
-  };
-}
 
 function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? "");
