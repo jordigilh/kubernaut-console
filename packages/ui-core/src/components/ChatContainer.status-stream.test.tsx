@@ -6,6 +6,7 @@
  */
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { ChatContainer } from "./ChatContainer";
+import { parseApprovalToolResult } from "../lib/approval-request-dto";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -891,6 +892,38 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
     });
   });
 
+  // #254: a JSON-scalar payload (e.g. literal `null`) must map to "no data",
+  // never throw out of the read path as an unhandled rejection.
+  it("IT-CONSOLE-CHAT-254-001: a JSON literal-null read payload fails closed without throwing", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    mockCallMcpTool.mockImplementation(async (toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return { result: { content: [{ type: "text", text: "null" }] } };
+      }
+      throw new Error(`unexpected tool: ${toolName}`);
+    });
+
+    const input = renderAwaitingApprovalCard();
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // The scalar payload renders no usable card data; the decision path must
+    // still fail closed with the could-not-be-read message, not a rejection.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(0);
+    await waitFor(() => {
+      expect(screen.getByText(/reviewed-content binding for this approval request could not be read/i)).toBeInTheDocument();
+    });
+    expect(unhandled).not.toHaveBeenCalled();
+    process.off("unhandledRejection", unhandled);
+  });
+
   it("IT-CONSOLE-CHAT-2783-002: a reviewed-content-stale denial is never replayed; the binding is refreshed by re-read", async () => {
     mockCallMcpTool.mockImplementation(async (toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") return approvalDetailPayload("v1:" + "aa".repeat(32));
@@ -925,5 +958,36 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
     await waitFor(() => {
       expect(screen.getByText(/No decision was recorded: the reviewed content changed/i)).toBeInTheDocument();
     });
+  });
+});
+
+// #254: UT logic level for the read-payload parser (Pyramid Invariant: the IT
+// above proves the wiring; these pin the helper's contract directly).
+describe("parseApprovalToolResult", () => {
+  it("maps every JSON scalar payload to an empty record (no binding, no throw)", () => {
+    // Scalars and array roots are not usable read payloads: no binding, no throw.
+    for (const scalar of ["null", "42", "\"ok\"", "true", "[]", "[{\"review_token\":\"v1:x\"}]"]) {
+      const parsed = parseApprovalToolResult({ content: [{ type: "text", text: scalar }] });
+      expect(parsed).toEqual({});
+      expect("review_token" in parsed).toBe(false);
+    }
+  });
+
+  it("maps a missing or non-object tool result to an empty record", () => {
+    expect(parseApprovalToolResult(undefined)).toEqual({});
+    expect(parseApprovalToolResult(null)).toEqual({});
+    expect(parseApprovalToolResult("ok")).toEqual({});
+    expect(parseApprovalToolResult({ content: [] })).toEqual({});
+    expect(parseApprovalToolResult({ content: [{ type: "text" }] })).toEqual({});
+  });
+
+  it("returns the parsed object payload unchanged", () => {
+    const payload = { metadata: { name: "rar-x" }, spec: { review_token: "v1:" + "ab".repeat(32) } };
+    expect(parseApprovalToolResult({ content: [{ type: "text", text: JSON.stringify(payload) }] })).toEqual(payload);
+  });
+
+  it("returns the raw object when no content array is present", () => {
+    const payload = { spec: { review_token: "v1:" + "cd".repeat(32) } };
+    expect(parseApprovalToolResult(payload)).toEqual(payload);
   });
 });
