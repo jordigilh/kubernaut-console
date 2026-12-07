@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type ApprovalRequest } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
+import { isReviewBindingDenial } from "../lib/approval-live";
 import { isPastDecisionPhase, isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
 import { DEFAULT_SHOW_RAW_THINKING, getShowRawThinking, setShowRawThinking } from "../lib/preferences";
 import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
@@ -52,6 +53,53 @@ interface ChatOwnerHistory {
 }
 
 const RESTORED_READ_ONLY_ERROR = "This conversation was restored from this browser and is read-only. Send a message to reconnect first.";
+
+/** Extracts the JSON payload of a kubernaut_get_approval_request tool result. */
+function parseApprovalToolResult(result: unknown): Record<string, unknown> {
+  // A success-shaped response may still carry no payload; treat it as empty
+  // rather than throwing, so a failed re-read surfaces as "no binding".
+  if (!result || typeof result !== "object") return {};
+  const rawResult = result as { content?: Array<{ type: string; text: string }> } | Record<string, unknown>;
+  if ("content" in rawResult && Array.isArray(rawResult.content)) {
+    const textEntry = rawResult.content.find((c: { type: string; text: string }) => c.type === "text");
+    try {
+      return textEntry?.text ? JSON.parse(textEntry.text) : {};
+    } catch {
+      return {};
+    }
+  }
+  return rawResult as Record<string, unknown>;
+}
+
+/**
+ * Maps a parsed kubernaut_get_approval_request payload onto the chat card's
+ * ApprovalRequest. Shared by the card-render fetch and the binding refresh
+ * that follows a reviewed-content denial, so both read the same wire shape.
+ */
+function toApprovalRequest(parsed: Record<string, unknown>, rarName: string): ApprovalRequest {
+  const spec = (parsed.spec as Record<string, unknown>) ?? undefined;
+  const data = spec ?? parsed;
+  const meta = parsed.metadata as Record<string, unknown> | undefined;
+  return {
+    name: (meta?.name as string) ?? (data.name as string) ?? rarName,
+    namespace: (meta?.namespace as string) ?? (data.namespace as string) ?? undefined,
+    remediationRequestName: (data.remediationRequestRef as { name?: string })?.name
+      ?? (data.remediation_request as string) ?? (data.remediationRequest as string) ?? undefined,
+    confidence: (data.confidence as number) ?? 0,
+    confidenceLevel: (data.confidence_level as string) ?? (data.confidenceLevel as string) ?? "Medium",
+    reason: (data.reason as string) ?? (data.whyApprovalRequired as string)
+      ?? (data.why_approval_required as string) ?? "Workflow execution requires human approval.",
+    whyApprovalRequired: (data.whyApprovalRequired as string) ?? (data.why_approval_required as string) ?? undefined,
+    recommendedWorkflow: (data.recommendedWorkflow ?? data.recommended_workflow) as ApprovalRequest["recommendedWorkflow"],
+    recommendedActions: (data.recommendedActions ?? data.recommended_actions) as ApprovalRequest["recommendedActions"],
+    alternativesConsidered: (data.alternativesConsidered ?? data.alternatives_considered) as ApprovalRequest["alternativesConsidered"],
+    investigationSummary: (data.investigationSummary as string) ?? (data.investigation_summary as string) ?? undefined,
+    evidenceCollected: (data.evidenceCollected ?? data.evidence_collected) as string[] | undefined,
+    policyEvaluation: (data.policyEvaluation ?? data.policy_evaluation) as ApprovalRequest["policyEvaluation"],
+    requiredBy: (data.requiredBy as string) ?? (data.required_by as string) ?? new Date(Date.now() + 300_000).toISOString(),
+    reviewToken: (data.review_token as string) ?? (data.reviewToken as string) ?? undefined,
+  };
+}
 
 function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? "");
@@ -274,38 +322,8 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         }
         return;
       }
-      const rawResult = res.result as { content?: Array<{ type: string; text: string }> } | Record<string, unknown>;
-      let parsed: Record<string, unknown>;
-      if ("content" in rawResult && Array.isArray(rawResult.content)) {
-        const textEntry = rawResult.content.find((c: { type: string; text: string }) => c.type === "text");
-        try {
-          parsed = textEntry?.text ? JSON.parse(textEntry.text) : {};
-        } catch {
-          parsed = {};
-        }
-      } else {
-        parsed = rawResult as Record<string, unknown>;
-      }
-      const spec = (parsed.spec as Record<string, unknown>) ?? undefined;
-      const data = spec ?? parsed;
-      const meta = parsed.metadata as Record<string, unknown> | undefined;
-      const approvalData: ApprovalRequest = {
-        name: (meta?.name as string) ?? (data.name as string) ?? rarName,
-        namespace: (meta?.namespace as string) ?? (data.namespace as string) ?? undefined,
-        remediationRequestName: (data.remediationRequestRef as { name?: string })?.name
-          ?? (data.remediation_request as string) ?? (data.remediationRequest as string) ?? undefined,
-        confidence: (data.confidence as number) ?? 0,
-        confidenceLevel: (data.confidence_level as string) ?? (data.confidenceLevel as string) ?? "Medium",
-        reason: (data.reason as string) ?? (data.whyApprovalRequired as string)
-          ?? (data.why_approval_required as string) ?? "Workflow execution requires human approval.",
-        whyApprovalRequired: (data.whyApprovalRequired as string) ?? (data.why_approval_required as string) ?? undefined,
-        recommendedWorkflow: (data.recommendedWorkflow ?? data.recommended_workflow) as ApprovalRequest["recommendedWorkflow"],
-        investigationSummary: (data.investigationSummary as string) ?? (data.investigation_summary as string) ?? undefined,
-        evidenceCollected: (data.evidenceCollected ?? data.evidence_collected) as string[] | undefined,
-        policyEvaluation: (data.policyEvaluation ?? data.policy_evaluation) as ApprovalRequest["policyEvaluation"],
-        requiredBy: (data.requiredBy as string) ?? (data.required_by as string) ?? new Date(Date.now() + 300_000).toISOString(),
-        reviewToken: (data.review_token as string) ?? (data.reviewToken as string) ?? undefined,
-      };
+      const parsed = parseApprovalToolResult(res.result);
+      const approvalData = toApprovalRequest(parsed, rarName);
       if (approvalData.reviewToken) {
         approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
       }
@@ -562,50 +580,106 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     [effectiveRrId, workflowActionTaken, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly],
   );
 
-  const handleApprove = useCallback(
-    async (rarName: string, reason: string) => {
+  // kubernaut#2760: re-read the approval request so a fresh review_token is
+  // captured and the rendered card shows the CURRENT content — a decision must
+  // bind to what the reviewer actually sees, so the whole card is replaced,
+  // never just the token. Used when a decision cannot be bound (no token in
+  // hand) or was definitively denied for a stale binding: in both cases
+  // nothing was recorded and the only way forward is a fresh read.
+  // Returns true only when the re-read succeeded and supplied a binding.
+  const refreshApprovalBinding = useCallback(
+    async (rarName: string, conversationGeneration: number): Promise<boolean> => {
+      let res: Awaited<ReturnType<typeof callMcpTool>>;
+      try {
+        res = await callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions);
+      } catch {
+        // Transport failure: no binding was obtained.
+        return false;
+      }
+      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return false;
+      if (res.error) return false;
+      const approvalData = toApprovalRequest(parseApprovalToolResult(res.result), rarName);
+      if (!approvalData.reviewToken) return false;
+      // Key the cache on the read's canonical name: the decision handler
+      // receives the card's name, which is the name this read returned.
+      approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+      setMessages((prev) => prev.map((msg) =>
+        msg.approvalRequest && (msg.approvalRequest.name === approvalData.name || msg.approvalRequest.name === rarName)
+          ? { ...msg, approvalRequest: approvalData }
+          : msg,
+      ));
+      return true;
+    },
+    [setMessages, mcpOptions, lifecycle, isConversationCurrent],
+  );
+
+  // kubernaut#2760: a decision must carry the review_token of the read the
+  // reviewer saw. Without one there is nothing honest to send, so no
+  // kubernaut_approve call is dispatched; a definitive reviewed-content denial
+  // is never retried with the same (stale) token either — both paths re-read.
+  const submitApprovalDecision = useCallback(
+    async (rarName: string, decision: "Approved" | "Rejected", reason: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
       const conversationGeneration = getConversationGeneration();
+      // The token of the read the reviewer saw: cached when the status-path
+      // fetch or a binding refresh rendered the card, or carried on the card
+      // itself when the chat artifact supplied it. Never derived here.
+      const cardToken = messages.find((msg) => msg.approvalRequest?.name === rarName)?.approvalRequest?.reviewToken;
+      if (cardToken) approvalReviewTokensRef.current[rarName] = cardToken;
+      const reviewToken = approvalReviewTokensRef.current[rarName];
+      if (!reviewToken?.trim()) {
+        const refreshed = await refreshApprovalBinding(rarName, conversationGeneration);
+        setError(refreshed
+          ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
+          : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
+        return;
+      }
       const res = await callMcpTool("kubernaut_approve", {
         rar_name: rarName,
-        decision: "Approved",
+        decision,
         reason,
-        // kubernaut#2760 (DD-AF-018): the decision must name the reviewed
-        // RAR instance and content — pass the token captured when the card
-        // was rendered via kubernaut_get_approval_request.
-        review_token: approvalReviewTokensRef.current[rarName],
+        // Verbatim server token captured when the card was rendered; never
+        // derived or re-fingerprinted in the browser.
+        review_token: reviewToken,
       }, mcpOptions);
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
       if (res.error) {
+        if (isReviewBindingDenial(res.error.message)) {
+          // Definitive denial (kubernaut#2760): nothing was recorded. Drop the
+          // stale binding and re-read so the next decision binds to the
+          // current reviewed content, instead of dead-ending on the raw error.
+          delete approvalReviewTokensRef.current[rarName];
+          const refreshed = await refreshApprovalBinding(rarName, conversationGeneration);
+          setError(refreshed
+            ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
+            : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
+          return;
+        }
         setError(res.error.message);
         return;
       }
+      return res;
+    },
+    [setError, getConversationGeneration, refreshApprovalBinding, mcpOptions, lifecycle, isConversationCurrent, restoredReadOnly, messages],
+  );
+
+  const handleApprove = useCallback(
+    async (rarName: string, reason: string) => {
+      const res = await submitApprovalDecision(rarName, "Approved", reason);
+      if (!res) return;
       setMessages((prev) => prev.map((msg) =>
         msg.approvalRequest?.name === rarName
           ? { ...msg, approvalResolution: { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email } }
           : msg,
       ));
     },
-    [setMessages, setError, user.name, user.email, mcpOptions, lifecycle, getConversationGeneration, isConversationCurrent, restoredReadOnly],
+    [submitApprovalDecision, setMessages, user.name, user.email],
   );
 
   const handleDecline = useCallback(
     async (rarName: string, reason: string) => {
-      if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
-      const conversationGeneration = getConversationGeneration();
-      const res = await callMcpTool("kubernaut_approve", {
-        rar_name: rarName,
-        decision: "Rejected",
-        reason,
-        // kubernaut#2760 (DD-AF-018): same reviewed-content binding as the
-        // approve path — the token captured at card render time.
-        review_token: approvalReviewTokensRef.current[rarName],
-      }, mcpOptions);
-      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
-      if (res.error) {
-        setError(res.error.message);
-        return;
-      }
+      const res = await submitApprovalDecision(rarName, "Rejected", reason);
+      if (!res) return;
       setMessages((prev) => prev.map((msg) =>
         msg.approvalRequest?.name === rarName
           ? { ...msg, approvalResolution: { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email } }
@@ -613,7 +687,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       ));
       setCurrentPhase("failed");
     },
-    [setMessages, setCurrentPhase, setError, user.name, user.email, mcpOptions, lifecycle, getConversationGeneration, isConversationCurrent, restoredReadOnly],
+    [submitApprovalDecision, setMessages, setCurrentPhase, user.name, user.email],
   );
 
   const handleDismiss = useCallback(
