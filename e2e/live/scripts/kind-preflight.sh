@@ -348,7 +348,25 @@ if [[ "$MODE" == "fleet" ]]; then
   if [[ "$spoke_rule_visible" == "yes" ]]; then
     pass "Thanos querier serves spoke fixture rules (data plane propagated)"
   else
-    fail "Thanos querier has no spoke fixture rules after 300s — data-plane propagation lag; AF severity triage will see no spoke alerts (kubernaut#2787 mechanism 2, run 47735398055)"
+    # Diagnostic: does the SPOKE's own Prometheus have the rules? Splits
+    # the failure — spoke has rules but hub querier doesn't = bridge broken;
+    # spoke has no rules either = rules not loading.
+    spoke_prom_rules=""
+    spoke_pf_pid=""
+    kubectl --kubeconfig "$SPOKE_KUBECONFIG" port-forward -n monitoring svc/prometheus-svc 19098:9090 >/dev/null 2>&1 &
+    spoke_pf_pid=$!
+    sleep 2
+    if curl -sf "http://127.0.0.1:19098/api/v1/rules" 2>/dev/null \
+      | jq -e '[.data.groups[]?.rules[]? | select(.labels.namespace // "" | startswith("console-e2e-"))] | length > 0' >/dev/null 2>&1; then
+      spoke_prom_rules="present"
+    fi
+    kill "$spoke_pf_pid" 2>/dev/null || true
+    wait "$spoke_pf_pid" 2>/dev/null || true
+    if [[ "$spoke_prom_rules" == "present" ]]; then
+      fail "Thanos querier has no spoke fixture rules after 300s — SPOKE Prometheus HAS them: the thanos bridge (sidecar->store->querier) is not propagating cross-cluster (kubernaut#2787 mechanism 2)"
+    else
+      fail "Thanos querier has no spoke fixture rules after 300s — SPOKE Prometheus ALSO lacks them: fixture PrometheusRules are not being loaded on the spoke (kubernaut#2787 mechanism 2, rule-loading issue)"
+    fi
   fi
   gateway_type="$EXPECTED_GATEWAY_TYPE"
   if [[ -z "$gateway_type" ]] && hub get deployment mcp-gateway -n "$EXPECTED_GATEWAY_NAMESPACE" >/dev/null 2>&1; then
