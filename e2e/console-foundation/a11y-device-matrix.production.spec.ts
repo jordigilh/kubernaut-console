@@ -151,24 +151,84 @@ test.describe("keyboard navigation and focus behavior", () => {
         .filter((node) => (node as HTMLElement).offsetParent !== null).length,
     );
     expect(tabbableInHiddenChat).toBe(0);
-    // Bounded traversal from the top never focuses the hidden composer.
+    // Bounded traversal from the top never focuses the hidden composer: every
+    // stop stays outside the hidden chat (the only textarea on this route is
+    // inside it, so a fixed 30-stop sweep is the honest bound).
     for (let i = 0; i < 30; i += 1) {
       await page.keyboard.press("Tab");
       const inChat = await page.evaluate(() =>
         document.activeElement !== null && document.activeElement.closest(".kn-console-chat[hidden]") !== null,
       );
       expect(inChat).toBe(false);
-      if (await page.evaluate(() => document.activeElement?.tagName === "TEXTAREA")) break;
     }
   });
 
-  test("E2E-CONSOLE-175-004: phone More menu opens, escapes and keeps focus on visible controls", async ({ page }) => {
+  test("E2E-CONSOLE-175-006: phone-width tab traversal shows a focus indicator on every stop", async ({ page }) => {
+    await stubWorkflows(page, [contractRecord()]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
+    // Every keyboard stop on the chat route is visible, inside the viewport,
+    // and shows a solid focus outline (not just a DOM rect).
+    for (let i = 0; i < 25; i += 1) {
+      await page.keyboard.press("Tab");
+      const stop = await page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null;
+        if (!el || el === document.body) return null;
+        // The visible focus indicator may live on the element or on its
+        // focus-delegate wrapper (the chat composer delegates its ring).
+        const indicator = el.closest("[data-focus-delegate]") ?? el;
+        const style = getComputedStyle(indicator);
+        const rect = el.getBoundingClientRect();
+        return {
+          outline: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          visible: getComputedStyle(el).visibility === "visible" && rect.width > 0 && rect.height > 0,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
+      });
+      // Focus reaching the document body means the tab order wrapped past
+      // the last in-page control (the composer): the traversal is complete.
+      if (stop === null) break;
+      expect(stop!.visible, "tab stop " + i).toBe(true);
+      expect(stop!.top).toBeGreaterThanOrEqual(0);
+      expect(stop!.bottom).toBeLessThanOrEqual(844.5);
+      expect(["solid", "auto"]).toContain(stop!.outline);
+      expect(parseFloat(stop!.outlineWidth)).toBeGreaterThan(0);
+    }
+  });
+
+  test("E2E-CONSOLE-175-007: phone-width traversal across a routed screen keeps focus visible and outside hidden chat", async ({ page }) => {
+    await stubWorkflows(page, [contractRecord()]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/workflows");
+    await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
+    for (let i = 0; i < 20; i += 1) {
+      await page.keyboard.press("Tab");
+      const stop = await page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null;
+        if (!el || el === document.body) return null;
+        const indicator = el.closest("[data-focus-delegate]") ?? el;
+        const rect = el.getBoundingClientRect();
+        return {
+          inHiddenChat: el.closest(".kn-console-chat[hidden]") !== null,
+          visible: getComputedStyle(el).visibility === "visible" && rect.width > 0,
+          outline: getComputedStyle(indicator).outlineStyle,
+        };
+      });
+      if (stop === null) break; // tab order wrapped past the last control
+      expect(stop!.inHiddenChat, "tab stop " + i).toBe(false);
+      expect(stop!.visible, "tab stop " + i).toBe(true);
+      expect(["solid", "auto"]).toContain(stop!.outline);
+    }
+  });
+
+  test("E2E-CONSOLE-175-004: phone More menu opens, escapes, outside-clicks and keeps focus on visible controls", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
     const more = page.getByRole("button", { name: "More" });
     await expect(more).toBeVisible();
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
     await more.focus();
     await page.keyboard.press("Enter");
     await expect(more).toHaveAttribute("aria-expanded", "true");
@@ -183,6 +243,16 @@ test.describe("keyboard navigation and focus behavior", () => {
       document.activeElement !== null && document.activeElement.closest('.kn-foundation-secondary[data-open="false"]') !== null,
     );
     expect(inHiddenSecondary).toBe(false);
+    // An outside pointer action closes the menu without stealing focus back
+    // from the user's chosen control (design-and-navigation.md). The toggle
+    // relabels itself when activated, so the focused control is asserted by
+    // its new accessible name.
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    const themeToggle = page.getByRole("button", { name: "Switch to dark theme" });
+    await themeToggle.click();
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("button", { name: "Switch to light theme" })).toBeFocused();
   });
 
   test("E2E-CONSOLE-175-005: the theme toggle is keyboard-operable and flips the paired theme", async ({ page }) => {
@@ -226,9 +296,9 @@ test.describe("zoom and responsive widths", () => {
 
   test("E2E-CONSOLE-175-011: 200% zoom emulation (halved CSS viewport) keeps every route reflowed", async ({ page }) => {
     // WCAG 1.4.4 200% zoom is emulated by halving the CSS viewport
-    // (1280->640, 390->... kept as phone widths separately). This is
-    // emulation, not real browser zoom; the limit is recorded in the test
-    // plan and real-device zoom is pilot work (#184).
+    // (1280x720 -> 640x720 and 1440x720 -> 720x360). This is emulation,
+    // not real browser zoom; the limit is recorded in the test plan and
+    // real-device zoom is pilot work (#184).
     await stubWorkflows(page, [contractRecord()]);
     for (const [width, height] of [[640, 720], [720, 360]] as const) {
       await page.setViewportSize({ width, height });
@@ -257,18 +327,63 @@ test.describe("zoom and responsive widths", () => {
   });
 
   test("E2E-CONSOLE-175-013: route focus after navigation is never hidden behind shell chrome", async ({ page }) => {
+    // A real catalog (records render) so the geometry proof runs against
+    // content taller than the viewport, not an empty error screen.
+    await stubWorkflows(page, [longLabelRecord, contractRecord()]);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
-    for (const name of ["Workflows", "Chat"]) {
-      if (name === "Workflows") {
-        await page.getByRole("button", { name: "More" }).click();
-      }
-      await page.getByRole("link", { name, exact: true }).click();
-      const route = page.locator(".kn-console-route");
-      await expect(route).toBeFocused();
-      await expectInsideViewport(page, route);
-    }
+    await page.getByRole("button", { name: "More" }).click();
+    await page.getByRole("link", { name: "Workflows", exact: true }).click();
+    await expect(page.getByText("Loaded workflow versions: 2")).toBeVisible();
+    // The focused element itself (the route container that receives
+    // final-render focus) must be revealed on screen: its top edge inside
+    // the viewport — below the shell header, above the fold — even though
+    // the route content below it scrolls. A container taller than the
+    // viewport is expected with real records; what must never happen is its
+    // focused top being hidden behind shell chrome.
+    const focusedGeometry = () => page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom, height: rect.height };
+    });
+    await expect.poll(focusedGeometry, { timeout: 3000 }).not.toBe(null);
+    const geometry = await focusedGeometry();
+    expect(geometry!.top).toBeGreaterThanOrEqual(0);
+    expect(geometry!.top).toBeLessThan(844);
+    // The focused container is the labelled route, and its heading (what the
+    // operator reads first) is fully on screen.
+    const route = page.locator(".kn-console-route");
+    await expect(route).toBeFocused();
+    await expectInsideViewport(page, page.getByRole("heading", { name: "Workflows", level: 1 }));
+    // Returning to the chat keeps the focused destination on screen too.
+    await page.getByRole("link", { name: "Chat", exact: true }).click();
+    await expect(route).toBeFocused();
+    const chatGeometry = await focusedGeometry();
+    expect(chatGeometry!.top).toBeGreaterThanOrEqual(0);
+    expect(chatGeometry!.top).toBeLessThan(844);
   });
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [320, 1024]) {
+      test(`E2E-CONSOLE-175-014: ${theme} ${width}px clusters, settings and not-found routes reflow without overflow`, async ({ page }) => {
+        // Clusters is the fixture-backed registry page (no live read in this
+        // lane); settings/console renders the browser-local theme preview;
+        // an unknown path renders the honest route-not-found screen. None
+        // may overflow the document at supported widths.
+        await page.setViewportSize({ width, height: 844 });
+        await page.goto("/clusters");
+        await expect(page.getByRole("heading", { name: "Clusters", level: 1 })).toBeVisible();
+        await noDocumentOverflow(page);
+        await page.goto("/settings/console");
+        await expect(page.getByRole("heading", { name: "Console settings", level: 1 })).toBeVisible();
+        await noDocumentOverflow(page);
+        await page.goto("/not-a-real-route");
+        await expect(page.getByRole("heading", { name: /not found/i })).toBeVisible();
+        await noDocumentOverflow(page);
+      });
+    }
+  }
 });
 
 test.describe("virtual keyboard at phone widths", () => {
@@ -292,12 +407,16 @@ test.describe("virtual keyboard at phone widths", () => {
     await page.setViewportSize({ width: 390, height: 375 });
     await page.goto("/workflows");
     await expect(page.getByText("Loaded workflow versions: 2")).toBeVisible();
-    // Tab to the last in-page link: native focus scrolling must reveal it
-    // inside the viewport (design-and-navigation.md focus geometry).
-    for (let i = 0; i < 40; i += 1) await page.keyboard.press("Tab");
-    const focused = page.locator(":focus");
-    await expect(focused).toBeVisible();
-    await expectInsideViewport(page, focused);
+    // Tab until the last record link holds focus (bounded): native focus
+    // scrolling must reveal the focused control inside the viewport
+    // (design-and-navigation.md focus geometry).
+    const lastLink = page.getByRole("link", { name: /^Open workflow/ }).last();
+    for (let i = 0; i < 60; i += 1) {
+      if (await lastLink.evaluate((el) => el === document.activeElement)) break;
+      await page.keyboard.press("Tab");
+    }
+    await expect(lastLink).toBeFocused();
+    await expectInsideViewport(page, lastLink);
   });
 });
 
@@ -319,13 +438,20 @@ test.describe("contrast and color-vision across paired themes", () => {
       const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
       expect(serious).toEqual([]);
       await page.getByRole("link", { name: "Chat", exact: true }).click();
-      // Un-hiding the chat restarts its .kn-fade-in entrance animation at
+      // Un-hiding the chat restarts entrance animations (.kn-fade-in) at
       // opacity 0; measuring contrast mid-fade reports blended (washed-out)
-      // colors. Wait for the animation to settle so axe measures the resting
-      // presentation an operator actually reads.
+      // colors. Wait until every fade-in descendant has settled at full
+      // opacity (an absent welcome state resolves immediately) so axe
+      // measures the resting presentation an operator actually reads.
       await expect
-        .poll(() => page.locator(".kn-welcome").evaluate((el) => getComputedStyle(el).opacity), { timeout: 3000 })
-        .toBe("1");
+        .poll(
+          () =>
+            page.evaluate(() =>
+              [...document.querySelectorAll(".kn-fade-in")].filter((el) => getComputedStyle(el).opacity !== "1").length,
+            ),
+          { timeout: 3000 },
+        )
+        .toBe(0);
       const chatResults = await new AxeBuilder({ page })
         .withRules(["color-contrast"])
         .analyze();
@@ -341,9 +467,37 @@ test.describe("contrast and color-vision across paired themes", () => {
     await expect(page.getByText("Loaded workflow versions: 2")).toBeVisible();
     const link = page.getByRole("link", { name: /^Open workflow/ }).first();
     await expect(link).toBeVisible();
-    const box = await link.boundingBox();
-    expect(box!.width).toBeGreaterThan(0);
-    expect(box!.height).toBeGreaterThan(0);
+    // Geometry alone cannot detect forced-colors adaptation dropping or
+    // blanking content: the link must also keep a visible computed style —
+    // rendered, not clipped, and with a forced-adjusted color that differs
+    // from the forced canvas background (a link that vanished into the
+    // background would fail here).
+    const forcedStyle = await link.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        visibility: style.visibility,
+        display: style.display,
+        color: style.color,
+        backgroundColor: style.backgroundColor,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+    expect(forcedStyle.visibility).toBe("visible");
+    expect(forcedStyle.display).not.toBe("none");
+    expect(forcedStyle.width).toBeGreaterThan(0);
+    expect(forcedStyle.height).toBeGreaterThan(0);
+    expect(forcedStyle.color).not.toBe(forcedStyle.backgroundColor);
+    // The heading text and the filter control also survive the emulation.
+    const heading = page.getByRole("heading", { name: "Workflows", level: 1 });
+    await expect(heading).toBeVisible();
+    const headingStyle = await heading.evaluate((el) => ({
+      color: getComputedStyle(el).color,
+      backgroundColor: getComputedStyle(el).backgroundColor,
+    }));
+    expect(headingStyle.color).not.toBe(headingStyle.backgroundColor);
+    await expect(page.getByLabel("Status")).toBeVisible();
     await page.emulateMedia({ forcedColors: "none" });
   });
 

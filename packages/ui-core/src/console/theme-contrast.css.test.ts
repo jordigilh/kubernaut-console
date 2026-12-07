@@ -11,6 +11,7 @@ import { resolve } from "node:path";
 
 const foundation = readFileSync(resolve(process.cwd(), "src/console/foundation.css"), "utf8");
 const workflows = readFileSync(resolve(process.cwd(), "src/console/workflows-page.css"), "utf8");
+const chat = readFileSync(resolve(process.cwd(), "src/styles/kubernaut-chat.css"), "utf8");
 
 describe("console shell paired-theme contrast tokens (#175)", () => {
   it("themes header links and host header-action buttons instead of UA/PatternFly defaults", () => {
@@ -21,9 +22,10 @@ describe("console shell paired-theme contrast tokens (#175)", () => {
   it("keeps the dark header chrome readable through the same tokens as the light theme", () => {
     // The tokens are defined per data-theme on .kn-foundation; the header
     // rules must reference the tokens (not literal colors) so both themes
-    // stay paired.
-    expect(foundation).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\{[\s\S]*--kn-link:/);
-    expect(foundation).toMatch(/\.kn-foundation\s*\{[\s\S]*--kn-link:/);
+    // stay paired. The regexes are bounded to the block ([^}]*) so a dark
+    // block that lost its link token cannot pass via a later definition.
+    expect(foundation).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\{[^}]*--kn-link:\s*#79E1DB/);
+    expect(foundation).toMatch(/\.kn-foundation\s*\{[^}]*--kn-link:\s*#06636D/);
   });
 });
 
@@ -32,5 +34,15 @@ describe("workflows catalog paired-theme contrast tokens (#175)", () => {
     expect(workflows).toMatch(/\.kn-workflows-page \[role="tab"\]\s*\{[\s\S]*color: var\(--kn-text, #172b3a\);/);
     expect(workflows).toMatch(/\.kn-workflows-page select\s*\{[\s\S]*color: var\(--kn-text, #172b3a\);[\s\S]*background-color: var\(--kn-surface, #fff\);/);
     expect(workflows).toMatch(/\.kn-workflows-page a\s*\{\s*color: var\(--kn-link, #06636d\);/);
+  });
+});
+
+describe("chat composer keyboard focus indicator (#175)", () => {
+  it("carries a visible focus ring on the delegate wrapper after the inner textarea strips its own", () => {
+    // The delegate rules intentionally remove every indicator from the
+    // textarea; without the wrapper ring the composer — the chat's principal
+    // control — has no visible focus at all (WCAG 2.4.7).
+    expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\] textarea:focus-visible\s*\{[\s\S]*outline: none !important;/);
+    expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\]:focus-within\s*\{[\s\S]*outline: 2px solid var\(--kn-teal-600\);/);
   });
 });
