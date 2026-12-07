@@ -297,7 +297,7 @@ test.describe("Standalone Mode E2E", () => {
     const rcaMetadata = page.getByTestId("rca-metadata");
     await expect(
       rcaMetadata,
-      "ui-core dist appears built with VITE_MOCK_A2A=true, so the in-browser mock stream bypassed these route mocks; rebuild unflagged (pnpm build) and rerun",
+      "ui-core dist appears built with VITE_MOCK_A2A=true, so the in-browser mock stream bypassed these route mocks; rebuild unflagged (env -u VITE_MOCK_A2A pnpm build) and rerun",
     ).toContainText("Target: demo-webui/v1/ConfigMap/app-config");
     await expect(rcaMetadata).toContainText("Confidence: 0.92");
     await expect(rcaMetadata).toContainText("Tool calls: 5");
