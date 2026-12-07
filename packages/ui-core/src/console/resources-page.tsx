@@ -13,9 +13,11 @@
 // fleet topology requires an explicit `?cluster=` filter (a fleet list
 // without one renders the honest missing state and issues no request — never
 // a synthesized default that would widen scope); unknown topology never
-// silently becomes local. A fleet/unknown direct-linked detail without
-// `?cluster=` has nothing valid to send and fails closed the same way; a
-// local detail link without one addresses the hub. The server remains the
+// topology never silently becomes local. A fleet/unknown direct-linked detail
+// without `?cluster=` has nothing valid to send and fails closed the same
+// way; a local detail link without one addresses the hub. An explicit
+// `?cluster=` filter in local mode is out of scope: rejected honestly, never
+// silently dropped to the hub. The server remains the
 // authorization boundary (AC-6): a denied or absent record is
 // indistinguishable on purpose.
 
@@ -81,22 +83,26 @@ function ScopeFields({ resource }: { resource: ManagedResourceRecord }) {
 
 /**
  * Resolves the cluster_id a read may send, or the honest reason it may not.
- * Lists: local topology addresses the hub with **no** cluster_id (#263 /
+ * Local topology addresses the hub with **no** cluster_id (#263 /
  * DD-AF-022 v2 — the hub has no name, so nothing is sent, never `local`);
+ * an explicit `?cluster=` filter in local mode is out of scope and is
+ * rejected honestly (no request), never silently dropped to the hub — a
+ * named selection never silently becomes the hub, in either direction.
  * `unknown` and fleet-without-filter never issue a request. Detail reads
  * send the explicit `?cluster=` context when present (ordinary fleet
- * routing); a local-topology detail without one addresses the hub, while
- * fleet/unknown without one has nothing valid to send and fails closed —
- * never defaulting to a named cluster.
+ * routing); a fleet/unknown detail without one has nothing valid to send
+ * and fails closed.
  */
 function clusterForRead(topology: Topology, filter: string | undefined, detail: boolean): { clusterId?: string; reason?: string } {
   if (filter !== undefined && filter.trim() === "") filter = undefined;
-  if (detail) {
-    if (filter !== undefined) return { clusterId: filter };
-    if (topology === "local") return {};
-    return { reason: "A cluster context is required for the managed-resource read." };
+  if (topology === "local") {
+    if (filter !== undefined) return { reason: "A cluster filter cannot be applied in local mode." };
+    return {};
   }
-  if (topology === "local") return {};
+  if (detail) {
+    if (filter === undefined) return { reason: "A cluster context is required for the managed-resource read." };
+    return { clusterId: filter };
+  }
   if (topology === "unknown") return { reason: "Topology unknown; the managed-resource read is not available." };
   if (filter === undefined) return { reason: "A cluster filter is required for the managed-resource read." };
   return { clusterId: filter };

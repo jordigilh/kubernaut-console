@@ -32,11 +32,11 @@ Verified against the current worktree (origin/main):
 | Decision | Choice | Rationale |
 | --- | --- | --- |
 | Request parameter | `clusterId` becomes optional on `ResourcesRequest` / `PolicyScopeRequest`; absent or `""` ⇒ omit `cluster_id` entirely (hub). Present-but-blank (e.g. `"  "`) keeps the honest `missing` fail-closed — a present value is never silently rerouted to the hub (N04 twin: absent never silently becomes a named cluster, and a named selection never silently becomes the hub). | DD-AF-022 v2: `ConsoleClusterID` `required:false`, `minLength:0`, empty allowed; absent/empty = hub. |
-| Local-mode list | Topology `local` ⇒ request with **no** `clusterId` (drop the `local` default). | Issue item 1/2. |
+| Local-mode list | Topology `local` ⇒ request with **no** `clusterId` (drop the `local` default). An explicit `?cluster=` filter in local mode is out of scope: rejected honestly (no request, missing state), never silently dropped to the hub. | Issue item 1/2; review round 1 (mockup parity: "the deep link is not broadened to a global inventory"). |
 | Local-mode detail | Detail keeps the explicit-filter rule when `?cluster=` is present (ordinary fleet routing). A local-topology detail link without `?cluster=` now issues the **hub** read with no `cluster_id` instead of failing closed — otherwise local-mode rows could not drill in after links stop carrying `?cluster=local`. Fleet/unknown without a filter still fail closed. | Consequence of the no-parameter hub model; fail-closed semantics preserved everywhere a selection exists. |
 | Fleet mode | Unchanged: CRD-derived cluster IDs from `?cluster=`, required, never defaulted. | Issue item 4. |
 | Record-level `cluster_id` | **Unchanged** (strict non-empty wire validation). Whether hub-served records carry an absent/empty `cluster_id` is not stated by the issue and must be re-verified against the merged upstream spec before contract-freeze. | Do not invent hub wire shapes (issue: "Do NOT invent hub fallback behavior anywhere"). |
-| Links | Local-mode list rows and policy-scope inventory links stop carrying `?cluster=` (the request context is the hub). Fleet links keep `?cluster=<fleet id>`. | Absence-of-selection model (issue item 5). |
+| Links | Local-mode list rows and policy-scope inventory links stop carrying `?cluster=` (the request context is the hub). Fleet links keep `?cluster=<fleet id>`; both pages build fleet links from the page's validated request context, not the served record's own cluster_id. | Absence-of-selection model (issue item 5); review round 1 consistency finding. |
 | `inventoryLink` provenance | Still rendered as server-supplied text; e2e fixtures updated to the queryless shape. | Presentation-only. |
 
 ## 2. Steps
@@ -66,11 +66,23 @@ Verified against the current worktree (origin/main):
 
 ## 3. Sequencing / verification gate
 
-kubernaut#2796 is unmerged. Before any contract-frozen claim: re-verify the
-adapter expectations (parameter optionality, hub record `cluster_id` shape,
-error semantics for a fleet cluster actually named `local`) against
-`api/apifrontend/openapi/apifrontend-v1.yaml` on kubernaut **main** after
-#2796 merges. The console PR lands with or after #2796, never before.
+kubernaut#2796 is unmerged. Before any contract-frozen claim, re-verify
+against `api/apifrontend/openapi/apifrontend-v1.yaml` on kubernaut **main**
+after #2796 merges, in this order:
+
+1. **Hub record `cluster_id` shape (highest risk):** the console parser still
+   requires a non-empty `cluster_id` on every `ManagedResource` record
+   (`wireResource`), and the local-mode fixtures model hub-served records as
+   carrying a fleet-style name. If the merged spec/handler serves hub records
+   with an absent or empty `cluster_id`, **every local-mode read fails closed
+   as unavailable in production while the test suite stays green** — the
+   parser and fixtures must be adjusted to the merged shape before freeze.
+2. Parameter optionality (`required:false`, `minLength:0`, empty = hub) and
+   the queryless hub URL the adapters emit.
+3. Error semantics for a fleet cluster actually named `local` (ordinary fleet
+   routing, fail-closed; never hub fallback).
+
+The console PR lands with or after #2796, never before.
 
 ## 4. Confidence score
 

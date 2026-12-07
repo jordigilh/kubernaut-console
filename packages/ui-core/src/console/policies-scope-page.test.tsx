@@ -195,6 +195,16 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     expect(readPolicyScope).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects an explicit cluster filter in local mode, issuing no request", async () => {
+    // A named selection never silently becomes the hub (N04, both
+    // directions): the out-of-scope filter is rejected honestly.
+    const readPolicyScope = vi.fn();
+    renderScopePage("/policies/scope?cluster=spoke-a", { readPolicyScope });
+    expect(screen.getByText(/A cluster filter cannot be applied in local mode\./)).toBeInTheDocument();
+    expect(readPolicyScope).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Effective scope:/)).not.toBeInTheDocument();
+  });
+
   it("sends the explicit fleet cluster filter when present", async () => {
     const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
     renderScopePage("/policies/scope?cluster=spoke-a", { topology: "fleet", readPolicyScope });

@@ -116,6 +116,12 @@ function wireScope(value: unknown): ManagedScopeRecord | null {
  * Strict wire parser for the ManagedResource schema, shared with the
  * policy-scope adapter (PolicyScopeItem embeds the same schema). Returns null
  * for any malformed shape; callers fail closed.
+ *
+ * #263 verification gate: `cluster_id` is still required non-empty here. If
+ * the merged kubernaut#2796 serves hub records with an absent/empty
+ * cluster_id, this parser (and the local-mode fixtures) must be adjusted to
+ * the merged spec before contract freeze — see
+ * docs/tests/263/IMPLEMENTATION_PLAN.md §3.
  */
 export function wireResource(item: unknown): ManagedResourceRecord | null {
   if (!isRecord(item)) return null;

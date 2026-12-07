@@ -142,6 +142,23 @@ describe("UT-CONSOLE-172-021: topology and cluster-filter gates", () => {
     expect(navigate).toHaveBeenCalledWith("/resources/res-1?cluster=spoke-a");
   });
 
+  it("rejects an explicit cluster filter in local mode, issuing no request", async () => {
+    // A named selection never silently becomes the hub (N04, both
+    // directions): the out-of-scope filter is rejected honestly.
+    const readResources = vi.fn();
+    renderPage("/resources?cluster=spoke-a", { readResources });
+    expect(screen.getByText(/A cluster filter cannot be applied in local mode\./)).toBeInTheDocument();
+    expect(readResources).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Resource ID:/)).not.toBeInTheDocument();
+  });
+
+  it("rejects an explicit cluster filter on a local-mode detail link, issuing no request", async () => {
+    const readResources = vi.fn();
+    renderPage("/resources/res-1?cluster=spoke-a", { readResources });
+    expect(screen.getByText(/A cluster filter cannot be applied in local mode\./)).toBeInTheDocument();
+    expect(readResources).not.toHaveBeenCalled();
+  });
+
   it("fails closed a direct-linked detail without a cluster context, issuing no request", async () => {
     const readResources = vi.fn();
     renderPage("/resources/res-1", { topology: "fleet", readResources });

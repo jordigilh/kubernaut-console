@@ -11,10 +11,11 @@
 //
 // Topology gate mirrors the Managed Resources page: local topology addresses
 // the hub with **no** cluster_id (#263 / DD-AF-022 v2 — the hub has no name,
-// so the parameter is omitted entirely, never `cluster_id=local`); fleet
-// mode requires an explicit `?cluster=`, honest fail-closed otherwise.
-// Inventory links navigate through the console route (one transport, normal
-// Back semantics), never the raw uri-reference.
+// so the parameter is omitted entirely, never `cluster_id=local`); an
+// explicit `?cluster=` in local mode is rejected honestly, never silently
+// dropped; fleet mode requires an explicit `?cluster=`, honest fail-closed
+// otherwise. Inventory links navigate through the console route (one
+// transport, normal Back semantics), never the raw uri-reference.
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
@@ -42,7 +43,12 @@ function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
 }
 
 function clusterForRead(topology: Topology, filter: string | undefined): { clusterId?: string; reason?: string } {
-  if (topology === "local") return {};
+  if (topology === "local") {
+    // An explicit filter in local mode is out of scope and is rejected
+    // honestly (no request), never silently dropped to the hub.
+    if (filter !== undefined && filter.trim() !== "") return { reason: "A cluster filter cannot be applied in local mode." };
+    return {};
+  }
   if (topology === "unknown") return { reason: "Topology unknown; the policy-scope read is not available." };
   if (filter === undefined || filter.trim() === "") return { reason: "A cluster filter is required for the policy-scope read." };
   return { clusterId: filter };
@@ -211,7 +217,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   }
 
   const hubPath = formatConsoleRoute("governance.policies");
-  const inventoryHref = (item: PolicyScopeItemRecord) => formatConsoleRoute("resources.detail", { resourceId: item.resource.id }, request.clusterId === undefined ? {} : { cluster: item.resource.clusterId });
+  const inventoryHref = (item: PolicyScopeItemRecord) => formatConsoleRoute("resources.detail", { resourceId: item.resource.id }, request.clusterId === undefined ? {} : { cluster: request.clusterId });
 
   return <div className="kn-console-policy-scope" data-read-state={combined?.status ?? current.status}>
     <header><h1>Scope policy</h1><p>Server-effective inclusion/exclusion precedence and provenance, supplied by the policy-scope read — not computed here.</p></header>
