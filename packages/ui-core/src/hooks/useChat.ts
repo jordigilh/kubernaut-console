@@ -809,7 +809,14 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
             setError("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
             return;
           }
-          update({ approvalRequest: parsed });
+          // kubernaut#2760: the artifact may carry the reviewed-content
+          // binding; map it onto the card so a later decision can forward it.
+          update({
+            approvalRequest: {
+              ...parsed,
+              reviewToken: (parsed as { review_token?: string }).review_token ?? parsed.reviewToken,
+            },
+          });
         } catch {
           // Non-JSON approval_request payload
         }

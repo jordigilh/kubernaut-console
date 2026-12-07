@@ -69,6 +69,7 @@ describe("approval review fixture model", () => {
       decision: "Rejected",
       reason: "The recorded evidence is insufficient for this change.",
       reviewedContentVersion: "rar-demo-02/review-v1",
+      reviewToken: null,
       reviewer: FIXTURE_REVIEWER,
     };
 
@@ -103,6 +104,7 @@ describe("approval review fixture model", () => {
       decision: "Approved",
       reason: "Approved after reviewing the recorded proposal.",
       reviewedContentVersion: "rar-demo-01/review-v1",
+      reviewToken: null,
       reviewer: FIXTURE_REVIEWER,
     };
 
@@ -120,6 +122,7 @@ describe("approval review fixture model", () => {
       decision: "Approved",
       reason: "The reviewed proposal is acceptable.",
       reviewedContentVersion: "rar-demo-02/review-v1",
+      reviewToken: null,
       reviewer: FIXTURE_REVIEWER,
     });
 
@@ -149,6 +152,7 @@ describe("approval review fixture model", () => {
       decision: "Approved",
       reason: "The recorded proposal is acceptable.",
       reviewedContentVersion: "rar-demo-02/review-v1",
+      reviewToken: null,
       reviewer: FIXTURE_REVIEWER,
     });
 
@@ -184,6 +188,7 @@ describe("approval review fixture model", () => {
       decision: "Approved",
       reason: "The recorded proposal is acceptable.",
       reviewedContentVersion: "rar-demo-02/review-v1",
+      reviewToken: null,
       reviewer: FIXTURE_REVIEWER,
     });
 
@@ -213,6 +218,7 @@ describe("approval review fixture model", () => {
       decision: "Approved",
       reason: "The reviewed proposal is acceptable.",
       reviewedContentVersion: "rar-demo-02/review-v2",
+      reviewToken: null,
       reviewer: FIXTURE_REVIEWER,
     });
 
@@ -230,6 +236,7 @@ describe("approval review fixture model", () => {
       decision: "Approved",
       reason: "   ",
       reviewedContentVersion: "rar-demo-02/review-v1",
+      reviewToken: null,
       reviewer: FIXTURE_REVIEWER,
     });
 

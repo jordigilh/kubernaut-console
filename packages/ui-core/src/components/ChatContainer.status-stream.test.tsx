@@ -824,4 +824,106 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
     expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();
     expect(screen.queryByText(/Production approval required/)).not.toBeInTheDocument();
   });
+
+  // kubernaut#2760 (kubernaut#2783): the chat decision path must fail closed
+  // without a review_token and must reconcile a binding denial by re-reading,
+  // never by replaying the write. IT proves the wiring (Pyramid Invariant).
+  function approvalDetailPayload(reviewToken?: string): { result: { content: Array<{ type: string; text: string }> } } {
+    return {
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "rar-binding", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason: "Production approval required",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            ...(reviewToken ? { review_token: reviewToken } : {}),
+          },
+        }) }],
+      },
+    };
+  }
+
+  function renderAwaitingApprovalCard() {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+    render(<ChatContainer />);
+    return screen.getByRole("textbox", { name: /type your message/i });
+  }
+
+  it("IT-CONSOLE-CHAT-2783-001: no kubernaut_approve is dispatched without a review_token; the request is re-read instead", async () => {
+    mockCallMcpTool.mockImplementation(async (toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") return approvalDetailPayload();
+      throw new Error(`unexpected tool: ${toolName}`);
+    });
+
+    const input = renderAwaitingApprovalCard();
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // Fail closed: the write never left the console; a fresh read was issued
+    // so the operator can decide again from a bound read.
+    const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+    expect(approveCalls).toHaveLength(0);
+    const readCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request");
+    expect(readCalls.length).toBeGreaterThanOrEqual(2);
+    await waitFor(() => {
+      expect(screen.getByText(/No decision was sent: the reviewed-content binding/i)).toBeInTheDocument();
+    });
+  });
+
+  it("IT-CONSOLE-CHAT-2783-002: a reviewed-content-stale denial is never replayed; the binding is refreshed by re-read", async () => {
+    mockCallMcpTool.mockImplementation(async (toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") return approvalDetailPayload("v1:" + "aa".repeat(32));
+      if (toolName === "kubernaut_approve") {
+        return { error: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" } };
+      }
+      throw new Error(`unexpected tool: ${toolName}`);
+    });
+
+    const input = renderAwaitingApprovalCard();
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // Exactly one write, carrying the captured token verbatim; the definitive
+    // denial is not retried, and a fresh read refreshes the binding.
+    const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+    expect(approveCalls).toHaveLength(1);
+    expect(approveCalls[0][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v1:${"aa".repeat(32)}` });
+    const readCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request");
+    expect(readCalls.length).toBeGreaterThanOrEqual(2);
+    await waitFor(() => {
+      expect(screen.getByText(/No decision was recorded: the reviewed content changed/i)).toBeInTheDocument();
+    });
+  });
 });

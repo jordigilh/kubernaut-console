@@ -814,6 +814,9 @@ describe("ChatContainer Integration", () => {
               text: JSON.stringify({
                 name: "rar-rr-drift-xyz",
                 namespace: "kubernaut-system",
+                // kubernaut#2760: the artifact carries the reviewed-content
+                // binding the silent approve must forward.
+                review_token: `v1:${"1f".repeat(32)}`,
                 confidence: 0.85,
                 confidenceLevel: "High",
                 reason: "Production namespace requires approval",
@@ -1192,6 +1195,7 @@ describe("ChatContainer Integration", () => {
               text: JSON.stringify({
                 name: "rar-rr-test-001",
                 namespace: "kubernaut-system",
+                review_token: `v1:${"01".repeat(32)}`,
                 confidence: 0.9,
                 confidenceLevel: "High",
                 reason: "Production namespace",
@@ -1274,6 +1278,7 @@ describe("ChatContainer Integration", () => {
               text: JSON.stringify({
                 name: "rar-rr-test-002",
                 namespace: "kubernaut-system",
+                review_token: `v1:${"02".repeat(32)}`,
                 confidence: 0.8,
                 confidenceLevel: "High",
                 reason: "Policy match",
@@ -1343,6 +1348,7 @@ describe("ChatContainer Integration", () => {
               text: JSON.stringify({
                 name: "rar-rr-test-003",
                 namespace: "kubernaut-system",
+                review_token: `v1:${"03".repeat(32)}`,
                 confidence: 0.7,
                 confidenceLevel: "Medium",
                 reason: "RBAC check",
@@ -1414,6 +1420,7 @@ describe("ChatContainer Integration", () => {
               text: JSON.stringify({
                 name: "rar-rr-test-004",
                 namespace: "kubernaut-system",
+                review_token: `v1:${"04".repeat(32)}`,
                 confidence: 0.6,
                 confidenceLevel: "Medium",
                 reason: "Needs review",

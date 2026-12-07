@@ -27,6 +27,13 @@ function futureDeadline(): string {
   return new Date(Date.now() + 60 * 60 * 1000).toISOString();
 }
 
+/**
+ * kubernaut#2760: the read carries the reviewed-content binding that
+ * kubernaut_approve requires. Opaque shape `v1:<64 hex>`; the console must
+ * forward it verbatim, so this mock pins the exact value the write must carry.
+ */
+const REVIEW_TOKEN = `v1:${"e2".repeat(32)}`;
+
 function rarListResult() {
   return {
     approval_requests: [
@@ -51,6 +58,9 @@ function approvalDetail(decided: boolean) {
     name: "rar-rr-e2e",
     namespace: "kubernaut-system",
     remediation_request: "rr-e2e",
+    // The reviewed-content binding (kubernaut#2760). A read without it cannot
+    // legitimately produce a decision, so the stub always supplies one.
+    review_token: REVIEW_TOKEN,
     ai_analysis: "ai-e2e",
     reason: "Policy requires human approval",
     investigation_summary: "OOMKilled restarts recorded for checkout-api",
@@ -96,7 +106,7 @@ function approvalDetail(decided: boolean) {
   };
 }
 
-async function stubApprovalsBackend(page: Page, options: { user?: UserInfo; decided?: () => boolean } = {}) {
+async function stubApprovalsBackend(page: Page, options: { user?: UserInfo; decided?: () => boolean; onApprove?: (args: Record<string, unknown>) => void } = {}) {
   let currentUser = options.user ?? userInfo();
   const decided = options.decided ?? (() => false);
 
@@ -140,7 +150,10 @@ async function stubApprovalsBackend(page: Page, options: { user?: UserInfo; deci
       let payload: unknown;
       if (tool === "kubernaut_list_approval_requests") payload = rarListResult();
       else if (tool === "kubernaut_get_approval_request") payload = approvalDetail(decided());
-      else if (tool === "kubernaut_approve") payload = { status: "Approved", message: "Remediation approval Approved by op-e2e" };
+      else if (tool === "kubernaut_approve") {
+        options.onApprove?.(body.params?.arguments ?? {});
+        payload = { status: "Approved", message: "Remediation approval Approved by op-e2e" };
+      }
       else payload = {};
       await route.fulfill({
         status: 200,
@@ -191,7 +204,8 @@ async function stubApprovalsBackend(page: Page, options: { user?: UserInfo; deci
 test.describe("Independent RAR approval review (#163)", () => {
   test("an independent reviewer discovers, reviews and approves a RAR without the originating chat", async ({ page }) => {
     let decided = false;
-    await stubApprovalsBackend(page, { decided: () => decided });
+    const approveArgs: Record<string, unknown>[] = [];
+    await stubApprovalsBackend(page, { decided: () => decided, onApprove: (args) => approveArgs.push(args) });
 
     await page.goto("/approvals");
     // Live inbox: the name-based list read, no fixture badge.
@@ -223,6 +237,10 @@ test.describe("Independent RAR approval review (#163)", () => {
     // Accepted via the authoritative reread: server-recorded attribution.
     await expect(page.getByText("Approved by op-e2e")).toBeVisible();
     await expect(page.getByText("Reason not returned by the read")).toBeVisible();
+    // The write carried the reviewed-content binding from the read, verbatim
+    // (kubernaut#2760 / console #2783).
+    expect(approveArgs).toHaveLength(1);
+    expect(approveArgs[0]).toMatchObject({ rar_name: "rar-rr-e2e", decision: "Approved", review_token: REVIEW_TOKEN });
 
     // Back to the inbox navigates the URL and re-renders the list.
     await page.getByRole("button", { name: "← Back to Approvals" }).click();

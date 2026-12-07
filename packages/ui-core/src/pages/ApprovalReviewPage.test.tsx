@@ -5,6 +5,7 @@ import {
   FIXTURE_REVIEWER,
   createApprovalFixtureAdapter,
   type ApprovalActor,
+  type ApprovalDecisionInput,
   type ApprovalDecisionResult,
   type ApprovalReadState,
   type ApprovalReview,
@@ -595,12 +596,15 @@ describe("ApprovalReviewPage scope fencing", () => {
 // #163: live name-based contract behaviors
 // ────────────────────────────────────────────────────────────────────────────
 
+// #2783: the server-issued reviewed-content binding (kubernaut#2760). Opaque,
+// forwarded verbatim; the browser never derives or inspects it.
+const LIVE_REVIEW_TOKEN = `v1:${"5c".repeat(32)}`;
+
 function liveReview(overrides: Partial<ApprovalReview> = {}): ApprovalReview {
   return {
     id: "rar-rr-1",
     requestNamespace: "kubernaut-system",
     uid: null,
-    reviewToken: null,
     parentRequestId: "rr-1",
     target: { kind: "Deployment", name: "checkout-api", namespace: "payments" },
     source: { clusterId: "spoke-a", environment: "prometheus" },
@@ -616,6 +620,7 @@ function liveReview(overrides: Partial<ApprovalReview> = {}): ApprovalReview {
     rcaConfidence: 0.4,
     confidenceLevel: "High",
     reviewedContentVersion: "live-fingerprint",
+    reviewToken: LIVE_REVIEW_TOKEN,
     relatedEvidence: {
       status: "ready",
       data: {
@@ -643,7 +648,7 @@ function liveReview(overrides: Partial<ApprovalReview> = {}): ApprovalReview {
 
 function liveAdapter(options: {
   review?: ApprovalReview;
-  decide?: (input: { requestId: string; decision: "Approved" | "Rejected"; reason: string }) => Promise<ApprovalDecisionResult>;
+  decide?: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>;
   onAuthLost?: () => void;
 } = {}): ApprovalReviewAdapter {
   const review = options.review ?? liveReview();
@@ -715,6 +720,91 @@ describe("ApprovalReviewPage live contract (#163)", () => {
     // Live attribution renders the server record, and the reason is honest
     // about not being returned by the read.
     expect(screen.getByText(/Reason not returned by the read/i)).toBeInTheDocument();
+  });
+
+  it("forwards the review token from the review being confirmed, verbatim (#2783)", async () => {
+    const decide = vi.fn(async (_input: ApprovalDecisionInput) => ({
+      status: "accepted" as const,
+      receipt: {
+        source: "live" as const,
+        requestId: "rar-rr-1",
+        requestUid: null,
+        decision: "Approved" as const,
+        decidedBy: "op-a",
+        decidedAt: "2026-12-02T00:01:00Z",
+      },
+    }));
+    renderReview(liveAdapter({ decide }), "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Justified." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    await screen.findByText(/Approved by op-a/i);
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(decide.mock.calls[0][0]).toMatchObject({
+      requestId: "rar-rr-1",
+      decision: "Approved",
+      reviewToken: LIVE_REVIEW_TOKEN,
+    });
+    // The browser-local display fingerprint is not the wire binding.
+    expect(decide.mock.calls[0][0].reviewToken).not.toBe("live-fingerprint");
+  });
+
+  it("blocks a live decision when the read carried no review token (#2783 fail-closed)", async () => {
+    const decide = vi.fn(async () => ({ status: "unknown" as const, message: "not scripted" }));
+    renderReview(liveAdapter({ review: liveReview({ reviewToken: null }), decide }), "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/reviewed-content binding is missing/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+    expect(decide).not.toHaveBeenCalled();
+  });
+
+  it("offers a re-read action when the ready live read has no review token (#2783)", async () => {
+    const decide = vi.fn(async () => ({ status: "unknown" as const, message: "not scripted" }));
+    let reads = 0;
+    const read = vi.fn(async () => {
+      reads += 1;
+      // First read: no binding. Re-read: eligible binding restored.
+      return { status: "ready" as const, data: liveReview({ reviewToken: reads === 1 ? null : LIVE_REVIEW_TOKEN }), observedAt: "2026-12-02T00:00:00Z" };
+    });
+    const adapter: ApprovalReviewAdapter = { ...liveAdapter({ review: liveReview({ reviewToken: null }), decide }), read };
+    renderReview(adapter, "rar-rr-1", LIVE_REVIEWER);
+    expect(await screen.findByText(/reviewed-content binding is missing/i)).toBeInTheDocument();
+    // The only way forward is a re-read, offered inline next to the blocked actions.
+    fireEvent.click(screen.getByRole("button", { name: "Re-read current review" }));
+    await waitFor(() => {
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+    // After the re-read supplies a binding, the decision actions lift.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    });
+    expect(screen.queryByRole("button", { name: "Re-read current review" })).not.toBeInTheDocument();
+    expect(decide).not.toHaveBeenCalled();
+  });
+
+  it("turns a stale-review denial into a re-read outcome without replaying the decision", async () => {
+    const decide = vi.fn(async () => ({
+      status: "stale" as const,
+      message: "The server rejected the decision because the reviewed content is stale. The request was re-read; review the current content and decide again.",
+    }));
+    const read = vi.fn(async () => ({ status: "ready" as const, data: liveReview(), observedAt: "2026-12-02T00:00:00Z" }));
+    const adapter: ApprovalReviewAdapter = { ...liveAdapter({ decide }), read };
+    renderReview(adapter, "rar-rr-1", LIVE_REVIEWER);
+    await screen.findByRole("heading", { name: "Review and decide" });
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Justified." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+
+    const outcome = await screen.findByTestId("approval-decision-outcome");
+    expect(outcome).toHaveAttribute("data-outcome", "stale");
+    expect(outcome).toHaveTextContent(/Decision rejected as stale/i);
+    // The stale branch reconciles by read (fresh token), never by replay, and
+    // offers an explicit re-read path instead of the generic unresolved copy.
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(outcome).not.toHaveTextContent(/still records this request as pending/i);
+    expect(await screen.findByText(/No decision retry was sent automatically/i)).toBeInTheDocument();
   });
 
   it("blocks a new decision after an unknown outcome until a user-initiated re-read", async () => {
