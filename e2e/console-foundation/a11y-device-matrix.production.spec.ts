@@ -523,7 +523,10 @@ test.describe("contrast and color-vision across paired themes", () => {
     // to the nearest ancestor with an opaque background (comparing against
     // the element's own backgroundColor would be trivially true: it is
     // transparent), so text that collapsed to the canvas color fails.
-    const forcedStyle = await link.evaluate((el) => {
+    // One analyze callback is defined and passed as the evaluate argument
+    // for every case below, so the positive and negative cases run the
+    // byte-identical walk and comparison in the page.
+    const analyzeForcedText = (el: HTMLElement) => {
       const effectiveBackground = (node: HTMLElement): string => {
         for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
           const bg = getComputedStyle(ancestor).backgroundColor;
@@ -533,34 +536,52 @@ test.describe("contrast and color-vision across paired themes", () => {
       };
       const style = getComputedStyle(el);
       const rect = el.getBoundingClientRect();
+      const canvas = effectiveBackground(el);
       return {
         visibility: style.visibility,
         display: style.display,
         color: style.color,
-        canvas: effectiveBackground(el),
+        canvas,
+        contrasts: style.color !== canvas,
         width: rect.width,
         height: rect.height,
       };
-    });
-    expect(forcedStyle.visibility).toBe("visible");
-    expect(forcedStyle.display).not.toBe("none");
-    expect(forcedStyle.width).toBeGreaterThan(0);
-    expect(forcedStyle.height).toBeGreaterThan(0);
-    expect(forcedStyle.color).not.toBe(forcedStyle.canvas);
+    };
+    const linkAnalysis = await link.evaluate(analyzeForcedText);
+    expect(linkAnalysis.visibility).toBe("visible");
+    expect(linkAnalysis.display).not.toBe("none");
+    expect(linkAnalysis.width).toBeGreaterThan(0);
+    expect(linkAnalysis.height).toBeGreaterThan(0);
+    // Positive case: the real link text contrasts with its canvas.
+    expect(linkAnalysis.contrasts).toBe(true);
     // The heading text and the filter control also survive the emulation.
     const heading = page.getByRole("heading", { name: "Workflows", level: 1 });
     await expect(heading).toBeVisible();
-    const headingStyle = await heading.evaluate((el) => {
-      const effectiveBackground = (node: HTMLElement): string => {
-        for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
-          const bg = getComputedStyle(ancestor).backgroundColor;
-          if (bg !== "rgba(0, 0, 0, 0)") return bg;
-        }
-        return getComputedStyle(document.documentElement).backgroundColor;
-      };
-      return { color: getComputedStyle(el).color, canvas: effectiveBackground(el) };
+    expect((await heading.evaluate(analyzeForcedText)).contrasts).toBe(true);
+    // Negative case: the check must fail for text painted in the canvas
+    // color — proving the guard has discriminating power for exactly the
+    // vanish-into-canvas failure mode. The probe is test-local DOM with
+    // forced-color-adjust: none (Chromium's forced colors would otherwise
+    // override an authored color to CanvasText), its color read at runtime
+    // from the real link's computed canvas (never hardcoded), appended to
+    // document.body with no background of its own so the same walk resolves
+    // the same forced Canvas. Playwright cannot serialize a function as an
+    // evaluate argument, so the probe is created via evaluateHandle and the
+    // SAME analyze callback is applied to it, then removed before the
+    // trailing Status assertion.
+    const probe = await page.evaluateHandle(() => {
+      const node = document.createElement("span");
+      node.textContent = "forced-colors probe";
+      node.style.forcedColorAdjust = "none";
+      document.body.appendChild(node);
+      return node;
     });
-    expect(headingStyle.color).not.toBe(headingStyle.canvas);
+    try {
+      await probe.evaluate((el, canvas) => { el.style.color = canvas; }, linkAnalysis.canvas);
+      expect((await probe.evaluate(analyzeForcedText)).contrasts).toBe(false);
+    } finally {
+      await probe.evaluate((el) => el.remove());
+    }
     await expect(page.getByLabel("Status")).toBeVisible();
     await page.emulateMedia({ forcedColors: "none" });
   });
