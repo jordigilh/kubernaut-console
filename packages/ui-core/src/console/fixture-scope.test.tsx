@@ -74,6 +74,11 @@ describe("scope fixture presentation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to managed resources" }));
     expect(screen.getByText("Cluster filter: cluster-fixture-a")).toBeInTheDocument();
   });
+
+  it("omits the cluster filter line in local mode — the hub context has no selection (#263)", () => {
+    render(<FixtureScope topology="local" initialScreen={{ screen: "resources.list" }} />);
+    expect(screen.queryByText(/^Cluster filter:/)).not.toBeInTheDocument();
+  });
 });
 
 describe("fixture scope navigation seam (#112)", () => {
