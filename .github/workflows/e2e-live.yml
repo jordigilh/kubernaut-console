@@ -1210,9 +1210,24 @@ jobs:
           fi
           e2e/live/scripts/kind-setup-fixtures.sh "${args[@]}"
 
+      # Fleet only: the thanos data-plane gate must run AFTER the fixtures
+      # exist — its success signal is a fired spoke fixture alert, which
+      # cannot exist before kind-setup-fixtures.sh runs (run 47973106772:
+      # the gate lived in preflight, failed unfalsifiably every fleet run,
+      # and misdiagnosed "rules not loading" while the fixtures simply had
+      # not been created yet). Skipped on local, where there is no bridge.
+      - name: Verify thanos data-plane propagation (fleet only)
+        id: thanos_gate
+        if: matrix.mode == 'fleet' && steps.fixtures.outcome == 'success'
+        run: |
+          set -euo pipefail
+          e2e/live/scripts/kind-thanos-dataplane-gate.sh \
+            --hub-kubeconfig "${HUB_KUBECONFIG}" \
+            --spoke-kubeconfig "${SPOKE_KUBECONFIG}"
+
       - name: Run the real Playwright suite
         id: playwright
-        if: steps.fixtures.outcome == 'success'
+        if: steps.fixtures.outcome == 'success' && (steps.thanos_gate.outcome == 'success' || steps.thanos_gate.outcome == 'skipped')
         run: |
           set +e
           proof_pid=""
