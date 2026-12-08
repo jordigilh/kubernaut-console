@@ -14,10 +14,13 @@
 // qualified read, every state renders through the shared ConsoleReadState
 // vocabulary with provenance on data-bearing statuses (AU-6), and
 // forbidden/missing/unavailable/empty withhold all attention data (AC-6).
+// The pending-contract note renders only while no read is wired — never
+// alongside live data.
 //
 // Honesty rules:
-// - least privilege: without the overview grant the reader never fires and
-//   the screen renders its honest denied state (CC6.1/CC6.3, ASVS V4.1);
+// - presentation gate (N03): without the overview entry the reader never
+//   fires and the screen renders its honest denied state; `access` is
+//   presentation visibility only — authorization stays host/server-side;
 // - attention records render verbatim with explicit not-recorded markers; a
 //   case link navigates to the exact recorded case identity only — the
 //   console never invents a case or workspace relationship for a historical
@@ -37,6 +40,7 @@ import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { screenHeadings } from "./screen-content";
 import { useReadOutcome } from "./use-read-outcome";
+import { plainClick } from "./plain-click";
 import {
   OVERVIEW_PENDING_CONTRACT_MESSAGE,
   OVERVIEW_UPSTREAM_ISSUE,
@@ -45,8 +49,14 @@ import {
 } from "./overview-read";
 import type { NavigationId, Topology } from "./registry";
 
-function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
+/**
+ * Exact-identity guard for a recorded case reference: only the conservative
+ * remediation-case identifier shape may format into a route. A caseId the
+ * host read recorded with path/query characters (`/`, `?`, `#`) produces no
+ * link at all — it must never navigate to a different identity.
+ */
+function validCaseReference(id: string): boolean {
+  return /^[a-z0-9._-]+$/.test(id) && id.length <= 253 && id !== "." && id !== "..";
 }
 
 export interface OverviewPageProps {
@@ -64,7 +74,9 @@ export interface OverviewPageProps {
 }
 
 function AttentionLink({ record, navigate }: { record: OverviewAttentionRecord; navigate: (path: string) => void }) {
-  if (!record.caseId || !record.caseId.trim()) return null;
+  // Exact-identity rule: a caseId outside the conservative identifier shape
+  // renders no link rather than a route to some other record.
+  if (!record.caseId || !record.caseId.trim() || !validCaseReference(record.caseId)) return null;
   const path = formatConsoleRoute("investigations.case", { caseId: record.caseId });
   return (
     <a
@@ -102,15 +114,21 @@ function AttentionList({ records, navigate }: { records: readonly OverviewAttent
 
 export function OverviewScreen({ route, access, navigate, topology, readOverview }: OverviewPageProps) {
   void route; // No route parameters.
-  // Least privilege: the reader is only invoked for authorized users. Passing
-  // undefined when the overview grant is absent keeps any host read from
-  // firing at all for a reader who would only ever see Access denied.
+  // Presentation gate (N03): `access` is presentation visibility only, never
+  // authorization — the capability boundary stays host/server-side. Without
+  // the overview entry the screen suppresses its reader and links and renders
+  // the honest denied state, so an unlisted reader performs no host reads.
   const granted = access.includes("overview");
   const [retryNonce, setRetryNonce] = useState(0);
   const outcome = useReadOutcome(granted ? readOverview : undefined, retryNonce);
   if (!granted) {
     return (
-      <section className="kn-console-screen kn-overview" data-screen="overview" data-not-live="true">
+      <section
+        className="kn-console-screen kn-overview"
+        data-screen="overview"
+        data-live={readOverview !== undefined ? "true" : undefined}
+        data-not-live={readOverview === undefined ? "true" : undefined}
+      >
         <h1>{screenHeadings.overview}</h1>
         <ReadStatePanel label="Recorded attention" state={{ status: "forbidden", message: "The overview area is not available." }}>
           {null}
@@ -177,9 +195,14 @@ export function OverviewScreen({ route, access, navigate, topology, readOverview
         {topology === "unknown" && <p>Fleet registry availability: unknown</p>}
         {topology === "local" && <p>Fleet registry: not applicable in local mode; this deployment manages the hub cluster only.</p>}
         <p role="note" className="kn-overview-not-live-note">
-          The recorded-attention projection is pending an upstream read contract ({OVERVIEW_UPSTREAM_ISSUE});
-          links above are navigation only and carry no live data of their own.
+          Links above are navigation only and carry no live data of their own.
         </p>
+        {readOverview === undefined && (
+          <p role="note" className="kn-overview-not-live-note">
+            The recorded-attention projection is pending an upstream read contract ({OVERVIEW_UPSTREAM_ISSUE});
+            no qualified overview read is wired in this host.
+          </p>
+        )}
       </section>
     </section>
   );

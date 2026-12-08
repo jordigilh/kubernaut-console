@@ -66,9 +66,10 @@ contract; nothing in the standalone host wires a read.
 
 Control objectives: AU-6 (read honesty: provenance on data, honest states
 otherwise), AC-6/AC-12 (denied/missing withhold all data; unverified session
-withdraws the reader), SOC 2 CC6.1/CC6.3 (least-privilege gate; no
-unauthorized data), OWASP ASVS V4 (only authorized, explicitly granted data
-rendered) / V14 (no fabricated availability).
+withdraws the reader), SOC 2 CC6.1/CC6.3 and OWASP ASVS V4/V14 (no
+unauthorized data rendered; the `access` list is a presentation gate that
+suppresses the reader and links — authorization itself remains
+host/server-side per N03, never a browser claim).
 
 ## 4. Confidence score
 

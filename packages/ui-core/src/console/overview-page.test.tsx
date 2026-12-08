@@ -32,11 +32,14 @@ function renderScreen(props: Partial<Parameters<typeof OverviewScreen>[0]> = {})
 describe("UT-CONSOLE-171-OVERVIEW: access gate and pending-contract state", () => {
   afterEach(cleanup);
 
-  it("renders the honest denied state and never invokes the reader without the overview grant", () => {
+  it("renders the honest denied state and never invokes the reader without the overview presentation entry", () => {
     const readOverview = vi.fn();
     renderScreen({ access: ["resources"], readOverview });
     expect(screen.getByText("Recorded attention: Access denied")).toBeVisible();
     expect(screen.getByText("The overview area is not available.")).toBeVisible();
+    // N03: `access` is presentation visibility, not authorization — the gate
+    // suppresses the reader and links; the capability boundary stays
+    // host/server-side.
     expect(readOverview).not.toHaveBeenCalled();
   });
 
@@ -91,7 +94,23 @@ describe("UT-CONSOLE-171-OVERVIEW: read-state matrix with a host-injected read",
     expect(navigate).toHaveBeenCalledWith("/investigations/case/rr-alpha");
     // A record without a caseId invents no link and no relationship.
     expect(screen.queryByRole("link", { name: "Open case att-2" })).toBeNull();
+    // The pending-contract note must not render while a live read shows data
+    // (AU-6: the screen never claims no projection exists while presenting
+    // one); only the navigation-only sentence stays.
+    expect(screen.queryByText(/pending an upstream read contract/i)).toBeNull();
+    expect(screen.queryByText(/no qualified overview read is wired/i)).toBeNull();
+    expect(screen.getByText(/links above are navigation only/i)).toBeVisible();
     expect(document.querySelector(".kn-overview")?.getAttribute("data-live")).toBe("true");
+  });
+
+  it("renders no case link for a caseId outside the conservative identifier shape (exact identity)", async () => {
+    const readOverview = vi.fn().mockResolvedValue({
+      status: "ready",
+      attention: [{ id: "att-1", summary: "Malformed identity", caseId: "../other-case?x=1" }],
+    } satisfies OverviewReadOutcome);
+    renderScreen({ readOverview });
+    await waitFor(() => expect(screen.getByText("Malformed identity")).toBeVisible());
+    expect(screen.queryByRole("link", { name: /open case/i })).toBeNull();
   });
 
   it("renders the honest empty attention list on an empty read", async () => {
@@ -176,9 +195,10 @@ describe("UT-CONSOLE-171-OVERVIEW: topology-specific explore surface (navigation
     expect(screen.queryByRole("link", { name: "Open managed resources" })).toBeNull();
   });
 
-  it("keeps the not-live note naming the pending upstream contract next to the links", () => {
+  it("keeps the not-live notes naming the pending upstream contract next to the links", () => {
     renderScreen();
     expect(screen.getByText(/pending an upstream read contract \(kubernaut#857\)/i)).toBeVisible();
+    expect(screen.getByText(/no qualified overview read is wired in this host/i)).toBeVisible();
     expect(screen.getByText(/links above are navigation only/i)).toBeVisible();
   });
 });

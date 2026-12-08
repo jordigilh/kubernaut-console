@@ -932,13 +932,16 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview screen and 
 
     // The auth fence withdraws the reader. Unlike the resources screens
     // (whose whole context disappears), the Overview screen keeps its
-    // navigation surface and fails closed to the honest pending-contract
-    // state — the read is withdrawn, no new read fires, and the prior
-    // session's attention must not render.
+    // navigation surface; the withdrawn seam resolves to the honest
+    // auth-denied outcome (naming session verification, not the pending
+    // contract), no new read fires, and the prior session's attention must
+    // not render.
     view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} overviewRead={readOverview} />);
     await act(async () => { await Promise.resolve(); });
     expect(readOverview).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.getByText(/No qualified overview read contract exists yet/i)).toBeVisible());
+    await waitFor(() => expect(screen.getByText("Recorded attention: Access denied")).toBeVisible());
+    expect(screen.getByText(/Authentication is required for overview reads/i)).toBeVisible();
+    expect(screen.queryByText(/No qualified overview read contract exists yet/i)).toBeNull();
     expect(screen.queryByText("Recorded attention summary")).not.toBeInTheDocument();
 
     // Verified recovery (new generation): a fresh read fires.

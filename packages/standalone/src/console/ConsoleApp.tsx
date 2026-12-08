@@ -261,8 +261,12 @@ export function ConsoleApp({
                 // the honest pending-upstream-contract state — no qualified
                 // overview read contract exists (kubernaut#857), so the
                 // standalone host wires no read. A host that later supplies
-                // one is gated by the same session fence as every reader.
-                overview: { topology, access, navigate, readOverview: authVerified ? overviewRead : undefined },
+                // one is gated by the same session fence as every reader:
+                // while the session is unverified the read is withdrawn and
+                // the screen renders the honest auth-denied state (naming
+                // session verification, not the pending contract) with all
+                // attention data withheld.
+                overview: { topology, access, navigate, readOverview: authVerified ? overviewRead : withdrawnOverviewRead(overviewRead) },
               }) ?? <NotLiveReadyScreen route={route} />}
               </Fragment>
             )
@@ -280,6 +284,22 @@ export function ConsoleApp({
  */
 function approvalsSessionKey(snapshot: ApprovalsSessionSnapshot): string {
   return snapshot.phase === "active" ? `active:${snapshot.generation}` : "unverified";
+}
+
+/**
+ * #249/#252 uniform session fence, Overview reader: while the session is
+ * unverified a wired host read is withdrawn. The screen must not report the
+ * pending-upstream-contract reason for a read that exists but is fenced, so
+ * the withdrawn seam resolves to an honest auth-denied outcome (data-free,
+ * non-retryable) instead — the same denied semantics the investigations
+ * screens use for auth loss.
+ */
+function withdrawnOverviewRead(overviewRead: (() => Promise<OverviewReadOutcome>) | undefined): (() => Promise<OverviewReadOutcome>) | undefined {
+  if (overviewRead === undefined) return undefined;
+  return () => Promise.resolve({
+    status: "forbidden",
+    message: "Authentication is required for overview reads; no attention data is shown.",
+  });
 }
 
 

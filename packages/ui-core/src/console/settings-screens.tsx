@@ -24,11 +24,8 @@ import { useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { useReadOutcome } from "./use-read-outcome";
+import { plainClick } from "./plain-click";
 import type { NavigationId } from "./registry";
-
-function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
-}
 
 /** One sanitized platform setting projection supplied by a qualified host read. */
 export interface PlatformSettingRecord {
