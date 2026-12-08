@@ -384,8 +384,6 @@ interface RarEvidencePaging {
   nextCursor: string | null;
   total: number | null;
   malformedCursor: boolean;
-  /** has_more without a usable cursor: the continuation is silently unofferable. */
-  absentCursor: boolean;
 }
 
 function mapRarEvidencePaging(value: unknown): RarEvidencePaging | null {
@@ -396,16 +394,13 @@ function mapRarEvidencePaging(value: unknown): RarEvidencePaging | null {
   // SI-10: a malformed server cursor is never stored as an offerable
   // continuation — the adapter would refuse to dispatch it, so the mapper
   // drops it and the read names the loss instead of rendering a permanently
-  // failing Load-more. Per the frozen contract next_cursor is set whenever
-  // has_more, so has_more without a cursor is a contract violation: named as
-  // a loss too, never silently swallowed.
+  // failing Load-more.
   const cursorValid = nextCursor === null || isValidRarEvidenceCursor(nextCursor);
   return {
     hasMore,
     nextCursor: cursorValid ? nextCursor : null,
     total: typeof record.total === "number" ? record.total : null,
     malformedCursor: !cursorValid,
-    absentCursor: hasMore && nextCursor === null,
   };
 }
 
@@ -450,7 +445,7 @@ function mapRarEvidenceReadState(
   }
   if (malformedCursor) missingFields.push("rarEvidence.nextCursor (malformed server cursor)");
   if (absentCursor) {
-    missingFields.push("rarEvidence.nextCursor (absent while has_more is set)");
+    missingFields.push("rarEvidence.nextCursor (absent while more evidence exists)");
     message = message ?? "The server reports more evidence exists but did not supply a continuation cursor, so no further pages can be loaded.";
   }
   if (excludedEvents > 0) {
@@ -519,7 +514,18 @@ function mapRarEvidencePage(dto: Record<string, unknown>): ApprovalReadState<App
     total: paging ? paging.total : null,
     events,
   };
-  return mapRarEvidenceReadState(wireState, page, excluded, paging ? paging.malformedCursor : false, paging ? paging.absentCursor : false, new Date().toISOString());
+  return mapRarEvidenceReadState(
+    wireState,
+    page,
+    excluded,
+    paging ? paging.malformedCursor : false,
+    // Frozen contract: next_cursor is set whenever has_more || truncated.
+    // More evidence (including a byte-trimmed page whose dropped events
+    // stay reachable only through the cursor) without a cursor is a
+    // contract violation: named as a loss, never silently swallowed.
+    paging !== null && paging.nextCursor === null && (paging.hasMore || dto.truncated === true),
+    new Date().toISOString(),
+  );
 }
 
 function mapDecisionAttribution(dto: Record<string, unknown>): {

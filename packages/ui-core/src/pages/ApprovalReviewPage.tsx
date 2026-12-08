@@ -64,9 +64,18 @@ interface RarEvidencePanelState {
   /** Accumulated rows across pages, deduped by event id (live-stream duplicates). */
   rows: readonly ApprovalRarEvidenceEvent[];
   loadingMore: boolean;
+  /** An explicit first-page retry is in flight (the last read stays visible). */
+  retrying: boolean;
   continuationMessage?: string;
   /** A terminal continuation (empty / no-longer-recorded) ended paging for this instance. */
   ended?: boolean;
+  /**
+   * Unresolved losses (mapper missingFields) accumulated across pages: a
+   * clean continuation must not silently clear a prior page's exclusion or
+   * truncation loss while the accumulated list stays incomplete. A fresh
+   * reload of the same instance replaces them; a new instance resets them.
+   */
+  losses: readonly string[];
 }
 
 interface RarEvidenceState {
@@ -587,12 +596,16 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
     return merged;
   };
 
+  /** Page-level losses (mapper missingFields) for a read, empty when none. */
+  const rarReadLosses = (read: ApprovalReadState<ApprovalRarEvidencePage>): readonly string[] =>
+    read.status === "partial" ? read.missingFields : [];
+
   /** First-page panel: rows are the page's events, deduped within the page. */
   const initialRarPanel = (read: ApprovalReadState<ApprovalRarEvidencePage>): RarEvidencePanelState => {
     if (read.status === "ready" || read.status === "partial" || read.status === "stale") {
-      return { read, rows: dedupeRarRows(read.data.events), loadingMore: false };
+      return { read, rows: dedupeRarRows(read.data.events), loadingMore: false, retrying: false, losses: rarReadLosses(read) };
     }
-    return { read, rows: [], loadingMore: false };
+    return { read, rows: [], loadingMore: false, retrying: false, losses: [] };
   };
 
   /**
@@ -613,11 +626,13 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         const rows = sameInstance
           ? dedupeRarRows([...current.panel.rows, ...read.data.events])
           : dedupeRarRows(read.data.events);
-        return { token, panel: { read, rows, loadingMore: false } };
+        // A reload replaces the loss set: a clean reload clears prior
+        // losses, a lossy reload re-names its own.
+        return { token, panel: { read, rows, loadingMore: false, retrying: false, losses: rarReadLosses(read) } };
       }
       if (sameInstance && (current.panel.read.status === "ready" || current.panel.read.status === "partial" || current.panel.read.status === "stale")) {
         const message = "message" in read && typeof read.message === "string" ? read.message : "The RAR evidence could not be re-read.";
-        return { token, panel: { ...current.panel, loadingMore: false, continuationMessage: message } };
+        return { token, panel: { ...current.panel, loadingMore: false, retrying: false, continuationMessage: message } };
       }
       return { token, panel: initialRarPanel(read) };
     });
@@ -632,7 +647,11 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         // double-count or duplicate a React key. A null id is kept (keyed by
         // index): its absence is recorded, never inferred.
         const merged = [...current.panel.rows, ...read.data.events];
-        return { token, panel: { read, rows: dedupeRarRows(merged), loadingMore: false } };
+        // Losses accumulate across pages: a clean continuation must not
+        // silently clear a prior page's named loss while the accumulated
+        // list stays incomplete.
+        const losses = [...current.panel.losses, ...rarReadLosses(read)].filter((loss, index, all) => all.indexOf(loss) === index);
+        return { token, panel: { read, rows: dedupeRarRows(merged), loadingMore: false, retrying: false, losses } };
       }
       if (read.status === "empty") {
         // An empty continuation is the normal end of paging, not a failure:
@@ -693,9 +712,12 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
   const retryRarEvidence = async () => {
     if (!readRarEvidence || !rarEvidence) return;
     const token = rarEvidence.token;
-    if (!isCurrentReviewScope(token)) return;
+    if (!isCurrentReviewScope(token) || rarEvidence.panel.retrying) return;
+    // The last read and rows stay visible during the retry (no loading
+    // swap): a failed retry must land in the retention branch, keeping the
+    // loaded rows and naming the failure.
     setRarEvidence((current) => current && current.token === token
-      ? { ...current, panel: { read: { status: "loading" }, rows: current.panel.rows, loadingMore: false } }
+      ? { ...current, panel: { ...current.panel, retrying: true, continuationMessage: undefined } }
       : current);
     try {
       const read = await readRarEvidence(requestId);
@@ -1054,6 +1076,9 @@ function RarEvidencePanel({
   }
 
   const page = read.data;
+  // Accumulated losses from earlier pages, excluding the ones the current
+  // page's own partial note already names.
+  const priorLosses = (panel?.losses ?? []).filter((loss) => !(read.status === "partial" && read.missingFields.includes(loss)));
   return (
     <>
       {read.status === "partial" && (
@@ -1097,9 +1122,28 @@ function RarEvidencePanel({
       {page.total !== null && (
         <p className="kn-approval-muted" data-testid="rar-evidence-total">Point-in-time count for this page: {page.total}.</p>
       )}
-      {panel?.continuationMessage && <p role="status" className="kn-inv-continuation-note" data-testid="rar-evidence-continuation-note">{panel.continuationMessage}</p>}
-      {page.hasMore && page.nextCursor && panel?.ended !== true && (
-        <button type="button" onClick={onLoadMore} disabled={panel?.loadingMore === true} data-testid="rar-evidence-load-more">
+      {priorLosses.length > 0 && (
+        <p role="note" data-testid="rar-evidence-losses" className="kn-approval-muted">
+          Earlier pages lost evidence that was not reloaded: {priorLosses.join(", ")}.
+        </p>
+      )}
+      {panel?.continuationMessage && (
+        <>
+          <p role="status" className="kn-inv-continuation-note" data-testid="rar-evidence-continuation-note">{panel.continuationMessage}</p>
+          {/* An explicit way back after a failed continuation or refresh,
+              keeping the loaded rows: the reviewer never has to leave the
+              review to retry the audit trail. */}
+          <button type="button" onClick={onRetry} disabled={panel.retrying} data-testid="rar-evidence-retry">
+            {panel.retrying ? "Retrying review evidence…" : "Retry review evidence"}
+          </button>
+        </>
+      )}
+      {/* Frozen contract: next_cursor is supplied whenever has_more ||
+          truncated — a byte-trimmed final page keeps its dropped events
+          reachable through the cursor, so continuation is offered for
+          either signal, not just has_more. */}
+      {(page.hasMore || page.truncated) && page.nextCursor && panel?.ended !== true && (
+        <button type="button" onClick={onLoadMore} disabled={panel?.loadingMore === true || panel?.retrying === true} data-testid="rar-evidence-load-more">
           {panel?.loadingMore ? "Loading more evidence…" : "Load more evidence"}
         </button>
       )}

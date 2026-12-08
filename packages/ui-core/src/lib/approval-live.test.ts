@@ -812,7 +812,7 @@ describe("approval-live readRarEvidence continuation-loss honesty (AU-6)", () =>
     if (state.status !== "partial") return;
     expect(state.data.hasMore).toBe(true);
     expect(state.data.nextCursor).toBeNull();
-    expect(state.missingFields).toContain("rarEvidence.nextCursor (absent while has_more is set)");
+    expect(state.missingFields).toContain("rarEvidence.nextCursor (absent while more evidence exists)");
     expect(state.message).toContain("did not supply a continuation cursor");
   });
 
@@ -828,5 +828,39 @@ describe("approval-live readRarEvidence continuation-loss honesty (AU-6)", () =>
     expect(state.data.events).toHaveLength(1);
     expect(state.data.events[0].id).toBe("evt-1");
     expect(state.message).toContain("2 evidence events were excluded");
+  });
+});
+
+describe("approval-live readRarEvidence byte-trimmed final page (frozen F1)", () => {
+  it("keeps the continuation cursor reachable when truncated is set but has_more is not", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      state: "partial",
+      truncated: true,
+      paging: { total: 40, limit: 25, offset: 0, has_more: false, next_cursor: "20" },
+    }))) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    // The trimmed page's dropped events stay reachable through the cursor.
+    expect(state.data.truncated).toBe(true);
+    expect(state.data.hasMore).toBe(false);
+    expect(state.data.nextCursor).toBe("20");
+    expect(state.missingFields).toContain("rarEvidence.truncated (page trimmed server-side to fit the output cap)");
+  });
+
+  it("names a truncated page that supplies no cursor (dropped events unreachable)", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      state: "partial",
+      truncated: true,
+      paging: { total: 40, limit: 25, offset: 0, has_more: false, next_cursor: null },
+    }))) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    expect(state.missingFields).toContain("rarEvidence.nextCursor (absent while more evidence exists)");
   });
 });

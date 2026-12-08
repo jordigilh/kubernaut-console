@@ -1362,3 +1362,93 @@ describe("ApprovalReviewPage RAR evidence re-read and post-decision refresh", ()
     expect(call).toBe(2);
   });
 });
+
+describe("ApprovalReviewPage RAR evidence CodeRabbit round-1 fixes", () => {
+  it("offers Load-more on a byte-trimmed final page and forwards its cursor (frozen F1)", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: (_requestId: string, cursor?: string) => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            status: "partial" as const,
+            data: rarPage([rarEvent("evt-1")], { truncated: true, hasMore: false, nextCursor: "20", total: 40 }),
+            missingFields: ["rarEvidence.truncated (page trimmed server-side to fit the output cap)"],
+            observedAt: "2026-12-01T10:05:00Z",
+            message: "This evidence page was trimmed server-side to fit the tool-output cap.",
+          });
+        }
+        expect(cursor).toBe("20");
+        return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1"), rarEvent("evt-2")], { total: 40 }), observedAt: "2026-12-01T10:06:00Z" });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-truncated")).toBeInTheDocument();
+    // has_more is false, but the trimmed page's cursor keeps the dropped
+    // events reachable: Load-more is offered.
+    fireEvent.click(screen.getByTestId("rar-evidence-load-more"));
+    expect(await screen.findByTestId("rar-evidence-evt-2")).toBeInTheDocument();
+    expect(screen.getAllByTestId("rar-evidence-evt-1")).toHaveLength(1);
+  });
+
+  it("retains a prior page's exclusion loss across a clean continuation (AU-6)", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: (_requestId: string, cursor?: string) => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            status: "partial" as const,
+            data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }),
+            missingFields: ["rarEvidence.events (2 malformed events were excluded)"],
+            observedAt: "2026-12-01T10:05:00Z",
+            message: "2 evidence events were excluded because the row did not match the recorded shape.",
+          });
+        }
+        expect(cursor).toBe("25");
+        // A clean continuation: no new loss, but the prior page's exclusion
+        // must not silently vanish while the accumulated list stays short.
+        return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-2")], { total: 40 }), observedAt: "2026-12-01T10:06:00Z" });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("rar-evidence-load-more"));
+    expect(await screen.findByTestId("rar-evidence-evt-2")).toBeInTheDocument();
+    expect(screen.getByTestId("rar-evidence-losses")).toHaveTextContent("2 malformed events were excluded");
+    // The current page is clean: its own partial note is gone, only the
+    // accumulated loss note remains.
+    expect(screen.queryByTestId("rar-evidence-partial")).not.toBeInTheDocument();
+  });
+
+  it("exposes an explicit retry after a failed refresh, keeping rows through repeated failures", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => {
+        call += 1;
+        if (call === 1) return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")]), observedAt: "2026-12-01T10:05:00Z" });
+        if (call === 2) return Promise.resolve({ status: "unavailable" as const, message: "The RAR evidence could not be re-read." });
+        return Promise.resolve({ status: "unavailable" as const, message: "Still unavailable." });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Reviewed." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    // The refresh failed but the data panel now carries an explicit retry.
+    expect(await screen.findByTestId("rar-evidence-continuation-note")).toHaveTextContent("could not be re-read");
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("rar-evidence-retry"));
+    // A second failure still keeps the rows (the retry never swapped the
+    // read to a loading-only state) and names the new failure.
+    await waitFor(() => expect(screen.getByTestId("rar-evidence-continuation-note")).toHaveTextContent("Still unavailable."));
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+  });
+});
