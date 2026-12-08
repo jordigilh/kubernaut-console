@@ -219,8 +219,12 @@ Counts (82 rows; every row carries exactly one mark): **GAP 67**,
 implementation; COVERED rows are constraints to preserve; RELOCATED rows
 are out of scope by owner decision; the RETIRING row is a prohibition; the
 DEFERRED row is a recorded enhancement proposal, out of scope until v1.6.
-The console renders only what a qualified read supplies — no field is
-invented, inferred or joined client-side to fill a display.
+For the live surfaces this inventory covers, the console renders only what
+a qualified read supplies — no field is invented, inferred or joined
+client-side to fill a display. (Fixture-backed presentations elsewhere in
+the console, such as the synthetic-labeled Clusters registry view per
+ADR-012, are explicitly not live data and are not covered by this
+statement.)
 
 Hard-gate mapping (decision 1): typed findings/metrics → A5–A8; workflow
 recommendations and ruled-out alternatives → A9, A10, B5, B6; read-only
