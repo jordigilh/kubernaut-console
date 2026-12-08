@@ -106,4 +106,27 @@ if (( failures > 0 )); then
   echo "FAIL: ${failures} filter regression(s)" >&2
   exit 1
 fi
+
+# Static bound guard (PR #278 review): every curl in the gate must be
+# transfer-bounded (--max-time) and every kubectl request-bounded
+# (--request-timeout), so a wedged-but-alive endpoint or API server can
+# never stall the poll loop or the failure-path evidence dump. Line-based
+# after joining shell continuations, so a future multi-line curl cannot
+# slip past it.
+gate="${SCRIPT_DIR}/kind-thanos-dataplane-gate.sh"
+joined="$(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba}' -e 's/^[[:space:]]*//' "$gate" | grep -v '^[[:space:]]*#' || true)"
+curl_total="$(grep -c 'curl ' <<<"$joined" || true)"
+curl_bounded="$(grep 'curl ' <<<"$joined" | grep -c -- '--max-time' || true)"
+if [[ "$curl_total" != "$curl_bounded" || "$curl_total" -eq 0 ]]; then
+  echo "FAIL: ${curl_bounded}/${curl_total} curl invocations carry --max-time" >&2
+  exit 1
+fi
+# --request-timeout applies to API requests (the dump's kubectl get); the
+# backgrounded port-forward is a long-running process, not a request.
+unbounded_kubectl="$(grep 'kubectl --kubeconfig.* get ' <<<"$joined" | grep -v -- '--request-timeout' || true)"
+if [[ -n "$unbounded_kubectl" ]]; then
+  echo "FAIL: kubectl without --request-timeout: ${unbounded_kubectl}" >&2
+  exit 1
+fi
+
 echo "PASS: kind-thanos-dataplane-gate.sh alert-match filters"

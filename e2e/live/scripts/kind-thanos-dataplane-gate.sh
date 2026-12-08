@@ -78,6 +78,19 @@ QUERY_FILTER='[.data.result[]?] | length > 0'
 
 ALERTS_QUERY='ALERTS{namespace=~"console-e2e-.*",alertstate="firing"}'
 
+# Every network probe is transfer-bounded (CodeRabbit finding on PR #278,
+# and the lane's own convention — see KIND_KUBECTL_WAIT_PROCESS_TIMEOUT_
+# SECONDS in kind-command-helpers.sh, run 47611382058's process-bound
+# lesson): a wedged-but-alive port-forward or API server must cost its
+# bounded slice and fail its condition, never stall the loop. Worst-case
+# gate wall time is therefore the 300s deadline plus up to ~50s of
+# in-flight bounded probes (first cycle ~49s: 2x ensure_pf restart, up to
+# 4 curls x 10s across both endpoints, sleep 5; ~25s per later cycle once
+# the spoke is confirmed, up to ~45s while it isn't) — bounded and
+# CI-acceptable, but not a hard 300s wall.
+PROBE_TIMEOUT_SECONDS=10
+KUBECTL_REQUEST_TIMEOUT=30s
+
 # Pure helpers (JSON file in, exit status out) — regression-tested.
 fixture_alerts_in_rules_json() {
   jq -e "$RULES_FILTER" "$1" >/dev/null 2>&1
@@ -144,13 +157,13 @@ main() {
   # store path).
   fixture_signal_visible() {
     local api_url="$1"
-    if curl -sf "${api_url}/api/v1/rules" -o /tmp/thanos-gate-rules.$$ 2>/dev/null \
+    if curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" "${api_url}/api/v1/rules" -o /tmp/thanos-gate-rules.$$ 2>/dev/null \
       && fixture_alerts_in_rules_json "/tmp/thanos-gate-rules.$$"; then
       rm -f "/tmp/thanos-gate-rules.$$"
       return 0
     fi
     rm -f "/tmp/thanos-gate-rules.$$"
-    if curl -sf -G "${api_url}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o /tmp/thanos-gate-query.$$ 2>/dev/null \
+    if curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" -G "${api_url}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o /tmp/thanos-gate-query.$$ 2>/dev/null \
       && fixture_alerts_in_query_json "/tmp/thanos-gate-query.$$"; then
       rm -f "/tmp/thanos-gate-query.$$"
       return 0
@@ -172,12 +185,12 @@ main() {
     mkdir -p "$DIAGNOSTICS_DIR" 2>/dev/null || return 0
     local d="$DIAGNOSTICS_DIR/thanos-gate"
     mkdir -p "$d" 2>/dev/null || return 0
-    curl -sf "${SPOKE_PROM_API}/api/v1/rules" -o "$d/spoke-rules.json" 2>/dev/null || true
-    curl -sf -G "${SPOKE_PROM_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/spoke-alerts-query.json" 2>/dev/null || true
-    curl -sf "${QUERIER_API}/api/v1/rules" -o "$d/querier-rules.json" 2>/dev/null || true
-    curl -sf -G "${QUERIER_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/querier-alerts-query.json" 2>/dev/null || true
-    kubectl --kubeconfig "$SPOKE_KUBECONFIG" get prometheusrules -A -o yaml > "$d/spoke-prometheusrules.yaml" 2>"$d/spoke-prometheusrules.error" || true
-    kubectl --kubeconfig "$SPOKE_KUBECONFIG" -n monitoring get prometheus -o yaml > "$d/spoke-prometheus-cr.yaml" 2>"$d/spoke-prometheus-cr.error" || true
+    curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" "${SPOKE_PROM_API}/api/v1/rules" -o "$d/spoke-rules.json" 2>/dev/null || true
+    curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" -G "${SPOKE_PROM_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/spoke-alerts-query.json" 2>/dev/null || true
+    curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" "${QUERIER_API}/api/v1/rules" -o "$d/querier-rules.json" 2>/dev/null || true
+    curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" -G "${QUERIER_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/querier-alerts-query.json" 2>/dev/null || true
+    kubectl --request-timeout="$KUBECTL_REQUEST_TIMEOUT" --kubeconfig "$SPOKE_KUBECONFIG" get prometheusrules -A -o yaml > "$d/spoke-prometheusrules.yaml" 2>"$d/spoke-prometheusrules.error" || true
+    kubectl --request-timeout="$KUBECTL_REQUEST_TIMEOUT" --kubeconfig "$SPOKE_KUBECONFIG" -n monitoring get prometheus -o yaml > "$d/spoke-prometheus-cr.yaml" 2>"$d/spoke-prometheus-cr.error" || true
     echo "querier_ok=${querier_ok} spoke_ok=${spoke_ok} pf_restarts=${pf_restarts}" > "$d/gate-state.txt"
     echo "gate evidence written to $d" >&2
   }
