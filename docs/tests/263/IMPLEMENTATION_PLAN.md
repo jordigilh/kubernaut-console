@@ -64,25 +64,27 @@ Verified against the current worktree (origin/main):
    addressable findings; then PR linked to #263, noting the #2796 dependency
    and merge-ordering constraint.
 
-## 3. Sequencing / verification gate
+## 3. Sequencing / verification gate — CLOSED (2026-12-08)
 
-kubernaut#2796 is unmerged. Before any contract-frozen claim, re-verify
-against `api/apifrontend/openapi/apifrontend-v1.yaml` on kubernaut **main**
-after #2796 merges, in this order:
+kubernaut#2796 **merged** (`433cda8fc` on kubernaut main). Gate re-verified
+against the merged spec and handler:
 
-1. **Hub record `cluster_id` shape (highest risk):** the console parser still
-   requires a non-empty `cluster_id` on every `ManagedResource` record
-   (`wireResource`), and the local-mode fixtures model hub-served records as
-   carrying a fleet-style name. If the merged spec/handler serves hub records
-   with an absent or empty `cluster_id`, **every local-mode read fails closed
-   as unavailable in production while the test suite stays green** — the
-   parser and fixtures must be adjusted to the merged shape before freeze.
-2. Parameter optionality (`required:false`, `minLength:0`, empty = hub) and
-   the queryless hub URL the adapters emit.
-3. Error semantics for a fleet cluster actually named `local` (ordinary fleet
-   routing, fail-closed; never hub fallback).
+1. **Hub record `cluster_id` shape — resolved:** merged main serves hub
+   records with `cluster_id: ""` (field required on the wire; empty = the
+   nameless hub; only FMC-dispatched fleet records carry a name). `wireResource`
+   now maps an empty `cluster_id` to `clusterId: undefined` (hub record) and
+   fails closed on an absent or non-string value; local-mode fixtures use the
+   merged hub shape; the Cluster field renders "Not applicable — hub cluster"
+   for hub records.
+2. **Parameter optionality — verified:** `ConsoleClusterID` on merged main is
+   `required: false`, `minLength: 0`, absent/empty = the hub — matches the
+   adapters' queryless hub URLs exactly.
+3. **Fail-closed routing — verified:** the merged spec text pins "a non-empty
+   identity that cannot be routed fails closed (never a hub fallback)" — a
+   fleet cluster actually named `local` gets ordinary fleet routing.
 
-The console PR lands with or after #2796, never before.
+The console PR may land once CI is green; the #184 live-lane spec flip lands
+with or after it, before the next live-lane dispatch.
 
 ## 4. Confidence score
 

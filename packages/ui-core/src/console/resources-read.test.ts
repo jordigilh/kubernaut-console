@@ -17,7 +17,9 @@ function jsonResponse(status: number, body: unknown): Response {
 
 const contractResource = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: "res-e2e-a",
-  cluster_id: "spoke-a",
+  // Merged #2796 shape: hub-served records carry an empty cluster_id (the
+  // hub has no name); fleet records carry the FMC-attributed cluster name.
+  cluster_id: "",
   group: "apps",
   version: "v1",
   kind: "Deployment",
@@ -36,6 +38,10 @@ const contractPage = (overrides: Record<string, unknown> = {}): Record<string, u
   next_cursor: "42",
   ...overrides,
 });
+
+// Fleet-shaped twin (merged #2796): FMC-served records carry the attributed
+// cluster name, unlike the hub's empty cluster_id.
+const fleetResource = (overrides: Record<string, unknown> = {}): Record<string, unknown> => contractResource({ cluster_id: "spoke-a", ...overrides });
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -64,7 +70,7 @@ describe("UT-CONSOLE-172-010: managed-resource list read", () => {
     expect(outcome.status).toBe("ready");
     expect(outcome.nextCursor).toBe("42");
     expect(outcome.data).toMatchObject({ kind: "list", observedAt: "2026-12-02T12:00:00Z", completeness: "complete" });
-    expect(outcome.data?.kind === "list" && outcome.data.resources[0]).toMatchObject({ id: "res-e2e-a", clusterId: "spoke-a", namespace: "prod" });
+    expect(outcome.data?.kind === "list" && outcome.data.resources[0]).toMatchObject({ id: "res-e2e-a", clusterId: undefined, namespace: "prod" });
   });
 
   it("sends the fleet cluster_id plus the cursor and a bounded limit on continuation requests", async () => {
@@ -169,7 +175,7 @@ describe("UT-CONSOLE-172-010: managed-resource list read", () => {
 
 describe("UT-CONSOLE-172-011: managed-resource detail read", () => {
   it("accepts a bare ManagedResource 200 and returns the record without envelope provenance", async () => {
-    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractResource()));
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, fleetResource()));
     const outcome = await readManagedResources({ kind: "detail", clusterId: "spoke-a", resourceId: "res-e2e-a" }, { fetchFn });
     expect(fetchFn.mock.calls[0][0]).toBe(`${MANAGED_RESOURCES_PATH}/res-e2e-a?cluster_id=spoke-a`);
     expect(outcome.status).toBe("ready");
@@ -202,7 +208,7 @@ describe("UT-CONSOLE-172-011: managed-resource detail read", () => {
   });
 
   it("encodes the opaque resource id without decoding or mutating it", async () => {
-    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractResource()));
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, fleetResource()));
     await readManagedResources({ kind: "detail", clusterId: "spoke-a", resourceId: "a.b~c-d" }, { fetchFn });
     expect(fetchFn.mock.calls[0][0]).toBe(`${MANAGED_RESOURCES_PATH}/a.b~c-d?cluster_id=spoke-a`);
   });
@@ -210,7 +216,7 @@ describe("UT-CONSOLE-172-011: managed-resource detail read", () => {
 
 describe("UT-CONSOLE-172-012: host wiring factory", () => {
   it("injects the bearer token through the host auth seam", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [fleetResource()] })));
     const read = createManagedResourcesRead({ getToken: () => "token-1", fetchImpl });
     const outcome = await read({ kind: "list", clusterId: "spoke-a" });
     expect(outcome.status).toBe("ready");
@@ -242,6 +248,22 @@ describe("UT-CONSOLE-172-013: shared ManagedResource wire parser", () => {
     const parsed = wireResource(contractResource({ namespace: undefined }));
     expect(parsed?.namespace).toBeUndefined();
   });
+
+  it("maps an empty cluster_id to the hub record (clusterId undefined) and a named one to fleet", () => {
+    // Merged #2796: hub-served records carry cluster_id: "" — the hub has
+    // no name; the field stays required on the wire. Whitespace-only maps to
+    // the hub too (pinned leniency: the merged upstream never emits it — the
+    // hub is the literal "" and fleet names are FMC-derived).
+    expect(wireResource(contractResource())?.clusterId).toBeUndefined();
+    expect(wireResource(contractResource({ cluster_id: "" }))?.clusterId).toBeUndefined();
+    expect(wireResource(contractResource({ cluster_id: "  " }))?.clusterId).toBeUndefined();
+    expect(wireResource(contractResource({ cluster_id: "prod-east" }))?.clusterId).toBe("prod-east");
+  });
+
+  it("fails closed on an absent or non-string cluster_id — the field is required on the wire", () => {
+    expect(wireResource(contractResource({ cluster_id: undefined }))).toBeNull();
+    expect(wireResource(contractResource({ cluster_id: 7 }))).toBeNull();
+  });
 });
 
 describe("UT-CONSOLE-172-014: remaining fail-closed branches", () => {
@@ -271,7 +293,7 @@ describe("UT-CONSOLE-172-014: remaining fail-closed branches", () => {
   });
 
   it("prefixes the base URL through the host factory", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [fleetResource()] })));
     const read = createManagedResourcesRead({ fetchImpl, baseUrl: "/proxy" });
     const outcome = await read({ kind: "list", clusterId: "spoke-a" });
     expect(outcome.status).toBe("ready");

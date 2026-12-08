@@ -13,7 +13,8 @@ const contractItem = (overrides: Record<string, unknown> = {}): Record<string, u
   id: "scope-item-1",
   resource: {
     id: "res-e2e-a",
-    cluster_id: "spoke-a",
+    // Merged #2796: hub-served records carry an empty cluster_id.
+    cluster_id: "",
     group: "apps",
     version: "v1",
     kind: "Deployment",

@@ -72,7 +72,7 @@ function ScopeFields({ resource }: { resource: ManagedResourceRecord }) {
     <p>API version: {resource.version}</p>
     <p>Name: {resource.name}</p>
     <p>Namespace: {resource.namespace ?? "Not applicable — cluster-scoped"}</p>
-    <p>Cluster: {resource.clusterId}</p>
+    <p>Cluster: {resource.clusterId ?? "Not applicable — hub cluster"}</p>
     <p>Effective scope: {scope.included ? "Managed" : "Not managed"}</p>
     <p>Scope source: {scope.source}</p>
     <p>Resource label: {scope.resourceLabel}</p>

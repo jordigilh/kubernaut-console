@@ -30,7 +30,7 @@ const readyScope = (overrides: Partial<PolicyScopeReadOutcome> = {}): PolicyScop
     items: [
       {
         id: "scope-item-1",
-        resource: { id: "res-1", clusterId: "spoke-a", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name: "api", scope: { included: true, resourceLabel: "true", namespaceLabel: "invalid", source: "resource-label", clusterScoped: false } },
+        resource: { id: "res-1", clusterId: undefined, group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name: "api", scope: { included: true, resourceLabel: "true", namespaceLabel: "invalid", source: "resource-label", clusterScoped: false } },
         currentPolicies: [{ type: "aiAnalysis", configMapName: "kubernaut-policy", configMapKey: "approval.rego", revision: `sha256:${"0".repeat(64)}`, threshold: { value: 0.62, source: "runtime-config", kind: "rego-approval" } }],
         historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a", "rule.b"], decision: "manual-review" }],
         inventoryLink: "/api/v1/console/inventory/managed-resources/res-1",

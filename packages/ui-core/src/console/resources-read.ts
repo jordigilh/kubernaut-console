@@ -47,7 +47,8 @@ export interface ManagedScopeRecord {
 
 export interface ManagedResourceRecord {
   id: string;
-  clusterId: string;
+  /** Fleet cluster name; undefined on hub-served records (the hub has no name — #263 / DD-AF-022 v2). */
+  clusterId: string | undefined;
   group: string;
   version: string;
   kind: string;
@@ -117,22 +118,23 @@ function wireScope(value: unknown): ManagedScopeRecord | null {
  * policy-scope adapter (PolicyScopeItem embeds the same schema). Returns null
  * for any malformed shape; callers fail closed.
  *
- * #263 verification gate: `cluster_id` is still required non-empty here. If
- * the merged kubernaut#2796 serves hub records with an absent/empty
- * cluster_id, this parser (and the local-mode fixtures) must be adjusted to
- * the merged spec before contract freeze — see
- * docs/tests/263/IMPLEMENTATION_PLAN.md §3.
+ * #263 / DD-AF-022 v2 (verified against merged kubernaut main, #2796): the
+ * field is required on the wire, but hub-served records carry an empty
+ * `cluster_id` — the hub has no name. An empty value maps to
+ * `clusterId: undefined` (hub record); a non-empty value is a fleet cluster
+ * name. An absent or non-string value is not this contract and fails closed.
  */
 export function wireResource(item: unknown): ManagedResourceRecord | null {
   if (!isRecord(item)) return null;
   const { id, cluster_id, group, version, kind, name, namespace, scope } = item;
   if (typeof id !== "string" || id.trim() === "") return null;
-  if (typeof cluster_id !== "string" || cluster_id.trim() === "") return null;
+  if (typeof cluster_id !== "string") return null;
+  const clusterId = cluster_id.trim() === "" ? undefined : cluster_id;
   if (typeof group !== "string" || typeof version !== "string" || typeof kind !== "string" || typeof name !== "string") return null;
   if (namespace !== undefined && typeof namespace !== "string") return null;
   const parsedScope = wireScope(scope);
   if (parsedScope === null) return null;
-  return { id, clusterId: cluster_id, group, version, kind, namespace: optionalString(namespace), name, scope: parsedScope };
+  return { id, clusterId, group, version, kind, namespace: optionalString(namespace), name, scope: parsedScope };
 }
 
 function wireFreshness(value: unknown): { state: string; asOf: string } | null {

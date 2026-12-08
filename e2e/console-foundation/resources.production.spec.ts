@@ -82,7 +82,7 @@ test("a served deploymentMode flips the topology gate and issues the live read w
       freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" },
       completeness: "complete",
       items: [{
-        id: "res-e2e-a", cluster_id: "spoke-a", group: "apps", version: "v1", kind: "Deployment",
+        id: "res-e2e-a", cluster_id: "", group: "apps", version: "v1", kind: "Deployment",
         name: "api", namespace: "prod",
         scope: { included: true, resource_label: "true", namespace_label: "true", source: "resource-label", cluster_scoped: false },
       }],

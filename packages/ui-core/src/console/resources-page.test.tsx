@@ -26,7 +26,7 @@ function renderPage(path: string, props: Partial<Parameters<typeof ResourcesPage
   return navigate;
 }
 
-const listRecord = (id: string, name: string) => ({ id, clusterId: "spoke-a", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name, scope: { included: true, resourceLabel: "true", namespaceLabel: "true", source: "resource-label", clusterScoped: false } });
+const listRecord = (id: string, name: string) => ({ id, clusterId: undefined, group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name, scope: { included: true, resourceLabel: "true", namespaceLabel: "true", source: "resource-label", clusterScoped: false } });
 
 const listPage = (resources: ReturnType<typeof listRecord>[], nextCursor?: string): ResourcesReadOutcome => ({
   status: "ready",
@@ -59,6 +59,8 @@ describe("UT-CONSOLE-172-020: live managed-resource list", () => {
     // #263 / DD-AF-022 v2: local topology addresses the hub by omitting
     // cluster_id entirely — never a `local` default.
     expect(readResources).toHaveBeenCalledWith({ kind: "list" });
+    // Hub-served records carry no cluster identity; the field says so honestly.
+    expect(screen.getAllByText("Cluster: Not applicable — hub cluster")).toHaveLength(2);
     expect(screen.getByText(/Effective scope: Managed/)).toBeInTheDocument();
     expect(screen.getByText(/Effective scope: Not managed/)).toBeInTheDocument();
     expect(screen.getAllByText(/Scope source: resource-label/)).toHaveLength(2);
