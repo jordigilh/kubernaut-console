@@ -601,10 +601,22 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
   const rarReadLosses = (read: ApprovalReadState<ApprovalRarEvidencePage>): readonly string[] =>
     read.status === "partial" ? read.missingFields : [];
 
+  /**
+   * Action affordance for a data page that reports more evidence (has_more
+   * or truncated) without a usable continuation cursor: paging cannot
+   * continue, so the retry button (rendered with continuationMessage)
+   * re-reads from offset 0. Deliberately action-focused — the mapper's
+   * message already names the loss; this names the way forward.
+   */
+  const uncontinuableRarNote = (page: ApprovalRarEvidencePage): string | undefined =>
+    (page.hasMore || page.truncated) && page.nextCursor === null
+      ? "Pagination cannot continue from this page. The loaded rows remain; retry re-reads the evidence from the beginning."
+      : undefined;
+
   /** First-page panel: rows are the page's events, deduped within the page. */
   const initialRarPanel = (read: ApprovalReadState<ApprovalRarEvidencePage>): RarEvidencePanelState => {
     if (read.status === "ready" || read.status === "partial" || read.status === "stale") {
-      return { read, rows: dedupeRarRows(read.data.events), loadingMore: false, retrying: false, losses: rarReadLosses(read) };
+      return { read, rows: dedupeRarRows(read.data.events), loadingMore: false, retrying: false, losses: rarReadLosses(read), continuationMessage: uncontinuableRarNote(read.data) };
     }
     return { read, rows: [], loadingMore: false, retrying: false, losses: [] };
   };
@@ -634,7 +646,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         const losses = sameInstance
           ? [...current.panel.losses, ...rarReadLosses(read)].filter((loss, index, all) => all.indexOf(loss) === index)
           : rarReadLosses(read);
-        return { token, panel: { read, rows, loadingMore: false, retrying: false, losses } };
+        return { token, panel: { read, rows, loadingMore: false, retrying: false, losses, continuationMessage: uncontinuableRarNote(read.data) } };
       }
       if (sameInstance && (current.panel.read.status === "ready" || current.panel.read.status === "partial" || current.panel.read.status === "stale")) {
         const message = "message" in read && typeof read.message === "string" ? read.message : "The RAR evidence could not be re-read.";
@@ -657,7 +669,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         // silently clear a prior page's named loss while the accumulated
         // list stays incomplete.
         const losses = [...current.panel.losses, ...rarReadLosses(read)].filter((loss, index, all) => all.indexOf(loss) === index);
-        return { token, panel: { read, rows: dedupeRarRows(merged), loadingMore: false, retrying: false, losses } };
+        return { token, panel: { read, rows: dedupeRarRows(merged), loadingMore: false, retrying: false, losses, continuationMessage: uncontinuableRarNote(read.data) } };
       }
       if (read.status === "empty") {
         // An empty continuation is the normal end of paging, not a failure:

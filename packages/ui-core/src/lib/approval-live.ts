@@ -394,8 +394,12 @@ interface RarEvidencePaging {
 }
 
 function mapRarEvidencePaging(value: unknown): RarEvidencePaging | null {
-  if (!value || typeof value !== "object") return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
+  // An object carrying none of the recognized paging keys is not paging
+  // metadata: mapping it would present malformed metadata as a terminal
+  // successful read, so it fails visible as an unreadable response instead.
+  if (!("has_more" in record) && !("next_cursor" in record) && !("total" in record)) return null;
   const nextCursor = asNullableString(record.next_cursor);
   const hasMore = record.has_more === true;
   // SI-10: a malformed server cursor is never stored as an offerable

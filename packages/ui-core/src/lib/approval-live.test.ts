@@ -864,3 +864,18 @@ describe("approval-live readRarEvidence byte-trimmed final page (frozen F1)", ()
     expect(state.missingFields).toContain("rarEvidence.nextCursor (absent while more evidence exists)");
   });
 });
+
+describe("approval-live readRarEvidence paging metadata shape validation", () => {
+  it.each([
+    ["an array", []],
+    ["an empty object", {}],
+    ["an object with no recognized paging keys", { foo: 1 }],
+  ])("rejects %s as paging metadata, failing visible instead of a terminal ready read", async (_name, paging) => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({ paging }))) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("unavailable");
+    if (state.status === "unavailable") expect(state.message).toContain("unreadable response");
+  });
+});

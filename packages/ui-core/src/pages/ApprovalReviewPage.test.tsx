@@ -1614,3 +1614,88 @@ describe("ApprovalReviewPage RAR evidence no-progress guard loss retention", () 
     expect(screen.queryByTestId("rar-evidence-load-more")).not.toBeInTheDocument();
   });
 });
+
+describe("ApprovalReviewPage RAR evidence CodeRabbit round-3 fixes", () => {
+  it("offers retry for a non-continuable first page (has_more without a cursor), keeping rows through a failed retry", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => {
+        call += 1;
+        if (call === 1) {
+          // First page: more evidence exists, no usable cursor (dead end).
+          return Promise.resolve({
+            status: "partial" as const,
+            data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: null, total: 40 }),
+            missingFields: ["rarEvidence.nextCursor (absent while more evidence exists)"],
+            observedAt: "2026-12-01T10:05:00Z",
+            message: "The server reports more evidence exists but did not supply a continuation cursor, so no further pages can be loaded.",
+          });
+        }
+        return Promise.resolve({ status: "unavailable" as const, message: "The RAR evidence could not be re-read." });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    // No cursor: no Load-more, but the retry affordance is explicit.
+    expect(screen.queryByTestId("rar-evidence-load-more")).not.toBeInTheDocument();
+    const note = screen.getByTestId("rar-evidence-continuation-note");
+    expect(note).toHaveTextContent("Pagination cannot continue from this page");
+    fireEvent.click(screen.getByTestId("rar-evidence-retry"));
+    // A failed retry keeps the rows and names the failure.
+    await waitFor(() => expect(screen.getByTestId("rar-evidence-continuation-note")).toHaveTextContent("could not be re-read"));
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+  });
+
+  it("keeps valid-cursor pages loadable without a retry button", async () => {
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => Promise.resolve({
+        status: "partial" as const,
+        data: rarPage([rarEvent("evt-1")], { truncated: true, hasMore: false, nextCursor: "20", total: 40 }),
+        missingFields: ["rarEvidence.truncated (page trimmed server-side to fit the output cap)"],
+        observedAt: "2026-12-01T10:05:00Z",
+        message: "This evidence page was trimmed server-side to fit the tool-output cap.",
+      }),
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-load-more")).toBeInTheDocument();
+    expect(screen.queryByTestId("rar-evidence-retry")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("rar-evidence-continuation-note")).not.toBeInTheDocument();
+  });
+
+  it("sets the note when a continuation page dead-ends, and clears it on a later clean re-read", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: (_requestId: string, cursor?: string) => {
+        call += 1;
+        if (call === 1) return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" });
+        if (call === 2) {
+          expect(cursor).toBe("25");
+          // Continuation page itself dead-ends: more evidence, no cursor.
+          return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-2")], { hasMore: true, nextCursor: null, total: 40 }), observedAt: "2026-12-01T10:06:00Z" });
+        }
+        // A successful re-read yields a continuable page: the note must
+        // clear and Load-more must return.
+        return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1"), rarEvent("evt-3")], { hasMore: true, nextCursor: "10", total: 40 }), observedAt: "2026-12-01T10:20:00Z" });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("rar-evidence-load-more"));
+    // The dead-ended continuation sets the note via the continuation branch.
+    expect(await screen.findByTestId("rar-evidence-evt-2")).toBeInTheDocument();
+    expect(screen.getByTestId("rar-evidence-continuation-note")).toHaveTextContent("Pagination cannot continue from this page");
+    expect(screen.queryByTestId("rar-evidence-load-more")).not.toBeInTheDocument();
+    // A successful retry with a continuable page clears the note (the seed
+    // replaces the message from the fresh page) and re-offers paging.
+    fireEvent.click(screen.getByTestId("rar-evidence-retry"));
+    expect(await screen.findByTestId("rar-evidence-evt-3")).toBeInTheDocument();
+    expect(screen.queryByTestId("rar-evidence-continuation-note")).not.toBeInTheDocument();
+    expect(screen.getByTestId("rar-evidence-load-more")).toBeInTheDocument();
+  });
+});
