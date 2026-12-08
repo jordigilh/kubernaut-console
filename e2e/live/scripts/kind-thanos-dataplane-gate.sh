@@ -88,12 +88,13 @@ fixture_alerts_in_query_json() {
 }
 
 main() {
-  local HUB_KUBECONFIG="" SPOKE_KUBECONFIG="" TIMEOUT_SECONDS=300
+  local HUB_KUBECONFIG="" SPOKE_KUBECONFIG="" TIMEOUT_SECONDS=300 DIAGNOSTICS_DIR=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --hub-kubeconfig) HUB_KUBECONFIG="${2:-}"; shift 2 ;;
       --spoke-kubeconfig) SPOKE_KUBECONFIG="${2:-}"; shift 2 ;;
       --timeout-seconds) TIMEOUT_SECONDS="${2:-}"; shift 2 ;;
+      --diagnostics-dir) DIAGNOSTICS_DIR="${2:-}"; shift 2 ;;
       *) echo "$MODE_USAGE" >&2; exit 2 ;;
     esac
   done
@@ -161,6 +162,26 @@ main() {
   ensure_pf querier_pf_pid "$HUB_KUBECONFIG" thanos-querier-svc 19099
   ensure_pf spoke_pf_pid "$SPOKE_KUBECONFIG" prometheus-svc 19098
 
+  # Run 48055157113 postmortem hook: a failure leaves nothing to inspect
+  # (the lane tears its clusters down), so dump the raw evidence both
+  # endpoints served plus the spoke's rule objects. Without this, a
+  # "spoke also lacks them" verdict cannot distinguish rules-not-loaded
+  # from alerts-not-firing from a dead port-forward after the fact.
+  dump_evidence() {
+    [[ -n "$DIAGNOSTICS_DIR" ]] || return 0
+    mkdir -p "$DIAGNOSTICS_DIR" 2>/dev/null || return 0
+    local d="$DIAGNOSTICS_DIR/thanos-gate"
+    mkdir -p "$d" 2>/dev/null || return 0
+    curl -sf "${SPOKE_PROM_API}/api/v1/rules" -o "$d/spoke-rules.json" 2>/dev/null || true
+    curl -sf -G "${SPOKE_PROM_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/spoke-alerts-query.json" 2>/dev/null || true
+    curl -sf "${QUERIER_API}/api/v1/rules" -o "$d/querier-rules.json" 2>/dev/null || true
+    curl -sf -G "${QUERIER_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/querier-alerts-query.json" 2>/dev/null || true
+    kubectl --kubeconfig "$SPOKE_KUBECONFIG" get prometheusrules -A -o yaml > "$d/spoke-prometheusrules.yaml" 2>"$d/spoke-prometheusrules.error" || true
+    kubectl --kubeconfig "$SPOKE_KUBECONFIG" -n monitoring get prometheus -o yaml > "$d/spoke-prometheus-cr.yaml" 2>"$d/spoke-prometheus-cr.error" || true
+    echo "querier_ok=${querier_ok} spoke_ok=${spoke_ok} pf_restarts=${pf_restarts}" > "$d/gate-state.txt"
+    echo "gate evidence written to $d" >&2
+  }
+
   local querier_ok="no" spoke_ok="no"
   local deadline=$(( SECONDS + TIMEOUT_SECONDS ))
   while (( SECONDS < deadline )); do
@@ -183,6 +204,8 @@ main() {
     echo "[PASS] Thanos querier serves spoke fixture alerts (data plane propagated)"
     exit 0
   fi
+
+  dump_evidence
 
   if [[ "$spoke_ok" == "yes" ]]; then
     echo "[FAIL] Thanos querier has no spoke fixture alerts after ${TIMEOUT_SECONDS}s — SPOKE Prometheus HAS them: the thanos bridge (sidecar->store->querier) is not propagating cross-cluster (kubernaut#2787 mechanism 2)${pf_note}" >&2
