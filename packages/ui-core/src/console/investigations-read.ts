@@ -44,7 +44,7 @@ const RR_ID_PATTERN = /^[a-z0-9._-]+$/;
 const RR_ID_MAX_LENGTH = 253;
 
 /** True for a well-formed case reference; bare dot segments are excluded. */
-function validCaseReference(id: string): boolean {
+export function validCaseReference(id: string): boolean {
   return RR_ID_PATTERN.test(id) && id.length <= RR_ID_MAX_LENGTH && id !== "." && id !== "..";
 }
 /** Canonical remediation phases (OpenAPI enum on both the summary and the lifecycle). */

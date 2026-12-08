@@ -48,7 +48,7 @@ export type { FixtureInvestigationsProps } from "./console/fixture-investigation
 // #171: production Investigations screens + live recorded-investigation reads.
 export { InvestigationsPage } from "./console/investigations-page";
 export type { InvestigationsPageProps, InvestigationsReadService } from "./console/investigations-page";
-export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE, INVESTIGATIONS_CASES_PATH } from "./console/investigations-read";
+export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE, INVESTIGATIONS_CASES_PATH, validCaseReference } from "./console/investigations-read";
 export { fenceInvestigationsReadService } from "./lib/investigations-auth-fence";
 export type { FencedInvestigationsReadService } from "./lib/investigations-auth-fence";
 export type { InvestigationsReadFactoryOptions, InvestigationListRead, InvestigationCaseRead, InvestigationCaseRow, InvestigationCaseRecord, InvestigationTargetScope, InvestigationAlertScope, InvestigationAlertSummary, InvestigationWorkspaceRead } from "./console/investigations-read";

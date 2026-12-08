@@ -292,16 +292,19 @@ function approvalsSessionKey(snapshot: ApprovalsSessionSnapshot): string {
  * pending-upstream-contract reason for a read that exists but is fenced, so
  * the withdrawn seam resolves to an honest auth-denied outcome (data-free,
  * non-retryable) instead — the same denied semantics the investigations
- * screens use for auth loss.
+ * screens use for auth loss. The seam is a single module-level function with
+ * a single outcome object: useReadOutcome keys its fetch lifecycle on read
+ * identity, so a fresh closure per render would reset the panel to loading
+ * on every unrelated ConsoleApp re-render (theme toggle, snapshot message).
  */
+const WITHDRAWN_OVERVIEW_READ_OUTCOME: OverviewReadOutcome = {
+  status: "forbidden",
+  message: "Authentication is required for overview reads; no attention data is shown.",
+};
+const withdrawnRead = () => Promise.resolve(WITHDRAWN_OVERVIEW_READ_OUTCOME);
 function withdrawnOverviewRead(overviewRead: (() => Promise<OverviewReadOutcome>) | undefined): (() => Promise<OverviewReadOutcome>) | undefined {
-  if (overviewRead === undefined) return undefined;
-  return () => Promise.resolve({
-    status: "forbidden",
-    message: "Authentication is required for overview reads; no attention data is shown.",
-  });
+  return overviewRead === undefined ? undefined : withdrawnRead;
 }
-
 
 /** Live approvals session surface handed down by the host (#163). */
 export interface ApprovalsSessionProps {

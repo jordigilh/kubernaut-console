@@ -41,6 +41,7 @@ import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { screenHeadings } from "./screen-content";
 import { useReadOutcome } from "./use-read-outcome";
 import { plainClick } from "./plain-click";
+import { validCaseReference } from "./investigations-read";
 import {
   OVERVIEW_PENDING_CONTRACT_MESSAGE,
   OVERVIEW_UPSTREAM_ISSUE,
@@ -48,16 +49,6 @@ import {
   type OverviewReadOutcome,
 } from "./overview-read";
 import type { NavigationId, Topology } from "./registry";
-
-/**
- * Exact-identity guard for a recorded case reference: only the conservative
- * remediation-case identifier shape may format into a route. A caseId the
- * host read recorded with path/query characters (`/`, `?`, `#`) produces no
- * link at all — it must never navigate to a different identity.
- */
-function validCaseReference(id: string): boolean {
-  return /^[a-z0-9._-]+$/.test(id) && id.length <= 253 && id !== "." && id !== "..";
-}
 
 export interface OverviewPageProps {
   route: ConsoleRoute;
@@ -74,10 +65,13 @@ export interface OverviewPageProps {
 }
 
 function AttentionLink({ record, navigate }: { record: OverviewAttentionRecord; navigate: (path: string) => void }) {
-  // Exact-identity rule: a caseId outside the conservative identifier shape
-  // renders no link rather than a route to some other record.
-  if (!record.caseId || !record.caseId.trim() || !validCaseReference(record.caseId)) return null;
-  const path = formatConsoleRoute("investigations.case", { caseId: record.caseId });
+  // Exact-identity rule: a caseId outside the shared remediation-case
+  // identifier shape (investigations-read's validCaseReference, trim-then-
+  // validate parity with the case reads) renders no link rather than a route
+  // to some other record.
+  const caseId = record.caseId?.trim();
+  if (!caseId || !validCaseReference(caseId)) return null;
+  const path = formatConsoleRoute("investigations.case", { caseId });
   return (
     <a
       href={path}
@@ -88,7 +82,7 @@ function AttentionLink({ record, navigate }: { record: OverviewAttentionRecord; 
         }
       }}
     >
-      Open case {record.caseId}
+      Open case {caseId}
     </a>
   );
 }
@@ -142,6 +136,10 @@ export function OverviewScreen({ route, access, navigate, topology, readOverview
     ? { status: "unavailable", message: OVERVIEW_PENDING_CONTRACT_MESSAGE }
     : outcome;
   const data = effective.attention;
+  // data-live semantics (investigations-page precedent): "a host read is
+  // wired for this screen", NOT "data is live right now" — while the session
+  // fence withdraws a wired read the screen honestly renders its denied
+  // state under this attribute.
   return (
     <section
       className="kn-console-screen kn-overview"
