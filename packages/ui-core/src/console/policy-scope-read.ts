@@ -11,7 +11,10 @@
 // The client never special-cases non-local clusters: the server owns
 // 403 forbidden (non-local namespace-list SAR denial) and state-only
 // unavailable (non-local policy-scope listing is unsupported this release).
-// This adapter never retries, caches, or falls back.
+// `cluster_id` is optional on the request (DD-AF-022 v2, #263 /
+// kubernaut#2796): absent or empty addresses the hub cluster, which has no
+// name and no token; local mode omits the parameter entirely. This adapter
+// never retries, caches, or falls back.
 
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
@@ -70,7 +73,8 @@ export interface PolicyScopeListData {
 }
 
 export interface PolicyScopeRequest {
-  clusterId: string;
+  /** Fleet cluster selection; absent or empty addresses the hub (#263). */
+  clusterId?: string;
   cursor?: string;
   limit?: number;
 }
@@ -190,22 +194,29 @@ function outcome(status: ReadStatus, message?: string, data?: PolicyScopeListDat
 }
 
 /**
- * Read the policy-scope projection through the frozen #2584 contract. The
- * caller supplies the fetch function (the host wraps its own auth seam) and a
- * non-empty clusterId — this adapter never defaults one. It never retries,
- * caches, or falls back; a failed read is an honest fail-closed read state.
+ * Read the policy-scope projection through the #2584/#263 contract. The
+ * caller supplies the fetch function (the host wraps its own auth seam) and
+ * either a non-empty clusterId (fleet routing) or none at all (the hub) —
+ * this adapter never defaults one. It never retries, caches, or falls back;
+ * a failed read is an honest fail-closed read state.
  */
 export async function readPolicyScope(
   request: PolicyScopeRequest,
   options: { fetchFn?: FetchFn; timeoutMs?: number } = {},
 ): Promise<PolicyScopeReadOutcome> {
-  if (request.clusterId.trim() === "") {
+  // A present-but-blank clusterId (e.g. whitespace) is neither a valid fleet
+  // selection nor the honest hub omission: it fails closed rather than being
+  // silently rerouted to the hub.
+  if (request.clusterId !== undefined && request.clusterId !== "" && request.clusterId.trim() === "") {
     return outcome("missing", "A cluster context is required for the policy-scope read.");
   }
   const params = new URLSearchParams();
-  params.set("cluster_id", request.clusterId);
+  // Absent or empty clusterId is the hub (DD-AF-022 v2): the parameter is
+  // omitted entirely, never sent as an empty value.
+  if (request.clusterId !== undefined && request.clusterId !== "") params.set("cluster_id", request.clusterId);
   if (request.cursor !== undefined) params.set("cursor", request.cursor);
   if (request.limit !== undefined) params.set("limit", String(Math.min(Math.max(1, request.limit), MAX_LIMIT)));
+  const query = params.toString();
   const controller = new AbortController();
   const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_POLICY_SCOPE_TIMEOUT_MS);
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -222,7 +233,7 @@ export async function readPolicyScope(
     let response: Response;
     try {
       response = await Promise.race([
-        (options.fetchFn ?? fetch)(`${POLICY_SCOPE_PATH}?${params.toString()}`, {
+        (options.fetchFn ?? fetch)(query === "" ? POLICY_SCOPE_PATH : `${POLICY_SCOPE_PATH}?${query}`, {
           method: "GET",
           headers: { Accept: "application/json" },
           credentials: "same-origin",

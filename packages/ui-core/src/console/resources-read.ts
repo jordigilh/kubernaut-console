@@ -12,8 +12,11 @@
 //   - the detail 200 body is a bare ManagedResource record (no envelope, no
 //     observed_at/freshness), so detail validates the record shape strictly
 //     and renders no read-time provenance;
-//   - `cluster_id` is required on every request. The caller (the page) owns
-//     the topology gate and never defaults an absent cluster to `local`.
+//   - `cluster_id` is optional on every request (DD-AF-022 v2, #263 /
+//     kubernaut#2796): absent or empty addresses the hub cluster, which has
+//     no name and no token. The caller (the page) owns the topology gate
+//     and never defaults an absent cluster to a named one — local mode
+//     omits the parameter entirely rather than sending `cluster_id=local`.
 //
 // The wire shape is validated strictly: a malformed or unexpected body fails
 // closed as unavailable, never as ready-with-partial-data. The client never
@@ -44,7 +47,8 @@ export interface ManagedScopeRecord {
 
 export interface ManagedResourceRecord {
   id: string;
-  clusterId: string;
+  /** Fleet cluster name; undefined on hub-served records (the hub has no name — #263 / DD-AF-022 v2). */
+  clusterId: string | undefined;
   group: string;
   version: string;
   kind: string;
@@ -54,8 +58,8 @@ export interface ManagedResourceRecord {
 }
 
 export type ResourcesRequest =
-  | { kind: "list"; clusterId: string; cursor?: string; limit?: number }
-  | { kind: "detail"; clusterId: string; resourceId: string };
+  | { kind: "list"; clusterId?: string; cursor?: string; limit?: number }
+  | { kind: "detail"; clusterId?: string; resourceId: string };
 
 export interface ResourcesListData {
   kind: "list";
@@ -113,17 +117,24 @@ function wireScope(value: unknown): ManagedScopeRecord | null {
  * Strict wire parser for the ManagedResource schema, shared with the
  * policy-scope adapter (PolicyScopeItem embeds the same schema). Returns null
  * for any malformed shape; callers fail closed.
+ *
+ * #263 / DD-AF-022 v2 (verified against merged kubernaut main, #2796): the
+ * field is required on the wire, but hub-served records carry an empty
+ * `cluster_id` — the hub has no name. An empty value maps to
+ * `clusterId: undefined` (hub record); a non-empty value is a fleet cluster
+ * name. An absent or non-string value is not this contract and fails closed.
  */
 export function wireResource(item: unknown): ManagedResourceRecord | null {
   if (!isRecord(item)) return null;
   const { id, cluster_id, group, version, kind, name, namespace, scope } = item;
   if (typeof id !== "string" || id.trim() === "") return null;
-  if (typeof cluster_id !== "string" || cluster_id.trim() === "") return null;
+  if (typeof cluster_id !== "string") return null;
+  const clusterId = cluster_id.trim() === "" ? undefined : cluster_id;
   if (typeof group !== "string" || typeof version !== "string" || typeof kind !== "string" || typeof name !== "string") return null;
   if (namespace !== undefined && typeof namespace !== "string") return null;
   const parsedScope = wireScope(scope);
   if (parsedScope === null) return null;
-  return { id, clusterId: cluster_id, group, version, kind, namespace: optionalString(namespace), name, scope: parsedScope };
+  return { id, clusterId, group, version, kind, namespace: optionalString(namespace), name, scope: parsedScope };
 }
 
 function wireFreshness(value: unknown): { state: string; asOf: string } | null {
@@ -165,30 +176,40 @@ function outcome(status: ReadStatus, message?: string, data?: ResourcesReadData,
   return { status, message, data, nextCursor };
 }
 
-function listQueryString(request: { clusterId: string; cursor?: string; limit?: number }): string {
+function listQueryString(request: { clusterId?: string; cursor?: string; limit?: number }): string {
   const params = new URLSearchParams();
-  params.set("cluster_id", request.clusterId);
+  // Absent or empty clusterId is the hub (DD-AF-022 v2): the parameter is
+  // omitted entirely, never sent as an empty value.
+  if (request.clusterId !== undefined && request.clusterId !== "") params.set("cluster_id", request.clusterId);
   if (request.cursor !== undefined) params.set("cursor", request.cursor);
   if (request.limit !== undefined) params.set("limit", String(Math.min(Math.max(1, request.limit), MAX_LIMIT)));
   return params.toString();
 }
 
 /**
- * Read the managed-resource inventory through the frozen #2584 contract. The
- * caller supplies the fetch function (the host wraps its own auth seam) and a
- * non-empty clusterId — this adapter never defaults one. It never retries,
- * caches, or falls back; a failed read is an honest fail-closed read state.
+ * Read the managed-resource inventory through the #2584/#263 contract. The
+ * caller supplies the fetch function (the host wraps its own auth seam) and
+ * either a non-empty clusterId (fleet routing) or none at all (the hub) —
+ * this adapter never defaults one. It never retries, caches, or falls back;
+ * a failed read is an honest fail-closed read state.
  */
 export async function readManagedResources(
   request: ResourcesRequest,
   options: { fetchFn?: FetchFn; timeoutMs?: number } = {},
 ): Promise<ResourcesReadOutcome> {
-  if (request.clusterId.trim() === "") {
+  // A present-but-blank clusterId (e.g. whitespace) is neither a valid fleet
+  // selection nor the honest hub omission: it fails closed rather than being
+  // silently rerouted to the hub.
+  if (request.clusterId !== undefined && request.clusterId !== "" && request.clusterId.trim() === "") {
     return outcome("missing", "A cluster context is required for the managed-resource read.");
   }
+  const listQuery = listQueryString(request);
+  const detailQuery = listQueryString({ clusterId: request.clusterId });
   const path = request.kind === "list"
-    ? `${MANAGED_RESOURCES_PATH}?${listQueryString(request)}`
-    : `${MANAGED_RESOURCES_PATH}/${encodeURIComponent(request.resourceId)}?${new URLSearchParams({ cluster_id: request.clusterId }).toString()}`;
+    ? listQuery === "" ? MANAGED_RESOURCES_PATH : `${MANAGED_RESOURCES_PATH}?${listQuery}`
+    : detailQuery === ""
+      ? `${MANAGED_RESOURCES_PATH}/${encodeURIComponent(request.resourceId)}`
+      : `${MANAGED_RESOURCES_PATH}/${encodeURIComponent(request.resourceId)}?${detailQuery}`;
   const controller = new AbortController();
   const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_RESOURCES_TIMEOUT_MS);
   let timeoutId: ReturnType<typeof setTimeout> | undefined;

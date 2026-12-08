@@ -23,7 +23,7 @@ This is the current normative interpretation of recorded user decisions. IDs bel
 | N01 | ≤699px: permitted Approvals and Investigations directly accessible; secondary destinations under More. | User authorized navigation-only draft, then tested and said “done, it works”. No measured-usage claim or fabricated urgency totals. |
 | N02 | >699px: Operate / Explore / Manage groups in the existing sidebar. More uses two groups in columns≥360px and stacks below360px. | Same accepted navigation study. Same route destinations and scope, not a parallel application. |
 | N03 | Navigation is permission-scoped. Approval-only does not require investigation/catalog/general-audit access. | Existing fixture boundary is a study, not server RBAC implementation. |
-| N04 | Clusters depends on authoritative fleet mode, not count. Local omits it; unknown does not mean local. | One visible cluster remains fleet. Shared inventory is not duplicated per cluster. |
+| N04 | Clusters depends on authoritative fleet mode, not count. Local omits it; unknown does not mean local. | One visible cluster remains fleet. Shared inventory is not duplicated per cluster. Local-mode reads address the hub with no `cluster_id` at all (#263 / DD-AF-022 v2). |
 
 ## Independent approval and workflow context
 

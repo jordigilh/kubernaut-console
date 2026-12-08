@@ -30,10 +30,10 @@ const readyScope = (overrides: Partial<PolicyScopeReadOutcome> = {}): PolicyScop
     items: [
       {
         id: "scope-item-1",
-        resource: { id: "res-1", clusterId: "local", group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name: "api", scope: { included: true, resourceLabel: "true", namespaceLabel: "invalid", source: "resource-label", clusterScoped: false } },
+        resource: { id: "res-1", clusterId: undefined, group: "apps", version: "v1", kind: "Deployment", namespace: "prod", name: "api", scope: { included: true, resourceLabel: "true", namespaceLabel: "invalid", source: "resource-label", clusterScoped: false } },
         currentPolicies: [{ type: "aiAnalysis", configMapName: "kubernaut-policy", configMapKey: "approval.rego", revision: `sha256:${"0".repeat(64)}`, threshold: { value: 0.62, source: "runtime-config", kind: "rego-approval" } }],
         historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a", "rule.b"], decision: "manual-review" }],
-        inventoryLink: "/api/v1/console/inventory/managed-resources/res-1?cluster_id=local",
+        inventoryLink: "/api/v1/console/inventory/managed-resources/res-1",
       },
     ],
     observedAt: "2026-12-02T12:00:00Z",
@@ -53,7 +53,9 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
     renderScopePage("/policies/scope", { readPolicyScope });
     await waitFor(() => expect(screen.getByText("Scope policy")).toBeInTheDocument());
-    expect(readPolicyScope).toHaveBeenCalledWith({ clusterId: "local" });
+    // #263 / DD-AF-022 v2: local topology addresses the hub by omitting
+    // cluster_id entirely — never a `local` default.
+    expect(readPolicyScope).toHaveBeenCalledWith({});
     expect(screen.getByText(/Effective scope: Managed/)).toBeInTheDocument();
     expect(screen.getByText(/Scope source: resource-label/)).toBeInTheDocument();
     expect(screen.getByText(/Resource label: true/)).toBeInTheDocument();
@@ -67,13 +69,13 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     expect(screen.getByText(/Source: policy-scope read · Observed: 2026-12-02T12:00:00Z/)).toBeInTheDocument();
   });
 
-  it("navigates to the inventory through the console route, keeping the cluster context", async () => {
+  it("navigates to the inventory through the console route, hub context carrying no cluster filter", async () => {
     const readPolicyScope = vi.fn().mockResolvedValue(readyScope());
     const { navigate } = renderScopePage("/policies/scope", { readPolicyScope });
     await waitFor(() => expect(screen.getByRole("link", { name: "Open inventory record api" })).toBeInTheDocument());
-    expect(screen.getByRole("link", { name: "Open inventory record api" })).toHaveAttribute("href", "/resources/res-1?cluster=local");
+    expect(screen.getByRole("link", { name: "Open inventory record api" })).toHaveAttribute("href", "/resources/res-1");
     fireEvent.click(screen.getByRole("link", { name: "Open inventory record api" }));
-    expect(navigate).toHaveBeenCalledWith("/resources/res-1?cluster=local");
+    expect(navigate).toHaveBeenCalledWith("/resources/res-1");
     // The server-supplied link is displayed as provenance, not fetched.
     expect(screen.getByText(/Authorized inventory link: \/api\/v1\/console\/inventory\/managed-resources\/res-1/)).toBeInTheDocument();
   });
@@ -176,7 +178,7 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
       fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument());
-    expect(readPolicyScope).toHaveBeenLastCalledWith({ clusterId: "local", cursor: "3" });
+    expect(readPolicyScope).toHaveBeenLastCalledWith({ cursor: "3" });
   });
 
   it("does not issue a second read while a follow-up page is appending", async () => {
@@ -191,6 +193,36 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Loading…" })).toBeDisabled());
     fireEvent.click(screen.getByRole("button", { name: "Loading…" }));
     expect(readPolicyScope).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a whitespace-only cluster filter in local mode — present-but-blank never becomes the hub", async () => {
+    const readPolicyScope = vi.fn();
+    renderScopePage("/policies/scope?cluster=%20", { readPolicyScope });
+    expect(screen.getByText(/A cluster filter cannot be applied in local mode\./)).toBeInTheDocument();
+    expect(readPolicyScope).not.toHaveBeenCalled();
+  });
+
+  it("rejects an explicit cluster filter in local mode, issuing no request", async () => {
+    // A named selection never silently becomes the hub (N04, both
+    // directions): the out-of-scope filter is rejected honestly.
+    const readPolicyScope = vi.fn();
+    renderScopePage("/policies/scope?cluster=spoke-a", { readPolicyScope });
+    expect(screen.getByText(/A cluster filter cannot be applied in local mode\./)).toBeInTheDocument();
+    expect(readPolicyScope).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Effective scope:/)).not.toBeInTheDocument();
+  });
+
+  it("passes a whitespace-only fleet filter through to the adapter unchanged — no page-side hub coercion", async () => {
+    // Pins the round-2 bidirectional rule: the page never trims a
+    // present-but-blank selection into an absent one (which would silently
+    // reroute to the hub); the adapter owns the fail-closed missing state.
+    const readPolicyScope = vi.fn().mockResolvedValue({ status: "missing", message: "A cluster context is required for the policy-scope read." } as PolicyScopeReadOutcome);
+    renderScopePage("/policies/scope?cluster=%20", { topology: "fleet", readPolicyScope });
+    await waitFor(() => expect(readPolicyScope).toHaveBeenCalledWith({ clusterId: " " }));
+    await waitFor(() => expect(screen.getByText(/A cluster context is required/)).toBeInTheDocument());
+    // No blank "Cluster filter:" line renders (strong form: any rendered
+    // "Cluster filter:" text would match, whitespace normalization aside).
+    expect(screen.queryByText(/^Cluster filter:/)).not.toBeInTheDocument();
   });
 
   it("sends the explicit fleet cluster filter when present", async () => {

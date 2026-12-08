@@ -3,8 +3,9 @@
 //
 // Control objectives: fail-closed parsing of every wire shape (ASVS V14.2),
 // honest state mapping with data withheld on denied/missing/unavailable
-// (AC-6 presentation adjunct), required cluster_id never defaulted, bounded
-// historical evaluations, current policy kept separate from history.
+// (AC-6 presentation adjunct), cluster_id never defaulted — the hub is
+// addressed by omitting the parameter entirely (DD-AF-022 v2 / #263),
+// bounded historical evaluations, current policy kept separate from history.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { POLICY_SCOPE_PATH, readPolicyScope, createPolicyScopeRead } from "./policy-scope-read";
@@ -15,7 +16,8 @@ function jsonResponse(status: number, body: unknown): Response {
 
 const wireResource = {
   id: "res-e2e-a",
-  cluster_id: "local",
+  // Merged #2796: hub-served records carry an empty cluster_id.
+  cluster_id: "",
   group: "apps",
   version: "v1",
   kind: "Deployment",
@@ -38,7 +40,7 @@ const policyScopeItem = (overrides: Record<string, unknown> = {}): Record<string
   resource: wireResource,
   currentPolicies: [policyMetadata()],
   historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", policyHash: "sha256:abc", matchedRules: ["rule.a"], decision: "manual-review" }],
-  inventoryLink: "/api/v1/console/inventory/managed-resources/res-e2e-a?cluster_id=local",
+  inventoryLink: "/api/v1/console/inventory/managed-resources/res-e2e-a",
   ...overrides,
 });
 
@@ -59,10 +61,21 @@ afterEach(() => {
 });
 
 describe("UT-CONSOLE-173-010: policy-scope list read", () => {
+  it("addresses the hub by omitting cluster_id entirely — never an empty parameter", async () => {
+    // DD-AF-022 v2 (#263): the hub has no name; absent and empty both mean
+    // the hub and must produce a query with no cluster_id at all.
+    for (const request of [{}, { clusterId: "" }]) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+      await readPolicyScope(request, { fetchFn });
+      expect(fetchFn.mock.calls[0][0]).toBe(POLICY_SCOPE_PATH);
+      expect((fetchFn.mock.calls[0][0] as string).includes("cluster_id")).toBe(false);
+    }
+  });
+
   it("maps a success page onto ready data with the camelCase envelope", async () => {
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
-    const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn });
-    expect(fetchFn.mock.calls[0][0]).toBe(`${POLICY_SCOPE_PATH}?cluster_id=local`);
+    const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+    expect(fetchFn.mock.calls[0][0]).toBe(`${POLICY_SCOPE_PATH}?cluster_id=spoke-a`);
     expect(outcome.status).toBe("ready");
     expect(outcome.nextCursor).toBe("7");
     expect(outcome.data?.observedAt).toBe("2026-12-02T12:00:00Z");
@@ -76,12 +89,12 @@ describe("UT-CONSOLE-173-010: policy-scope list read", () => {
     const stateCases: Array<[string, string | undefined]> = [["empty", "empty"], ["partial", "partial"], ["stale", "stale"]];
     for (const [state, expected] of stateCases) {
       const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state, items: state === "empty" ? [] : [policyScopeItem()] })));
-      const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn });
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
       expect(outcome.status).toBe(expected);
     }
     for (const [state, expected] of [["unavailable", "unavailable"], ["forbidden", "forbidden"], ["not_found", "missing"]] as const) {
       const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state })));
-      const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn });
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
       expect(outcome.status).toBe(expected);
       expect(outcome.data).toBeUndefined();
     }
@@ -106,7 +119,7 @@ describe("UT-CONSOLE-173-010: policy-scope list read", () => {
     ];
     for (const body of bodies) {
       const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, body));
-      const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn });
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
       expect(outcome.status).toBe("unavailable");
       expect(outcome.data).toBeUndefined();
     }
@@ -126,21 +139,21 @@ describe("UT-CONSOLE-173-010: policy-scope list read", () => {
       expect(outcome.status).toBe(expected);
     }
     const fetchFn = vi.fn().mockRejectedValue(new Error("network down"));
-    const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn });
+    const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
     expect(outcome.status).toBe("unavailable");
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses to issue a request without a cluster context", async () => {
+  it("refuses to issue a request for a present-but-blank cluster context", async () => {
     const fetchFn = vi.fn();
-    const outcome = await readPolicyScope({ clusterId: "" }, { fetchFn });
+    const outcome = await readPolicyScope({ clusterId: "  " }, { fetchFn });
     expect(outcome.status).toBe("missing");
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it("times out inside the fail-closed boundary", async () => {
     const fetchFn = vi.fn().mockImplementation(() => new Promise<Response>(() => undefined));
-    const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn, timeoutMs: 5 });
+    const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn, timeoutMs: 5 });
     expect(outcome.status).toBe("unavailable");
     expect(outcome.message).toBe("Policy-scope read timed out.");
   });
@@ -150,16 +163,16 @@ describe("UT-CONSOLE-173-011: host wiring factory", () => {
   it("injects the bearer token through the host auth seam and prefixes the base URL", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
     const read = createPolicyScopeRead({ getToken: () => "token-1", fetchImpl, baseUrl: "/proxy" });
-    const outcome = await read({ clusterId: "local" });
+    const outcome = await read({ clusterId: "spoke-a" });
     expect(outcome.status).toBe("ready");
-    expect(fetchImpl.mock.calls[0][0]).toBe(`/proxy${POLICY_SCOPE_PATH}?cluster_id=local`);
+    expect(fetchImpl.mock.calls[0][0]).toBe(`/proxy${POLICY_SCOPE_PATH}?cluster_id=spoke-a`);
     expect(((fetchImpl.mock.calls[0][1] as RequestInit).headers as Record<string, string>).Authorization).toBe("Bearer token-1");
   });
 
   it("keeps a rejecting token provider inside the fail-closed boundary", async () => {
     const fetchImpl = vi.fn();
     const read = createPolicyScopeRead({ getToken: () => Promise.reject(new Error("no")), fetchImpl });
-    const outcome = await read({ clusterId: "local" });
+    const outcome = await read({ clusterId: "spoke-a" });
     expect(outcome.status).toBe("forbidden");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -167,7 +180,7 @@ describe("UT-CONSOLE-173-011: host wiring factory", () => {
   it("shares one budget across token acquisition and the read", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
     const read = createPolicyScopeRead({ getToken: () => new Promise(() => undefined), fetchImpl, timeoutMs: 10 });
-    const outcome = await read({ clusterId: "local" });
+    const outcome = await read({ clusterId: "spoke-a" });
     expect(outcome.status).toBe("unavailable");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -176,11 +189,11 @@ describe("UT-CONSOLE-173-011: host wiring factory", () => {
 describe("UT-CONSOLE-173-012: remaining fail-closed branches", () => {
   it("fails closed on invalid freshness and completeness values", async () => {
     const badFreshness = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ freshness: { state: "sometimes", as_of: "2026-12-02T12:00:00Z" } })));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badFreshness })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: badFreshness })).status).toBe("unavailable");
     const badFreshnessTime = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ freshness: { state: "fresh", as_of: "not-a-time" } })));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badFreshnessTime })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: badFreshnessTime })).status).toBe("unavailable");
     const badCompleteness = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ completeness: "total" })));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badCompleteness })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: badCompleteness })).status).toBe("unavailable");
   });
 
   it("treats a token that settles past the deadline as a timeout, not an auth failure", async () => {
@@ -190,7 +203,7 @@ describe("UT-CONSOLE-173-012: remaining fail-closed branches", () => {
       fetchImpl,
       timeoutMs: 5,
     });
-    const outcome = await read({ clusterId: "local" });
+    const outcome = await read({ clusterId: "spoke-a" });
     expect(outcome.status).toBe("unavailable");
     expect(outcome.message).toBe("Policy-scope read timed out.");
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -198,39 +211,39 @@ describe("UT-CONSOLE-173-012: remaining fail-closed branches", () => {
 
   it("fails closed when a 200 body is not JSON or carries a non-string nextCursor", async () => {
     const notJson = vi.fn().mockResolvedValue(new Response("nope", { status: 200 }));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: notJson })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: notJson })).status).toBe("unavailable");
     const badCursor = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ nextCursor: 7 })));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badCursor })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: badCursor })).status).toBe("unavailable");
   });
 
   it("treats an omitted items array on a success state as an empty page", async () => {
     const { items, ...withoutItems } = contractPage();
     void items;
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, withoutItems));
-    const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn });
+    const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
     expect(outcome.status).toBe("empty");
   });
 
   it("accepts an empty currentPolicies array as an honest no-metadata answer", async () => {
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [] })] })));
-    const outcome = await readPolicyScope({ clusterId: "local" }, { fetchFn });
+    const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
     expect(outcome.status).toBe("ready");
     expect(outcome.data?.items[0]?.currentPolicies).toEqual([]);
   });
 
   it("rejects a threshold object outside the contract shape, pinning the value boundaries", async () => {
     const badThreshold = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: 9 })] })] })));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badThreshold })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: badThreshold })).status).toBe("unavailable");
     // value is exclusive-minimum 0 and inclusive-maximum 1.
     const zero = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: { value: 0, source: "runtime-config", kind: "rego-approval" } })] })] })));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: zero })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: zero })).status).toBe("unavailable");
     const one = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: { value: 1, source: "runtime-config", kind: "rego-approval" } })] })] })));
-    const oneOutcome = await readPolicyScope({ clusterId: "local" }, { fetchFn: one });
+    const oneOutcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: one });
     expect(oneOutcome.status).toBe("ready");
     expect(oneOutcome.data?.items[0]?.currentPolicies[0]?.threshold?.value).toBe(1);
     const badSource = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "Somewhere", observedAt: "2026-12-01T10:00:00Z" }] })] })));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: badSource })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: badSource })).status).toBe("unavailable");
     const longRule = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", matchedRules: ["x".repeat(129)] }] })] })));
-    expect((await readPolicyScope({ clusterId: "local" }, { fetchFn: longRule })).status).toBe("unavailable");
+    expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: longRule })).status).toBe("unavailable");
   });
 });

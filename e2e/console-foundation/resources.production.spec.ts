@@ -64,26 +64,38 @@ test("the policies hub links the live reads including the policy context", async
   await expect(page.getByText(/is not wired in this host/i)).toHaveCount(0);
 });
 
-test("a served deploymentMode flips the topology gate and issues the live read", async ({ page }) => {
+test("a served deploymentMode flips the topology gate and issues the live read with no cluster_id", async ({ page }) => {
   // #226: a chart-templated runtime config carrying deploymentMode reaches
-  // the browser before the app boots; the local mode reads the hub directly.
+  // the browser before the app boots. #263 / DD-AF-022 v2: local mode reads
+  // the hub directly — the request carries NO cluster_id parameter (the hub
+  // has no name; `cluster_id=local` would be ordinary fleet routing after
+  // kubernaut#2796 and fail closed).
+  const requests: string[] = [];
   await page.addInitScript(() => {
     window.__KUBERNAUT_CONFIG__ = { deploymentMode: "local" };
   });
-  await page.route(`**${RESOURCES_API}?*`, (route) =>
-    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+  await page.route(`**${RESOURCES_API}`, async (route) => {
+    requests.push(route.request().url());
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
       state: "success",
       observed_at: "2026-12-02T12:00:00Z",
       freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" },
       completeness: "complete",
       items: [{
-        id: "res-e2e-a", cluster_id: "local", group: "apps", version: "v1", kind: "Deployment",
+        id: "res-e2e-a", cluster_id: "", group: "apps", version: "v1", kind: "Deployment",
         name: "api", namespace: "prod",
         scope: { included: true, resource_label: "true", namespace_label: "true", source: "resource-label", cluster_scoped: false },
       }],
-    }) }));
+    }) });
+  });
   await page.goto("/resources");
   await expect(page.getByText("Resource ID: res-e2e-a")).toBeVisible();
+  // The live read addressed the hub: no cluster_id anywhere in the query
+  // (every issued request, StrictMode remounts included).
+  expect(requests.length).toBeGreaterThanOrEqual(1);
+  for (const url of requests) {
+    expect(new URL(url).searchParams.has("cluster_id")).toBe(false);
+  }
   // Local mode hides the unnecessary cluster filter line (N04/design contract).
   await expect(page.getByText(/Cluster filter:/)).toHaveCount(0);
 });
