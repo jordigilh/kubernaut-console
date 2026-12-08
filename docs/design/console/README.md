@@ -18,6 +18,10 @@ The [Stage 3 matrix](rar-stage-3-matrix.md) connects those gaps to owners,
 decision states and RAR-01–08 evidence without authorizing live wiring.
 The [Stage 4 matrix](investigation-stage-4-matrix.md) maps investigation/chat
 source, proposed read-only seams and open ownership/acceptance gates.
+The [chat parity inventory](chat-parity-inventory.md) is the acceptance
+checklist for moving the conversation into `investigations.workspace` (#238):
+every information element, interaction, state, lifecycle and keyboard/scroll
+behavior of the existing chat, mapped to its equivalent or gap.
 The [Stage 5 workflow fixture note](workflow-stage-5-fixtures.md) records the
 first read-only workflow/verification wave and remaining module handoff.
 The [Stage 5 scope fixture note](scope-stage-5-fixtures.md) covers the
