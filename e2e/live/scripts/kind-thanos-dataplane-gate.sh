@@ -3,13 +3,13 @@
 # (kubernaut#2787 mechanism 2, runs 47735398055 / 47973106772).
 #
 # WHAT THIS GATES: the spoke's fixture alerts only reach AF's severity
-# triager through the hub's thanos-querier (sidecar -> store -> querier).
-# The bridge ENDPOINT can be correctly wired (preflight proves that) while
-# the spoke's alert data has not propagated into the querier's view — every
-# triager query still succeeds (zero transport errors) and every
-# investigate dies at severity triage with "no correlated alert or rule".
-# This gate bounds that wait so the suite starts only after the data
-# pipeline has demonstrably caught up.
+# triager through the hub's thanos-querier. The bridge ENDPOINT can be
+# correctly wired (preflight proves that) while the spoke's alert data
+# has not propagated into the querier's view — every triager query still
+# succeeds (zero transport errors) and every investigate dies at severity
+# triage with "no correlated alert or rule". This gate bounds that wait
+# so the suite starts only after the data pipeline has demonstrably
+# caught up.
 #
 # WHY IT RUNS AFTER THE FIXTURES STEP, NOT INSIDE PREFLIGHT (run
 # 47973106772's lesson): fleet fixtures are created only on the spoke, by
@@ -30,10 +30,32 @@
 # therefore cannot exist on the hub; the hub querier serving an alert for
 # one proves it crossed the thanos bridge.
 #
+# TWO INDEPENDENT PROBES, EITHER OF WHICH PASSES (belt-and-braces): the
+# thanos querier's rules endpoint only aggregates endpoints registered
+# via its --rule flag (Rules gRPC API — a live proxy through the sidecar,
+# SEPARATE from the --store path that carries series). Preflight proves
+# only the store wiring, so relying on the rules endpoint alone could
+# fail every run with a false "bridge broken" if the rules endpoint is
+# not configured. The second probe instant-queries the ALERTS series
+# (ALERTS{namespace=~"console-e2e-.*",alertstate="firing"}), which rides
+# the store path preflight already proved and matches the data path AF's
+# severity triager actually queries.
+#
 # Query mechanism: port-forward the service and curl the Prometheus API —
 # kubectl --raw --server against the in-cluster service fails on TLS
 # (service cert not verifiable with the kubeconfig CA) and would silently
-# look like "no rules found" (run 47771863272's false failure).
+# look like "no rules found" (run 47771863272's false failure). The
+# port-forwards are SUPERVISED: kubectl port-forward can drop mid-wait,
+# and an unsupervised dead forward makes a connection-refused curl
+# indistinguishable from "no alerts", reproducing the false-diagnosis
+# class this gate exists to kill (review round 2, finding 2). Each poll
+# restarts any forward whose process has died, and the failure message
+# reports how often that happened.
+#
+# The jq filters are extracted into pure functions over a JSON file so
+# test-kind-thanos-dataplane-gate.sh can regress them cluster-free (same
+# convention as test-deploy-mock-llm.sh, wired into ci.yml's
+# live-lane-scripts job).
 #
 # Usage (fleet mode only):
 #   e2e/live/scripts/kind-thanos-dataplane-gate.sh \
@@ -41,76 +63,137 @@
 set -euo pipefail
 
 MODE_USAGE="usage: $0 --hub-kubeconfig PATH --spoke-kubeconfig PATH [--timeout-seconds N]"
-HUB_KUBECONFIG=""
-SPOKE_KUBECONFIG=""
-TIMEOUT_SECONDS=300
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --hub-kubeconfig) HUB_KUBECONFIG="${2:-}"; shift 2 ;;
-    --spoke-kubeconfig) SPOKE_KUBECONFIG="${2:-}"; shift 2 ;;
-    --timeout-seconds) TIMEOUT_SECONDS="${2:-}"; shift 2 ;;
-    *) echo "$MODE_USAGE" >&2; exit 2 ;;
-  esac
-done
+# FIRED alerts for a console-e2e-* fixture namespace, from a Prometheus
+# /api/v1/rules response. Rules never carry the namespace label
+# themselves (see header) — fired alerts do; pending alerts do not count.
+RULES_FILTER='[.data.groups[]?.rules[]?.alerts[]?
+    | select(.state == "firing")
+    | select(.labels.namespace // "" | startswith("console-e2e-"))]
+  | length > 0'
 
-[[ -s "$HUB_KUBECONFIG" ]] || { echo "error: hub kubeconfig is missing" >&2; exit 2; }
-[[ -s "$SPOKE_KUBECONFIG" ]] || { echo "error: spoke kubeconfig is missing (fleet-only gate)" >&2; exit 2; }
-for command in kubectl jq curl; do
-  command -v "$command" >/dev/null 2>&1 || { echo "error: $command is required" >&2; exit 2; }
-done
+# Fired fixture alerts from a Prometheus /api/v1/query response for
+# ALERTS{namespace=~"console-e2e-.*",alertstate="firing"}.
+QUERY_FILTER='[.data.result[]?] | length > 0'
 
-# True when the Prometheus rules API at $1 serves at least one FIRED alert
-# for a console-e2e-* fixture namespace. Rules never carry the namespace
-# label themselves (see header) — fired alerts do.
-fixture_alerts_visible() {
-  local api_url="$1"
-  curl -sf "$api_url/api/v1/rules" 2>/dev/null \
-    | jq -e '[.data.groups[]?.rules[]?.alerts[]?
-        | select(.labels.namespace // "" | startswith("console-e2e-"))]
-      | length > 0' >/dev/null 2>&1
+ALERTS_QUERY='ALERTS{namespace=~"console-e2e-.*",alertstate="firing"}'
+
+# Pure helpers (JSON file in, exit status out) — regression-tested.
+fixture_alerts_in_rules_json() {
+  jq -e "$RULES_FILTER" "$1" >/dev/null 2>&1
 }
 
-QUERIER_API="http://127.0.0.1:19099"
-SPOKE_PROM_API="http://127.0.0.1:19098"
-querier_pf_pid=""
-spoke_pf_pid=""
-cleanup() {
-  for pid in "$querier_pf_pid" "$spoke_pf_pid"; do
-    [[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true
-    [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
+fixture_alerts_in_query_json() {
+  jq -e "$QUERY_FILTER" "$1" >/dev/null 2>&1
+}
+
+main() {
+  local HUB_KUBECONFIG="" SPOKE_KUBECONFIG="" TIMEOUT_SECONDS=300
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --hub-kubeconfig) HUB_KUBECONFIG="${2:-}"; shift 2 ;;
+      --spoke-kubeconfig) SPOKE_KUBECONFIG="${2:-}"; shift 2 ;;
+      --timeout-seconds) TIMEOUT_SECONDS="${2:-}"; shift 2 ;;
+      *) echo "$MODE_USAGE" >&2; exit 2 ;;
+    esac
   done
+
+  [[ -s "$HUB_KUBECONFIG" ]] || { echo "error: hub kubeconfig is missing" >&2; exit 2; }
+  [[ -s "$SPOKE_KUBECONFIG" ]] || { echo "error: spoke kubeconfig is missing (fleet-only gate)" >&2; exit 2; }
+  local command
+  for command in kubectl jq curl; do
+    command -v "$command" >/dev/null 2>&1 || { echo "error: $command is required" >&2; exit 2; }
+  done
+
+  local QUERIER_API="http://127.0.0.1:19099"
+  local SPOKE_PROM_API="http://127.0.0.1:19098"
+  local querier_pf_pid="" spoke_pf_pid="" pf_restarts=0
+
+  # shellcheck disable=SC2329  # invoked via trap
+  cleanup() {
+    local pid
+    for pid in "$querier_pf_pid" "$spoke_pf_pid"; do
+      [[ -z "$pid" ]] && continue
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    done
+  }
+  trap cleanup EXIT
+
+  # (Re)establish a port-forward if its process died. kubectl port-forward
+  # drops often enough mid-wait that an unsupervised forward is its own
+  # false-diagnosis vector.
+  ensure_pf() {
+    local var="$1" kubeconfig="$2" service="$3" port="$4"
+    if [[ -n "${!var}" ]] && kill -0 "${!var}" 2>/dev/null; then
+      return 0
+    fi
+    if [[ -n "${!var}" ]]; then
+      kill "${!var}" 2>/dev/null || true
+      wait "${!var}" 2>/dev/null || true
+      pf_restarts=$((pf_restarts + 1))
+    fi
+    kubectl --kubeconfig "$kubeconfig" port-forward -n monitoring "svc/${service}" "${port}:9090" >/dev/null 2>&1 &
+    printf -v "$var" '%s' "$!"
+    sleep 2
+  }
+
+  # True when the endpoint at $1 shows a fired fixture alert through
+  # either probe (rules API, or an instant ALERTS query through the
+  # store path).
+  fixture_signal_visible() {
+    local api_url="$1"
+    if curl -sf "${api_url}/api/v1/rules" -o /tmp/thanos-gate-rules.$$ 2>/dev/null \
+      && fixture_alerts_in_rules_json "/tmp/thanos-gate-rules.$$"; then
+      rm -f "/tmp/thanos-gate-rules.$$"
+      return 0
+    fi
+    rm -f "/tmp/thanos-gate-rules.$$"
+    if curl -sf -G "${api_url}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o /tmp/thanos-gate-query.$$ 2>/dev/null \
+      && fixture_alerts_in_query_json "/tmp/thanos-gate-query.$$"; then
+      rm -f "/tmp/thanos-gate-query.$$"
+      return 0
+    fi
+    rm -f "/tmp/thanos-gate-query.$$"
+    return 1
+  }
+
+  ensure_pf querier_pf_pid "$HUB_KUBECONFIG" thanos-querier-svc 19099
+  ensure_pf spoke_pf_pid "$SPOKE_KUBECONFIG" prometheus-svc 19098
+
+  local querier_ok="no" spoke_ok="no"
+  local deadline=$(( SECONDS + TIMEOUT_SECONDS ))
+  while (( SECONDS < deadline )); do
+    ensure_pf querier_pf_pid "$HUB_KUBECONFIG" thanos-querier-svc 19099
+    ensure_pf spoke_pf_pid "$SPOKE_KUBECONFIG" prometheus-svc 19098
+    if [[ "$spoke_ok" == "no" ]] && fixture_signal_visible "$SPOKE_PROM_API"; then
+      spoke_ok="yes"
+    fi
+    if fixture_signal_visible "$QUERIER_API"; then
+      querier_ok="yes"
+      break
+    fi
+    sleep 5
+  done
+
+  local pf_note=""
+  (( pf_restarts > 0 )) && pf_note=" (port-forwards restarted ${pf_restarts}x during the wait — treat a failure with restarts>0 as suspect before trusting the diagnosis)"
+
+  if [[ "$querier_ok" == "yes" ]]; then
+    echo "[PASS] Thanos querier serves spoke fixture alerts (data plane propagated)"
+    exit 0
+  fi
+
+  if [[ "$spoke_ok" == "yes" ]]; then
+    echo "[FAIL] Thanos querier has no spoke fixture alerts after ${TIMEOUT_SECONDS}s — SPOKE Prometheus HAS them: the thanos bridge (sidecar->store->querier) is not propagating cross-cluster (kubernaut#2787 mechanism 2)${pf_note}" >&2
+  else
+    echo "[FAIL] Thanos querier has no spoke fixture alerts after ${TIMEOUT_SECONDS}s — SPOKE Prometheus ALSO lacks them: fixture PrometheusRules are not loading or their alerts are not firing on the spoke (kubernaut#2787 mechanism 2, rule-loading issue)${pf_note}" >&2
+  fi
+  exit 1
 }
-trap cleanup EXIT
 
-kubectl --kubeconfig "$HUB_KUBECONFIG" port-forward -n monitoring svc/thanos-querier-svc 19099:9090 >/dev/null 2>&1 &
-querier_pf_pid=$!
-kubectl --kubeconfig "$SPOKE_KUBECONFIG" port-forward -n monitoring svc/prometheus-svc 19098:9090 >/dev/null 2>&1 &
-spoke_pf_pid=$!
-sleep 2
-
-querier_ok="no"
-spoke_ok="no"
-deadline=$(( SECONDS + TIMEOUT_SECONDS ))
-while (( SECONDS < deadline )); do
-  if [[ "$spoke_ok" == "no" ]] && fixture_alerts_visible "$SPOKE_PROM_API"; then
-    spoke_ok="yes"
-  fi
-  if fixture_alerts_visible "$QUERIER_API"; then
-    querier_ok="yes"
-    break
-  fi
-  sleep 5
-done
-
-if [[ "$querier_ok" == "yes" ]]; then
-  echo "[PASS] Thanos querier serves spoke fixture alerts (data plane propagated)"
-  exit 0
+# Only run when executed directly; test-kind-thanos-dataplane-gate.sh
+# sources this file to regress the pure filter functions.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
 fi
-
-if [[ "$spoke_ok" == "yes" ]]; then
-  echo "[FAIL] Thanos querier has no spoke fixture alerts after ${TIMEOUT_SECONDS}s — SPOKE Prometheus HAS them: the thanos bridge (sidecar->store->querier) is not propagating cross-cluster (kubernaut#2787 mechanism 2)" >&2
-else
-  echo "[FAIL] Thanos querier has no spoke fixture alerts after ${TIMEOUT_SECONDS}s — SPOKE Prometheus ALSO lacks them: fixture PrometheusRules are not loading or their alerts are not firing on the spoke (kubernaut#2787 mechanism 2, rule-loading issue)" >&2
-fi
-exit 1
