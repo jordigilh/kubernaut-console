@@ -881,3 +881,68 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
   });
 });
+
+describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview screen and its read seam", () => {
+  const active = (generation = "gen-1") => ({ phase: "active", generation } as never);
+  const authFenced = { phase: "fenced", causes: new Set(["auth"]), message: "fenced" } as never;
+  const approvalsProps = (snapshot: never) => ({ snapshot, retry: () => {}, retryFence: () => {} });
+
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("mounts the Overview screen at /overview with the honest pending-contract state and no read", () => {
+    window.history.replaceState(null, "", "/overview");
+    render(<ConsoleApp chat={<ChatStub />} />);
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    expect(screen.getByText("Recorded attention: Unavailable")).toBeVisible();
+    expect(screen.getByText(/No qualified overview read contract exists yet/i)).toBeVisible();
+    // Navigation surface renders: unknown topology names its unknown fleet
+    // availability; no cluster link, no counts.
+    expect(screen.getByText("Fleet registry availability: unknown")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Open clusters" })).toBeNull();
+  });
+
+  it("renders attention from a host-injected read and navigates to the exact case", async () => {
+    const readOverview = vi.fn(async () => ({
+      status: "ready" as const,
+      provenance: { source: "overview-read", observedAt: "2026-12-08T12:00:00Z" },
+      attention: [{ id: "att-1", summary: "Recorded attention summary", recordedAt: "2026-12-08T11:00:00Z", caseId: "rr-live-1" }],
+    }));
+    window.history.replaceState(null, "", "/overview");
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} overviewRead={readOverview} />);
+    await waitFor(() => expect(screen.getByText("Recorded attention summary")).toBeVisible());
+    expect(screen.getByText("Source: overview-read · Observed: 2026-12-08T12:00:00Z")).toBeVisible();
+    await act(async () => {
+      screen.getByRole("link", { name: "Open case rr-live-1" }).click();
+    });
+    expect(window.location.pathname).toBe("/investigations/case/rr-live-1");
+  });
+
+  it("withdraws the overview reader while fenced for auth; recovery re-reads", async () => {
+    const readOverview = vi.fn(async () => ({
+      status: "ready" as const,
+      provenance: { source: "overview-read", observedAt: "2026-12-08T12:00:00Z" },
+      attention: [{ id: "att-1", summary: "Recorded attention summary" }],
+    }));
+    window.history.replaceState(null, "", "/overview");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} overviewRead={readOverview} />);
+    await waitFor(() => expect(readOverview).toHaveBeenCalledTimes(1));
+
+    // The auth fence withdraws the reader. Unlike the resources screens
+    // (whose whole context disappears), the Overview screen keeps its
+    // navigation surface and fails closed to the honest pending-contract
+    // state — the read is withdrawn, no new read fires, and the prior
+    // session's attention must not render.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} overviewRead={readOverview} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(readOverview).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText(/No qualified overview read contract exists yet/i)).toBeVisible());
+    expect(screen.queryByText("Recorded attention summary")).not.toBeInTheDocument();
+
+    // Verified recovery (new generation): a fresh read fires.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps({ phase: "active", generation: "gen-2" } as never)} overviewRead={readOverview} />);
+    await waitFor(() => expect(readOverview).toHaveBeenCalledTimes(2));
+  });
+});

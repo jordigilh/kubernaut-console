@@ -31,6 +31,8 @@ import type { PolicyContextReadOutcome } from "./policy-context-read";
 import { PoliciesHubScreen } from "./policies-hub";
 import { AdministrationScreen } from "./administration-page";
 import { SettingsAccessScreen, SettingsConsoleScreen, SettingsPlatformScreen } from "./settings-screens";
+import { OverviewScreen } from "./overview-page";
+import type { OverviewReadOutcome } from "./overview-read";
 import type { AccessContextReadOutcome, PlatformSettingsReadOutcome } from "./settings-screens";
 import type { NavigationId, Topology } from "./registry";
 
@@ -104,6 +106,16 @@ export interface ConsoleScreenContext {
     /** Host SPA navigation (useConsoleRoute.navigate). */
     onNavigate?: (path: string) => void;
   };
+  /** #171 Overview host services. The screen mounts with the context and
+   * fails closed honestly to the pending-upstream-contract state when the
+   * read is absent (no contract exists; kubernaut#857). */
+  overview?: {
+    topology: Topology;
+    access: readonly NavigationId[];
+    navigate: (path: string) => void;
+    /** Qualified overview read; absent ⇒ honest pending-contract unavailable. */
+    readOverview?: () => Promise<OverviewReadOutcome>;
+  };
 }
 
 export type ConsoleScreenRenderer = (route: ConsoleRoute, context?: ConsoleScreenContext) => ReactNode;
@@ -152,4 +164,9 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   "investigations.workspace": (route, context) => context?.investigations?.read
     ? <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context.investigations.read} />
     : undefined,
+  // #171 Overview: mounts with the overview context and fails closed to the
+  // honest pending-upstream-contract state when no qualified read exists
+  // (kubernaut#857); without the context the honest not-live-ready fallback
+  // renders. Never a fixture presentation, never counts or health claims.
+  "overview": (route, context) => context?.overview && <OverviewScreen route={route} topology={context.overview.topology} access={context.overview.access} navigate={context.overview.navigate} readOverview={context.overview.readOverview} />,
 };

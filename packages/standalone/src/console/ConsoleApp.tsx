@@ -43,7 +43,7 @@ import {
   type WorkflowsReadAdapter,
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
-import type { InvestigationsReadService } from "@kubernaut/ui-core";
+import type { InvestigationsReadService, OverviewReadOutcome } from "@kubernaut/ui-core";
 
 /**
  * Presentation visibility only — never authorization (N03). The per-user
@@ -82,6 +82,7 @@ export function ConsoleApp({
   readAccessContext,
   approvals,
   investigationsRead,
+  overviewRead,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
@@ -106,6 +107,8 @@ export function ConsoleApp({
   approvals?: ApprovalsSessionProps;
   /** Host-supplied live investigation reads (#171); absent ⇒ the synthetic-labeled fallback. */
   investigationsRead?: InvestigationsReadService;
+  /** Host-supplied qualified overview read (#171); absent ⇒ honest pending-contract unavailable. */
+  overviewRead?: () => Promise<OverviewReadOutcome>;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -253,6 +256,13 @@ export function ConsoleApp({
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
+                // #171 Overview: the screen mounts with the context it
+                // needs (topology, access, navigation) and fails closed to
+                // the honest pending-upstream-contract state — no qualified
+                // overview read contract exists (kubernaut#857), so the
+                // standalone host wires no read. A host that later supplies
+                // one is gated by the same session fence as every reader.
+                overview: { topology, access, navigate, readOverview: authVerified ? overviewRead : undefined },
               }) ?? <NotLiveReadyScreen route={route} />}
               </Fragment>
             )

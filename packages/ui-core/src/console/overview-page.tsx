@@ -1,0 +1,186 @@
+// Production Overview screen for kubernaut-console #171 (remaining scope).
+//
+// Presents the operational Overview at the production /overview route under
+// the #171 screen contract: "Loaded authorized attention/recorded work;
+// topology-specific registry/inventory links, explicit freshness and
+// completeness. No invented dashboard aggregate, live capacity, success-rate
+// trend, fleet health or urgency count."
+//
+// No upstream overview read contract exists (preflight 2026-12-08; the fleet
+// Overview projection is tracked in kubernaut#857 and is open), so this
+// screen wires a host-injected read seam and fails closed with the honest
+// pending-upstream-contract reason — never a fixture presentation, never an
+// invented live API, never counts/KPI/health claims. When a host supplies a
+// qualified read, every state renders through the shared ConsoleReadState
+// vocabulary with provenance on data-bearing statuses (AU-6), and
+// forbidden/missing/unavailable/empty withhold all attention data (AC-6).
+//
+// Honesty rules:
+// - least privilege: without the overview grant the reader never fires and
+//   the screen renders its honest denied state (CC6.1/CC6.3, ASVS V4.1);
+// - attention records render verbatim with explicit not-recorded markers; a
+//   case link navigates to the exact recorded case identity only — the
+//   console never invents a case or workspace relationship for a historical
+//   record;
+// - the explore surface is navigation, not data: managed resources whenever
+//   granted; clusters only for an authoritative fleet topology; unknown
+//   names its unknown availability; local mode (no cluster_id anywhere,
+//   DD-AF-022 v2) never fabricates cluster context;
+// - retry exists only for a service-declared unavailable read; the
+//   pending-contract state has nothing to retry;
+// - the session fence above this screen (ConsoleApp #249/#252) withdraws the
+//   reader while the session is unverified and remounts on a session
+//   generation change.
+
+import { useState } from "react";
+import { ReadStatePanel } from "./foundation";
+import { formatConsoleRoute, type ConsoleRoute } from "./routes";
+import { screenHeadings } from "./screen-content";
+import { useReadOutcome } from "./use-read-outcome";
+import {
+  OVERVIEW_PENDING_CONTRACT_MESSAGE,
+  OVERVIEW_UPSTREAM_ISSUE,
+  type OverviewAttentionRecord,
+  type OverviewReadOutcome,
+} from "./overview-read";
+import type { NavigationId, Topology } from "./registry";
+
+function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
+  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
+}
+
+export interface OverviewPageProps {
+  route: ConsoleRoute;
+  access: readonly NavigationId[];
+  navigate: (path: string) => void;
+  /** Authoritative deployment topology (#226 gate); never cluster counts. */
+  topology: Topology;
+  /**
+   * Host-supplied qualified overview read; absent ⇒ the honest
+   * pending-upstream-contract state. No adapter ships with the console
+   * because no upstream contract exists (kubernaut#857).
+   */
+  readOverview?: () => Promise<OverviewReadOutcome>;
+}
+
+function AttentionLink({ record, navigate }: { record: OverviewAttentionRecord; navigate: (path: string) => void }) {
+  if (!record.caseId || !record.caseId.trim()) return null;
+  const path = formatConsoleRoute("investigations.case", { caseId: record.caseId });
+  return (
+    <a
+      href={path}
+      onClick={(event) => {
+        if (plainClick(event)) {
+          event.preventDefault();
+          navigate(path);
+        }
+      }}
+    >
+      Open case {record.caseId}
+    </a>
+  );
+}
+
+function AttentionList({ records, navigate }: { records: readonly OverviewAttentionRecord[]; navigate: (path: string) => void }) {
+  if (records.length === 0) {
+    // A server-declared data-bearing status with no attention records is an
+    // honest empty attention list, not a missing read.
+    return <p>No recorded attention supplied.</p>;
+  }
+  return (
+    <ul className="kn-overview-attention">
+      {records.map((record) => (
+        <li key={record.id}>
+          <p>{record.summary}</p>
+          <p>Recorded: {record.recordedAt && record.recordedAt.trim() ? record.recordedAt : "Not recorded"}</p>
+          <AttentionLink record={record} navigate={navigate} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function OverviewScreen({ route, access, navigate, topology, readOverview }: OverviewPageProps) {
+  void route; // No route parameters.
+  // Least privilege: the reader is only invoked for authorized users. Passing
+  // undefined when the overview grant is absent keeps any host read from
+  // firing at all for a reader who would only ever see Access denied.
+  const granted = access.includes("overview");
+  const [retryNonce, setRetryNonce] = useState(0);
+  const outcome = useReadOutcome(granted ? readOverview : undefined, retryNonce);
+  if (!granted) {
+    return (
+      <section className="kn-console-screen kn-overview" data-screen="overview" data-not-live="true">
+        <h1>{screenHeadings.overview}</h1>
+        <ReadStatePanel label="Recorded attention" state={{ status: "forbidden", message: "The overview area is not available." }}>
+          {null}
+        </ReadStatePanel>
+      </section>
+    );
+  }
+  const effective: OverviewReadOutcome = readOverview === undefined
+    // No qualified read contract exists: the honest pending state, with no
+    // retry (nothing is wired to retry against) and no data.
+    ? { status: "unavailable", message: OVERVIEW_PENDING_CONTRACT_MESSAGE }
+    : outcome;
+  const data = effective.attention;
+  return (
+    <section
+      className="kn-console-screen kn-overview"
+      data-screen="overview"
+      data-live={readOverview !== undefined ? "true" : undefined}
+      data-not-live={readOverview === undefined ? "true" : undefined}
+    >
+      <h1>{screenHeadings.overview}</h1>
+      <p>Recorded attention and inventory context for this console. No dashboard aggregate, live capacity, success-rate trend, fleet health or urgency count is presented.</p>
+      <ReadStatePanel
+        label="Recorded attention"
+        state={effective}
+        onRetry={effective.status === "unavailable" && readOverview !== undefined ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
+      >
+        {data !== undefined && (effective.status === "ready" || effective.status === "partial" || effective.status === "stale")
+          ? <AttentionList records={data} navigate={navigate} />
+          : null}
+      </ReadStatePanel>
+      <section className="kn-overview-explore" aria-label="Explore scope">
+        <h2>Explore scope</h2>
+        {access.includes("resources") && (
+          <p>
+            <a
+              href={formatConsoleRoute("resources.list")}
+              onClick={(event) => {
+                if (plainClick(event)) {
+                  event.preventDefault();
+                  navigate(formatConsoleRoute("resources.list"));
+                }
+              }}
+            >
+              Open managed resources
+            </a>
+          </p>
+        )}
+        {topology === "fleet" && access.includes("clusters") && (
+          <p>
+            <a
+              href={formatConsoleRoute("clusters.list")}
+              onClick={(event) => {
+                if (plainClick(event)) {
+                  event.preventDefault();
+                  navigate(formatConsoleRoute("clusters.list"));
+                }
+              }}
+            >
+              Open clusters
+            </a>
+          </p>
+        )}
+        {topology === "unknown" && <p>Fleet registry availability: unknown</p>}
+        {topology === "local" && <p>Fleet registry: not applicable in local mode; this deployment manages the hub cluster only.</p>}
+        <p role="note" className="kn-overview-not-live-note">
+          The recorded-attention projection is pending an upstream read contract ({OVERVIEW_UPSTREAM_ISSUE});
+          links above are navigation only and carry no live data of their own.
+        </p>
+      </section>
+    </section>
+  );
+}

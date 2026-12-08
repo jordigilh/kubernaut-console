@@ -72,11 +72,40 @@ reads and applies no read or topology gate of its own, while the policies
 access gate still applies)
 ([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
 [governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
-`overview` keeps the honest not-live-ready fallback; `policies.context`
+`policies.context`
 mounts reading the kubernaut#2772 contract, and `administration` plus the
 settings screens mount purpose-built production screens that fail closed
 honestly where no qualified read exists; no fixture data is presented as live
 on any production route.
+
+### #171 Overview production mount: scoped amendment (rev 1)
+
+The remaining #171 scope (operational Overview) is delivered as the honest
+not-live-ready pattern: the preflight (2026-12-08,
+[docs/tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md](../../tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md))
+found **no upstream overview read contract** — the complete kubernaut main
+console read surface is policies/context, policy scope, managed resources,
+workflows, audit lifecycle, clusters, remediation cases and executions, and
+the fleet Overview dashboard (KPI cards, cluster health grid, aggregated
+metrics) remains open in
+[kubernaut#857](https://github.com/jordigilh/kubernaut/issues/857)
+(milestone v1.6.z). The `overview` route now mounts a purpose-built
+OverviewScreen instead of the generic fallback: it renders the shared
+read-state presentation wired to a host-injected read seam
+(`OverviewReadOutcome`), and with no host read it fails closed to the honest
+pending-upstream-contract unavailable state naming kubernaut#857 — no fixture
+presentation, no invented live API, no adapter (there is no wire contract to
+adapt), no counts, no KPI or fleet-health claims, and no retry against
+nothing. Its explore surface is navigation only and topology-honest
+(#226 gate: managed resources whenever granted, clusters fleet-only, unknown
+names its unknown availability; local mode fabricates no cluster context per
+the #263/PR #266 no-token cluster_id model). A host-supplied read renders the
+full ConsoleReadState vocabulary with provenance, attention records verbatim,
+exact-identity case links only (never an invented workspace relationship),
+and is withdrawn by the uniform session fence while the session is
+unverified. The standalone host wires no overview read because none exists;
+when kubernaut#857 (or a successor read DD) freezes a contract, an adapter
+slots into the seam per the established pattern.
 
 PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
 addenda to the `policies.context` mount: (1) adapter hardening — semantic
