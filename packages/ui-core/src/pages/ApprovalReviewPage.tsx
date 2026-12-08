@@ -70,10 +70,11 @@ interface RarEvidencePanelState {
   /** A terminal continuation (empty / no-longer-recorded) ended paging for this instance. */
   ended?: boolean;
   /**
-   * Unresolved losses (mapper missingFields) accumulated across pages: a
-   * clean continuation must not silently clear a prior page's exclusion or
-   * truncation loss while the accumulated list stays incomplete. A fresh
-   * reload of the same instance replaces them; a new instance resets them.
+   * Unresolved losses (mapper missingFields) accumulated across pages:
+   * point-in-time, retained with the rows they describe — a clean
+   * continuation or same-instance first-page refresh must not silently
+   * clear a prior page's exclusion or truncation loss while the
+   * accumulated list stays incomplete. A new instance resets them.
    */
   losses: readonly string[];
 }
@@ -626,9 +627,14 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         const rows = sameInstance
           ? dedupeRarRows([...current.panel.rows, ...read.data.events])
           : dedupeRarRows(read.data.events);
-        // A reload replaces the loss set: a clean reload clears prior
-        // losses, a lossy reload re-names its own.
-        return { token, panel: { read, rows, loadingMore: false, retrying: false, losses: rarReadLosses(read) } };
+        // Losses are point-in-time, retained with the rows they describe:
+        // a same-instance refresh keeps only the first page, so prior
+        // continuation losses stay named while their rows stay loaded. A
+        // new instance starts fresh.
+        const losses = sameInstance
+          ? [...current.panel.losses, ...rarReadLosses(read)].filter((loss, index, all) => all.indexOf(loss) === index)
+          : rarReadLosses(read);
+        return { token, panel: { read, rows, loadingMore: false, retrying: false, losses } };
       }
       if (sameInstance && (current.panel.read.status === "ready" || current.panel.read.status === "partial" || current.panel.read.status === "stale")) {
         const message = "message" in read && typeof read.message === "string" ? read.message : "The RAR evidence could not be re-read.";
@@ -660,7 +666,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
         if (continuation) {
           return { token, panel: { ...current.panel, loadingMore: false, ended: true, continuationMessage: "No further review evidence was recorded for this request." } };
         }
-        return { token, panel: { read, rows: [], loadingMore: false } };
+        return { token, panel: initialRarPanel(read) };
       }
       if (continuation) {
         // A failed continuation keeps the loaded rows and names the failure;
@@ -673,7 +679,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
           : "message" in read && typeof read.message === "string" ? read.message : "The evidence continuation read failed.";
         return { token, panel: { ...current.panel, loadingMore: false, ended: read.status === "missing", continuationMessage: message } };
       }
-      return { token, panel: { read, rows: [], loadingMore: false } };
+      return { token, panel: initialRarPanel(read) };
     });
   };
 
@@ -1082,7 +1088,12 @@ function RarEvidencePanel({
   return (
     <>
       {read.status === "partial" && (
-        <p role="status" data-testid="rar-evidence-partial">{read.message ?? `Evidence is partial. Missing fields: ${read.missingFields.join(", ")}.`}</p>
+        // Both the mapper's message and the full missingFields list render:
+        // a loss the message does not name (e.g. an absent continuation
+        // cursor on a truncated page) must never be suppressed.
+        <p role="status" data-testid="rar-evidence-partial">
+          {read.message ? `${read.message} ` : "Evidence is partial. "}Missing fields: {read.missingFields.join(", ")}.
+        </p>
       )}
       {read.status === "stale" && <p role="status">Review evidence is stale. It was observed at {read.observedAt}.</p>}
       {page.truncated && (

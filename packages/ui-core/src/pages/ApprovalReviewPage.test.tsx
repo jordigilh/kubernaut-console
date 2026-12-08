@@ -1452,3 +1452,72 @@ describe("ApprovalReviewPage RAR evidence CodeRabbit round-1 fixes", () => {
     expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
   });
 });
+
+describe("ApprovalReviewPage RAR evidence CodeRabbit round-2 fixes", () => {
+  it("retains a continuation's exclusion loss across a clean same-instance refresh (AU-6)", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: (_requestId: string, cursor?: string) => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" });
+        }
+        if (call === 2) {
+          expect(cursor).toBe("25");
+          // Page 2 excludes an event: the loss is named.
+          return Promise.resolve({
+            status: "partial" as const,
+            data: rarPage([rarEvent("evt-2")], { hasMore: false, nextCursor: null, total: 40 }),
+            missingFields: ["rarEvidence.events (1 malformed event was excluded)"],
+            observedAt: "2026-12-01T10:06:00Z",
+            message: "1 evidence event was excluded because the row did not match the recorded shape.",
+          });
+        }
+        // Post-decision refresh: a clean page 1 only. The page-2 rows stay
+        // loaded, so the page-2 exclusion loss must stay named.
+        return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:20:00Z" });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("rar-evidence-load-more"));
+    expect(await screen.findByTestId("rar-evidence-evt-2")).toBeInTheDocument();
+    // Complete the decision: the refresh fires on the decision key change.
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Reviewed." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    await waitFor(() => expect(call).toBe(3));
+    // The page-2 row remains loaded and its exclusion loss remains named.
+    expect(screen.getByTestId("rar-evidence-evt-2")).toBeInTheDocument();
+    expect(screen.getByTestId("rar-evidence-losses")).toHaveTextContent("1 malformed event was excluded");
+    // The refreshed page is clean: no current-page partial note.
+    expect(screen.queryByTestId("rar-evidence-partial")).not.toBeInTheDocument();
+  });
+
+  it("renders every current-page loss the message does not name (truncated page with no cursor)", async () => {
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => Promise.resolve({
+        status: "partial" as const,
+        data: rarPage([rarEvent("evt-1")], { truncated: true, hasMore: false, nextCursor: null, total: 40 }),
+        missingFields: [
+          "rarEvidence.truncated (page trimmed server-side to fit the output cap)",
+          "rarEvidence.nextCursor (absent while more evidence exists)",
+        ],
+        observedAt: "2026-12-01T10:05:00Z",
+        message: "This evidence page was trimmed server-side to fit the tool-output cap; the oldest events on this page were dropped.",
+      }),
+    };
+    renderReview(adapter, "rar-demo-02");
+    const note = await screen.findByTestId("rar-evidence-partial");
+    // Both the trim message and the unnamed missing-cursor loss render.
+    expect(note).toHaveTextContent("trimmed server-side to fit the tool-output cap");
+    expect(note).toHaveTextContent("rarEvidence.nextCursor (absent while more evidence exists)");
+    // The current-page losses are displayed in the partial note, so the
+    // accumulated-losses note must not repeat them.
+    expect(screen.queryByTestId("rar-evidence-losses")).not.toBeInTheDocument();
+  });
+});
