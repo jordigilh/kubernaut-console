@@ -207,8 +207,9 @@ export function OverviewScreen({ route, access, navigate, topology, readOverview
         </p>
         {readOverview === undefined && (
           <p role="note" className="kn-overview-not-live-note">
-            The recorded-attention projection is pending an upstream read contract ({OVERVIEW_UPSTREAM_ISSUE});
-            no qualified overview read is wired in this host.
+            No console overview read contract exists or is tracked yet; fleet Overview scope is coordinated with{" "}
+            {OVERVIEW_UPSTREAM_ISSUE} (fleet-dashboard requirements, not a console read projection), and no qualified
+            overview read is wired in this host.
           </p>
         )}
       </section>

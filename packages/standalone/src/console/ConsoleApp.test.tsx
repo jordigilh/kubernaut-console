@@ -897,7 +897,7 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview screen and 
     render(<ConsoleApp chat={<ChatStub />} />);
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
     expect(screen.getByText("Recorded attention: Unavailable")).toBeVisible();
-    expect(screen.getByText(/No qualified overview read contract exists yet/i)).toBeVisible();
+    expect(screen.getByText(/No qualified overview read contract exists or is tracked yet/i)).toBeVisible();
     // Navigation surface renders: unknown topology names its unknown fleet
     // availability; no cluster link, no counts.
     expect(screen.getByText("Fleet registry availability: unknown")).toBeVisible();
@@ -941,7 +941,7 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview screen and 
     expect(readOverview).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByText("Recorded attention: Access denied")).toBeVisible());
     expect(screen.getByText(/Authentication is required for overview reads/i)).toBeVisible();
-    expect(screen.queryByText(/No qualified overview read contract exists yet/i)).toBeNull();
+    expect(screen.queryByText(/No qualified overview read contract exists or is tracked yet/i)).toBeNull();
     expect(screen.queryByText("Recorded attention summary")).not.toBeInTheDocument();
 
     // Verified recovery (new generation): a fresh read fires.

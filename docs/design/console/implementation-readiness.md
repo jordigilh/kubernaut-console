@@ -83,17 +83,22 @@ on any production route.
 The remaining #171 scope (operational Overview) is delivered as the honest
 not-live-ready pattern: the preflight (2026-12-08,
 [docs/tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md](../../tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md))
-found **no upstream overview read contract** — the complete kubernaut main
-console read surface is policies/context, policy scope, managed resources,
-workflows, audit lifecycle, clusters, remediation cases and executions, and
-the fleet Overview dashboard (KPI cards, cluster health grid, aggregated
-metrics) remains open in
-[kubernaut#857](https://github.com/jordigilh/kubernaut/issues/857)
-(milestone v1.6.z). The `overview` route now mounts a purpose-built
+found **no upstream overview read contract, and none is tracked**: the
+complete kubernaut main console read surface is policies/context, policy
+scope, managed resources, workflows, audit lifecycle, clusters, remediation
+cases and executions. [kubernaut#857](https://github.com/jordigilh/kubernaut/issues/857)
+(milestone v1.6.z) is the coordination point #171 names for fleet Overview
+scope, but it tracks the fleet-dashboard *requirements* (KPI cards, cluster
+health grid, aggregated metrics — a Backstage-plugin epic whose shape this
+screen must not render without an authoritative sanitized projection), not a
+console read projection; a console overview read DD in the #2584/#2763
+pattern is the vehicle that would eventually feed this seam, and none
+exists. The `overview` route now mounts a purpose-built
 OverviewScreen instead of the generic fallback: it renders the shared
 read-state presentation wired to a host-injected read seam
 (`OverviewReadOutcome`), and with no host read it fails closed to the honest
-pending-upstream-contract unavailable state naming kubernaut#857 — no fixture
+pending-contract unavailable state naming kubernaut#857 as the coordination
+point — no fixture
 presentation, no invented live API, no adapter (there is no wire contract to
 adapt), no counts, no KPI or fleet-health claims, and no retry against
 nothing. Its explore surface is navigation only and topology-honest
@@ -104,8 +109,8 @@ full ConsoleReadState vocabulary with provenance, attention records verbatim,
 exact-identity case links only (never an invented workspace relationship),
 and is withdrawn by the uniform session fence while the session is
 unverified. The standalone host wires no overview read because none exists;
-when kubernaut#857 (or a successor read DD) freezes a contract, an adapter
-slots into the seam per the established pattern.
+when a console overview read contract is defined and frozen upstream, an
+adapter slots into the seam per the established pattern.
 
 PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
 addenda to the `policies.context` mount: (1) adapter hardening — semantic

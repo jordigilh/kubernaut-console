@@ -18,17 +18,18 @@
 
 import type { ConsoleReadState } from "./foundation";
 
-/** Upstream tracker for the fleet Overview projection this seam awaits. */
+/** Upstream coordination point for fleet Overview scope (named by #171). */
 export const OVERVIEW_UPSTREAM_ISSUE = "kubernaut#857";
 
 /**
  * The honest message rendered when no qualified overview read exists. Names
- * the pending upstream contract; never claims unavailable data is merely
- * empty.
+ * the coordination point; never claims unavailable data is merely empty, and
+ * never implies the pending contract is tracked anywhere — no console
+ * overview read DD exists yet.
  */
 export const OVERVIEW_PENDING_CONTRACT_MESSAGE =
-  "No qualified overview read contract exists yet — the operational overview stays unavailable " +
-  "(fleet Overview projection tracked in " + OVERVIEW_UPSTREAM_ISSUE + "). " +
+  "No qualified overview read contract exists or is tracked yet — the operational overview stays unavailable " +
+  "(fleet Overview scope is coordinated with " + OVERVIEW_UPSTREAM_ISSUE + ", which tracks the fleet-dashboard requirements, not a console read projection). " +
   "No dashboard aggregate, KPI or fleet-health claim is authorized.";
 
 /** One recorded attention item exactly as a qualified host read supplied it. */

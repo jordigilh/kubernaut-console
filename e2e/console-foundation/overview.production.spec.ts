@@ -23,7 +23,7 @@ test("direct link to /overview mounts the screen with the honest pending-contrac
   await page.goto("/overview");
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
   await expect(page.getByText("Recorded attention: Unavailable")).toBeVisible();
-  await expect(page.getByText(/No qualified overview read contract exists yet/i)).toBeVisible();
+  await expect(page.getByText(/No qualified overview read contract exists or is tracked yet/i)).toBeVisible();
   await expect(page.getByText(/kubernaut#857/).first()).toBeVisible();
   // No fabricated live readiness: no retry against nothing, no fixture data.
   await expect(page.getByRole("button", { name: /retry/i })).toHaveCount(0);
