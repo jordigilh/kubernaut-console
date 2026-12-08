@@ -753,6 +753,31 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
     try {
       const page = await readRarEvidence(requestId, cursor);
       if (!isCurrentReviewScope(token)) return;
+      if ((page.status === "ready" || page.status === "partial" || page.status === "stale") && page.data.nextCursor === cursor) {
+        // Contract v1.0.1 §3 no-progress guard: a page that serves zero
+        // events while has_more=true yields next_cursor equal to the offset
+        // it was called with (the uniform offset+len(events_served) rule on
+        // an empty page). That is a TERMINAL READ FAILURE — never an empty
+        // page, and never a repeat request of the same cursor (infinite
+        // loop). The loaded rows stay, the failure is named, and retry
+        // re-reads from offset 0 (the first-page read, cursor "0").
+        setRarEvidence((current) => current && current.token === token
+          ? {
+              ...current,
+              panel: {
+                ...current.panel,
+                loadingMore: false,
+                ended: true,
+                // The page's own named losses still accumulate — a terminal
+                // failure never silently drops them.
+                losses: [...current.panel.losses, ...rarReadLosses(page)]
+                  .filter((loss, index, all) => all.indexOf(loss) === index),
+                continuationMessage: "The server returned an evidence page that made no progress, so pagination stopped instead of repeating the same request. The loaded rows remain; retry re-reads the evidence from the beginning.",
+              },
+            }
+          : current);
+        return;
+      }
       applyRarEvidencePage(token, page, true);
     } catch {
       if (!isCurrentReviewScope(token)) return;

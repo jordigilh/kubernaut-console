@@ -1521,3 +1521,96 @@ describe("ApprovalReviewPage RAR evidence CodeRabbit round-2 fixes", () => {
     expect(screen.queryByTestId("rar-evidence-losses")).not.toBeInTheDocument();
   });
 });
+
+describe("ApprovalReviewPage RAR evidence no-progress guard (contract v1.0.1 §3)", () => {
+  it("treats a no-progress page (next_cursor unchanged) as a terminal read failure, never an empty page or a loop", async () => {
+    const calls: Array<string | undefined> = [];
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: (_requestId: string, cursor?: string) => {
+        calls.push(cursor);
+        if (calls.length === 1) {
+          return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" });
+        }
+        if (calls.length === 2) {
+          // Zero events served while has_more=true: the uniform cursor rule
+          // yields next_cursor === the called offset (no progress).
+          return Promise.resolve({ status: "partial" as const, data: rarPage([], { hasMore: true, nextCursor: "25", total: 40, completeness: "partial" }), missingFields: [], observedAt: "2026-12-01T10:06:00Z" });
+        }
+        // Retry re-reads from offset 0: the first-page read (no cursor).
+        return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1"), rarEvent("evt-2")], { hasMore: false, nextCursor: null, total: 40 }), observedAt: "2026-12-01T10:20:00Z" });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("rar-evidence-load-more"));
+    // Honest terminal failure: rows kept, failure named, not an empty page.
+    const note = await screen.findByTestId("rar-evidence-continuation-note");
+    expect(note).toHaveTextContent("made no progress");
+    expect(note).toHaveTextContent("retry re-reads the evidence from the beginning");
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    // Never treated as the normal end of paging.
+    expect(note).not.toHaveTextContent("No further review evidence was recorded");
+    // Loop guard: pagination ended — no further request of the same cursor.
+    expect(screen.queryByTestId("rar-evidence-load-more")).not.toBeInTheDocument();
+    expect(calls.filter((c) => c === "25")).toHaveLength(1);
+    // An explicit retry from offset 0 is offered and recovers.
+    fireEvent.click(screen.getByTestId("rar-evidence-retry"));
+    expect(await screen.findByTestId("rar-evidence-evt-2")).toBeInTheDocument();
+    expect(calls[2]).toBeUndefined();
+  });
+
+  it("keeps a progressing page with zero new rows outside the guard (short page, compensated cursor)", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: (_requestId: string, cursor?: string) => {
+        call += 1;
+        expect(cursor).toBe(call === 1 ? undefined : "25");
+        if (call === 1) return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" });
+        // Only already-loaded (deduped) events, but the cursor advances:
+        // progress is real, this is NOT the no-progress failure.
+        return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: false, nextCursor: null, total: 40 }), observedAt: "2026-12-01T10:06:00Z" });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("rar-evidence-load-more"));
+    await waitFor(() => expect(call).toBe(2));
+    expect(screen.getAllByTestId("rar-evidence-evt-1")).toHaveLength(1);
+    expect(screen.queryByTestId("rar-evidence-continuation-note")).not.toBeInTheDocument();
+  });
+});
+
+describe("ApprovalReviewPage RAR evidence no-progress guard loss retention", () => {
+  it("still accumulates a partial no-progress page's own named losses", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: (_requestId: string, cursor?: string) => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" });
+        }
+        // No-progress page that also carries its own named loss.
+        return Promise.resolve({
+          status: "partial" as const,
+          data: rarPage([], { hasMore: true, nextCursor: cursor, total: 40 }),
+          missingFields: ["rarEvidence.paging.total (point-in-time count absent)"],
+          observedAt: "2026-12-01T10:06:00Z",
+        });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("rar-evidence-load-more"));
+    await screen.findByTestId("rar-evidence-continuation-note");
+    // Terminal failure named AND the page's own loss accumulated.
+    expect(screen.getByTestId("rar-evidence-losses")).toHaveTextContent("point-in-time count absent");
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("rar-evidence-load-more")).not.toBeInTheDocument();
+  });
+});

@@ -298,12 +298,19 @@ function mapParentEvidence(value: unknown): ApprovalReadState<ApprovalRelatedEvi
 }
 
 /**
- * kubernaut#2761 contract v1.0 (frozen): RAR-scoped review-evidence read
+ * kubernaut#2761 contract v1.0.1 (frozen): RAR-scoped review-evidence read
  * (`kubernaut_list_approval_request_evidence`). Purely additive: no existing
  * tool call changes. The console sends `rar_id` only (the server's ParseRARID
  * prefers it over `name`, which is never sent) and never sends `limit`: the
  * frozen bounds are 1–50 with default 25, and the side-panel rendering uses
  * the server default so the page size stays constant across a continuation.
+ *
+ * §8 (informational): the upstream read trail's `tool_executed` detail carries
+ * `resource_name` (the requested RAR name) and `correlation_fingerprint` =
+ * sha256("rar-evidence:" + rar_name) — a fingerprint of the REQUESTED RAR
+ * identity, not the resolved correlation. The console never derives or echoes
+ * correlations client-side; `correlationId` below is only the wire value as
+ * recorded.
  */
 const RAR_EVIDENCE_TOOL = "kubernaut_list_approval_request_evidence";
 /**
