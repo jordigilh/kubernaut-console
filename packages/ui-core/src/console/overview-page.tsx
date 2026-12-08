@@ -87,7 +87,7 @@ function AttentionLink({ record, navigate }: { record: OverviewAttentionRecord; 
   );
 }
 
-function AttentionList({ records, navigate }: { records: readonly OverviewAttentionRecord[]; navigate: (path: string) => void }) {
+function AttentionList({ records, navigate, caseLinksAllowed }: { records: readonly OverviewAttentionRecord[]; navigate: (path: string) => void; caseLinksAllowed: boolean }) {
   if (records.length === 0) {
     // A server-declared data-bearing status with no attention records is an
     // honest empty attention list, not a missing read.
@@ -99,7 +99,11 @@ function AttentionList({ records, navigate }: { records: readonly OverviewAttent
         <li key={record.id}>
           <p>{record.summary}</p>
           <p>Recorded: {record.recordedAt && record.recordedAt.trim() ? record.recordedAt : "Not recorded"}</p>
-          <AttentionLink record={record} navigate={navigate} />
+          {/* Presentation consistency (N03): the exact-identity case link
+              renders only when the investigations section is in this
+              console's presentation scope; the target screen still fails
+              closed on its own reads either way. */}
+          {caseLinksAllowed && <AttentionLink record={record} navigate={navigate} />}
         </li>
       ))}
     </ul>
@@ -155,7 +159,7 @@ export function OverviewScreen({ route, access, navigate, topology, readOverview
         onRetry={effective.status === "unavailable" && readOverview !== undefined ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
       >
         {data !== undefined && (effective.status === "ready" || effective.status === "partial" || effective.status === "stale")
-          ? <AttentionList records={data} navigate={navigate} />
+          ? <AttentionList records={data} navigate={navigate} caseLinksAllowed={access.includes("investigations")} />
           : null}
       </ReadStatePanel>
       <section className="kn-overview-explore" aria-label="Explore scope">

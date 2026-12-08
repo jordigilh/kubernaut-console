@@ -949,25 +949,25 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview screen and 
     await waitFor(() => expect(readOverview).toHaveBeenCalledTimes(2));
   });
 
-  it("keeps a stable withdrawn seam identity while fenced: unrelated re-renders never flash loading or re-fire", async () => {
+  it("keeps a stable withdrawn seam identity while fenced: unrelated re-renders never reset to loading or re-fire", async () => {
     const readOverview = vi.fn(async () => ({
       status: "ready" as const,
       provenance: { source: "overview-read", observedAt: "2026-12-08T12:00:00Z" },
       attention: [{ id: "att-1", summary: "Recorded attention summary" }],
     }));
     window.history.replaceState(null, "", "/overview");
-    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} overviewRead={readOverview} />);
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} overviewRead={readOverview} />);
     await waitFor(() => expect(screen.getByText("Recorded attention: Access denied")).toBeVisible());
     expect(readOverview).toHaveBeenCalledTimes(0);
 
     // Unrelated re-renders (theme toggle, same fence state) must not hand the
-    // screen a fresh read identity: useReadOutcome would reset to loading and
-    // re-resolve the withdrawn denial on every render otherwise. The toggle
-    // label alternates with the theme, so match either direction.
+    // screen a fresh read identity. The assertions are deliberately
+    // SYNCHRONOUS after each click: fireEvent flushes the render and its
+    // effects but not microtasks, so a per-render closure bug would leave the
+    // panel showing "Loading" exactly here — the stable module-level seam
+    // keeps the effect (keyed on read identity) from re-running at all.
     for (let toggle = 0; toggle < 3; toggle++) {
-      await act(async () => {
-        screen.getByRole("button", { name: /Switch to (dark|light) theme/ }).click();
-      });
+      fireEvent.click(screen.getByRole("button", { name: /Switch to (dark|light) theme/ }));
       expect(screen.getByText("Recorded attention: Access denied")).toBeVisible();
       expect(screen.queryByText("Recorded attention: Loading")).toBeNull();
       expect(readOverview).toHaveBeenCalledTimes(0);

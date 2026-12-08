@@ -113,6 +113,16 @@ describe("UT-CONSOLE-171-OVERVIEW: read-state matrix with a host-injected read",
     expect(screen.queryByRole("link", { name: /open case/i })).toBeNull();
   });
 
+  it("suppresses the case link when the investigations section is out of presentation scope", async () => {
+    const readOverview = vi.fn().mockResolvedValue({
+      status: "ready",
+      attention: [{ id: "att-1", summary: "Scoped attention", caseId: "rr-alpha" }],
+    } satisfies OverviewReadOutcome);
+    renderScreen({ access: ["overview", "resources"], readOverview });
+    await waitFor(() => expect(screen.getByText("Scoped attention")).toBeVisible());
+    expect(screen.queryByRole("link", { name: "Open case rr-alpha" })).toBeNull();
+  });
+
   it("renders the honest empty attention list on an empty read", async () => {
     const readOverview = vi.fn().mockResolvedValue({ status: "empty", attention: [] } satisfies OverviewReadOutcome);
     renderScreen({ readOverview });
