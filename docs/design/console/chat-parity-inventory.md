@@ -84,6 +84,7 @@ where relevant; they retire by design.
 | **COVERED** | The new console already has an equivalent (where cited); #238 must preserve it while moving the conversation. |
 | **RELOCATED** | Approval-decision information now owned by the independent review shell; accepted relocation, not a gap (decision 2). |
 | **RETIRING** | Legacy-only behavior that ADR-011 retires; parity does not require carrying it, but its successor requirement is named. |
+| **DEFERRED** | A proposed enhancement, not a parity item: the legacy type allowed the field but no verified upstream supply exists, so nothing the old UI actually displayed is lost. Out of scope until the v1.6 release; the console never invents data a read does not supply. |
 
 Current new-surface baseline (what `investigations.workspace` renders
 today): `WorkspaceView` in `investigations-page.tsx` renders, only for a
@@ -123,7 +124,7 @@ every other route; the shell header keeps a "Chat" return link).
 | A20 | Screen-reader live announcements for streaming/connection/status | `ChatContainer.tsx` (`aria-live="polite"` block) | **GAP** | Preserve announcements bounded and meaningful (SAFE-01/G3). |
 | A21 | Approval request card + resolution state (decision fields, confidence, evidence, resolution decided-by/override) | `components/ApprovalCard.tsx`; `ApprovalRequest`/`ApprovalResolution` in `hooks/useChat.ts` | **RELOCATED** — independent review shell (`ApprovalsPage`/`ApprovalReviewPage` via `ConsoleApp.tsx`), which renders confidence level, decided-by and related evidence | Not a chat gap by decision 2; the review shell must retain binding safety. |
 | A22 | Approval permission-denied notice ("you don't have permission to view the details… contact approver") | `ChatContainer.tsx` (`approvalDenied` block) | **RELOCATED** — access distinctions belong to the review shell's reads | Review shell must keep an equivalent denied state; not a chat gap. |
-| A26 | Rego policy-evaluation display on the approval surface: policy name, matched rules (rendered by the legacy chat's `ApprovalCard`) | `components/ApprovalCard.tsx` (`request.policyEvaluation` block); `ApprovalRequest.policyEvaluation` in `hooks/useChat.ts` | **GAP** — the review shell (`packages/ui-core/src/pages/ApprovalReviewPage.tsx`) renders confidence, decided-by and related evidence but no policy-evaluation display | Review-shell follow-up, not #238 chat work: whole-console parity needs this field displayed (or its absence recorded as an accepted loss) by the review-shell owners. |
+| A26 | Rego policy-evaluation display on the approval surface: policy name, matched rules (the legacy `ApprovalCard` could render these) | `components/ApprovalCard.tsx` (`request.policyEvaluation` block, optional field); `ApprovalRequest.policyEvaluation` in `hooks/useChat.ts` | **DEFERRED** — an enhancement proposal, not a parity gap. The field is optional in the legacy payload and no verified upstream supply exists (sample values in `ApprovalCard.test.tsx` are synthetic); the old UI displayed nothing real, so no displayed information is lost. Upstream must first record policy-evaluation provenance (which policy, which rules matched) on the approval payload; the review shell then renders it through the normal read. Out of scope until v1.6 releases. |
 | A23 | Restored-conversation notices: read-only restored (with interrupted variant), restored draft notice, history-storage-degraded notice | `ChatContainer.tsx` (`restoredReadOnly`, `restoredInterrupted`, `historyDegraded` blocks) | **GAP** (see F-section successor contract) | The workspace conversation's restore/degrade story must present equivalent honest notices. |
 | A24 | Header identity: logo, "Kubernaut Console" title, user initials avatar with sign-out affordance | `ChatContainer.tsx` (`ChatPresenter` header) | **PARTIAL** — the workspace route's header (via `ConsoleShell` in `foundation.tsx`) carries only the host-supplied header actions — the Chat link and theme toggle rendered by `ConsoleApp.tsx` — and no user identity/sign-out element | Sign-out and verified identity display must exist on the new surface (or an accepted shell-level equivalent recorded). |
 | A25 | Agent narration via `AgentCTA`: a distinct plain-paragraph presentation (per-line, `data-testid="agent-cta"`) used when a message has workflow options, no RCA, and non-empty text — different from the Markdown bubble (empty text renders no narration at all) | `components/AgentBubble.tsx` (`hasWorkflows && !hasRCA && hasContent` branch) → `components/AgentCTA.tsx` | **GAP** | Preserve the third narration rendering path alongside A2. |
@@ -211,13 +212,15 @@ every other route; the shell header keeps a "Chat" return link).
 
 ## Summary and acceptance use
 
-Counts (82 rows; every row carries exactly one mark): **GAP 68**,
+Counts (82 rows; every row carries exactly one mark): **GAP 67**,
 **PARTIAL 4** (A4, A15, A24, B12), **COVERED 6** (C6–C8, D14, E8, F6),
-**RELOCATED 3** (A21, A22, B16), **RETIRING 1** (F1). Every GAP and PARTIAL
-row is an acceptance item — all for #238's chat implementation except A26,
-which is owned by the review shell; COVERED rows are constraints to
-preserve; RELOCATED rows are out of scope by owner decision; the RETIRING
-row is a prohibition.
+**RELOCATED 3** (A21, A22, B16), **RETIRING 1** (F1), **DEFERRED 1**
+(A26). Every GAP and PARTIAL row is an acceptance item for #238's
+implementation; COVERED rows are constraints to preserve; RELOCATED rows
+are out of scope by owner decision; the RETIRING row is a prohibition; the
+DEFERRED row is a recorded enhancement proposal, out of scope until v1.6.
+The console renders only what a qualified read supplies — no field is
+invented, inferred or joined client-side to fill a display.
 
 Hard-gate mapping (decision 1): typed findings/metrics → A5–A8; workflow
 recommendations and ruled-out alternatives → A9, A10, B5, B6; read-only
