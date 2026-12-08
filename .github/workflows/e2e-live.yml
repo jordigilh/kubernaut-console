@@ -1223,7 +1223,8 @@ jobs:
           set -euo pipefail
           e2e/live/scripts/kind-thanos-dataplane-gate.sh \
             --hub-kubeconfig "${HUB_KUBECONFIG}" \
-            --spoke-kubeconfig "${SPOKE_KUBECONFIG}"
+            --spoke-kubeconfig "${SPOKE_KUBECONFIG}" \
+            --diagnostics-dir "${LIVE_E2E_DIAGNOSTICS_ROOT}"
 
       - name: Run the real Playwright suite
         id: playwright
