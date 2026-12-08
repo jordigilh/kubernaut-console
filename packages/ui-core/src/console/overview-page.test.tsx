@@ -170,6 +170,15 @@ describe("UT-CONSOLE-171-OVERVIEW: read-state matrix with a host-injected read",
     renderScreen({ readOverview: vi.fn().mockResolvedValue({ status: "ready", attention: [] } satisfies OverviewReadOutcome) });
     await waitFor(() => expect(screen.getByText("No recorded attention supplied.")).toBeVisible());
   });
+
+  it("renders an explicit not-supplied marker when a data-bearing outcome omits the attention array", async () => {
+    // An omitted array is not an authoritative empty list: the panel must
+    // never render blank (nor claim "no attention") for a ready read that
+    // supplied no attention projection.
+    renderScreen({ readOverview: vi.fn().mockResolvedValue({ status: "ready" } satisfies OverviewReadOutcome) });
+    await waitFor(() => expect(screen.getByText("Attention not supplied by this read.")).toBeVisible());
+    expect(screen.queryByText("No recorded attention supplied.")).toBeNull();
+  });
 });
 
 describe("UT-CONSOLE-171-OVERVIEW: topology-specific explore surface (navigation only)", () => {

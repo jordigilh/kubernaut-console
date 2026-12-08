@@ -158,8 +158,14 @@ export function OverviewScreen({ route, access, navigate, topology, readOverview
         state={effective}
         onRetry={effective.status === "unavailable" && readOverview !== undefined ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
       >
-        {data !== undefined && (effective.status === "ready" || effective.status === "partial" || effective.status === "stale")
-          ? <AttentionList records={data} navigate={navigate} caseLinksAllowed={access.includes("investigations")} />
+        {effective.status === "ready" || effective.status === "partial" || effective.status === "stale"
+          ? data !== undefined
+            ? <AttentionList records={data} navigate={navigate} caseLinksAllowed={access.includes("investigations")} />
+            // A data-bearing status whose outcome omitted the attention
+            // array entirely is not an authoritative empty list: an
+            // explicit not-supplied marker, never a blank panel and never
+            // a fabricated "no attention".
+            : <p role="note" className="kn-overview-not-supplied">Attention not supplied by this read.</p>
           : null}
       </ReadStatePanel>
       <section className="kn-overview-explore" aria-label="Explore scope">
