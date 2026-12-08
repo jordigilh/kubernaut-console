@@ -559,3 +559,274 @@ describe("approval-live wire edge cases", () => {
     expect(state.data[0].id).toBe("rar-ok");
   });
 });
+
+// ---------------------------------------------------------------------------
+// kubernaut#2761 contract v1.0 (frozen): kubernaut_list_approval_request_evidence.
+// Contract-shaped synthetic payloads only — never presented as live data.
+// ---------------------------------------------------------------------------
+
+function rarEventDto(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "evt-1",
+    version: 3,
+    time: "2026-12-01T10:00:00Z",
+    phase: "Approval",
+    category: "decision",
+    type: "approval.recorded",
+    action: "approve",
+    outcome: "success",
+    actor: { kind: "human", name: "op-a" },
+    acting_user: "op-a",
+    initiator: "op-a",
+    reviewer: "op-b",
+    reason: "Recorded justification",
+    policy_ref: "policy/require-human-approval",
+    resource: "Deployment/checkout-api",
+    severity: "info",
+    cluster_id: "spoke-a",
+    namespace: "payments",
+    legal_hold: false,
+    retention_days: 90,
+    ...overrides,
+  };
+}
+
+function rarEvidenceDto(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    rar_name: "rar-rr-1",
+    correlation_id: "corr-1",
+    case_id: "case-1",
+    state: "success",
+    completeness: "complete",
+    truncated: false,
+    paging: { total: 1, limit: 25, offset: 0, has_more: false, next_cursor: null },
+    events: [rarEventDto()],
+    ...overrides,
+  };
+}
+
+describe("approval-live readRarEvidence dispatch discipline (SI-10)", () => {
+  it("sends rar_id only, with no limit and no cursor, on the first page", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("ready");
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call.mock.calls[0][0]).toBe("kubernaut_list_approval_request_evidence");
+    // The frozen bounds are 1-50 default 25; the console uses the server
+    // default, so no limit is sent and the page size stays constant.
+    expect(call.mock.calls[0][1]).toEqual({ rar_id: "rar-rr-1" });
+  });
+
+  it("forwards the server's next_cursor verbatim on a continuation", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    await adapter.readRarEvidence!("rar-rr-1", "25");
+    expect(call.mock.calls[0][1]).toEqual({ rar_id: "rar-rr-1", cursor: "25" });
+  });
+
+  it.each(["abc", "12x", "-1", "", "25;drop"])(
+    "refuses a malformed cursor client-side without any dispatch (%s)",
+    async (cursor) => {
+      const call = vi.fn(async () => toolResult(rarEvidenceDto())) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+      const adapter = createApprovalLiveAdapter({ call });
+
+      const state = await adapter.readRarEvidence!("rar-rr-1", cursor);
+      expect(state.status).toBe("unavailable");
+      if (state.status === "unavailable") expect(state.message).toContain("malformed");
+      expect(call).not.toHaveBeenCalled();
+    },
+  );
+
+  it("drops a malformed server next_cursor instead of offering a continuation that can never dispatch", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      state: "partial",
+      paging: { total: 30, limit: 25, offset: 0, has_more: true, next_cursor: "not-a-cursor" },
+    }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    expect(state.data.nextCursor).toBeNull();
+    expect(state.missingFields).toContain("rarEvidence.nextCursor (malformed server cursor)");
+  });
+});
+
+describe("approval-live readRarEvidence state mapping (frozen kubernaut#2761 state table)", () => {
+  it("maps a success page with typed passthrough fields and honest paging", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      state: "partial",
+      completeness: "partial",
+      paging: { total: 40, limit: 25, offset: 0, has_more: true, next_cursor: "25" },
+      events: [
+        rarEventDto({ id: "evt-1", version: 3 }),
+        rarEventDto({ id: "evt-2", version: "v2", actor: { kind: "service", name: "kagent" }, legal_hold: true, retention_days: 365 }),
+        rarEventDto({ id: "evt-3", version: null, actor: { kind: "robot", name: "x" }, reason: null, policy_ref: null, time: null, legal_hold: null, retention_days: null }),
+      ],
+    }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("ready");
+    if (state.status !== "ready") return;
+    const page = state.data;
+    expect(page.kind).toBe("rar-evidence");
+    expect(page.rarName).toBe("rar-rr-1");
+    expect(page.correlationId).toBe("corr-1");
+    expect(page.caseId).toBe("case-1");
+    expect(page.completeness).toBe("partial");
+    expect(page.hasMore).toBe(true);
+    expect(page.nextCursor).toBe("25");
+    expect(page.total).toBe(40);
+    expect(page.events).toHaveLength(3);
+    // Typed passthrough: version is never coerced between number and string.
+    expect(page.events[0].version).toBe(3);
+    expect(page.events[1].version).toBe("v2");
+    expect(page.events[2].version).toBeNull();
+    // AU-3-adjacent: actor rendered as recorded; an unknown kind maps to a
+    // null actor, never a guessed one.
+    expect(page.events[0].actor).toEqual({ kind: "human", name: "op-a" });
+    expect(page.events[1].actor).toEqual({ kind: "service", name: "kagent" });
+    expect(page.events[2].actor).toBeNull();
+    expect(page.events[1].legalHold).toBe(true);
+    expect(page.events[1].retentionDays).toBe(365);
+    expect(page.events[2].legalHold).toBeNull();
+    expect(page.events[2].retentionDays).toBeNull();
+    expect(page.events[2].reason).toBeNull();
+  });
+
+  it("surfaces a byte-trimmed page as partial naming the trim, distinct from has_more (AU-6, frozen F1)", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      state: "partial",
+      truncated: true,
+      paging: { total: 40, limit: 25, offset: 0, has_more: true, next_cursor: "20" },
+    }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    expect(state.data.truncated).toBe(true);
+    expect(state.data.hasMore).toBe(true);
+    expect(state.data.nextCursor).toBe("20");
+    expect(state.missingFields).toContain("rarEvidence.truncated (page trimmed server-side to fit the output cap)");
+    expect(state.message).toContain("trimmed server-side");
+  });
+
+  it.each([
+    ["empty", "empty"],
+    ["not_found", "missing"],
+    ["unavailable", "unavailable"],
+  ] as const)("maps wire state %s to the honest %s read state", async (wireState, expected) => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({ state: wireState, events: undefined, paging: undefined }))) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe(expected);
+  });
+
+  it("fails closed on an unrecognized wire state, never guessing into data", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({ state: "super_success" }))) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("unavailable");
+    if (state.status === "unavailable") expect(state.message).toContain("super_success");
+  });
+
+  it("fails visible on a wrong-shape success payload (events or paging missing)", async () => {
+    const noEvents = vi.fn(async () => toolResult(rarEvidenceDto({ events: undefined }))) as unknown as ApprovalLiveCall;
+    const noPaging = vi.fn(async () => toolResult(rarEvidenceDto({ paging: undefined }))) as unknown as ApprovalLiveCall;
+    for (const call of [noEvents, noPaging]) {
+      const adapter = createApprovalLiveAdapter({ call });
+      const state = await adapter.readRarEvidence!("rar-rr-1");
+      expect(state.status).toBe("unavailable");
+      if (state.status === "unavailable") expect(state.message).toContain("unreadable response");
+    }
+  });
+
+  it("fails visible on an unparseable payload", async () => {
+    const call = vi.fn(async () => toolResult("not-an-object")) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("unavailable");
+  });
+
+  it("excludes malformed event rows and names the count in a partial read", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      events: [rarEventDto({ id: "evt-1" }), "garbage", null, rarEventDto({ id: "evt-2" })],
+    }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    expect(state.data.events).toHaveLength(2);
+    expect(state.message).toContain("2 evidence events were excluded");
+    expect(state.missingFields).toContain("rarEvidence.events (2 malformed events were excluded)");
+  });
+});
+
+describe("approval-live readRarEvidence error classification (fail closed while kubernaut#2761 is undeployed)", () => {
+  const cases: Array<{ name: string; result: McpResult; expected: string; authLost?: boolean }> = [
+    { name: "permission-denied SAR rejection", result: errorResult(-32000, "permission denied: remediation-approver grant required"), expected: "forbidden" },
+    { name: "HTTP 401", result: errorResult(401, "HTTP 401: Unauthorized"), expected: "fenced", authLost: true },
+    { name: "undeployed tool / unclassified error", result: errorResult(-32601, "tool not found: kubernaut_list_approval_request_evidence"), expected: "unavailable" },
+  ];
+
+  for (const { name, result, expected, authLost } of cases) {
+    it(`classifies ${name} as ${expected}`, async () => {
+      const onAuthLost = vi.fn();
+      const call = vi.fn(async () => result) as unknown as ApprovalLiveCall;
+      const adapter = createApprovalLiveAdapter({ call, onAuthLost });
+
+      const state = await adapter.readRarEvidence!("rar-a");
+      expect(state.status).toBe(expected);
+      expect(onAuthLost).toHaveBeenCalledTimes(authLost ? 1 : 0);
+    });
+  }
+
+  it("maps a transport exception to an honest unavailable, never a stuck loading state", async () => {
+    const call = vi.fn(async () => { throw new TypeError("Failed to fetch"); }) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-a");
+    expect(state.status).toBe("unavailable");
+  });
+});
+
+describe("approval-live readRarEvidence continuation-loss honesty (AU-6)", () => {
+  it("names a has_more page that supplies no next_cursor instead of silently hiding the continuation", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      state: "partial",
+      paging: { total: 40, limit: 25, offset: 0, has_more: true, next_cursor: null },
+    }))) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    expect(state.data.hasMore).toBe(true);
+    expect(state.data.nextCursor).toBeNull();
+    expect(state.missingFields).toContain("rarEvidence.nextCursor (absent while has_more is set)");
+    expect(state.message).toContain("did not supply a continuation cursor");
+  });
+
+  it("excludes an object row with no recognized event key, never mapping it to an all-null event", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      events: [rarEventDto({ id: "evt-1" }), { foo: 1 }, {}],
+    }))) as unknown as ApprovalLiveCall;
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    expect(state.data.events).toHaveLength(1);
+    expect(state.data.events[0].id).toBe("evt-1");
+    expect(state.message).toContain("2 evidence events were excluded");
+  });
+});

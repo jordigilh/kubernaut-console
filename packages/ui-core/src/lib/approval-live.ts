@@ -20,6 +20,8 @@ import type {
   ApprovalListItem,
   ApprovalParentEvidence,
   ApprovalReadState,
+  ApprovalRarEvidenceEvent,
+  ApprovalRarEvidencePage,
   ApprovalRelatedEvidence,
   ApprovalReview,
   ApprovalReviewAdapter,
@@ -295,6 +297,231 @@ function mapParentEvidence(value: unknown): ApprovalReadState<ApprovalRelatedEvi
   return { status: "ready", data: evidence, observedAt: new Date().toISOString() };
 }
 
+/**
+ * kubernaut#2761 contract v1.0 (frozen): RAR-scoped review-evidence read
+ * (`kubernaut_list_approval_request_evidence`). Purely additive: no existing
+ * tool call changes. The console sends `rar_id` only (the server's ParseRARID
+ * prefers it over `name`, which is never sent) and never sends `limit`: the
+ * frozen bounds are 1–50 with default 25, and the side-panel rendering uses
+ * the server default so the page size stays constant across a continuation.
+ */
+const RAR_EVIDENCE_TOOL = "kubernaut_list_approval_request_evidence";
+/**
+ * SI-10: the contract's opaque forward cursor is decimal digits only. A
+ * cursor that does not match is refused client-side before any dispatch —
+ * never sent, never retried with a guessed shape.
+ */
+const RAR_EVIDENCE_CURSOR_PATTERN = /^[0-9]+$/;
+
+/** Client-side SI-10 check shared by the dispatch path and the mapper. */
+export function isValidRarEvidenceCursor(value: string): boolean {
+  return RAR_EVIDENCE_CURSOR_PATTERN.test(value);
+}
+
+/**
+ * AU-3-adjacent: the recorded wire actor, mapped as recorded. `kind` is
+ * intentionally lossy by upstream contract (`human` iff actor_type was
+ * "user", else `service`); anything else maps to null, never guessed.
+ */
+function mapRarEvidenceActor(value: unknown): ApprovalRarEvidenceEvent["actor"] {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const kind = record.kind;
+  if (kind !== "human" && kind !== "service") return null;
+  return { kind, name: asNullableString(record.name) };
+}
+
+/**
+ * Recognized wire keys of the 20-field event projection. A row that carries
+ * none of them is not an event row (wrong shape), so it is excluded and
+ * named — never mapped to an all-null event that would render as plausible
+ * data (mapList's `name`-required precedent).
+ */
+const RAR_EVIDENCE_EVENT_KEYS = [
+  "id", "version", "time", "phase", "category", "type", "action", "outcome", "actor",
+  "acting_user", "initiator", "reviewer", "reason", "policy_ref", "resource", "severity",
+  "cluster_id", "namespace", "legal_hold", "retention_days",
+] as const;
+
+/**
+ * Typed passthrough, per-field nullable: `version` is never coerced between
+ * number and string, booleans and numbers stay typed, and every absent field
+ * stays null (not blank, not inferred).
+ */
+function mapRarEvidenceEvent(row: unknown): ApprovalRarEvidenceEvent | null {
+  if (!row || typeof row !== "object") return null;
+  const record = row as Record<string, unknown>;
+  if (!RAR_EVIDENCE_EVENT_KEYS.some((key) => key in record)) return null;
+  const version = record.version;
+  return {
+    id: asNullableString(record.id),
+    version: typeof version === "string" || typeof version === "number" ? version : null,
+    time: asNullableString(record.time),
+    phase: asNullableString(record.phase),
+    category: asNullableString(record.category),
+    type: asNullableString(record.type),
+    action: asNullableString(record.action),
+    outcome: asNullableString(record.outcome),
+    actor: mapRarEvidenceActor(record.actor),
+    actingUser: asNullableString(record.acting_user),
+    initiator: asNullableString(record.initiator),
+    reviewer: asNullableString(record.reviewer),
+    // Server-side redaction truncates these two to 512 runes; rendered as
+    // recorded, never re-derived.
+    reason: asNullableString(record.reason),
+    policyRef: asNullableString(record.policy_ref),
+    resource: asNullableString(record.resource),
+    severity: asNullableString(record.severity),
+    clusterId: asNullableString(record.cluster_id),
+    namespace: asNullableString(record.namespace),
+    legalHold: typeof record.legal_hold === "boolean" ? record.legal_hold : null,
+    retentionDays: typeof record.retention_days === "number" ? record.retention_days : null,
+  };
+}
+
+interface RarEvidencePaging {
+  hasMore: boolean;
+  nextCursor: string | null;
+  total: number | null;
+  malformedCursor: boolean;
+  /** has_more without a usable cursor: the continuation is silently unofferable. */
+  absentCursor: boolean;
+}
+
+function mapRarEvidencePaging(value: unknown): RarEvidencePaging | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const nextCursor = asNullableString(record.next_cursor);
+  const hasMore = record.has_more === true;
+  // SI-10: a malformed server cursor is never stored as an offerable
+  // continuation — the adapter would refuse to dispatch it, so the mapper
+  // drops it and the read names the loss instead of rendering a permanently
+  // failing Load-more. Per the frozen contract next_cursor is set whenever
+  // has_more, so has_more without a cursor is a contract violation: named as
+  // a loss too, never silently swallowed.
+  const cursorValid = nextCursor === null || isValidRarEvidenceCursor(nextCursor);
+  return {
+    hasMore,
+    nextCursor: cursorValid ? nextCursor : null,
+    total: typeof record.total === "number" ? record.total : null,
+    malformedCursor: !cursorValid,
+    absentCursor: hasMore && nextCursor === null,
+  };
+}
+
+/**
+ * Wire `state` → console read state, pinned to the frozen kubernaut#2761
+ * contract v1.0 state table:
+ * - RAR not found / empty RemediationRequestRef.Name / zero events /
+ *   correlation spanning cases / PaginationKnown=false without events /
+ *   offset past end of a resolvable correlation's tail → `not_found` wire
+ *   (missing RAR / empty-ref / zero-event / spanning map to `missing`;
+ *   offset-past-end arrives as wire `empty`).
+ * - PaginationKnown=false with events / case-scan failure or exhaustion /
+ *   DS query error → wire `unavailable`.
+ * - has_more or byte-trim → wire `partial` (`truncated=true` only for a
+ *   byte-trimmed page; the two signals are distinct by contract).
+ *
+ * `next_cursor = offset + len(events_served)` whenever `has_more ||
+ * truncated`, so a byte-trimmed page never skips dropped events: the console
+ * always drives continuation off `next_cursor` and never computes
+ * offset+limit itself.
+ *
+ * SAR denial is a guard-level tool rejection, never a response state (the
+ * enum omits forbidden by design): permission-denied tool errors map to the
+ * `forbidden` read state through the normal read-error classification.
+ */
+function mapRarEvidenceReadState(
+  wireState: string,
+  page: ApprovalRarEvidencePage,
+  excludedEvents: number,
+  malformedCursor: boolean,
+  absentCursor: boolean,
+  observedAt: string,
+): ApprovalReadState<ApprovalRarEvidencePage> {
+  const missingFields: string[] = [];
+  let message: string | undefined;
+  // Frozen F1: `truncated` means the served page was byte-trimmed to fit the
+  // 16 KB tool-output cap (tail/oldest events dropped) — distinct from
+  // has_more. Surfaced as an honest partial, never silently dropped (AU-6).
+  if (page.truncated) {
+    missingFields.push("rarEvidence.truncated (page trimmed server-side to fit the output cap)");
+    message = "This evidence page was trimmed server-side to fit the tool-output cap; the oldest events on this page were dropped.";
+  }
+  if (malformedCursor) missingFields.push("rarEvidence.nextCursor (malformed server cursor)");
+  if (absentCursor) {
+    missingFields.push("rarEvidence.nextCursor (absent while has_more is set)");
+    message = message ?? "The server reports more evidence exists but did not supply a continuation cursor, so no further pages can be loaded.";
+  }
+  if (excludedEvents > 0) {
+    missingFields.push(`rarEvidence.events (${excludedEvents} malformed ${excludedEvents === 1 ? "event was" : "events were"} excluded)`);
+    message = `${excludedEvents} evidence ${excludedEvents === 1 ? "event was" : "events were"} excluded because the row did not match the recorded shape.`;
+  }
+
+  switch (wireState) {
+    case "success":
+    case "partial":
+      if (missingFields.length > 0) {
+        return { status: "partial", data: page, missingFields, observedAt, message };
+      }
+      return { status: "ready", data: page, observedAt };
+    case "empty":
+      // Offset past the end of a resolvable correlation — the only source of
+      // wire `empty` per the frozen state table; distinct from not_found and
+      // unavailable.
+      return { status: "empty", observedAt };
+    case "not_found":
+      return { status: "missing", message: "The server does not record review evidence for this approval request." };
+    case "unavailable":
+      return { status: "unavailable", message: "Review evidence is unavailable for this approval request." };
+    default:
+      // Fail closed: an unrecognized state is never guessed into data.
+      return { status: "unavailable", message: `The RAR evidence read returned an unrecognized state "${wireState}".` };
+  }
+}
+
+/**
+ * Deterministic shape validation: a data-carrying wire state without an
+ * events array and a paging object is a wrong-shape payload and fails
+ * visibly as an honest unavailable, like every other mapped read.
+ */
+function mapRarEvidencePage(dto: Record<string, unknown>): ApprovalReadState<ApprovalRarEvidencePage> {
+  const wireState = asString(dto.state);
+  if (wireState === null) {
+    return { status: "unavailable", message: "The RAR evidence read returned an unreadable response." };
+  }
+  const carriesData = wireState === "success" || wireState === "partial";
+  const paging = mapRarEvidencePaging(dto.paging);
+  if (carriesData && (!Array.isArray(dto.events) || paging === null)) {
+    return { status: "unavailable", message: "The RAR evidence read returned an unreadable response." };
+  }
+
+  const events: ApprovalRarEvidenceEvent[] = [];
+  let excluded = 0;
+  if (Array.isArray(dto.events)) {
+    for (const row of dto.events) {
+      const event = mapRarEvidenceEvent(row);
+      if (event === null) excluded += 1;
+      else events.push(event);
+    }
+  }
+
+  const page: ApprovalRarEvidencePage = {
+    kind: "rar-evidence",
+    rarName: asNullableString(dto.rar_name),
+    correlationId: asNullableString(dto.correlation_id),
+    caseId: asNullableString(dto.case_id),
+    completeness: dto.completeness === "complete" || dto.completeness === "partial" ? dto.completeness : null,
+    truncated: dto.truncated === true,
+    hasMore: paging ? paging.hasMore : false,
+    nextCursor: paging ? paging.nextCursor : null,
+    // Point-in-time count for this page, as recorded; never a client-side total.
+    total: paging ? paging.total : null,
+    events,
+  };
+  return mapRarEvidenceReadState(wireState, page, excluded, paging ? paging.malformedCursor : false, paging ? paging.absentCursor : false, new Date().toISOString());
+}
+
 function mapDecisionAttribution(dto: Record<string, unknown>): {
   decision: ApprovalDecision | null;
   status: ApprovalReview["decision"]["status"];
@@ -526,6 +753,46 @@ export function createApprovalLiveAdapter(options: ApprovalLiveAdapterOptions): 
     },
 
     read: readInternal,
+
+    /**
+     * kubernaut#2761 typed, paged, RAR-scoped review-evidence read. The
+     * backend tool is not deployed yet: an undeployed tool surfaces through
+     * the normal read-error classification as an honest fail-closed state
+     * (forbidden/fenced/unavailable), never as data or a stuck loading line.
+     */
+    async readRarEvidence(requestId: string, cursor?: string): Promise<ApprovalReadState<ApprovalRarEvidencePage>> {
+      // SI-10: validate the continuation cursor client-side before any
+      // dispatch. A malformed cursor is refused without a request.
+      let cursorArg: string | undefined;
+      if (cursor !== undefined) {
+        if (typeof cursor !== "string" || !isValidRarEvidenceCursor(cursor)) {
+          return { status: "unavailable", message: "The evidence continuation cursor was malformed, so no read was sent." };
+        }
+        cursorArg = cursor;
+      }
+      let result: McpResult;
+      try {
+        // No `limit`: the frozen bounds are 1–50 default 25 and the console
+        // uses the server default (constant page size across continuations).
+        // Continuation drives off the server's `next_cursor`
+        // (offset + len(events_served)), never a client-computed offset.
+        result = await call(RAR_EVIDENCE_TOOL, {
+          rar_id: requestId,
+          ...(cursorArg !== undefined ? { cursor: cursorArg } : {}),
+        });
+      } catch {
+        return { status: "unavailable", message: "The RAR evidence could not be read." };
+      }
+      if (isErrorResult(result)) {
+        const classified = classifyReadError(result.error, onAuthLost);
+        if (classified.status === "forbidden") return { status: "forbidden", message: classified.message };
+        if (classified.status === "fenced") return { status: "fenced", reason: classified.reason, message: classified.message };
+        return { status: "unavailable", message: classified.message };
+      }
+      const payload = extractToolPayload(result);
+      if (!payload) return { status: "unavailable", message: "The RAR evidence read returned an unreadable response." };
+      return mapRarEvidencePage(payload);
+    },
 
     async retryEvidence(requestId) {
       const state = await readInternal(requestId);

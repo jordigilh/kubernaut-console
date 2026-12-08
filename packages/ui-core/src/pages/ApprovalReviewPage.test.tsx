@@ -8,6 +8,8 @@ import {
   type ApprovalDecisionInput,
   type ApprovalDecisionResult,
   type ApprovalReadState,
+  type ApprovalRarEvidenceEvent,
+  type ApprovalRarEvidencePage,
   type ApprovalReview,
   type ApprovalReviewAdapter,
 } from "../lib/approval-review";
@@ -987,5 +989,376 @@ describe("ApprovalReviewPage reconcile honesty (CodeRabbit follow-up)", () => {
     });
     await waitFor(() => expect(screen.getByText(/could not be re-read; the outcome remains unresolved/i)).toBeInTheDocument());
     expect(screen.queryByText(/was re-read in the same trusted scope/i)).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// kubernaut#2761 RAR-scoped review-evidence panel (A27). The adapter method
+// is mocked with contract-shaped synthetic pages; the mapper itself is
+// covered in approval-live.test.ts. Business cases: no-gating invariant,
+// AU-6 truncation/partial honesty, honest continuation (dedupe, keep-rows).
+// ---------------------------------------------------------------------------
+
+function rarEvent(id: string, overrides: Partial<ApprovalRarEvidenceEvent> = {}): ApprovalRarEvidenceEvent {
+  return {
+    id,
+    version: 3,
+    time: "2026-12-01T10:00:00Z",
+    phase: "Approval",
+    category: "decision",
+    type: "approval.recorded",
+    action: "approve",
+    outcome: "success",
+    actor: { kind: "human", name: "op-a" },
+    actingUser: "op-a",
+    initiator: "op-a",
+    reviewer: "op-b",
+    reason: "Recorded justification",
+    policyRef: "policy/require-human-approval",
+    resource: "Deployment/checkout-api",
+    severity: "info",
+    clusterId: "spoke-a",
+    namespace: "payments",
+    legalHold: false,
+    retentionDays: 90,
+    ...overrides,
+  };
+}
+
+function rarPage(events: readonly ApprovalRarEvidenceEvent[], overrides: Partial<ApprovalRarEvidencePage> = {}): ApprovalRarEvidencePage {
+  return {
+    kind: "rar-evidence",
+    rarName: "rar-demo-02",
+    correlationId: "corr-1",
+    caseId: "case-1",
+    completeness: "complete",
+    truncated: false,
+    hasMore: false,
+    nextCursor: null,
+    total: events.length,
+    events,
+    ...overrides,
+  };
+}
+
+function adapterWithRarEvidence(script: Array<Promise<ApprovalReadState<ApprovalRarEvidencePage>>>) {
+  const base = createApprovalFixtureAdapter();
+  const readRarEvidence = vi.fn(() => {
+    const next = script.shift();
+    if (!next) return Promise.resolve({ status: "unavailable", message: "No scripted page." } as ApprovalReadState<ApprovalRarEvidencePage>);
+    return next;
+  });
+  const adapter: ApprovalReviewAdapter = { ...base, readRarEvidence };
+  return { adapter, readRarEvidence };
+}
+
+const RAR_HEADING = "Recorded review evidence (RAR audit trail)";
+
+describe("ApprovalReviewPage RAR evidence panel (kubernaut#2761)", () => {
+  it("renders no RAR evidence panel when the adapter does not speak the evidence-read contract (fixture)", async () => {
+    renderReview(createApprovalFixtureAdapter());
+    await screen.findByText("Deployment/demo-operator");
+    expect(screen.queryByRole("heading", { name: RAR_HEADING })).not.toBeInTheDocument();
+  });
+
+  it("renders recorded events with attribution as recorded (AU-3), never asserted client-side", async () => {
+    const { adapter } = adapterWithRarEvidence([
+      Promise.resolve({ status: "ready", data: rarPage([rarEvent("evt-1"), rarEvent("evt-2", { actor: { kind: "service", name: "kagent" } })]), observedAt: "2026-12-01T10:05:00Z" }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    expect(screen.getByTestId("rar-evidence-evt-2")).toBeInTheDocument();
+    expect(screen.getByText(/recorded as human/)).toBeInTheDocument();
+    expect(screen.getByText(/recorded as service/)).toBeInTheDocument();
+    expect(screen.getByTestId("rar-evidence-total")).toHaveTextContent("Point-in-time count for this page: 2.");
+  });
+
+  it("keeps Approve and Reject available when the evidence read is forbidden (no-gating invariant, AC-6)", async () => {
+    const { adapter } = adapterWithRarEvidence([
+      Promise.resolve({ status: "forbidden", message: "permission denied: remediation-approver grant required" }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    const error = await screen.findByTestId("rar-evidence-error");
+    expect(error).toHaveTextContent("Review evidence is not authorized");
+    expect(error).toHaveTextContent("Approve and Reject remain available");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+  });
+
+  it("renders the not-recorded state distinctly and recovers on explicit retry", async () => {
+    const { adapter, readRarEvidence } = adapterWithRarEvidence([
+      Promise.resolve({ status: "missing", message: "The server does not record review evidence for this approval request." }),
+      Promise.resolve({ status: "ready", data: rarPage([rarEvent("evt-1")]), observedAt: "2026-12-01T10:05:00Z" }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    const error = await screen.findByTestId("rar-evidence-error");
+    expect(error).toHaveTextContent("Review evidence is not recorded for this request");
+    fireEvent.click(screen.getByRole("button", { name: "Retry review evidence" }));
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    expect(readRarEvidence).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders an empty first page as its own honest state, not a failure", async () => {
+    const { adapter } = adapterWithRarEvidence([
+      Promise.resolve({ status: "empty", observedAt: "2026-12-01T10:05:00Z" }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    const empty = await screen.findByTestId("rar-evidence-empty");
+    expect(empty).toHaveTextContent("No review evidence was returned for this request.");
+    expect(empty).toHaveTextContent("does not disable either decision");
+  });
+
+  it("surfaces a byte-trimmed page as a distinct honest note (AU-6, frozen F1)", async () => {
+    const { adapter } = adapterWithRarEvidence([
+      Promise.resolve({
+        status: "partial",
+        data: rarPage([rarEvent("evt-1")], { truncated: true, hasMore: true, nextCursor: "20", completeness: "partial", total: 40 }),
+        missingFields: ["rarEvidence.truncated (page trimmed server-side to fit the output cap)"],
+        observedAt: "2026-12-01T10:05:00Z",
+        message: "This evidence page was trimmed server-side to fit the tool-output cap.",
+      }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-truncated")).toHaveTextContent("trimmed server-side");
+    expect(screen.getByTestId("rar-evidence-partial")).toBeInTheDocument();
+    expect(screen.getByTestId("rar-evidence-load-more")).toBeInTheDocument();
+  });
+
+  it("appends continuation pages deduped by event id and forwards the server cursor verbatim", async () => {
+    const { adapter, readRarEvidence } = adapterWithRarEvidence([
+      Promise.resolve({ status: "ready", data: rarPage([rarEvent("evt-1"), rarEvent("evt-2")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" }),
+      Promise.resolve({ status: "ready", data: rarPage([rarEvent("evt-2"), rarEvent("evt-3")], { hasMore: false, nextCursor: null, total: 3 }), observedAt: "2026-12-01T10:06:00Z" }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    fireEvent.click(await screen.findByTestId("rar-evidence-load-more"));
+    expect(await screen.findByTestId("rar-evidence-evt-3")).toBeInTheDocument();
+    // evt-2 was re-served across pages: deduped, no duplicate row.
+    expect(screen.getAllByTestId("rar-evidence-evt-2")).toHaveLength(1);
+    expect(screen.queryByTestId("rar-evidence-load-more")).not.toBeInTheDocument();
+    expect(readRarEvidence).toHaveBeenLastCalledWith("rar-demo-02", "25");
+  });
+
+  it("keeps loaded rows and names the failure when a continuation fails, without gating decisions", async () => {
+    const { adapter } = adapterWithRarEvidence([
+      Promise.resolve({ status: "ready", data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" }),
+      Promise.resolve({ status: "unavailable", message: "The RAR evidence could not be read." }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    fireEvent.click(await screen.findByTestId("rar-evidence-load-more"));
+    const note = await screen.findByTestId("rar-evidence-continuation-note");
+    expect(note).toHaveTextContent("The RAR evidence could not be read.");
+    // Loaded rows stay; the failure never replaces them with an error-only view.
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
+  it("names a mid-pagination replacement (not_found) without blending page sets (frozen contract)", async () => {
+    const { adapter } = adapterWithRarEvidence([
+      Promise.resolve({ status: "ready", data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" }),
+      Promise.resolve({ status: "missing", message: "The server does not record review evidence for this approval request." }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    fireEvent.click(await screen.findByTestId("rar-evidence-load-more"));
+    const note = await screen.findByTestId("rar-evidence-continuation-note");
+    expect(note).toHaveTextContent("no longer resolves");
+    expect(note).toHaveTextContent("loaded rows remain");
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("rar-evidence-load-more")).not.toBeInTheDocument();
+  });
+
+  it("treats an empty continuation as the end of paging, keeping loaded rows", async () => {
+    const { adapter } = adapterWithRarEvidence([
+      Promise.resolve({ status: "ready", data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" }),
+      Promise.resolve({ status: "empty", observedAt: "2026-12-01T10:06:00Z" }),
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    fireEvent.click(await screen.findByTestId("rar-evidence-load-more"));
+    const note = await screen.findByTestId("rar-evidence-continuation-note");
+    expect(note).toHaveTextContent("No further review evidence was recorded");
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("rar-evidence-load-more")).not.toBeInTheDocument();
+  });
+
+  it("drops a second Load-more click while a continuation is in flight (in-flight guard)", async () => {
+    const continuation = deferred<ApprovalReadState<ApprovalRarEvidencePage>>();
+    const { adapter, readRarEvidence } = adapterWithRarEvidence([
+      Promise.resolve({ status: "ready", data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" }),
+      continuation.promise,
+    ]);
+    renderReview(adapter, "rar-demo-02");
+    const loadMore = await screen.findByTestId("rar-evidence-load-more");
+    fireEvent.click(loadMore);
+    fireEvent.click(loadMore);
+    expect(readRarEvidence).toHaveBeenCalledTimes(2); // first page + exactly one continuation
+    await act(async () => {
+      continuation.resolve({ status: "empty", observedAt: "2026-12-01T10:06:00Z" });
+    });
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+  });
+});
+
+describe("ApprovalReviewPage RAR evidence fail-closed paths", () => {
+  it("maps a rejected first read to the honest unavailable state without gating decisions (AC-6)", async () => {
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => Promise.reject(new TypeError("Failed to fetch")),
+    };
+    renderReview(adapter, "rar-demo-02");
+    const error = await screen.findByTestId("rar-evidence-error");
+    expect(error).toHaveTextContent("Review evidence is unavailable");
+    expect(error).toHaveTextContent("The RAR evidence could not be read.");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
+  it("renders a fenced read with its distinct title and re-verify copy", async () => {
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => Promise.resolve({ status: "fenced" as const, reason: "session", message: "The approvals session was fenced before this read completed." }),
+    };
+    renderReview(adapter, "rar-demo-02");
+    const error = await screen.findByTestId("rar-evidence-error");
+    expect(error).toHaveTextContent("Review evidence is fenced until the session is re-verified");
+    expect(screen.getByRole("button", { name: "Re-verify and retry review evidence" })).toBeInTheDocument();
+  });
+
+  it("keeps loaded rows and names the failure when the continuation itself rejects", async () => {
+    const base = createApprovalFixtureAdapter();
+    let call = 0;
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: (_requestId: string, _cursor?: string) => {
+        call += 1;
+        if (call === 1) return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" });
+        return Promise.reject(new TypeError("Failed to fetch"));
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    fireEvent.click(await screen.findByTestId("rar-evidence-load-more"));
+    const note = await screen.findByTestId("rar-evidence-continuation-note");
+    expect(note).toHaveTextContent("The evidence continuation read failed.");
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+  });
+
+  it("recovers through retry after a rejected first read", async () => {
+    const base = createApprovalFixtureAdapter();
+    let call = 0;
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => {
+        call += 1;
+        if (call === 1) return Promise.reject(new TypeError("Failed to fetch"));
+        return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")]), observedAt: "2026-12-01T10:05:00Z" });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    await screen.findByTestId("rar-evidence-error");
+    fireEvent.click(screen.getByRole("button", { name: "Retry review evidence" }));
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+  });
+
+  it("renders not-supplied event fields as not-supplied, never blank or inferred", async () => {
+    const sparse = rarEvent("evt-sparse", {
+      version: null, time: null, phase: null, category: null, type: null, action: null, outcome: null,
+      actor: null, actingUser: null, initiator: null, reviewer: null, reason: null, policyRef: null,
+      resource: null, severity: null, clusterId: null, namespace: null, legalHold: null, retentionDays: null,
+    });
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => Promise.resolve({ status: "ready" as const, data: rarPage([sparse]), observedAt: "2026-12-01T10:05:00Z" }),
+    };
+    renderReview(adapter, "rar-demo-02");
+    const row = await screen.findByTestId("rar-evidence-evt-sparse");
+    expect(row).toHaveTextContent("Uncategorized");
+    expect(row).toHaveTextContent("Actor not recorded");
+    expect(row).toHaveTextContent("Not supplied by this read");
+  });
+
+  it("renders a stale read with its observation time", async () => {
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => Promise.resolve({ status: "stale" as const, data: rarPage([rarEvent("evt-1")]), observedAt: "2026-12-01T10:05:00Z", staleSince: "2026-12-01T10:10:00Z" }),
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByText(/Review evidence is stale/)).toBeInTheDocument();
+  });
+});
+
+describe("ApprovalReviewPage RAR evidence re-read and post-decision refresh", () => {
+  it("keeps accumulated rows across a same-instance refresh (no silent collapse)", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => {
+        call += 1;
+        // The post-decision refresh re-serves the same page plus the
+        // decision event: the merge must dedupe, not append or collapse.
+        if (call === 1) return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")], { hasMore: true, nextCursor: "25", total: 40 }), observedAt: "2026-12-01T10:05:00Z" });
+        return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1"), rarEvent("evt-2")], { hasMore: true, nextCursor: "50", total: 40 }), observedAt: "2026-12-01T10:20:00Z" });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Reviewed." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    expect(await screen.findByTestId("rar-evidence-evt-2")).toBeInTheDocument();
+    // Same instance, re-served event: exactly one row after the refresh.
+    expect(screen.getAllByTestId("rar-evidence-evt-1")).toHaveLength(1);
+    // Continuation state survives the refresh (best-effort point-in-time paging).
+    expect(screen.getByTestId("rar-evidence-load-more")).toBeInTheDocument();
+    expect(call).toBe(2);
+  });
+
+  it("keeps loaded rows and names the failure when a same-instance refresh fails", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => {
+        call += 1;
+        if (call === 1) return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")]), observedAt: "2026-12-01T10:05:00Z" });
+        return Promise.resolve({ status: "unavailable" as const, message: "The RAR evidence could not be re-read." });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Reviewed." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    const note = await screen.findByTestId("rar-evidence-continuation-note");
+    expect(note).toHaveTextContent("The RAR evidence could not be re-read.");
+    expect(screen.getByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+  });
+
+  it("refreshes the audit trail once after a decision is recorded, keeping loaded rows", async () => {
+    let call = 0;
+    const base = createApprovalFixtureAdapter();
+    const adapter: ApprovalReviewAdapter = {
+      ...base,
+      readRarEvidence: () => {
+        call += 1;
+        if (call === 1) return Promise.resolve({ status: "ready" as const, data: rarPage([rarEvent("evt-1")]), observedAt: "2026-12-01T10:05:00Z" });
+        return Promise.resolve({
+          status: "ready" as const,
+          data: rarPage([rarEvent("evt-1"), rarEvent("evt-decision", { category: "decision", action: "approve", actor: { kind: "human", name: "operator-b" } })]),
+          observedAt: "2026-12-01T10:20:00Z",
+        });
+      },
+    };
+    renderReview(adapter, "rar-demo-02");
+    expect(await screen.findByTestId("rar-evidence-evt-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("rar-evidence-evt-decision")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Decision reason"), { target: { value: "Reviewed." } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Approved" }));
+    expect(await screen.findByTestId("rar-evidence-evt-decision")).toBeInTheDocument();
+    // Loaded rows survive the post-decision refresh.
+    expect(screen.getAllByTestId("rar-evidence-evt-1")).toHaveLength(1);
+    expect(call).toBe(2);
   });
 });

@@ -14,6 +14,8 @@ import {
   type ApprovalDecisionResult,
   type ApprovalDecisionSnapshot,
   type ApprovalReadState,
+  type ApprovalRarEvidenceEvent,
+  type ApprovalRarEvidencePage,
   type ApprovalRelatedEvidence,
   type ApprovalReview,
   type ApprovalReviewAdapter,
@@ -50,6 +52,27 @@ interface PendingConfirmation {
   decision: ApprovalDecision;
   snapshot: ApprovalDecisionSnapshot;
   scope: ReviewScopeToken;
+}
+
+/**
+ * kubernaut#2761 RAR-scoped review-evidence panel state. Deliberately
+ * independent of `readState`/`decisionGate`: evidence display never gates
+ * Approve/Reject, and a decision reconciliation never depends on it.
+ */
+interface RarEvidencePanelState {
+  read: ApprovalReadState<ApprovalRarEvidencePage>;
+  /** Accumulated rows across pages, deduped by event id (live-stream duplicates). */
+  rows: readonly ApprovalRarEvidenceEvent[];
+  loadingMore: boolean;
+  continuationMessage?: string;
+  /** A terminal continuation (empty / no-longer-recorded) ended paging for this instance. */
+  ended?: boolean;
+}
+
+interface RarEvidenceState {
+  /** The reviewed instance this evidence belongs to; a fingerprint change resets the panel. */
+  token: ReviewScopeToken;
+  panel: RarEvidencePanelState;
 }
 
 function isDataState(state: ApprovalReadState<ApprovalReview>): state is ApprovalDataState<ApprovalReview> {
@@ -268,6 +291,10 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
   const [decisionOutcome, setDecisionOutcome] = useState<DecisionOutcome | null>(null);
   const [rereadStatus, setRereadStatus] = useState<"pending" | "succeeded" | "failed" | null>(null);
   const [evidenceRetrying, setEvidenceRetrying] = useState(false);
+  // kubernaut#2761: present only when the adapter speaks the evidence-read
+  // contract (live). The fixture preview renders no RAR evidence panel.
+  const readRarEvidence = adapter.readRarEvidence;
+  const [rarEvidence, setRarEvidence] = useState<RarEvidenceState | null>(null);
 
   const scopedReadState: ApprovalReadState<ApprovalReview> =
     loadedScope && sameScope(loadedScope, scope) ? readState : { status: "loading" };
@@ -301,6 +328,7 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
     setDecisionOutcome(null);
     setRereadStatus(null);
     setEvidenceRetrying(false);
+    setRarEvidence(null);
     readScope.adapter.read(readScope.requestId).then((next) => {
       if (!active || !isCurrentExternalScope(readScope)) return;
       readStateRef.current = next;
@@ -534,6 +562,176 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
     }
   };
 
+  // kubernaut#2761 RAR evidence: bound to the reviewed instance (fingerprint),
+  // not just the route scope — a reread or decision reconciliation that
+  // replaces the review instance resets the panel, and a continuation
+  // resolving against a superseded instance never writes.
+  const visibleRarEvidence = rarEvidence !== null &&
+    currentReviewFingerprint !== null &&
+    sameScope(rarEvidence.token, scope) &&
+    rarEvidence.token.reviewFingerprint === currentReviewFingerprint
+    ? rarEvidence.panel
+    : null;
+
+  /** Dedupes accumulated rows by event id; a null id is kept (keyed by index). */
+  const dedupeRarRows = (rows: readonly ApprovalRarEvidenceEvent[]): readonly ApprovalRarEvidenceEvent[] => {
+    const seen = new Set<string>();
+    const merged: ApprovalRarEvidenceEvent[] = [];
+    for (const row of rows) {
+      if (row.id !== null) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+      }
+      merged.push(row);
+    }
+    return merged;
+  };
+
+  /** First-page panel: rows are the page's events, deduped within the page. */
+  const initialRarPanel = (read: ApprovalReadState<ApprovalRarEvidencePage>): RarEvidencePanelState => {
+    if (read.status === "ready" || read.status === "partial" || read.status === "stale") {
+      return { read, rows: dedupeRarRows(read.data.events), loadingMore: false };
+    }
+    return { read, rows: [], loadingMore: false };
+  };
+
+  /**
+   * Seeds a fresh first-page read for a reviewed instance. A re-read of the
+   * SAME instance (explicit re-read, or the refresh that follows a recorded
+   * decision) keeps the already-loaded rows and merges the fresh page with
+   * dedupe — pagination is best-effort point-in-time, so accumulated rows
+   * are never silently discarded. A failed re-read of the same instance
+   * keeps the loaded rows and names the failure instead of replacing them
+   * with an error-only view.
+   */
+  const seedRarEvidence = (token: ReviewScopeToken, read: ApprovalReadState<ApprovalRarEvidencePage>) => {
+    setRarEvidence((current) => {
+      const sameInstance = current !== null &&
+        sameScope(current.token, token) &&
+        current.token.reviewFingerprint === token.reviewFingerprint;
+      if (read.status === "ready" || read.status === "partial" || read.status === "stale") {
+        const rows = sameInstance
+          ? dedupeRarRows([...current.panel.rows, ...read.data.events])
+          : dedupeRarRows(read.data.events);
+        return { token, panel: { read, rows, loadingMore: false } };
+      }
+      if (sameInstance && (current.panel.read.status === "ready" || current.panel.read.status === "partial" || current.panel.read.status === "stale")) {
+        const message = "message" in read && typeof read.message === "string" ? read.message : "The RAR evidence could not be re-read.";
+        return { token, panel: { ...current.panel, loadingMore: false, continuationMessage: message } };
+      }
+      return { token, panel: initialRarPanel(read) };
+    });
+  };
+
+  const applyRarEvidencePage = (token: ReviewScopeToken, read: ApprovalReadState<ApprovalRarEvidencePage>, continuation: boolean) => {
+    setRarEvidence((current) => {
+      if (!current || current.token !== token) return current;
+      if (read.status === "ready" || read.status === "partial" || read.status === "stale") {
+        // Continuation rows append, deduped by event id: the live stream may
+        // re-serve an event across pages, and a duplicate id must not
+        // double-count or duplicate a React key. A null id is kept (keyed by
+        // index): its absence is recorded, never inferred.
+        const merged = [...current.panel.rows, ...read.data.events];
+        return { token, panel: { read, rows: dedupeRarRows(merged), loadingMore: false } };
+      }
+      if (read.status === "empty") {
+        // An empty continuation is the normal end of paging, not a failure:
+        // loaded rows stay and paging stops (offset past the end of a
+        // resolvable correlation).
+        if (continuation) {
+          return { token, panel: { ...current.panel, loadingMore: false, ended: true, continuationMessage: "No further review evidence was recorded for this request." } };
+        }
+        return { token, panel: { read, rows: [], loadingMore: false } };
+      }
+      if (continuation) {
+        // A failed continuation keeps the loaded rows and names the failure;
+        // it never replaces them with an error-only view. A mid-pagination
+        // `missing` (RAR deleted/recreated with a different reference, per
+        // the frozen contract) never blends page sets: the loaded rows stay
+        // and the discontinuity is named.
+        const message = read.status === "missing"
+          ? "The evidence read no longer resolves for this request — it may have been replaced. The loaded rows remain; no further pages were fetched."
+          : "message" in read && typeof read.message === "string" ? read.message : "The evidence continuation read failed.";
+        return { token, panel: { ...current.panel, loadingMore: false, ended: read.status === "missing", continuationMessage: message } };
+      }
+      return { token, panel: { read, rows: [], loadingMore: false } };
+    });
+  };
+
+  // Binding key for the evidence panel: the reviewed instance fingerprint
+  // plus the recorded decision. A recorded decision (decidedAt/status) does
+  // not change the review fingerprint, but the audit trail gains the
+  // decision event — so the panel refreshes once, keeping loaded rows
+  // (best-effort point-in-time pagination).
+  const rarBindingKey = currentReviewFingerprint !== null && review
+    ? `${currentReviewFingerprint}\u0000${review.decision.status}\u0000${review.decision.decidedAt ?? ""}`
+    : null;
+
+  useEffect(() => {
+    if (!readRarEvidence || rarBindingKey === null) return;
+    const token: ReviewScopeToken = { ...scope, reviewFingerprint: currentReviewFingerprint! };
+    let active = true;
+    // No synchronous reset here: the fingerprint guard above already hides
+    // the previous instance's panel (it renders as loading), and the first
+    // write below seeds the new instance's state.
+    readRarEvidence(requestId).then((read) => {
+      if (!active || !isCurrentReviewScope(token)) return;
+      seedRarEvidence(token, read);
+    }).catch(() => {
+      if (!active || !isCurrentReviewScope(token)) return;
+      seedRarEvidence(token, { status: "unavailable", message: "The RAR evidence could not be read." });
+    });
+    return () => {
+      active = false;
+    };
+    // The binding-key change (first load, reread, decision reconciliation
+    // replacing the reviewed instance or recording its decision) owns the
+    // refresh; requestId is carried by scope.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope, rarBindingKey, readRarEvidence, requestId]);
+
+  const retryRarEvidence = async () => {
+    if (!readRarEvidence || !rarEvidence) return;
+    const token = rarEvidence.token;
+    if (!isCurrentReviewScope(token)) return;
+    setRarEvidence((current) => current && current.token === token
+      ? { ...current, panel: { read: { status: "loading" }, rows: current.panel.rows, loadingMore: false } }
+      : current);
+    try {
+      const read = await readRarEvidence(requestId);
+      if (!isCurrentReviewScope(token)) return;
+      seedRarEvidence(token, read);
+    } catch {
+      if (!isCurrentReviewScope(token)) return;
+      seedRarEvidence(token, { status: "unavailable", message: "The RAR evidence could not be read." });
+    }
+  };
+
+  const loadMoreRarEvidence = async () => {
+    if (!readRarEvidence || !rarEvidence) return;
+    const token = rarEvidence.token;
+    const panel = rarEvidence.panel;
+    if (!isCurrentReviewScope(token)) return;
+    const cursor = panel.read.status === "ready" || panel.read.status === "partial" || panel.read.status === "stale"
+      ? panel.read.data.nextCursor
+      : null;
+    // In-flight guard: a second click while a continuation is pending is
+    // dropped, never queued (it would double-fetch and could regress the
+    // cursor).
+    if (!cursor || panel.loadingMore) return;
+    setRarEvidence((current) => current && current.token === token
+      ? { ...current, panel: { ...current.panel, loadingMore: true, continuationMessage: undefined } }
+      : current);
+    try {
+      const page = await readRarEvidence(requestId, cursor);
+      if (!isCurrentReviewScope(token)) return;
+      applyRarEvidencePage(token, page, true);
+    } catch {
+      if (!isCurrentReviewScope(token)) return;
+      applyRarEvidencePage(token, { status: "unavailable", message: "The evidence continuation read failed." }, true);
+    }
+  };
+
   if (!isDataState(currentReviewState)) {
     return (
       <section aria-labelledby="approval-review-heading">
@@ -685,6 +883,12 @@ export function ApprovalReviewPage({ adapter, requestId, reviewer, onBack }: Pro
           <aside className="kn-approval-panel" aria-labelledby="related-evidence-heading">
             <h2 id="related-evidence-heading">Related recorded evidence</h2>
             <EvidenceState state={review.relatedEvidence} onRetry={retryEvidence} retrying={evidenceRetrying} />
+            {readRarEvidence && (
+              <section className="kn-approval-rar-evidence" aria-labelledby="rar-evidence-heading">
+                <h3 id="rar-evidence-heading">Recorded review evidence (RAR audit trail)</h3>
+                <RarEvidencePanel panel={visibleRarEvidence} onRetry={retryRarEvidence} onLoadMore={loadMoreRarEvidence} />
+              </section>
+            )}
           </aside>
         </div>
       </ApprovalReadStatePanel>
@@ -805,5 +1009,100 @@ function ParentEvidenceDetail({ evidence }: { evidence: ApprovalRelatedEvidence 
       <div><dt>Decided by</dt><dd>{projection.decidedBy ?? "Not supplied by this read"}</dd></div>
       <div><dt>Decided at</dt><dd>{formatApprovalTimestamp(projection.decidedAt)}</dd></div>
     </dl>
+  );
+}
+
+/**
+ * kubernaut#2761 RAR-scoped review-evidence panel. Every state is honest and
+ * distinct (loading/ready/partial/stale/empty/forbidden/fenced/unavailable/
+ * missing with explicit retry), attribution is rendered as recorded (AU-3:
+ * actor.kind is the lossy wire value, never asserted client-side), and the
+ * panel never gates Approve/Reject.
+ */
+function RarEvidencePanel({
+  panel,
+  onRetry,
+  onLoadMore,
+}: {
+  panel: RarEvidencePanelState | null;
+  onRetry: () => void;
+  onLoadMore: () => void;
+}) {
+  const read = panel?.read ?? { status: "loading" as const };
+  if (read.status === "loading") return <p role="status">Loading review evidence…</p>;
+  if (read.status === "forbidden" || read.status === "fenced" || read.status === "unavailable" || read.status === "missing") {
+    const title = read.status === "forbidden"
+      ? "Review evidence is not authorized"
+      : read.status === "missing"
+        ? "Review evidence is not recorded for this request"
+        : read.status === "fenced"
+          ? read.reason === "transport" ? "Review evidence was fenced by a transport limit" : "Review evidence is fenced until the session is re-verified"
+          : "Review evidence is unavailable";
+    return (
+      <div className="kn-approval-evidence-warning" role="status" data-testid="rar-evidence-error">
+        <strong>{title}</strong>
+        <p>{read.message}</p>
+        <p>Approve and Reject remain available when the RAR is readable, authorized and pending.</p>
+        <button type="button" onClick={onRetry}>
+          {read.status === "fenced" ? "Re-verify and retry review evidence" : "Retry review evidence"}
+        </button>
+      </div>
+    );
+  }
+  if (read.status === "empty") {
+    return <p role="status" data-testid="rar-evidence-empty">No review evidence was returned for this request. This does not disable either decision.</p>;
+  }
+
+  const page = read.data;
+  return (
+    <>
+      {read.status === "partial" && (
+        <p role="status" data-testid="rar-evidence-partial">{read.message ?? `Evidence is partial. Missing fields: ${read.missingFields.join(", ")}.`}</p>
+      )}
+      {read.status === "stale" && <p role="status">Review evidence is stale. It was observed at {read.observedAt}.</p>}
+      {page.truncated && (
+        <p role="note" data-testid="rar-evidence-truncated" className="kn-approval-muted">
+          This page was trimmed server-side to fit the tool-output cap; the oldest events on this page were dropped.
+        </p>
+      )}
+      {page.completeness === "partial" && !page.truncated && (
+        <p role="note" className="kn-approval-muted">The server marks this evidence read as partial.</p>
+      )}
+      <ul data-testid="rar-evidence-events">
+        {(panel?.rows ?? []).map((event, index) => (
+          <li key={event.id ?? `rar-evidence-${index}`} data-testid={`rar-evidence-${event.id ?? index}`}>
+            <strong>{event.category ?? "Uncategorized"} / {event.action ?? "Unknown action"}</strong>
+            <small>
+              {" · "}{event.outcome ? `Outcome: ${event.outcome}` : "Outcome not recorded"}
+              {" · "}{formatApprovalTimestamp(event.time)}
+              {" · "}{event.actor ? `${event.actor.name ?? "Unnamed"} (recorded as ${event.actor.kind})` : "Actor not recorded"}
+            </small>
+            <dl className="kn-approval-ledger" aria-label="Recorded evidence event detail">
+              <div><dt>Event</dt><dd>{event.type ? `${event.phase ?? "Unknown phase"}/${event.type}` : "Not supplied by this read"}</dd></div>
+              <div><dt>Acting user</dt><dd>{event.actingUser ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Initiator</dt><dd>{event.initiator ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Reviewer</dt><dd>{event.reviewer ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Reason</dt><dd>{event.reason ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Policy</dt><dd>{event.policyRef ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Resource</dt><dd>{event.resource ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Severity</dt><dd>{event.severity ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Cluster</dt><dd>{event.clusterId ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Namespace</dt><dd>{event.namespace ?? "Not supplied by this read"}</dd></div>
+              <div><dt>Legal hold</dt><dd>{event.legalHold === null ? "Not supplied by this read" : event.legalHold ? "Yes" : "No"}</dd></div>
+              <div><dt>Retention</dt><dd>{event.retentionDays === null ? "Not supplied by this read" : `${event.retentionDays} days`}</dd></div>
+            </dl>
+          </li>
+        ))}
+      </ul>
+      {page.total !== null && (
+        <p className="kn-approval-muted" data-testid="rar-evidence-total">Point-in-time count for this page: {page.total}.</p>
+      )}
+      {panel?.continuationMessage && <p role="status" className="kn-inv-continuation-note" data-testid="rar-evidence-continuation-note">{panel.continuationMessage}</p>}
+      {page.hasMore && page.nextCursor && panel?.ended !== true && (
+        <button type="button" onClick={onLoadMore} disabled={panel?.loadingMore === true} data-testid="rar-evidence-load-more">
+          {panel?.loadingMore ? "Loading more evidence…" : "Load more evidence"}
+        </button>
+      )}
+    </>
   );
 }

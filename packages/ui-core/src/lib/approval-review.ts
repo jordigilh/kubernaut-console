@@ -115,6 +115,65 @@ export type ApprovalRelatedEvidence =
   | { kind: "items"; data: readonly ApprovalEvidenceItem[] }
   | ApprovalParentEvidence;
 
+/**
+ * One audit event from the typed, paged, RAR-scoped review-evidence read
+ * (kubernaut#2761, `kubernaut_list_approval_request_evidence`). Every field
+ * is as recorded by the server: null means the read did not supply it, and
+ * the browser never infers, joins or asserts attribution client-side
+ * (AU-3-adjacent: `actor` is the recorded wire actor, lossy by upstream
+ * contract — `human` iff actor_type was "user", else `service`).
+ */
+export interface ApprovalRarEvidenceEvent {
+  id: string | null;
+  /** Recorded event version, typed passthrough (no numeric/string coercion). */
+  version: string | number | null;
+  time: string | null;
+  phase: string | null;
+  category: string | null;
+  type: string | null;
+  action: string | null;
+  outcome: string | null;
+  actor: { kind: "human" | "service" | null; name: string | null } | null;
+  actingUser: string | null;
+  initiator: string | null;
+  reviewer: string | null;
+  /** Server-side redaction truncates this field to 512 runes; rendered as recorded. */
+  reason: string | null;
+  /** Server-side redaction truncates this field to 512 runes; rendered as recorded. */
+  policyRef: string | null;
+  resource: string | null;
+  severity: string | null;
+  clusterId: string | null;
+  namespace: string | null;
+  legalHold: boolean | null;
+  retentionDays: number | null;
+}
+
+/**
+ * A single page of the RAR evidence read (kubernaut#2761 contract v1.0,
+ * frozen). A page is never a total: `hasMore` and `nextCursor` carry the
+ * honest continuation (`nextCursor = offset + len(events_served)` whenever
+ * `hasMore || truncated`, so a byte-trimmed page never skips dropped
+ * events), `total` is the server's point-in-time count for this page only,
+ * and `truncated` names server-side byte-trimming to the 16 KB output cap —
+ * distinct from `hasMore` by contract. Evidence display never gates
+ * Approve/Reject.
+ */
+export interface ApprovalRarEvidencePage {
+  kind: "rar-evidence";
+  rarName: string | null;
+  correlationId: string | null;
+  caseId: string | null;
+  /** As recorded by the server; null when the read omitted it. */
+  completeness: "complete" | "partial" | null;
+  truncated: boolean;
+  hasMore: boolean;
+  nextCursor: string | null;
+  /** Point-in-time count for this page; never a client-side total. */
+  total: number | null;
+  events: readonly ApprovalRarEvidenceEvent[];
+}
+
 export interface ApprovalDecisionState {
   status: ApprovalLifecycleStatus;
   decision: ApprovalDecision | null;
@@ -267,6 +326,15 @@ export interface ApprovalReviewAdapter {
   list(): Promise<ApprovalReadState<readonly ApprovalListItem[]>>;
   read(requestId: string): Promise<ApprovalReadState<ApprovalReview>>;
   retryEvidence(requestId: string): Promise<ApprovalReadState<ApprovalRelatedEvidence>>;
+  /**
+   * Live only: the typed, paged, RAR-scoped review-evidence read
+   * (kubernaut#2761 `kubernaut_list_approval_request_evidence`). Optional so
+   * the surface stays purely additive: adapters without this contract (the
+   * fixture preview) render no RAR evidence panel, and the page never gates
+   * decisions on it. `cursor` continues a prior page (SI-10: validated
+   * client-side before any dispatch).
+   */
+  readRarEvidence?(requestId: string, cursor?: string): Promise<ApprovalReadState<ApprovalRarEvidencePage>>;
   decide(input: ApprovalDecisionInput): Promise<ApprovalDecisionResult>;
 }
 
