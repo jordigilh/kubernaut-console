@@ -74,6 +74,12 @@ jobs:
       - name: Regression-test mock-llm selector generation
         run: bash e2e/live/scripts/test-deploy-mock-llm.sh
 
+      - name: Regression-test thanos data-plane gate filters
+        # The gate's jq programs encode run 47973106772's lesson (only
+        # FIRED alerts carry the fixture namespace label) and the review
+        # round's state/dual-probe requirements — regress them cluster-free.
+        run: bash e2e/live/scripts/test-kind-thanos-dataplane-gate.sh
+
       - name: Self-test the artifact credential scanner
         # The scanner is an upload gate: verify it still catches real
         # same-line credential assignments while ignoring YAML schema
