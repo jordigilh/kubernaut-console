@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ARIA labels on WelcomeState suggestion chips
 - VerificationTimer accepts server-provided `startedAt` timestamp
 - Comprehensive documentation: architecture, deployment, integration guide, development guide
+- RAR-scoped review-evidence side panel in the approvals review shell: typed, per-field-nullable mapping of the frozen kubernaut#2761 contract v1.0.1 read (`kubernaut_list_approval_request_evidence`) with honest per-branch read states, SI-10 cursor discipline, deduped continuation off the server's `next_cursor`, a no-progress loop guard, and retry affordances that keep loaded rows; evidence display never gates Approve/Reject, and the live surface fails closed through the normal read-error classification until kubernaut#2761 deploys (#274, #275)
 
 ### Changed
 - Migrated from single Vite SPA to monorepo workspace structure
