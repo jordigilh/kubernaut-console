@@ -16,9 +16,13 @@ SCENARIOS_DIR=""
 STATE_FILE=""
 SUFFIX=""
 FIXTURES_LIST="$SCRIPT_DIR/fixtures.list"
+# Fleet cluster id the fixture rules' static `cluster` label must carry
+# (thanos#7327 — see bake-fleet-cluster-labels.py). Explicit arg wins;
+# the lane env var is the fallback for manual drivers.
+FLEET_CLUSTER_ID="${LIVE_E2E_FLEET_CLUSTER_ID:-}"
 
 usage() {
-  echo "usage: $0 --mode local|fleet --hub-kubeconfig PATH [--spoke-kubeconfig PATH] --scenarios-dir PATH --state-file PATH --suffix SUFFIX" >&2
+  echo "usage: $0 --mode local|fleet --hub-kubeconfig PATH [--spoke-kubeconfig PATH] --scenarios-dir PATH --state-file PATH --suffix SUFFIX [--fleet-cluster-id ID]" >&2
   exit 2
 }
 
@@ -30,6 +34,7 @@ while [[ $# -gt 0 ]]; do
     --scenarios-dir) SCENARIOS_DIR="${2:-}"; shift 2 ;;
     --state-file) STATE_FILE="${2:-}"; shift 2 ;;
     --suffix) SUFFIX="${2:-}"; shift 2 ;;
+    --fleet-cluster-id) FLEET_CLUSTER_ID="${2:-}"; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -42,12 +47,16 @@ if [[ "$MODE" == "fleet" && ! -s "$SPOKE_KUBECONFIG" ]]; then
   echo "error: fleet mode requires a spoke kubeconfig" >&2
   exit 1
 fi
+if [[ "$MODE" == "fleet" && -z "$FLEET_CLUSTER_ID" ]]; then
+  echo "error: fleet mode requires --fleet-cluster-id (or LIVE_E2E_FLEET_CLUSTER_ID) — without it the fixture rules cannot carry the static cluster label the AF severity triager's fleet-mode correlation requires (thanos#7327)" >&2
+  exit 1
+fi
 if [[ ! "$SUFFIX" =~ ^[a-z0-9][a-z0-9-]{0,24}[a-z0-9]$ ]]; then
   echo "error: fixture suffix must be a short DNS label: $SUFFIX" >&2
   exit 1
 fi
 
-for command in kubectl jq; do
+for command in kubectl jq python3; do
   command -v "$command" >/dev/null 2>&1 || { echo "error: $command is required" >&2; exit 1; }
 done
 
@@ -100,6 +109,31 @@ apply_retargeted() {
   sed "s/${source_namespace}/${namespace}/g" "$source_file" | target_kubectl apply -f - >/dev/null
 }
 
+# Fleet mode: bake the fleet cluster id into every fixture rule's static
+# labels AFTER apply. thanos#7327: the hub querier's /api/v1/alerts and
+# /api/v1/rules — the Rules-API proxy the AF severity triager queries —
+# do not carry the Prometheus CR's external_labels, so the triager's
+# fleet-mode cluster correlation (matchesCluster) drops every alert whose
+# rule lacks a static cluster label, and every kubernaut_investigate dies
+# at RR creation with "cannot determine severity" (first fleet suite run,
+# 2026-12-08: all 11 investigation specs). The demo-scenarios fleet
+# monitoring manifest bakes cluster into its own demo-alerts rules; the
+# retargeted fixture rules must match. JSON round-trip via the cluster's
+# own API (no YAML parsing dependency), idempotent.
+bake_fleet_cluster_labels() {
+  local namespace="$1"
+  [[ "$MODE" == "fleet" ]] || return 0
+  # An empty List (no rules in the namespace) would make the final
+  # `kubectl apply -f -` fail with "no objects passed to apply" and read
+  # as a bake bug — skip rule-less namespaces instead.
+  local rules_json
+  rules_json="$(target_kubectl get prometheusrules -n "$namespace" -o json)"
+  jq -e '.items | length > 0' <<<"$rules_json" >/dev/null || return 0
+  printf '%s' "$rules_json" \
+    | python3 "$SCRIPT_DIR/bake-fleet-cluster-labels.py" "$FLEET_CLUSTER_ID" \
+    | target_kubectl apply -f - >/dev/null
+}
+
 wait_deployment() {
   local namespace="$1" name="$2"
   target_kubectl_wait rollout status "deployment/${name}" -n "$namespace" --timeout="$ROLLOUT_TIMEOUT" >/dev/null
@@ -111,6 +145,7 @@ setup_crashloop() {
   apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/configmap.yaml" demo-checkout "$namespace"
   apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/deployment.yaml" demo-checkout "$namespace"
   apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/prometheus-rule.yaml" demo-checkout "$namespace"
+  bake_fleet_cluster_labels "$namespace"
   wait_deployment "$namespace" worker
   target_kubectl patch deployment worker -n "$namespace" --type=json \
     -p='[{"op":"add","path":"/spec/template/spec/containers/0/command","value":["sh","-c","echo fatal: bad release 1.1.0 -- aborting && exit 1"]}]' >/dev/null
@@ -155,6 +190,7 @@ setup_memory_eater() {
   sed "s/demo-telemetry/${namespace}/g" \
     "$SCENARIOS_DIR/scenarios/memory-leak/manifests/prometheus-rule.yaml" \
     | target_kubectl apply -f - >/dev/null
+  bake_fleet_cluster_labels "$namespace"
   # Fleet mode runs two kind clusters on one runner and the memory-eaters
   # are the dominant load (run 47611382058 fleet: with 2 replicas x 5-6
   # namespaces, the node ran out of memory to START containers and the
@@ -172,6 +208,7 @@ setup_statefulset() {
   apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/namespace.yaml" "$source_namespace" "$namespace"
   apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/statefulset.yaml" "$source_namespace" "$namespace"
   apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/prometheus-rule.yaml" "$source_namespace" "$namespace"
+  bake_fleet_cluster_labels "$namespace"
   target_kubectl_wait rollout status statefulset/kv-store -n "$namespace" --timeout=180s >/dev/null
   storage_size="$(target_kubectl get pvc data-kv-store-2 -n "$namespace" -o jsonpath='{.spec.resources.requests.storage}')"
   [[ -n "$storage_size" ]] || { echo "error: statefulset fixture PVC has no storage request" >&2; exit 1; }

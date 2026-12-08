@@ -80,6 +80,14 @@ jobs:
         # round's state/dual-probe requirements — regress them cluster-free.
         run: bash e2e/live/scripts/test-kind-thanos-dataplane-gate.sh
 
+      - name: Regression-test fleet cluster-label baking
+        # thanos#7327: the querier's Rules-API endpoints strip external
+        # labels, so fleet fixture rules must carry the cluster id in
+        # their STATIC labels or every investigation dies at severity
+        # triage (first fleet suite run, 2026-12-08) — regress the bake
+        # cluster-free.
+        run: bash e2e/live/scripts/test-bake-fleet-cluster-labels.sh
+
       - name: Self-test the artifact credential scanner
         # The scanner is an upload gate: verify it still catches real
         # same-line credential assignments while ignoring YAML schema
