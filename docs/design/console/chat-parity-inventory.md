@@ -219,8 +219,10 @@ Counts (83 rows; every row carries exactly one mark): **GAP 67**,
 (A26, A27). Every GAP and PARTIAL row is an acceptance item for #238's
 implementation; COVERED rows are constraints to preserve; RELOCATED rows
 are out of scope by owner decision; the RETIRING row is a prohibition; the
-DEFERRED rows are recorded enhancement proposals (A26 untracked upstream;
-A27 tracked in kubernaut#2761, milestone v1.6), out of scope until v1.6.
+DEFERRED rows are recorded enhancement proposals — A26 untracked upstream,
+and A27 tracked in kubernaut#2761 (milestone v1.6, upstream work started
+2026-12-08, with the console map-and-render to follow when the qualified
+read lands).
 For the live surfaces this inventory covers, the console renders only what
 a qualified read supplies — no field is invented, inferred or joined
 client-side to fill a display. (Fixture-backed presentations elsewhere in
