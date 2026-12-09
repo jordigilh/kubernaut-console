@@ -22,7 +22,7 @@ The exact logo is [assets/logo.svg](../../../mockups/console/assets/logo.svg). R
 | --- | --- | --- | --- |
 | Operate | Approvals; Investigations | Direct permitted links beside More | First group in sidebar |
 | Explore | Overview; Workflows; Managed resources; Clusters | Under More | Second sidebar group |
-| Manage | Policies & audit; Administration | Under More | Third sidebar group |
+| Manage | Policies & audit; Settings | Under More | Third sidebar group |
 
 **Phone is ≤699px; desktop/tablet is >699px.** More's Explore/Manage groups use two columns at≥360px; below360px they stack. The disclosure is inline, not a modal, overlay, application-menu role or new summary drawer. The closed navigation occupies one row at tested widths. These priority choices express the user's working hypothesis, not measured traffic or a license to invent urgency/count badges.
 

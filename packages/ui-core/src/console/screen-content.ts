@@ -25,7 +25,7 @@ export const screenHeadings: Readonly<Record<string, string>> = {
   "policies.scope": "Policy context",
   "governance.audit": "Audit trail",
   "audit.event": "Audit event",
-  "administration": "Administration",
+  "administration": "Settings",
   "settings.console": "Console settings",
   "settings.platform": "Platform settings",
   "settings.access": "Access context",
