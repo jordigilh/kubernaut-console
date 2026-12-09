@@ -33,7 +33,7 @@ describe("UT-CONSOLE-173-ADMIN: administration hub", () => {
   it("separates the three ownership domains and links their destinations", () => {
     const navigate = vi.fn();
     render(<AdministrationScreen route={routeFor("/administration")} access={access} navigate={navigate} />);
-    expect(screen.getByRole("heading", { name: "Administration", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeInTheDocument();
     const consoleLink = screen.getByRole("link", { name: "Open console settings" });
     const platformLink = screen.getByRole("link", { name: "Open platform settings" });
     const accessLink = screen.getByRole("link", { name: "Open access context" });
@@ -57,7 +57,7 @@ describe("UT-CONSOLE-173-ADMIN: administration hub", () => {
 
   it("fails closed without the administration area grant", () => {
     render(<AdministrationScreen route={routeFor("/administration")} access={noAccess} navigate={vi.fn()} />);
-    expect(screen.getByText(/Administration: Access denied/i)).toBeInTheDocument();
+    expect(screen.getByText(/Settings: Access denied/i)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open console settings" })).not.toBeInTheDocument();
   });
 

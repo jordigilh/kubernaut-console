@@ -18,7 +18,7 @@ test.beforeEach(({ page }) => {
 
 test("the administration hub separates the three ownership domains and links their destinations", async ({ page }) => {
   await page.goto("/administration");
-  await expect(page.getByRole("heading", { name: "Administration", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open console settings" })).toHaveAttribute("href", "/settings/console");
   await expect(page.getByRole("link", { name: "Open platform settings" })).toHaveAttribute("href", "/settings/platform");
   await expect(page.getByRole("link", { name: "Open access context" })).toHaveAttribute("href", "/settings/access");

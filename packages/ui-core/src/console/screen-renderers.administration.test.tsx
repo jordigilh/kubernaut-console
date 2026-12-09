@@ -25,7 +25,7 @@ function route(path: string) {
 describe("UT-CONSOLE-173-RENDERERS: #173 renderer registry entries", () => {
   it("mounts the administration and settings screens with the administration context", () => {
     for (const [screenId, path, heading] of [
-      ["administration", "/administration", "Administration"],
+      ["administration", "/administration", "Settings"],
       ["settings.console", "/settings/console", "Console settings"],
       ["settings.platform", "/settings/platform", "Platform settings"],
       ["settings.access", "/settings/access", "Access context"],

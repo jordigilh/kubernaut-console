@@ -68,7 +68,7 @@ export interface AccessContextReadOutcome {
 
 function AdministrationBackLink({ navigate }: { navigate: (path: string) => void }) {
   const path = formatConsoleRoute("administration");
-  return <p><a href={path} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(path); } }}>Back to administration</a></p>;
+  return <p><a href={path} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(path); } }}>Back to settings</a></p>;
 }
 
 /**

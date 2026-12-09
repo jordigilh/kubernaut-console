@@ -113,7 +113,7 @@ export function ApprovalConsole({
             </section>
             <section aria-labelledby="kn-approval-manage-heading">
               <h2 id="kn-approval-manage-heading">Manage</h2>
-              {["Policies & audit", "Administration"].map((label) => (
+              {["Policies & audit", "Settings"].map((label) => (
                 <span className="kn-approval-nav-deferred" aria-disabled="true" key={label}>
                   {label}
                   <small>Deferred in fixture preview</small>

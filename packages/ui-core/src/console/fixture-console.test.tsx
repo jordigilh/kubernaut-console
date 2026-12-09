@@ -14,13 +14,13 @@ describe("fixture-only console routing", () => {
     ["approvals", /approvals/i], ["investigations", /recorded investigations/i],
     ["overview", /^overview$/i], ["workflows", /workflow catalog/i],
     ["resources", /managed resources/i], ["clusters", /^clusters$/i],
-    ["policies", /policies & audit/i], ["administration", /^administration$/i],
+    ["policies", /policies & audit/i], ["administration", /^settings$/i],
   ])("renders the %s synthetic section under one shell", (section, heading) => {
     window.history.replaceState(null, "", `#fixture/${section}`);
     render(<FixtureConsole />);
     expect(screen.getAllByRole("navigation", { name: "Console navigation" })).toHaveLength(1);
     expect(within(screen.getByRole("main")).getByRole("heading", { name: heading, level: 1 })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: section === "resources" ? "Managed resources" : section === "policies" ? "Policies & audit" : new RegExp(`^${section}$`, "i") })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: section === "resources" ? "Managed resources" : section === "policies" ? "Policies & audit" : section === "administration" ? "Settings" : new RegExp(`^${section}$`, "i") })).toHaveAttribute("aria-current", "page");
   });
 
   it("responds to hash navigation and never falls back for unknown addresses", () => {
