@@ -37,12 +37,15 @@ Matrix dimensions and the surfaces they qualify:
 4. **Contrast and color-vision across paired themes** — axe `color-contrast`
    (serious+critical) on the chat and catalog routes in both `data-theme`
    values via the shell's real theme toggle, measured after entrance
-   animations settle (030). Scope note: the chat surface itself is
-   theme-invariant (`.kn-chat` keeps its white surface in both shell themes;
-   only the approval console carries a paired dark surface today), so the
-   dark-theme chat run re-measures the same light chat palette inside the
-   dark shell — theming the chat surface is a recorded follow-up, not a
-   claim made here. Forced-colors (Windows High Contrast) emulation keeps
+   animations settle (030). Since #270 the chat surface itself carries
+   paired light/dark tokens (`.kn-chat` re-themes through
+   `.kn-foundation[data-theme]` blocks, approval-console precedent), closing
+   the original scope limit where the dark-theme chat run re-measured a
+   theme-invariant light panel; 030's chat pass now also seeds a mock
+   conversation so bubbles, thinking panel, phase indicator and CTA are
+   measured, not just the welcome state. Message-surface token wiring is
+   additionally pinned at unit tier (`theme-contrast.css.test.ts`).
+   Forced-colors (Windows High Contrast) emulation keeps
    primary content and controls rendered with a visible, non-blank computed
    style (031); status/meaning is never conveyed by color alone
    (Active/Deprecated and read-state labels carry text, 032).
@@ -121,6 +124,17 @@ claimed.
 4. **Keyboard, zoom, virtual-keyboard, forced-colors and long-label
    behavior: qualified green** — no further gaps found in the mocked
    production lane (38 browser-tier checks).
+5. **Chat surface theme pairing (fixed, #270)** — the qualification's
+   recorded scope limit: the chat kept a hardcoded light palette in both
+   shell themes, so the dark run re-measured a light panel. #270 added
+   paired token blocks on `.kn-chat` (approval-console precedent) and
+   scoped PatternFly's dark token palette to the dark chat for the
+   in-chat RCA/workflow cards (PF only activates dark via an html-level
+   class; the Content component additionally freezes its tokens on `:root`
+   against the light globals — both re-declared in the dark chat scope).
+   The 030 gate now seeds a mock conversation so bubbles, thinking panel,
+   phase indicator and cards are measured in both themes; unit guard in
+   `theme-contrast.css.test.ts` (#270 describes).
 
 ## Regression gates
 

@@ -39,6 +39,134 @@
   --kn-font-body: "Red Hat Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
+/* #270 paired light/dark chat-surface tokens. Light defaults live on .kn-chat
+   (not only :root) so the dark blocks below can re-scope them per theme; the
+   legacy :root declarations above stay for out-of-chat consumers of the old
+   names. Structure follows the approval-console precedent: an OS-preference
+   dark block plus explicit .kn-foundation[data-theme] blocks, so the shell
+   theme always overrides the OS preference (a dark-OS contributor sees the
+   theme the shell toggle says, including in Storybook, where .kn-chat mounts
+   without .kn-foundation and only the media block applies).
+
+   --kn-surface keeps the foundation-resolved light value #FFFFFF (not the
+   legacy :root #F9FAFB) so this redeclaration does not silently shift the
+   skeleton shimmer and attach-hover rendering; standalone/Storybook stories
+   shift from #F9FAFB to #FFFFFF — imperceptible on a light canvas. */
+.kn-chat {
+  color-scheme: light;
+  --kn-surface: #FFFFFF;
+  --kn-surface-secondary: #F9FAFB;
+  --kn-border: #EBEBEB;
+  --kn-text-primary: #151515;
+  --kn-text-secondary: #292929;
+  --kn-text-muted: #6A6E73;
+  /* #270: the legacy #A3A6A9 dim ink measured ~2.3:1 on white — below AA for
+     the timestamps, composer placeholder and redacted-reasoning placeholder
+     that render it as real operator-readable text. It now matches muted; the
+     lost timestamp-vs-caption hierarchy is deliberate (the dark theme keeps
+     dim and muted distinct). */
+  --kn-text-dim: #6A6E73;
+  --kn-user-bubble: #E0F2FE;
+  --kn-user-text: #0C4A6E;
+  --kn-chat-accent-soft: #F0FDFA;
+  --kn-chat-accent-strong: #00838F;
+  --kn-chat-accent-deep: #006064;
+  /* Markdown links and the CTA/reasoning labels render on the accent-soft
+     bubble AND the surface-secondary thinking body; teal-600/700 measured
+     3.36–4.34:1 on teal-50 (sub-AA), so light uses the deep accent. */
+  --kn-chat-link: #006064;
+  --kn-chat-link-hover: #003D42;
+  --kn-chat-danger-bg: #FEF2F2;
+  --kn-chat-danger: #B91C1C;
+  --kn-chat-welcome-heading: #1f2937;
+  --kn-chat-welcome-body: #6b7280;
+  --kn-chat-welcome-hover: rgba(255, 255, 255, 0.7);
+  --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
+  --kn-chat-scroll-thumb: #D1D5DB;
+}
+
+@media (prefers-color-scheme: dark) {
+  .kn-chat {
+    color-scheme: dark;
+    --kn-surface: #182334;
+    --kn-surface-secondary: #0F1724;
+    --kn-border: #3A4A5F;
+    --kn-text-primary: #E8F0F9;
+    --kn-text-secondary: #D5DFEB;
+    --kn-text-muted: #A5B5CA;
+    --kn-text-dim: #8B9BB0;
+    --kn-user-bubble: #10324B;
+    --kn-user-text: #C9E7FA;
+    --kn-chat-accent-soft: #153C43;
+    --kn-chat-accent-strong: #4DD0CD;
+    --kn-chat-accent-deep: #4DD0CD;
+    --kn-chat-link: #79E1DB;
+    --kn-chat-link-hover: #4DD0CD;
+    --kn-chat-danger-bg: #2A1518;
+    --kn-chat-danger: #FF9A9A;
+    --kn-chat-welcome-heading: #E8F0F9;
+    --kn-chat-welcome-body: #A5B5CA;
+    --kn-chat-welcome-hover: rgba(226, 240, 249, 0.12);
+    --kn-chat-welcome-icon-bg: rgba(77, 208, 205, 0.14);
+    --kn-chat-scroll-thumb: #46586E;
+  }
+}
+
+/* Shell theme wins over the OS preference (specificity 0,3,0 beats the media
+   block's 0,1,0 regardless of source order). The dark block below is
+   extended by a second .kn-foundation[data-theme="dark"] .kn-chat rule at
+   the bottom of this file carrying PatternFly's own dark token palette for
+   the in-chat cards. */
+.kn-foundation[data-theme="light"] .kn-chat {
+  color-scheme: light;
+  --kn-surface: #FFFFFF;
+  --kn-surface-secondary: #F9FAFB;
+  --kn-border: #EBEBEB;
+  --kn-text-primary: #151515;
+  --kn-text-secondary: #292929;
+  --kn-text-muted: #6A6E73;
+  --kn-text-dim: #6A6E73;
+  --kn-user-bubble: #E0F2FE;
+  --kn-user-text: #0C4A6E;
+  --kn-chat-accent-soft: #F0FDFA;
+  --kn-chat-accent-strong: #00838F;
+  --kn-chat-accent-deep: #006064;
+  --kn-chat-link: #006064;
+  --kn-chat-link-hover: #003D42;
+  --kn-chat-danger-bg: #FEF2F2;
+  --kn-chat-danger: #B91C1C;
+  --kn-chat-welcome-heading: #1f2937;
+  --kn-chat-welcome-body: #6b7280;
+  --kn-chat-welcome-hover: rgba(255, 255, 255, 0.7);
+  --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
+  --kn-chat-scroll-thumb: #D1D5DB;
+}
+
+.kn-foundation[data-theme="dark"] .kn-chat {
+  color-scheme: dark;
+  --kn-surface: #182334;
+  --kn-surface-secondary: #0F1724;
+  --kn-border: #3A4A5F;
+  --kn-text-primary: #E8F0F9;
+  --kn-text-secondary: #D5DFEB;
+  --kn-text-muted: #A5B5CA;
+  --kn-text-dim: #8B9BB0;
+  --kn-user-bubble: #10324B;
+  --kn-user-text: #C9E7FA;
+  --kn-chat-accent-soft: #153C43;
+  --kn-chat-accent-strong: #4DD0CD;
+  --kn-chat-accent-deep: #4DD0CD;
+  --kn-chat-link: #79E1DB;
+  --kn-chat-link-hover: #4DD0CD;
+  --kn-chat-danger-bg: #2A1518;
+  --kn-chat-danger: #FF9A9A;
+  --kn-chat-welcome-heading: #E8F0F9;
+  --kn-chat-welcome-body: #A5B5CA;
+  --kn-chat-welcome-hover: rgba(226, 240, 249, 0.12);
+  --kn-chat-welcome-icon-bg: rgba(77, 208, 205, 0.14);
+  --kn-chat-scroll-thumb: #46586E;
+}
+
 .kn-chat *:focus-visible {
   outline: 2px solid var(--kn-teal-600);
   outline-offset: 2px;
@@ -120,7 +248,7 @@
   border-radius: 2px;
 }
 .kn-scrollbar-thin::-webkit-scrollbar-thumb {
-  background: #D1D5DB;
+  background: var(--kn-chat-scroll-thumb);
   border-radius: 2px;
 }
 
@@ -133,7 +261,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #fff;
+  background: var(--kn-surface);
   border-radius: 0;
   overflow: hidden;
   border: 1px solid var(--kn-border);
@@ -276,7 +404,7 @@
 }
 
 .kn-agent-bubble {
-  background: var(--kn-teal-50);
+  background: var(--kn-chat-accent-soft);
   border-radius: 1rem;
   padding: 0.75rem 1rem;
   max-width: 85%;
@@ -297,7 +425,7 @@
 }
 
 .kn-workflow-skeleton-header strong {
-  color: var(--kn-teal-800);
+  color: var(--kn-chat-accent-deep);
   font-size: 0.875rem;
 }
 
@@ -401,7 +529,7 @@
   gap: 0.5rem;
   border-radius: 1.5rem;
   border: 1px solid var(--kn-border);
-  background: #fff;
+  background: var(--kn-surface);
   padding: 0.625rem 0.625rem 0.625rem 1rem;
   cursor: text;
   min-height: 2.75rem;
@@ -512,10 +640,10 @@
 .kn-error {
   margin: 0 1rem 0.5rem;
   border-radius: 0.375rem;
-  background: var(--kn-red-50);
+  background: var(--kn-chat-danger-bg);
   padding: 0.5rem 0.75rem;
   font-size: 0.75rem;
-  color: var(--kn-red-600);
+  color: var(--kn-chat-danger);
 }
 /* Welcome state */
 .kn-welcome {
@@ -532,7 +660,7 @@
   width: 3rem;
   height: 3rem;
   border-radius: 9999px;
-  background: rgba(0, 151, 167, 0.1);
+  background: var(--kn-chat-welcome-icon-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -542,20 +670,20 @@
 .kn-welcome-icon svg {
   width: 1.5rem;
   height: 1.5rem;
-  color: var(--kn-teal-600);
+  color: var(--kn-chat-accent-strong);
 }
 
 .kn-welcome h2 {
   font-size: 1.125rem;
   font-weight: 600;
-  color: #1f2937;
+  color: var(--kn-chat-welcome-heading);
   margin-bottom: 0.25rem;
   font-family: var(--kn-font-display);
 }
 
 .kn-welcome p {
   font-size: 0.875rem;
-  color: #6b7280;
+  color: var(--kn-chat-welcome-body);
   margin-bottom: 1.5rem;
   max-width: 24rem;
 }
@@ -566,7 +694,7 @@
   margin: 0 0 1.25rem;
   padding: 0.75rem 1rem;
   border-radius: 0.5rem;
-  background: var(--kn-teal-50);
+  background: var(--kn-chat-accent-soft);
   text-align: left;
   list-style: none;
 }
@@ -589,7 +717,7 @@
   background: none;
   font: inherit;
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--kn-chat-welcome-body);
   text-align: left;
   cursor: pointer;
   font-family: var(--kn-font-body);
@@ -597,7 +725,7 @@
 }
 
 .kn-welcome-mode-btn:hover {
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--kn-chat-welcome-hover);
 }
 
 .kn-welcome-mode-btn:focus-visible {
@@ -608,13 +736,15 @@
 .kn-welcome-mode-pattern {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 600;
-  /* kn-teal-600/700 both fall short of the 4.5:1 AA text ratio against
-     kn-teal-50 at this size/weight (3.36:1 / 4.34:1) -- teal-800 clears it
-     (7.05:1). Same fixed value reused here since .kn-welcome-mode-caption's
-     code examples sit on the page background, not kn-teal-50, but keeping
-     one accessible token avoids a second contrast check for a near-identical
-     use case. */
-  color: var(--kn-teal-800);
+  /* kn-teal-600/700 both fall short of the 4.5:1 AA text ratio against the
+     accent-soft bubble at this size/weight (3.36:1 / 4.34:1) -- the deep
+     accent clears it (7.05:1). Same token here since
+     .kn-welcome-mode-caption's code examples sit on the page background, not
+     the bubble, but one accessible token avoids a second contrast check for
+     a near-identical use case. #270: the literal teal-800 became
+     --kn-chat-accent-deep (light #006064, dark #4DD0CD, 6.3:1 on the dark
+     bubble) so the pattern stays readable in both themes. */
+  color: var(--kn-chat-accent-deep);
 }
 
 .kn-welcome-mode-caption {
@@ -625,7 +755,7 @@
      unrelated paragraph. */
   margin: -0.75rem 0 0;
   font-size: 0.7rem;
-  color: #6b7280;
+  color: var(--kn-chat-welcome-body);
   text-align: left;
 }
 
@@ -690,6 +820,18 @@
   flex-shrink: 0;
 }
 
+/* #270: the investigation-context copy popover (InvestigationContext.tsx)
+   hardcodes a white inline background and reads its ink from
+   var(--kn-text-primary). Pin the ink on the popover itself so the dark
+   theme's token override on .kn-chat cannot wash out text on that
+   fixed-light surface; the themed --kn-border edge on white stays visible
+   in both themes. Scoped to the context field (not every [role=tooltip]
+   in the chat) so a future themed tooltip is not forced to light ink on a
+   dark surface. */
+.kn-chat .kn-context-field [role="tooltip"] {
+  --kn-text-primary: #151515;
+}
+
 .kn-phase-indicator {
   display: flex;
   align-items: center;
@@ -711,7 +853,7 @@
 .kn-phase-label {
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--kn-teal-700);
+  color: var(--kn-chat-accent-strong);
 }
 
 .kn-phase-substatus {
@@ -735,7 +877,7 @@
   align-items: center;
   gap: 0.375rem;
   padding: 0.375rem 0.75rem;
-  background: #fff;
+  background: var(--kn-surface);
   color: var(--kn-text-muted);
   font-size: 0.6875rem;
   font-weight: 500;
@@ -770,7 +912,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: var(--kn-teal-600);
+  color: var(--kn-chat-accent-deep);
   margin-bottom: 0.125rem;
 }
 
@@ -783,9 +925,9 @@
 }
 
 /* Markdown content within agent bubble */
-.kn-markdown h1 { font-size: 1.125rem; font-weight: 700; color: var(--kn-teal-700); margin-bottom: 0.5rem; }
-.kn-markdown h2 { font-size: 1rem; font-weight: 600; color: var(--kn-teal-700); margin-bottom: 0.375rem; }
-.kn-markdown h3 { font-size: 0.875rem; font-weight: 600; color: var(--kn-teal-700); margin-bottom: 0.25rem; }
+.kn-markdown h1 { font-size: 1.125rem; font-weight: 700; color: var(--kn-chat-accent-deep); margin-bottom: 0.5rem; }
+.kn-markdown h2 { font-size: 1rem; font-weight: 600; color: var(--kn-chat-accent-deep); margin-bottom: 0.375rem; }
+.kn-markdown h3 { font-size: 0.875rem; font-weight: 600; color: var(--kn-chat-accent-deep); margin-bottom: 0.25rem; }
 .kn-markdown p { font-size: 0.875rem; color: var(--kn-text-secondary); margin-bottom: 0.5rem; line-height: 1.6; }
 .kn-markdown p:last-child { margin-bottom: 0; }
 .kn-markdown ul { list-style: disc; padding-left: 1rem; margin-bottom: 0.5rem; font-size: 0.875rem; color: var(--kn-text-secondary); }
@@ -795,17 +937,17 @@
 .kn-markdown code { background: var(--kn-surface-secondary); color: var(--kn-text-primary); border-radius: 0.25rem; padding: 0.125rem 0.25rem; font-size: 0.75rem; }
 .kn-markdown pre code { background: none; padding: 0; }
 .kn-markdown strong { font-weight: 600; color: var(--kn-text-primary); }
-.kn-markdown a { color: var(--kn-teal-600); text-decoration: underline; }
-.kn-markdown a:hover { color: var(--kn-teal-700); }
-.kn-markdown blockquote { border-left: 2px solid var(--kn-teal-600); padding-left: 0.75rem; margin: 0.5rem 0; color: var(--kn-text-muted); font-style: italic; font-size: 0.875rem; }
+.kn-markdown a { color: var(--kn-chat-link); text-decoration: underline; }
+.kn-markdown a:hover { color: var(--kn-chat-link-hover); }
+.kn-markdown blockquote { border-left: 2px solid var(--kn-chat-accent-strong); padding-left: 0.75rem; margin: 0.5rem 0; color: var(--kn-text-muted); font-style: italic; font-size: 0.875rem; }
 .kn-markdown table { min-width: 100%; font-size: 0.75rem; border-collapse: collapse; margin: 0.5rem 0; }
 .kn-markdown th { border: 1px solid var(--kn-border); background: var(--kn-surface-secondary); padding: 0.25rem 0.5rem; text-align: left; font-weight: 600; font-size: 0.875rem; }
 .kn-markdown td { border: 1px solid var(--kn-border); padding: 0.25rem 0.5rem; font-size: 0.875rem; }
 
 /* Agent CTA */
 .kn-agent-cta {
-  background: var(--kn-teal-50);
-  color: var(--kn-teal-600);
+  background: var(--kn-chat-accent-soft);
+  color: var(--kn-chat-accent-deep);
   border-radius: 0.5rem;
   padding: 0.75rem 1rem;
   font-size: 0.75rem;
@@ -818,7 +960,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  background: var(--kn-teal-50);
+  background: var(--kn-chat-accent-soft);
   border-radius: 9999px;
   padding: 0.5rem 1rem;
 }
@@ -827,7 +969,7 @@
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 9999px;
-  background: var(--kn-teal-600);
+  background: var(--kn-chat-accent-strong);
 }
 
 /* Streaming cursor */
@@ -835,7 +977,7 @@
   display: inline-block;
   width: 0.125rem;
   height: 1rem;
-  background: var(--kn-teal-600);
+  background: var(--kn-chat-accent-strong);
   margin-left: 0.125rem;
   vertical-align: text-bottom;
   animation: kn-cursor-blink 1s step-end infinite;
@@ -871,7 +1013,7 @@
 }
 
 .kn-modal {
-  background: #fff;
+  background: var(--kn-surface);
   border-radius: 0.75rem;
   border: 1px solid var(--kn-border);
   box-shadow: 0 10px 25px rgba(0,0,0,0.15);
@@ -895,4 +1037,470 @@
 @keyframes kn-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.5; }
+}
+
+/* #270: PatternFly dark-theme tokens, scoped to the dark chat.
+   Vendored verbatim from @patternfly/react-core 6.7.0
+   dist/styles/base.css `:root:where(.pf-v6-theme-dark)` (the plain dark
+   block) because PF only activates it via a class on <html>, which a
+   CSS-only change cannot set. Redeclaring the tokens on the dark chat is
+   the same mechanism, scoped: every PF component inside .kn-chat (RCA and
+   workflow cards, alerts, buttons, checkboxes) follows the shell theme.
+   The palette tokens the block references (--pf-t--color--*) are static
+   and resolve unchanged. #271 (PatternFly deprecation) deletes this block
+   together with the components it themes. Not duplicated into the
+   prefers-color-scheme fallback above: the standalone/Storybook context
+   has no .kn-foundation ancestor, and its CI runners are light-scheme. */
+.kn-foundation[data-theme="dark"] .kn-chat {
+/* PF's Content component declares its component tokens on :root, where they
+   substitute against the LIGHT globals before inheritance — the nearest
+   dark-scope override of the globals cannot reach them. Re-declaring the
+   color-relevant subset here resolves them against the dark globals above
+   for every Content element inside the chat. */
+  --pf-v6-c-content--Color: var(--pf-t--global--text--color--regular);
+  --pf-v6-c-content--small--Color: var(--pf-t--global--text--color--subtle);
+  --pf-v6-c-content--a--Color: var(--pf-t--global--text--color--link--default);
+  --pf-v6-c-content--a--hover--Color: var(--pf-t--global--text--color--link--hover);
+  --pf-v6-c-content--a--visited--Color: var(--pf-t--global--text--color--link--visited);
+  --pf-v6-c-content--blockquote--Color: var(--pf-t--global--text--color--subtle);
+  --pf-v6-c-content--blockquote--BorderInlineStartColor: var(--pf-t--global--border--color--default);
+  --pf-v6-c-content--hr--BackgroundColor: var(--pf-t--global--border--color--default);
+--pf-t--global--background--color--action--plain--default: rgb(0, 0, 0, 0.0000);
+--pf-t--global--background--color--striped--row--default: rgb(21, 21, 21, 0.3000);
+--pf-t--global--background--filter--glass--blur--primary: initial;
+--pf-t--global--border--color--high-contrast: rgb(255, 255, 255, 0.0000);
+--pf-t--global--dark--background--color--500: rgb(21, 21, 21, 0.8000);
+--pf-t--global--dark--background--color--600: rgb(199, 199, 199, 0.1500);
+--pf-t--global--dark--background--color--700: rgb(199, 199, 199, 0.2500);
+--pf-t--global--dark--box-shadow--color--100: rgb(0, 0, 0, 0.5000);
+--pf-t--global--dark--box-shadow--color--200: rgb(0, 0, 0, 0.6000);
+--pf-t--global--background--color--action--plain--clicked: var(--pf-t--global--dark--background--color--600);
+--pf-t--global--background--color--action--plain--hover: var(--pf-t--global--dark--background--color--600);
+--pf-t--global--background--color--backdrop--default: var(--pf-t--global--dark--background--color--500);
+--pf-t--global--background--color--loading--skeleton--default: var(--pf-t--global--dark--background--color--700);
+--pf-t--global--background--color--loading--skeleton--subtle: var(--pf-t--global--dark--background--color--600);
+--pf-t--global--background--color--tertiary--default: var(--pf-t--global--dark--background--color--600);
+--pf-t--global--box-shadow--color--lg--default: var(--pf-t--global--dark--box-shadow--color--100);
+--pf-t--global--box-shadow--color--lg--directional: var(--pf-t--global--dark--box-shadow--color--200);
+--pf-t--global--box-shadow--color--md--default: var(--pf-t--global--dark--box-shadow--color--100);
+--pf-t--global--box-shadow--color--md--directional: var(--pf-t--global--dark--box-shadow--color--100);
+--pf-t--global--box-shadow--color--sm--default: var(--pf-t--global--dark--box-shadow--color--100);
+--pf-t--global--box-shadow--color--sm--directional: var(--pf-t--global--dark--box-shadow--color--200);
+--pf-t--global--dark--background--color--100: var(--pf-t--color--gray--95);
+--pf-t--global--dark--background--color--200: var(--pf-t--color--gray--80);
+--pf-t--global--dark--background--color--300: var(--pf-t--color--gray--70);
+--pf-t--global--dark--background--color--400: var(--pf-t--color--gray--10);
+--pf-t--global--dark--background--color--450: var(--pf-t--color--gray--20);
+--pf-t--global--dark--background--color--highlight--100: var(--pf-t--color--yellow--20);
+--pf-t--global--dark--background--color--highlight--200: var(--pf-t--color--yellow--30);
+--pf-t--global--dark--border--color--100: var(--pf-t--color--gray--60);
+--pf-t--global--dark--border--color--200: var(--pf-t--color--gray--40);
+--pf-t--global--dark--border--color--300: var(--pf-t--color--gray--30);
+--pf-t--global--dark--border--color--50: var(--pf-t--color--gray--70);
+--pf-t--global--dark--color--brand--100: var(--pf-t--color--blue--30);
+--pf-t--global--dark--color--brand--200: var(--pf-t--color--blue--20);
+--pf-t--global--dark--color--brand--300: var(--pf-t--color--blue--10);
+--pf-t--global--dark--color--brand--accent--100: var(--pf-t--color--red--50);
+--pf-t--global--dark--color--brand--accent--200: var(--pf-t--color--red--60);
+--pf-t--global--dark--color--brand--accent--300: var(--pf-t--color--red--40);
+--pf-t--global--dark--color--brand--accent--350: var(--pf-t--color--gray--20);
+--pf-t--global--dark--color--brand--accent--400: var(--pf-t--color--white);
+--pf-t--global--dark--color--brand--subtle--100: var(--pf-t--color--blue--70);
+--pf-t--global--dark--color--brand--subtle--200: var(--pf-t--color--blue--60);
+--pf-t--global--dark--color--brand--subtle--300: var(--pf-t--color--blue--30);
+--pf-t--global--dark--color--disabled--100: var(--pf-t--color--gray--40);
+--pf-t--global--dark--color--disabled--200: var(--pf-t--color--gray--50);
+--pf-t--global--dark--color--disabled--300: var(--pf-t--color--gray--70);
+--pf-t--global--dark--color--disabled--400: var(--pf-t--color--gray--90);
+--pf-t--global--dark--color--favorite--100: var(--pf-t--color--yellow--30);
+--pf-t--global--dark--color--favorite--200: var(--pf-t--color--yellow--20);
+--pf-t--global--dark--color--nonstatus--blue--100: var(--pf-t--color--blue--30);
+--pf-t--global--dark--color--nonstatus--blue--200: var(--pf-t--color--blue--20);
+--pf-t--global--dark--color--nonstatus--blue--300: var(--pf-t--color--blue--10);
+--pf-t--global--dark--color--nonstatus--gray--100: var(--pf-t--color--gray--60);
+--pf-t--global--dark--color--nonstatus--gray--200: var(--pf-t--color--gray--50);
+--pf-t--global--dark--color--nonstatus--gray--300: var(--pf-t--color--gray--40);
+--pf-t--global--dark--color--nonstatus--gray--50: var(--pf-t--color--gray--70);
+--pf-t--global--dark--color--nonstatus--green--100: var(--pf-t--color--green--30);
+--pf-t--global--dark--color--nonstatus--green--200: var(--pf-t--color--green--20);
+--pf-t--global--dark--color--nonstatus--green--300: var(--pf-t--color--green--10);
+--pf-t--global--dark--color--nonstatus--orange--100: var(--pf-t--color--orange--30);
+--pf-t--global--dark--color--nonstatus--orange--200: var(--pf-t--color--orange--20);
+--pf-t--global--dark--color--nonstatus--orange--300: var(--pf-t--color--orange--10);
+--pf-t--global--dark--color--nonstatus--orangered--100: var(--pf-t--color--red-orange--30);
+--pf-t--global--dark--color--nonstatus--orangered--200: var(--pf-t--color--red-orange--20);
+--pf-t--global--dark--color--nonstatus--orangered--300: var(--pf-t--color--red-orange--10);
+--pf-t--global--dark--color--nonstatus--purple--100: var(--pf-t--color--purple--30);
+--pf-t--global--dark--color--nonstatus--purple--200: var(--pf-t--color--purple--20);
+--pf-t--global--dark--color--nonstatus--purple--300: var(--pf-t--color--purple--10);
+--pf-t--global--dark--color--nonstatus--red--100: var(--pf-t--color--red--30);
+--pf-t--global--dark--color--nonstatus--red--200: var(--pf-t--color--red--20);
+--pf-t--global--dark--color--nonstatus--red--300: var(--pf-t--color--red--10);
+--pf-t--global--dark--color--nonstatus--teal--100: var(--pf-t--color--teal--30);
+--pf-t--global--dark--color--nonstatus--teal--200: var(--pf-t--color--teal--20);
+--pf-t--global--dark--color--nonstatus--teal--300: var(--pf-t--color--teal--10);
+--pf-t--global--dark--color--nonstatus--yellow--100: var(--pf-t--color--yellow--30);
+--pf-t--global--dark--color--nonstatus--yellow--200: var(--pf-t--color--yellow--20);
+--pf-t--global--dark--color--nonstatus--yellow--300: var(--pf-t--color--yellow--10);
+--pf-t--global--dark--color--severity--critical--100: var(--pf-t--color--red-orange--50);
+--pf-t--global--dark--color--severity--critical--200: var(--pf-t--color--red-orange--40);
+--pf-t--global--dark--color--severity--important--100: var(--pf-t--color--orange--40);
+--pf-t--global--dark--color--severity--minor--100: var(--pf-t--color--gray--30);
+--pf-t--global--dark--color--severity--moderate--100: var(--pf-t--color--yellow--30);
+--pf-t--global--dark--color--severity--none--100: var(--pf-t--color--blue--30);
+--pf-t--global--dark--color--severity--undefined--100: var(--pf-t--color--gray--40);
+--pf-t--global--dark--color--status--custom--100: var(--pf-t--color--teal--40);
+--pf-t--global--dark--color--status--custom--200: var(--pf-t--color--teal--30);
+--pf-t--global--dark--color--status--custom--300: var(--pf-t--color--teal--20);
+--pf-t--global--dark--color--status--danger--100: var(--pf-t--color--red-orange--50);
+--pf-t--global--dark--color--status--danger--200: var(--pf-t--color--red-orange--40);
+--pf-t--global--dark--color--status--danger--250: var(--pf-t--color--red-orange--30);
+--pf-t--global--dark--color--status--danger--300: var(--pf-t--color--red-orange--20);
+--pf-t--global--dark--color--status--info--100: var(--pf-t--color--purple--30);
+--pf-t--global--dark--color--status--info--200: var(--pf-t--color--purple--20);
+--pf-t--global--dark--color--status--info--300: var(--pf-t--color--purple--10);
+--pf-t--global--dark--color--status--success--100: var(--pf-t--color--green--40);
+--pf-t--global--dark--color--status--success--200: var(--pf-t--color--green--30);
+--pf-t--global--dark--color--status--success--300: var(--pf-t--color--green--20);
+--pf-t--global--dark--color--status--warning--100: var(--pf-t--color--yellow--30);
+--pf-t--global--dark--color--status--warning--200: var(--pf-t--color--yellow--20);
+--pf-t--global--dark--focus-ring--color--100: var(--pf-t--color--blue--30);
+--pf-t--global--dark--icon--color--100: var(--pf-t--color--gray--10);
+--pf-t--global--dark--icon--color--200: var(--pf-t--color--gray--40);
+--pf-t--global--dark--icon--color--300: var(--pf-t--color--gray--90);
+--pf-t--global--dark--text--color--100: var(--pf-t--color--white);
+--pf-t--global--dark--text--color--200: var(--pf-t--color--gray--30);
+--pf-t--global--dark--text--color--300: var(--pf-t--color--gray--90);
+--pf-t--global--dark--text--color--400: var(--pf-t--color--red-orange--30);
+--pf-t--global--dark--text--color--link--100: var(--pf-t--color--blue--20);
+--pf-t--global--dark--text--color--link--200: var(--pf-t--color--blue--10);
+--pf-t--global--dark--text--color--link--300: var(--pf-t--color--purple--30);
+--pf-t--global--dark--text--color--link--400: var(--pf-t--color--purple--20);
+--pf-t--global--background--color--action--plain--alt--clicked: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--background--color--action--plain--alt--hover: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--background--color--control--default: var(--pf-t--global--dark--background--color--300);
+--pf-t--global--background--color--control--read-only: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--background--color--disabled--default: var(--pf-t--global--dark--color--disabled--100);
+--pf-t--global--background--color--floating--clicked: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--background--color--floating--default: var(--pf-t--global--dark--background--color--300);
+--pf-t--global--background--color--floating--hover: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--background--color--highlight--clicked: var(--pf-t--global--dark--background--color--highlight--200);
+--pf-t--global--background--color--highlight--default: var(--pf-t--global--dark--background--color--highlight--100);
+--pf-t--global--background--color--inverse--clicked: var(--pf-t--global--dark--background--color--450);
+--pf-t--global--background--color--inverse--default: var(--pf-t--global--dark--background--color--400);
+--pf-t--global--background--color--inverse--hover: var(--pf-t--global--dark--background--color--450);
+--pf-t--global--background--color--primary--clicked: var(--pf-t--global--dark--background--color--300);
+--pf-t--global--background--color--primary--default: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--background--color--primary--hover: var(--pf-t--global--dark--background--color--300);
+--pf-t--global--background--color--secondary--clicked: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--background--color--secondary--default: var(--pf-t--global--dark--background--color--100);
+--pf-t--global--background--color--secondary--hover: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--background--color--sticky--default: var(--pf-t--global--dark--background--color--200);
+--pf-t--global--border--color--brand--subtle--clicked: var(--pf-t--global--dark--color--brand--subtle--300);
+--pf-t--global--border--color--brand--subtle--default: var(--pf-t--global--dark--color--brand--subtle--200);
+--pf-t--global--border--color--brand--subtle--hover: var(--pf-t--global--dark--color--brand--subtle--300);
+--pf-t--global--border--color--clicked: var(--pf-t--global--dark--color--brand--200);
+--pf-t--global--border--color--control--default: var(--pf-t--global--dark--border--color--200);
+--pf-t--global--border--color--control--read-only: var(--pf-t--global--dark--border--color--100);
+--pf-t--global--border--color--default: var(--pf-t--global--dark--border--color--100);
+--pf-t--global--border--color--disabled: var(--pf-t--global--dark--color--disabled--200);
+--pf-t--global--border--color--hover: var(--pf-t--global--dark--color--brand--100);
+--pf-t--global--border--color--nonstatus--blue--clicked: var(--pf-t--global--dark--color--nonstatus--blue--200);
+--pf-t--global--border--color--nonstatus--blue--default: var(--pf-t--global--dark--color--nonstatus--blue--100);
+--pf-t--global--border--color--nonstatus--blue--hover: var(--pf-t--global--dark--color--nonstatus--blue--200);
+--pf-t--global--border--color--nonstatus--gray--clicked: var(--pf-t--global--dark--color--nonstatus--gray--300);
+--pf-t--global--border--color--nonstatus--gray--default: var(--pf-t--global--dark--color--nonstatus--gray--200);
+--pf-t--global--border--color--nonstatus--gray--hover: var(--pf-t--global--dark--color--nonstatus--gray--300);
+--pf-t--global--border--color--nonstatus--green--clicked: var(--pf-t--global--dark--color--nonstatus--green--200);
+--pf-t--global--border--color--nonstatus--green--default: var(--pf-t--global--dark--color--nonstatus--green--100);
+--pf-t--global--border--color--nonstatus--green--hover: var(--pf-t--global--dark--color--nonstatus--green--200);
+--pf-t--global--border--color--nonstatus--orange--clicked: var(--pf-t--global--dark--color--nonstatus--orange--200);
+--pf-t--global--border--color--nonstatus--orange--default: var(--pf-t--global--dark--color--nonstatus--orange--100);
+--pf-t--global--border--color--nonstatus--orange--hover: var(--pf-t--global--dark--color--nonstatus--orange--200);
+--pf-t--global--border--color--nonstatus--orangered--clicked: var(--pf-t--global--dark--color--nonstatus--orangered--200);
+--pf-t--global--border--color--nonstatus--orangered--default: var(--pf-t--global--dark--color--nonstatus--orangered--100);
+--pf-t--global--border--color--nonstatus--orangered--hover: var(--pf-t--global--dark--color--nonstatus--orangered--200);
+--pf-t--global--border--color--nonstatus--purple--clicked: var(--pf-t--global--dark--color--nonstatus--purple--200);
+--pf-t--global--border--color--nonstatus--purple--default: var(--pf-t--global--dark--color--nonstatus--purple--100);
+--pf-t--global--border--color--nonstatus--purple--hover: var(--pf-t--global--dark--color--nonstatus--purple--200);
+--pf-t--global--border--color--nonstatus--red--clicked: var(--pf-t--global--dark--color--nonstatus--red--200);
+--pf-t--global--border--color--nonstatus--red--default: var(--pf-t--global--dark--color--nonstatus--red--100);
+--pf-t--global--border--color--nonstatus--red--hover: var(--pf-t--global--dark--color--nonstatus--red--200);
+--pf-t--global--border--color--nonstatus--teal--clicked: var(--pf-t--global--dark--color--nonstatus--teal--200);
+--pf-t--global--border--color--nonstatus--teal--default: var(--pf-t--global--dark--color--nonstatus--teal--100);
+--pf-t--global--border--color--nonstatus--teal--hover: var(--pf-t--global--dark--color--nonstatus--teal--200);
+--pf-t--global--border--color--nonstatus--yellow--clicked: var(--pf-t--global--dark--color--nonstatus--yellow--200);
+--pf-t--global--border--color--nonstatus--yellow--default: var(--pf-t--global--dark--color--nonstatus--yellow--100);
+--pf-t--global--border--color--nonstatus--yellow--hover: var(--pf-t--global--dark--color--nonstatus--yellow--200);
+--pf-t--global--border--color--on-secondary: var(--pf-t--global--dark--border--color--200);
+--pf-t--global--border--color--subtle: var(--pf-t--global--dark--border--color--100);
+--pf-t--global--color--brand--clicked: var(--pf-t--global--dark--color--brand--200);
+--pf-t--global--color--brand--default: var(--pf-t--global--dark--color--brand--100);
+--pf-t--global--color--brand--hover: var(--pf-t--global--dark--color--brand--200);
+--pf-t--global--color--brand--subtle--clicked: var(--pf-t--global--dark--color--brand--subtle--200);
+--pf-t--global--color--brand--subtle--default: var(--pf-t--global--dark--color--brand--subtle--100);
+--pf-t--global--color--brand--subtle--hover: var(--pf-t--global--dark--color--brand--subtle--200);
+--pf-t--global--color--favorite--clicked: var(--pf-t--global--dark--color--favorite--200);
+--pf-t--global--color--favorite--default: var(--pf-t--global--dark--color--favorite--100);
+--pf-t--global--color--favorite--hover: var(--pf-t--global--dark--color--favorite--200);
+--pf-t--global--color--nonstatus--blue--clicked: var(--pf-t--global--dark--color--nonstatus--blue--200);
+--pf-t--global--color--nonstatus--blue--default: var(--pf-t--global--dark--color--nonstatus--blue--100);
+--pf-t--global--color--nonstatus--blue--hover: var(--pf-t--global--dark--color--nonstatus--blue--200);
+--pf-t--global--color--nonstatus--gray--clicked: var(--pf-t--global--dark--color--nonstatus--gray--200);
+--pf-t--global--color--nonstatus--gray--default: var(--pf-t--global--dark--color--nonstatus--gray--100);
+--pf-t--global--color--nonstatus--gray--hover: var(--pf-t--global--dark--color--nonstatus--gray--200);
+--pf-t--global--color--nonstatus--green--clicked: var(--pf-t--global--dark--color--nonstatus--green--200);
+--pf-t--global--color--nonstatus--green--default: var(--pf-t--global--dark--color--nonstatus--green--100);
+--pf-t--global--color--nonstatus--green--hover: var(--pf-t--global--dark--color--nonstatus--green--200);
+--pf-t--global--color--nonstatus--orange--clicked: var(--pf-t--global--dark--color--nonstatus--orange--200);
+--pf-t--global--color--nonstatus--orange--default: var(--pf-t--global--dark--color--nonstatus--orange--100);
+--pf-t--global--color--nonstatus--orange--hover: var(--pf-t--global--dark--color--nonstatus--orange--200);
+--pf-t--global--color--nonstatus--orangered--clicked: var(--pf-t--global--dark--color--nonstatus--orangered--200);
+--pf-t--global--color--nonstatus--orangered--default: var(--pf-t--global--dark--color--nonstatus--orangered--100);
+--pf-t--global--color--nonstatus--orangered--hover: var(--pf-t--global--dark--color--nonstatus--orangered--200);
+--pf-t--global--color--nonstatus--purple--clicked: var(--pf-t--global--dark--color--nonstatus--purple--200);
+--pf-t--global--color--nonstatus--purple--default: var(--pf-t--global--dark--color--nonstatus--purple--100);
+--pf-t--global--color--nonstatus--purple--hover: var(--pf-t--global--dark--color--nonstatus--purple--200);
+--pf-t--global--color--nonstatus--red--clicked: var(--pf-t--global--dark--color--nonstatus--red--200);
+--pf-t--global--color--nonstatus--red--default: var(--pf-t--global--dark--color--nonstatus--red--100);
+--pf-t--global--color--nonstatus--red--hover: var(--pf-t--global--dark--color--nonstatus--red--200);
+--pf-t--global--color--nonstatus--teal--clicked: var(--pf-t--global--dark--color--nonstatus--teal--200);
+--pf-t--global--color--nonstatus--teal--default: var(--pf-t--global--dark--color--nonstatus--teal--100);
+--pf-t--global--color--nonstatus--teal--hover: var(--pf-t--global--dark--color--nonstatus--teal--200);
+--pf-t--global--color--nonstatus--yellow--clicked: var(--pf-t--global--dark--color--nonstatus--yellow--200);
+--pf-t--global--color--nonstatus--yellow--default: var(--pf-t--global--dark--color--nonstatus--yellow--100);
+--pf-t--global--color--nonstatus--yellow--hover: var(--pf-t--global--dark--color--nonstatus--yellow--200);
+--pf-t--global--color--status--custom--clicked: var(--pf-t--global--dark--color--status--custom--200);
+--pf-t--global--color--status--custom--default: var(--pf-t--global--dark--color--status--custom--100);
+--pf-t--global--color--status--custom--hover: var(--pf-t--global--dark--color--status--custom--200);
+--pf-t--global--color--status--danger--clicked: var(--pf-t--global--dark--color--status--danger--200);
+--pf-t--global--color--status--danger--default: var(--pf-t--global--dark--color--status--danger--100);
+--pf-t--global--color--status--danger--hover: var(--pf-t--global--dark--color--status--danger--200);
+--pf-t--global--color--status--info--clicked: var(--pf-t--global--dark--color--status--info--200);
+--pf-t--global--color--status--info--default: var(--pf-t--global--dark--color--status--info--100);
+--pf-t--global--color--status--info--hover: var(--pf-t--global--dark--color--status--info--200);
+--pf-t--global--color--status--success--clicked: var(--pf-t--global--dark--color--status--success--200);
+--pf-t--global--color--status--success--default: var(--pf-t--global--dark--color--status--success--100);
+--pf-t--global--color--status--success--hover: var(--pf-t--global--dark--color--status--success--200);
+--pf-t--global--color--status--warning--clicked: var(--pf-t--global--dark--color--status--warning--200);
+--pf-t--global--color--status--warning--default: var(--pf-t--global--dark--color--status--warning--100);
+--pf-t--global--color--status--warning--hover: var(--pf-t--global--dark--color--status--warning--200);
+--pf-t--global--focus-ring--color--default: var(--pf-t--global--dark--focus-ring--color--100);
+--pf-t--global--icon--color--brand--clicked: var(--pf-t--global--dark--color--brand--300);
+--pf-t--global--icon--color--brand--default: var(--pf-t--global--dark--color--brand--200);
+--pf-t--global--icon--color--brand--hover: var(--pf-t--global--dark--color--brand--300);
+--pf-t--global--icon--color--disabled: var(--pf-t--global--dark--color--disabled--200);
+--pf-t--global--icon--color--inverse: var(--pf-t--global--dark--icon--color--300);
+--pf-t--global--icon--color--on-disabled: var(--pf-t--global--dark--color--disabled--300);
+--pf-t--global--icon--color--regular: var(--pf-t--global--dark--icon--color--100);
+--pf-t--global--icon--color--severity--critical--default: var(--pf-t--global--dark--color--severity--critical--100);
+--pf-t--global--icon--color--severity--important--default: var(--pf-t--global--dark--color--severity--important--100);
+--pf-t--global--icon--color--severity--minor--default: var(--pf-t--global--dark--color--severity--minor--100);
+--pf-t--global--icon--color--severity--moderate--default: var(--pf-t--global--dark--color--severity--moderate--100);
+--pf-t--global--icon--color--severity--none--default: var(--pf-t--global--dark--color--severity--none--100);
+--pf-t--global--icon--color--severity--undefined--default: var(--pf-t--global--dark--color--severity--undefined--100);
+--pf-t--global--icon--color--subtle: var(--pf-t--global--dark--icon--color--200);
+--pf-t--global--text--color--brand--clicked: var(--pf-t--global--dark--color--brand--300);
+--pf-t--global--text--color--brand--default: var(--pf-t--global--dark--color--brand--200);
+--pf-t--global--text--color--brand--hover: var(--pf-t--global--dark--color--brand--300);
+--pf-t--global--text--color--disabled: var(--pf-t--global--dark--color--disabled--200);
+--pf-t--global--text--color--inverse: var(--pf-t--global--dark--text--color--300);
+--pf-t--global--text--color--link--default: var(--pf-t--global--dark--text--color--link--100);
+--pf-t--global--text--color--link--hover: var(--pf-t--global--dark--text--color--link--200);
+--pf-t--global--text--color--link--visited: var(--pf-t--global--dark--text--color--link--300);
+--pf-t--global--text--color--on-disabled: var(--pf-t--global--dark--color--disabled--300);
+--pf-t--global--text--color--on-highlight: var(--pf-t--global--dark--text--color--300);
+--pf-t--global--text--color--regular: var(--pf-t--global--dark--text--color--100);
+--pf-t--global--text--color--required: var(--pf-t--global--dark--text--color--400);
+--pf-t--global--text--color--status--danger--clicked: var(--pf-t--global--dark--color--status--danger--300);
+--pf-t--global--text--color--status--danger--default: var(--pf-t--global--dark--color--status--danger--250);
+--pf-t--global--text--color--status--danger--hover: var(--pf-t--global--dark--color--status--danger--300);
+--pf-t--global--text--color--subtle: var(--pf-t--global--dark--text--color--200);
+--pf-t--global--text-decoration--color--default: var(--pf-t--global--dark--border--color--200);
+--pf-t--global--background--color--floating--secondary--default: var(--pf-t--global--background--color--secondary--default);
+--pf-t--global--background--color--glass--primary--default: initial;
+--pf-t--global--border--color--alt: var(--pf-t--global--background--color--primary--default);
+--pf-t--global--border--color--brand--clicked: var(--pf-t--global--color--brand--clicked);
+--pf-t--global--border--color--brand--default: var(--pf-t--global--color--brand--default);
+--pf-t--global--border--color--brand--hover: var(--pf-t--global--color--brand--hover);
+--pf-t--global--border--color--glass--default: initial;
+--pf-t--global--border--color--main--default: var(--pf-t--global--background--color--primary--default);
+--pf-t--global--border--color--status--custom--clicked: var(--pf-t--global--color--status--custom--clicked);
+--pf-t--global--border--color--status--custom--default: var(--pf-t--global--color--status--custom--default);
+--pf-t--global--border--color--status--custom--hover: var(--pf-t--global--color--status--custom--hover);
+--pf-t--global--border--color--status--danger--clicked: var(--pf-t--global--color--status--danger--clicked);
+--pf-t--global--border--color--status--danger--default: var(--pf-t--global--color--status--danger--default);
+--pf-t--global--border--color--status--danger--hover: var(--pf-t--global--color--status--danger--hover);
+--pf-t--global--border--color--status--info--clicked: var(--pf-t--global--color--status--info--clicked);
+--pf-t--global--border--color--status--info--default: var(--pf-t--global--color--status--info--default);
+--pf-t--global--border--color--status--info--hover: var(--pf-t--global--color--status--info--hover);
+--pf-t--global--border--color--status--success--clicked: var(--pf-t--global--color--status--success--clicked);
+--pf-t--global--border--color--status--success--default: var(--pf-t--global--color--status--success--default);
+--pf-t--global--border--color--status--success--hover: var(--pf-t--global--color--status--success--hover);
+--pf-t--global--border--color--status--warning--clicked: var(--pf-t--global--color--status--warning--clicked);
+--pf-t--global--border--color--status--warning--default: var(--pf-t--global--color--status--warning--default);
+--pf-t--global--border--color--status--warning--hover: var(--pf-t--global--color--status--warning--hover);
+--pf-t--global--color--brand--accent--clicked: var(--pf-t--global--color--brand--clicked);
+--pf-t--global--color--brand--accent--default: var(--pf-t--global--color--brand--default);
+--pf-t--global--color--brand--accent--hover: var(--pf-t--global--color--brand--hover);
+--pf-t--global--color--status--read--on-primary: var(--pf-t--global--background--color--secondary--default);
+--pf-t--global--color--status--read--on-secondary: var(--pf-t--global--background--color--control--default);
+--pf-t--global--color--status--unread--attention--clicked: var(--pf-t--global--color--status--danger--clicked);
+--pf-t--global--color--status--unread--attention--default: var(--pf-t--global--color--status--danger--default);
+--pf-t--global--color--status--unread--attention--hover: var(--pf-t--global--color--status--danger--hover);
+--pf-t--global--color--status--unread--clicked: var(--pf-t--global--color--brand--clicked);
+--pf-t--global--color--status--unread--default: var(--pf-t--global--color--brand--default);
+--pf-t--global--color--status--unread--hover: var(--pf-t--global--color--brand--hover);
+--pf-t--global--icon--color--favorite--clicked: var(--pf-t--global--color--favorite--clicked);
+--pf-t--global--icon--color--favorite--default: var(--pf-t--global--color--favorite--default);
+--pf-t--global--icon--color--favorite--hover: var(--pf-t--global--color--favorite--hover);
+--pf-t--global--icon--color--nonstatus--on-blue--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-blue--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-blue--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-gray--clicked: var(--pf-t--global--icon--color--regular);
+--pf-t--global--icon--color--nonstatus--on-gray--default: var(--pf-t--global--icon--color--regular);
+--pf-t--global--icon--color--nonstatus--on-gray--hover: var(--pf-t--global--icon--color--regular);
+--pf-t--global--icon--color--nonstatus--on-green--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-green--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-green--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-orange--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-orange--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-orange--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-orangered--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-orangered--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-orangered--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-purple--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-purple--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-purple--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-red--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-red--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-red--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-teal--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-teal--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-teal--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-yellow--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-yellow--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--nonstatus--on-yellow--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--on-brand--accent--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--on-brand--accent--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--on-brand--accent--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--on-brand--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--on-brand--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--on-brand--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--on-brand--subtle--clicked: var(--pf-t--global--icon--color--regular);
+--pf-t--global--icon--color--on-brand--subtle--default: var(--pf-t--global--icon--color--regular);
+--pf-t--global--icon--color--on-brand--subtle--hover: var(--pf-t--global--icon--color--regular);
+--pf-t--global--icon--color--status--custom--clicked: var(--pf-t--global--color--status--custom--clicked);
+--pf-t--global--icon--color--status--custom--default: var(--pf-t--global--color--status--custom--default);
+--pf-t--global--icon--color--status--custom--hover: var(--pf-t--global--color--status--custom--hover);
+--pf-t--global--icon--color--status--danger--clicked: var(--pf-t--global--color--status--danger--clicked);
+--pf-t--global--icon--color--status--danger--default: var(--pf-t--global--color--status--danger--default);
+--pf-t--global--icon--color--status--danger--hover: var(--pf-t--global--color--status--danger--hover);
+--pf-t--global--icon--color--status--info--clicked: var(--pf-t--global--color--status--info--clicked);
+--pf-t--global--icon--color--status--info--default: var(--pf-t--global--color--status--info--default);
+--pf-t--global--icon--color--status--info--hover: var(--pf-t--global--color--status--info--hover);
+--pf-t--global--icon--color--status--on-custom--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-custom--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-custom--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-danger--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-danger--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-danger--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-info--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-info--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-info--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-success--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-success--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-success--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-warning--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-warning--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--on-warning--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--success--clicked: var(--pf-t--global--color--status--success--clicked);
+--pf-t--global--icon--color--status--success--default: var(--pf-t--global--color--status--success--default);
+--pf-t--global--icon--color--status--success--hover: var(--pf-t--global--color--status--success--hover);
+--pf-t--global--icon--color--status--unread--on-attention--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--unread--on-attention--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--unread--on-attention--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--unread--on-default--clicked: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--unread--on-default--default: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--unread--on-default--hover: var(--pf-t--global--icon--color--inverse);
+--pf-t--global--icon--color--status--warning--clicked: var(--pf-t--global--color--status--warning--clicked);
+--pf-t--global--icon--color--status--warning--default: var(--pf-t--global--color--status--warning--default);
+--pf-t--global--icon--color--status--warning--hover: var(--pf-t--global--color--status--warning--hover);
+--pf-t--global--text--color--nonstatus--on-blue--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-blue--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-blue--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-gray--clicked: var(--pf-t--global--text--color--regular);
+--pf-t--global--text--color--nonstatus--on-gray--default: var(--pf-t--global--text--color--regular);
+--pf-t--global--text--color--nonstatus--on-gray--hover: var(--pf-t--global--text--color--regular);
+--pf-t--global--text--color--nonstatus--on-green--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-green--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-green--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-orange--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-orange--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-orange--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-orangered--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-orangered--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-orangered--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-purple--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-purple--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-purple--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-red--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-red--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-red--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-teal--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-teal--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-teal--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-yellow--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-yellow--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--nonstatus--on-yellow--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--on-brand--accent--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--on-brand--accent--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--on-brand--accent--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--on-brand--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--on-brand--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--on-brand--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--on-brand--subtle--clicked: var(--pf-t--global--text--color--regular);
+--pf-t--global--text--color--on-brand--subtle--default: var(--pf-t--global--text--color--regular);
+--pf-t--global--text--color--on-brand--subtle--hover: var(--pf-t--global--text--color--regular);
+--pf-t--global--text--color--placeholder: var(--pf-t--global--text--color--subtle);
+--pf-t--global--text--color--status--custom--clicked: var(--pf-t--global--color--status--custom--clicked);
+--pf-t--global--text--color--status--custom--default: var(--pf-t--global--color--status--custom--default);
+--pf-t--global--text--color--status--custom--hover: var(--pf-t--global--color--status--custom--hover);
+--pf-t--global--text--color--status--info--clicked: var(--pf-t--global--color--status--info--clicked);
+--pf-t--global--text--color--status--info--default: var(--pf-t--global--color--status--info--default);
+--pf-t--global--text--color--status--info--hover: var(--pf-t--global--color--status--info--hover);
+--pf-t--global--text--color--status--on-custom--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-custom--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-custom--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-danger--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-danger--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-danger--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-info--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-info--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-info--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-success--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-success--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-success--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-warning--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-warning--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--on-warning--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--success--clicked: var(--pf-t--global--color--status--success--clicked);
+--pf-t--global--text--color--status--success--default: var(--pf-t--global--color--status--success--default);
+--pf-t--global--text--color--status--success--hover: var(--pf-t--global--color--status--success--hover);
+--pf-t--global--text--color--status--unread--on-attention--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--unread--on-attention--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--unread--on-attention--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--unread--on-default--clicked: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--unread--on-default--default: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--unread--on-default--hover: var(--pf-t--global--text--color--inverse);
+--pf-t--global--text--color--status--warning--clicked: var(--pf-t--global--color--status--warning--clicked);
+--pf-t--global--text--color--status--warning--default: var(--pf-t--global--color--status--warning--default);
+--pf-t--global--text--color--status--warning--hover: var(--pf-t--global--color--status--warning--hover);
+--pf-t--global--text-decoration--color--hover: var(--pf-t--global--border--color--hover);
+--pf-t--global--border--color--brand--accent--clicked: var(--pf-t--global--color--brand--accent--clicked);
+--pf-t--global--border--color--brand--accent--default: var(--pf-t--global--color--brand--accent--default);
+--pf-t--global--border--color--brand--accent--hover: var(--pf-t--global--color--brand--accent--hover);
+--pf-t--global--icon--color--brand--accent--clicked: var(--pf-t--global--color--brand--accent--clicked);
+--pf-t--global--icon--color--brand--accent--default: var(--pf-t--global--color--brand--accent--default);
+--pf-t--global--icon--color--brand--accent--hover: var(--pf-t--global--color--brand--accent--hover);
 }

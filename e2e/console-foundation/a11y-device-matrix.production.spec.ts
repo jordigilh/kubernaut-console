@@ -501,6 +501,40 @@ test.describe("contrast and color-vision across paired themes", () => {
           { timeout: 3000 },
         )
         .toBe(0);
+      // The welcome state is measured before the seeded conversation below
+      // replaces it, so both operator-facing presentations are gated.
+      const welcomeResults = await new AxeBuilder({ page })
+        .withRules(["color-contrast"])
+        .analyze();
+      expect(welcomeResults.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+      // #270: the chat surface is theme-paired, so the dark run must measure
+      // the dark chat, not the old theme-invariant light panel. Seeding a
+      // mock conversation also surfaces what the welcome state never shows —
+      // user bubble, thinking panel, phase indicator, agent bubble and CTA —
+      // which is what an operator actually reads. The message must avoid the
+      // mock's remediation triggers ("use " / "git-revert",
+      // a2a-mock.ts:87) so the investigation branch streams to its CTA.
+      const composer = page.getByRole("textbox", { name: /type your message/i });
+      await composer.fill("why is the web frontend crashing?");
+      await composer.press("Enter");
+      // The mock investigation streams 13 steps at 300-600ms each (~6s), so
+      // the default 5s expect timeout would race the final artifact. The
+      // seeded payload carries both an RCA and workflow options, so the
+      // conversation's terminal presentation is the recommended workflow
+      // card (a2a-mock.ts decisionPayload) — the CTA branch only renders for
+      // workflow-only artifacts (AgentBubble.tsx).
+      await expect(page.getByTestId("workflow-card-git-revert-v2")).toBeVisible({ timeout: 20000 });
+      // The seeded messages carry their own .kn-fade-in entrance; settle
+      // again before measuring the resting conversation.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() =>
+              [...document.querySelectorAll(".kn-fade-in")].filter((el) => getComputedStyle(el).opacity !== "1").length,
+            ),
+          { timeout: 3000 },
+        )
+        .toBe(0);
       const chatResults = await new AxeBuilder({ page })
         .withRules(["color-contrast"])
         .analyze();
