@@ -84,7 +84,18 @@ All five threads carry replies, T1 resolved, one summary comment +
 `@coderabbitai full review`, CI green on the final head, PR awaiting
 human approval only.
 
-## 7. Record pointer
+## 7. CI loop 2 disposition (docs commit c5e58a8)
+
+The docs-only disposition commit re-rolled the CI dice and exposed a
+genuine test flake, not a docs regression: UT-CONSOLE-238-114 read the
+`presenterMounts` effect counter synchronously after `findByTestId`, but
+passive effects can lag the commit on slower runners — the DOM count
+assertion passed while the counter still read 0. Fixed by awaiting the
+counter (`waitFor`); the file is stable across 5 consecutive local runs
+and the full battery re-ran green on the code change (forced build, all
+suites, lint, both mocked e2e lanes) per §4's battery rule.
+
+## 8. Record pointer
 
 The main plan (`WORKSPACE_CONVERSATION_IMPLEMENTATION_PLAN.md`) references
 this file once the replies land (added in the same commit as the

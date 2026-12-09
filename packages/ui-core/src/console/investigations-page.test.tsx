@@ -854,9 +854,12 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
     // The honest closed-gate copy is gone.
     expect(screen.queryByText(/not live-ready/)).not.toBeInTheDocument();
     expect(screen.queryByText(/no actions render/)).not.toBeInTheDocument();
-    // One presenter instance — the workspace owns the single mount.
+    // One presenter instance — the workspace owns the single mount. The
+    // DOM count is synchronous; the mount-effect counter must be awaited
+    // (passive effects can lag the commit on slow runners — CI flake at
+    // the docs commit, root-caused to this line).
     expect(document.querySelectorAll('[data-testid="conversation-stub"]').length).toBe(1);
-    expect(presenterMounts).toBe(1);
+    await waitFor(() => expect(presenterMounts).toBe(1));
   });
 
   it("UT-CONSOLE-238-115: an empty live conversation may start under a qualified binding (fresh conversation)", async () => {
