@@ -8,6 +8,7 @@ import {
   oomkillInvestigateMessage,
   fixtureNamespace,
   startPeriodicScreenshots,
+  waitForNoActionButton,
 } from "./helpers";
 
 /**
@@ -135,10 +136,23 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
 
     const initialRrId = await test.step("cleanly terminate it (kubernaut_complete_no_action)", async () => {
       const dismissButton = page.getByRole("button", { name: "No action needed" });
-      test.skip(
-        !(await dismissButton.isVisible().catch(() => false)),
-        "Not in a dismissible phase for this run — cannot establish a clean terminal state to test from.",
-      );
+      // The button renders one discover_workflows + present_decision hop
+      // AFTER the investigation_summary that the previous step waited on
+      // (~5.4s observed on the fleet lane) — an instant isVisible() guard
+      // raced that hop and self-skipped (the skip-allowlist then laundered
+      // the race into silence). Wait with a real budget and fail loudly on
+      // a genuine stale-session/phase case instead of skipping: the
+      // skip-allowlist is empty now, so fleet runs must exercise all 14
+      // tests and a skip would trip the CI gate with a misleading reason.
+      try {
+        await waitForNoActionButton(page, 60_000);
+      } catch (err) {
+        throw new Error(
+          `Not in a dismissible phase for this run — cannot establish a clean terminal state to test from: ` +
+            `"No action needed" not visible within 60s (${err instanceof Error ? err.message : String(err)}).`,
+          { cause: err },
+        );
+      }
       await dismissButton.click();
       await expect(page.locator(".kn-phase-label")).toHaveText("Complete", { timeout: 15_000 });
       return page.locator(REMEDIATION_ID_FIELD).getAttribute("aria-label");

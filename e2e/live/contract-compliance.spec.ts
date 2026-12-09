@@ -86,8 +86,26 @@ test.describe("Contract compliance — integration-guide.md checklist", () => {
     // own result.
     try {
       const noActionButton = page.getByRole("button", { name: "No action needed" });
-      if (await noActionButton.isVisible({ timeout: 2_000 }).catch(() => false)) {
-        await noActionButton.click();
+      // The 2s isVisible() probe here raced the discover_workflows +
+      // present_decision hop (~5.4s observed on the fleet lane) and left a
+      // decision-pending session un-terminal-closed on a PASSING run
+      // (fleet lane 2026-12-08 RCA: the next suite run on the same
+      // deterministic non-terminal RR then joined the stale session and
+      // got no investigation_summary at all). If an investigation engaged
+      // (PhaseIndicator mounted), give the button a real budget — but stop
+      // waiting once the session is already terminal (Complete/Failed/
+      // Timed Out — PhaseIndicator's full terminal-phase set), so a test
+      // that closed its own session doesn't burn the full timeout here.
+      await expect(async () => {
+        const phase = (await page.locator(".kn-phase-label").textContent().catch(() => null))?.trim();
+        if (phase && /^(Complete|Failed|Timed Out)$/.test(phase)) return;
+        expect(await noActionButton.count()).toBeGreaterThan(0);
+      }).toPass({ timeout: 30_000, intervals: [1_000] });
+      if (await noActionButton.isVisible().catch(() => false)) {
+        // Bounded + swallowed: a best-effort cleanup click must never
+        // stall or fail a passing test (the button can vanish between
+        // the poll above and this click, e.g. session TTL force-cancel).
+        await noActionButton.click({ timeout: 5_000 }).catch(() => {});
       }
     } catch {
       // page already closed — nothing to clean up

@@ -262,6 +262,26 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
 }
 
 /**
+ * Wait for the "No action needed" (kubernaut_complete_no_action) button with
+ * a real budget. The button renders one discover_workflows + present_decision
+ * hop AFTER the investigation_summary a caller has typically already waited
+ * on (~5.4s observed on the fleet lane, 2026-12-08), so an instant
+ * isVisible() probe races that hop. Polls point-in-time .count() via toPass
+ * rather than toBeVisible() — kubernaut-console#73 (2026-08-08) documents
+ * toBeVisible() on this exact button intermittently never resolving under
+ * SSE re-render DOM churn even though the element is present and rendered.
+ * Throws on timeout so the caller can surface the underlying cause; used by
+ * the approval-gate dismiss path and the consent-gate kubernaut#1912
+ * regression, which must not self-skip on the discovery hop.
+ */
+export async function waitForNoActionButton(page: Page, timeoutMs: number): Promise<void> {
+  const button = page.getByRole("button", { name: "No action needed" });
+  await expect(async () => {
+    expect(await button.count()).toBeGreaterThan(0);
+  }).toPass({ timeout: timeoutMs, intervals: [1_000] });
+}
+
+/**
  * Clicks the recommended workflow's "Execute" (+ "Execute now" confirm)
  * button, i.e. triggers the real `kubernaut_select_workflow` MCP call.
  *

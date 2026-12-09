@@ -26,6 +26,10 @@ test.describe("Interactive investigation cancellation", () => {
     await cancelButton.click();
 
     await expect(cancelButton).not.toBeVisible();
-    await expect(page.locator(".kn-phase-label")).toHaveText("Complete");
+    // The cancel→release→phase-transition round-trip races Playwright's
+    // default 5s expect timeout on the live lane (fleet run failed with
+    // "Decision pending"); budget it like the other phase-label assertions
+    // (cf. approval-gate.spec.ts's 15s pattern, #284).
+    await expect(page.locator(".kn-phase-label")).toHaveText("Complete", { timeout: 15_000 });
   });
 });

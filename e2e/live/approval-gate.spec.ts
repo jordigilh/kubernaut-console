@@ -19,6 +19,7 @@ import {
   getRemediationRequestForTarget,
   REAL_VERIFICATION_TIMEOUT_MS,
   startPeriodicScreenshots,
+  waitForNoActionButton,
 } from "./helpers";
 
 // One dedicated target per test (see helpers.ts's `oomkillTarget` doc
@@ -218,7 +219,23 @@ test.describe("Approval gate — real MCP calls", () => {
     const dismissButton = page.getByRole("button", { name: "No action needed" });
     // Only offered while still in the decision phase, before an approval
     // gate is reached (see ChatContainer's isPastDecisionPhase gating).
-    test.skip(!(await dismissButton.isVisible().catch(() => false)), "Not in a dismissible phase for this run.");
+    // The button renders one discover_workflows + present_decision hop
+    // AFTER the investigation_summary that this file's beforeEach waits on
+    // (~5.4s observed on the fleet lane) — an instant isVisible() guard
+    // raced that hop and self-skipped (the skip-allowlist then laundered
+    // the race into silence). Wait with a real budget and fail loudly on
+    // a genuine stale-session/phase case instead of skipping: the
+    // skip-allowlist is empty now, so fleet runs must exercise all 14
+    // tests and a skip would trip the CI gate with a misleading reason.
+    try {
+      await waitForNoActionButton(page, 60_000);
+    } catch (err) {
+      throw new Error(
+        `Not in a dismissible phase for this run — "No action needed" not visible within 60s ` +
+          `(${err instanceof Error ? err.message : String(err)}).`,
+        { cause: err },
+      );
+    }
 
     // The real MCP round-trip itself (not the parallel, best-effort audit
     // POST) is the actual authorization check this test cares about — see
