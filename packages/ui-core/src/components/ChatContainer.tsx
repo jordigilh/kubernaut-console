@@ -27,6 +27,7 @@ import { shouldAnchorToNewRca, userScrolledUpAfterSubmit } from "../lib/chat-scr
 import { formatUserIdentity } from "../lib/user-identity";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
+import type { ChatConversationIdentity } from "./chat-surface";
 import { UserBubble } from "./UserBubble";
 import { AgentBubble } from "./AgentBubble";
 import { InvestigationContext } from "./InvestigationContext";
@@ -803,6 +804,20 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
 }
 
 const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(null);
+
+/**
+ * #238: the live conversation identity for the workspace presentation
+ * gate — the only owner surface exposed outside this module (the
+ * context itself stays internal). D2 provenance: effectiveRrId is the
+ * live-observed rrId, never a restored/RCA-derived id; undefined when
+ * no owner is mounted (never qualifies a binding — fail-closed).
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with chat-surface
+export function useChatConversationSnapshot(): ChatConversationIdentity | undefined {
+  const owner = useContext(ChatOwnerContext);
+  if (!owner) return undefined;
+  return { rrId: owner.effectiveRrId, empty: owner.messages.length === 0 };
+}
 
 /** Internal single-chat lifecycle boundary; not a scoped multi-user owner or live integration. */
 export function ChatOwnerProvider({ children }: { children: ReactNode }) {

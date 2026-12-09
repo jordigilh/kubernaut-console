@@ -165,7 +165,16 @@ test("renders the workspace route's verified context with an honest conversation
   await expect(page.getByText("Verification method: owner-reference-gvk-name-uid")).toBeVisible();
   await expect(page.getByText(/Source: remediation-request · Observed: 2026-12-04T12:00:00Z/)).toBeVisible();
   // The conversation surface is honestly not-live-ready; no second chat mounts.
+  // #238: the gated landing — the production host supplies no qualified
+  // per-case conversation binding today, so this runtime assertion IS the
+  // honest gate-closed state. The canonical chat stays mounted (hidden slot,
+  // O02) — exactly ONE composer document-wide, and NONE inside the workspace
+  // screen: the conversation did not move.
   await expect(page.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+  const workspaceScreen = page.locator('.kn-investigations-live[data-screen="investigations.workspace"]');
+  await expect(workspaceScreen.getByLabel("Type your message")).toHaveCount(0);
+  await expect(workspaceScreen.getByRole("log", { name: "Conversation" })).toHaveCount(0);
+  await expect(page.getByLabel("Type your message")).toHaveCount(1);
   await expect(page.getByRole("link", { name: "Back to case rr-e2e-a" })).toHaveAttribute("href", "/investigations/case/rr-e2e-a");
 });
 

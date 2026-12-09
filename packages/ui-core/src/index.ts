@@ -19,6 +19,25 @@ export { BackendContractUnavailableError, CONSOLE_CONTRACT_PATH, isValidBackendI
 
 // Components (for advanced composition)
 export { ChatContainer } from "./components/ChatContainer";
+// #238: the conversation-surface seam (context, phases, gate contract, predicates, boundary, bridge).
+export {
+  ChatSurface,
+  ChatSurfaceContext,
+  ChatOwnerBoundary,
+  ChatOwnerSurfaceBridge,
+  bindingQualifiesRoute,
+  matchesLiveConversation,
+  slotSuppressesPresenter,
+  useChatSurface,
+  workspacePresentsConversation,
+} from "./components/chat-surface";
+export type {
+  ChatConversationIdentity,
+  ChatSurfacePhase,
+  ChatSurfaceValue,
+  QualifiedConversationBinding,
+  WorkspaceConversationHost,
+} from "./components/chat-surface";
 export { ErrorBoundary } from "./components/ErrorBoundary";
 export { AgentBubble } from "./components/AgentBubble";
 export { UserBubble } from "./components/UserBubble";

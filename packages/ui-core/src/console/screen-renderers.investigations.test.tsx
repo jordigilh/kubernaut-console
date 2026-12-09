@@ -111,3 +111,31 @@ describe("UT-CONSOLE-236-030: workspace renderer registry wiring", () => {
     expect(consoleScreenRenderers["investigations.workspace"]?.(workspaceRoute, undefined)).toBeUndefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// #238: the qualified conversation binding threads through the same
+// investigations context; the screen stays relationship-gated first.
+// ---------------------------------------------------------------------------
+
+describe("UT-CONSOLE-238-040: workspace conversation binding threading", () => {
+  const workspaceRoute: ConsoleRoute = { screenId: "investigations.workspace", params: { rrId: "rr-1" }, query: {} };
+
+  it("threads a host conversation contract through to the screen: a binding for another case never presents", async () => {
+    const conversation = {
+      resolveBinding: (rrId: string) => rrId === "rr-2"
+        ? { rrId: "rr-2", scope: { source: "https://af", principal: "p", session: "s", driver: "d" } }
+        : undefined,
+    };
+    const node = consoleScreenRenderers["investigations.workspace"]?.(workspaceRoute, { investigations: { read: service, onNavigate: vi.fn(), conversation } });
+    render(<>{node}</>);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    // A binding exists (for rr-2), but this route's conversation gate stays
+    // honestly closed: the #236 note renders, no presenter mounts.
+    expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+  });
+
+  it("stays relationship-gated first: no read service means no screen, regardless of a binding", () => {
+    const conversation = { resolveBinding: () => ({ rrId: "rr-1", scope: { source: "https://af", principal: "p", session: "s", driver: "d" } }) };
+    expect(consoleScreenRenderers["investigations.workspace"]?.(workspaceRoute, { investigations: { conversation } as never })).toBeUndefined();
+  });
+});

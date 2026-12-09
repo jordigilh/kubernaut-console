@@ -29,12 +29,21 @@
 // rejects it, the fallback swaps to NotLiveReadyScreen.
 
 import { Fragment, useEffect, useRef, useState } from "react";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { ReadStatePanel, type ConsoleReadState } from "./foundation";
 import { screenHeadings } from "./screen-content";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { NotLiveReadyScreen } from "./console-screens";
 import { FixtureInvestigations } from "./fixture-investigations";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
+import {
+  bindingQualifiesRoute,
+  matchesLiveConversation,
+  useChatSurface,
+  workspacePresentsConversation,
+  type QualifiedConversationBinding,
+  type WorkspaceConversationHost,
+} from "../components/chat-surface";
 import {
   INVESTIGATIONS_UPSTREAM_ISSUE,
   type InvestigationCaseRead,
@@ -60,6 +69,8 @@ export interface InvestigationsPageProps {
   navigate: (path: string) => void;
   /** Host-supplied live reads; absent means the synthetic-labeled fallback. */
   readInvestigations?: InvestigationsReadService;
+  /** #238: host-owned qualified per-case conversation binding; absent ⇒ the honest note. */
+  conversation?: WorkspaceConversationHost;
 }
 
 // The request key is a discriminated shape, not an overloaded string: a
@@ -127,7 +138,7 @@ function isWorkspaceState(state: LiveState): state is WorkspaceState {
   return state !== null && state.request.kind === "workspace";
 }
 
-export function InvestigationsPage({ route, navigate, readInvestigations }: InvestigationsPageProps) {
+export function InvestigationsPage({ route, navigate, readInvestigations, conversation }: InvestigationsPageProps) {
   const isCase = route.screenId === "investigations.case";
   const caseId = isCase ? route.params.caseId : undefined;
   const isWorkspace = route.screenId === "investigations.workspace";
@@ -406,7 +417,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations }: Inve
           // state-only envelope closed as unavailable), so the data-bearing
           // statuses are ready/partial/stale only.
           currentWorkspace && currentWorkspace.read && (currentWorkspace.read.status === "ready" || currentWorkspace.read.status === "partial" || currentWorkspace.read.status === "stale") ? (
-            <WorkspaceView read={currentWorkspace.read} caseId={rrId ?? ""} />
+            <WorkspaceView read={currentWorkspace.read} caseId={rrId ?? ""} conversation={conversation} />
           ) : null
         ) : isCase ? (
           currentCase && currentCase.read?.record ? (
@@ -540,13 +551,71 @@ function WithheldWorkspaceOutcome({ outcome }: { outcome?: "verified" | "unverif
 }
 
 /**
- * #236: the relationship-gated workspace screen. Renders ONLY the recorded
- * context the server verified; the interactive conversation surface lands
- * as an honest not-live-ready note (G1–G5 open — the scoped chat-owner
- * contract does not exist yet), never a second chat and never a faked
- * relationship to the mounted conversation at "/".
+ * #238: the gated conversation region inside the verified workspace view.
+ * The presenter mounts ONLY when the shared chat surface is ready (D9),
+ * the host supplied a qualified binding for this exact case (G5 — never
+ * fabricated client-side), the live conversation matches the binding
+ * (or is empty), and the server verified this exact rrId's workspace
+ * relationship (AC-6). Every other combination fails closed to an
+ * honest line — a binding can never present another case's transcript.
  */
-function WorkspaceView({ read, caseId }: { read: InvestigationWorkspaceRead; caseId: string }) {
+function WorkspaceConversationArea({ caseId, verified, conversation }: {
+  caseId: string;
+  verified: boolean;
+  conversation?: WorkspaceConversationHost;
+}) {
+  const surface = useChatSurface();
+  const binding: QualifiedConversationBinding | undefined = conversation?.resolveBinding(caseId);
+  const presents = workspacePresentsConversation({ rrId: caseId, verified, surface, binding });
+  // Distinct honest line for the cross-case hole: a qualified binding
+  // for THIS case, but the live conversation belongs to a different
+  // case — never present A's transcript under B's chrome.
+  const boundElsewhere = !presents
+    && bindingQualifiesRoute(binding, caseId)
+    && surface !== null
+    && surface.conversation !== undefined
+    && !surface.conversation.empty
+    && surface.conversation.rrId !== caseId;
+  return (
+    <>
+      {presents && surface?.Presenter ? (
+        <div className="kn-inv-workspace-conversation" data-conversation-live="true">
+          {/* ErrB2, region side (implementation-review loop 2 MAJOR-1): a
+           * presenter crash takes down the conversation panel — NEVER the
+           * whole console through the renderer chain; the slot path gets the
+           * same boundary in ConsoleApp. */}
+          <ErrorBoundary>
+            <surface.Presenter />
+          </ErrorBoundary>
+        </div>
+      ) : boundElsewhere ? (
+        <p role="note" className="kn-inv-not-supplied">
+          The workspace conversation is bound to a different case than this workspace. No conversation is
+          presented here; open the Chat destination to continue the active conversation or start a new one.
+        </p>
+      ) : (
+        <p role="note" className="kn-inv-not-supplied">
+          The interactive conversation surface is not live-ready in this workspace (source-parity gates G1–G5 open;
+          the scoped chat-owner contract is tracked in #168/#184). No second conversation is created here; the
+          canonical conversation remains the mounted chat, and the dock layout is a separate decision.
+        </p>
+      )}
+      {!presents && (
+        <p className="kn-inv-not-supplied">Chat and workflow actions inside the workspace are not supplied by a qualified surface; no actions render.</p>
+      )}
+    </>
+  );
+}
+
+/**
+ * #236: the relationship-gated workspace screen. Renders ONLY the recorded
+ * context the server verified; #238 gates the interactive conversation
+ * through the shared chat surface and the qualified per-case binding —
+ * never a second chat and never a faked relationship to the mounted
+ * conversation. Unverified/missing/denied outcomes keep their honest
+ * withheld states (AC-6).
+ */
+function WorkspaceView({ read, caseId, conversation }: { read: InvestigationWorkspaceRead; caseId: string; conversation?: WorkspaceConversationHost }) {
   if (read.outcome !== "verified" || !read.workspace) {
     // AC-6: unverified/missing withhold all session data; the adapter
     // already fails closed on a withheld outcome carrying workspace data.
@@ -566,13 +635,13 @@ function WorkspaceView({ read, caseId }: { read: InvestigationWorkspaceRead; cas
       <p>Verification method: {read.method}</p>
       <section className="kn-inv-scope" aria-label="Conversation status">
         <h3>Conversation</h3>
-        <p role="note" className="kn-inv-not-supplied">
-          The interactive conversation surface is not live-ready in this workspace (source-parity gates G1–G5 open;
-          the scoped chat-owner contract is tracked in #168/#184). No second conversation is created here; the
-          canonical conversation remains the mounted chat, and the dock layout is a separate decision.
-        </p>
+        <WorkspaceConversationArea caseId={caseId} verified={read.outcome === "verified"} conversation={conversation} />
       </section>
-      <p className="kn-inv-not-supplied">Chat and workflow actions inside the workspace are not supplied by a qualified surface; no actions render.</p>
     </div>
   );
 }
+
+// Note (review NIT-7): `verified` here is always true at this call site —
+// the withheld branch above already returns early — but it is passed
+// explicitly so the area's predicate consumes the COMPLETE condition and a
+// future refactor of the withheld branch cannot silently open the gate.

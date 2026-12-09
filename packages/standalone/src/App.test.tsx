@@ -107,6 +107,10 @@ vi.mock("@kubernaut/ui-core", () => ({
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConsoleRouteNotFound: () => null,
   NotLiveReadyScreen: () => null,
+  // #238: the conversation-surface seam the ConsoleApp slot consumes;
+  // pass-through stand-ins keep these chat-gate tests focused on App.
+  useChatSurface: () => null,
+  slotSuppressesPresenter: () => false,
   // #113: the Workflows catalog renderer must exist for ConsoleApp's import.
   WorkflowsPage: () => null,
   formatConsoleRoute: () => "/chat",

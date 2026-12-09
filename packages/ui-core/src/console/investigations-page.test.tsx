@@ -10,6 +10,7 @@
 // live.
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { InvestigationsPage } from "./investigations-page";
@@ -17,6 +18,8 @@ import type { InvestigationsReadService } from "./investigations-page";
 import { INVESTIGATIONS_UPSTREAM_ISSUE, createInvestigationsReadService } from "./investigations-read";
 import type { InvestigationCaseRead, InvestigationCaseRecord, InvestigationListRead, InvestigationWorkspaceRead } from "./investigations-read";
 import type { ConsoleRoute } from "./routes";
+import { ChatSurface, ChatSurfaceContext } from "../components/chat-surface";
+import type { ChatConversationIdentity, ChatSurfacePhase, ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "../components/chat-surface";
 
 const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
 const caseRoute = (caseId: string): ConsoleRoute => ({ screenId: "investigations.case", params: { caseId }, query: {} });
@@ -772,5 +775,146 @@ describe("UT-CONSOLE-236-110: workspace screen presentation", () => {
     await act(async () => {
       pending.resolve(verifiedWorkspace);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #238 — the workspace conversation gate (gated early landing).
+// PresenterStub: stands in for the shared chat presenter; a mount counter
+// proves the one-presenter invariant at the screen level.
+// ---------------------------------------------------------------------------
+
+let presenterMounts = 0;
+function PresenterStub() {
+  useEffect(() => { presenterMounts += 1; }, []);
+  return <div data-testid="conversation-stub">Conversation</div>;
+}
+
+const wsRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
+
+function surfaceValue(phase: ChatSurfacePhase, conversation?: ChatConversationIdentity, Presenter?: () => null): ChatSurfaceValue {
+  return {
+    phase,
+    Presenter: (Presenter ?? (PresenterStub as unknown as () => null)),
+    Surface: ChatSurface,
+    conversation,
+  };
+}
+
+const qualifiedBinding = (rrId: string): QualifiedConversationBinding => ({
+  rrId,
+  scope: { source: "https://af", principal: "issuer|subject", session: "session-1", driver: "driver-1" },
+});
+
+const conversationHost = (map: Record<string, QualifiedConversationBinding | undefined>): WorkspaceConversationHost => ({
+  resolveBinding: (rrId) => map[rrId],
+});
+
+function renderWorkspace(surface: ChatSurfaceValue | null, conversation?: WorkspaceConversationHost, rrId = "rr-1") {
+  const page = <InvestigationsPage route={wsRoute(rrId)} navigate={() => undefined} readInvestigations={service()} conversation={conversation} />;
+  if (surface === null) return render(page);
+  return render(<ChatSurfaceContext.Provider value={surface}>{page}</ChatSurfaceContext.Provider>);
+}
+
+describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation)", () => {
+  beforeEach(() => { presenterMounts = 0; });
+
+  it("UT-CONSOLE-238-111: a verified workspace without a host binding contract keeps the #236 honest note and mounts nothing", async () => {
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false }), undefined);
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    // The #236 note, verbatim — the gate is closed by honest absence.
+    expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+    expect(screen.getByText(/G1–G5/)).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+    expect(presenterMounts).toBe(0);
+  });
+
+  it("UT-CONSOLE-238-112: a binding for a different case never qualifies this route (AC-6: never a cross-case binding)", async () => {
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-2", empty: false }), conversationHost({ "rr-2": qualifiedBinding("rr-2") }), "rr-1");
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-113: a qualified binding whose live conversation belongs to another case renders the distinct honest line, never the transcript (AC-6 / ASVS V4)", async () => {
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-2", empty: false }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/bound to a different case than this workspace/)).toBeVisible();
+    expect(screen.getByText(/open the Chat destination/)).toBeVisible();
+    expect(screen.queryByText(/not live-ready/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-114: a verified read, qualified binding, matching live conversation and ready surface present the presenter exactly once", async () => {
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByTestId("conversation-stub")).toBeVisible();
+    const region = screen.getByTestId("conversation-stub").closest(".kn-inv-workspace-conversation");
+    expect(region).not.toBeNull();
+    expect(region).toHaveAttribute("data-conversation-live", "true");
+    // The honest closed-gate copy is gone.
+    expect(screen.queryByText(/not live-ready/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no actions render/)).not.toBeInTheDocument();
+    // One presenter instance — the workspace owns the single mount.
+    expect(document.querySelectorAll('[data-testid="conversation-stub"]').length).toBe(1);
+    expect(presenterMounts).toBe(1);
+  });
+
+  it("UT-CONSOLE-238-115: an empty live conversation may start under a qualified binding (fresh conversation)", async () => {
+    renderWorkspace(surfaceValue("ready", { rrId: undefined, empty: true }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByTestId("conversation-stub")).toBeVisible();
+  });
+
+  it("UT-CONSOLE-238-116: a non-ready chat surface never presents, whatever the binding (D9 verified-chat gate)", async () => {
+    renderWorkspace(surfaceValue("auth-error", undefined), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-117: a binding with an unpopulated scope field fails closed (fail-closed validation, never fabricated qualification)", async () => {
+    const malformed: QualifiedConversationBinding = { ...qualifiedBinding("rr-1"), scope: { source: "", principal: "p", session: "s", driver: "d" } };
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false }), conversationHost({ "rr-1": malformed }));
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-118: absent surface context (no chat host at all) keeps the honest note; the route is still relationship-gated first", async () => {
+    expect(document.querySelector('[data-fixture-fallback]')).toBeNull();
+    renderWorkspace(null, conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-238-150: workspace conversation crash isolation (ErrB2, region side)", () => {
+  const wsRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
+
+  it("UT-CONSOLE-238-151: a presenter crash in the region takes down the panel, never the workspace screen or the console (region ErrB2)", async () => {
+    function ThrowingPresenter() {
+      throw new Error("presenter exploded in the region");
+    }
+    const conversation: WorkspaceConversationHost = {
+      resolveBinding: () => ({ rrId: "rr-1", scope: { source: "https://af", principal: "p", session: "s", driver: "d" } }),
+    };
+    const surface: ChatSurfaceValue = {
+      phase: "ready",
+      Presenter: ThrowingPresenter as unknown as ChatSurfaceValue["Presenter"],
+      Surface: ChatSurface,
+      conversation: { rrId: "rr-1", empty: false },
+    };
+    render(
+      <ChatSurfaceContext.Provider value={surface}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversation} />
+      </ChatSurfaceContext.Provider>,
+    );
+    // The workspace session context keeps rendering (the screen survived);
+    // the boundary replaced only the crashed conversation panel.
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
+    // The honest fallback note is NOT rendered in place of the crashed
+    // panel — the boundary's fallback is (the gate was open).
+    expect(screen.queryByText(/The interactive conversation surface is not live-ready/)).not.toBeInTheDocument();
   });
 });

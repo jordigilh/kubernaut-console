@@ -1069,3 +1069,200 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition
     void view;
   });
 });
+
+// ---------------------------------------------------------------------------
+// #238 — the conversation slot in children-composition form (surface
+// context). The plain chat-node form keeps its own promise above; here
+// the host composed ConsoleApp as KubernautChat children, so the slot
+// consumes ChatSurfaceContext instead.
+// ---------------------------------------------------------------------------
+
+import { ChatSurface, ChatSurfaceContext } from "@kubernaut/ui-core";
+import type { ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "@kubernaut/ui-core";
+
+function SurfacePresenterStub() {
+  return <div data-testid="surface-presenter">Live conversation</div>;
+}
+
+const verifiedWorkspaceRead = () => Promise.resolve({
+  status: "ready" as const,
+  outcome: "verified" as const,
+  method: "owner-reference-gvk-name-uid",
+  provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" },
+  workspace: { sessionName: "is-rr-1", phase: "Active", createdAt: "2026-12-08T12:00:00Z" },
+});
+
+const investigationsWithWorkspace = {
+  readList: async () => ({ status: "unavailable" as const, message: "not read in this test" }),
+  readCase: async () => ({ status: "unavailable" as const, message: "not read in this test" }),
+  readWorkspace: verifiedWorkspaceRead,
+};
+
+const qualifiedBinding = (rrId: string): QualifiedConversationBinding => ({
+  rrId,
+  scope: { source: "https://af", principal: "issuer|subject", session: "session-1", driver: "driver-1" },
+});
+
+describe("UT-CONSOLE-238-120: conversation slot in children-composition form", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  const readySurface = (conversation?: { rrId?: string; empty: boolean }): ChatSurfaceValue => ({
+    phase: "ready",
+    Presenter: SurfacePresenterStub as unknown as ChatSurfaceValue["Presenter"],
+    Surface: ChatSurface,
+    conversation: conversation as ChatSurfaceValue["conversation"],
+  });
+
+  function renderComposite(surface: ChatSurfaceValue | null, props: Partial<Parameters<typeof ConsoleApp>[0]> = {}) {
+    const node = <ConsoleApp investigationsRead={investigationsWithWorkspace} {...props} />;
+    if (surface === null) return render(node);
+    return render(<ChatSurfaceContext.Provider value={surface}>{node}</ChatSurfaceContext.Provider>);
+  }
+
+  it("renders the presenter at /chat and keeps it hidden on the landing route (N05)", () => {
+    window.history.replaceState(null, "", "/chat");
+    renderComposite(readySurface());
+    expect(screen.getByTestId("surface-presenter")).toBeVisible();
+    cleanup();
+    window.history.replaceState(null, "", "/");
+    renderComposite(readySurface());
+    // Verified landing: the Overview renders with the presenter hidden.
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    expect(screen.getByTestId("surface-presenter").closest(".kn-console-chat")).toHaveAttribute("hidden");
+  });
+
+  it("renders the chat's own surface alone on /chat in a non-ready phase — no competing session-state sibling (D14)", () => {
+    window.history.replaceState(null, "", "/chat");
+    renderComposite({
+      phase: "auth-error",
+      Surface: ChatSurface,
+      error: "Unable to verify authentication. Retry.",
+      retry: () => {},
+    }, {
+      approvals: {
+        snapshot: { phase: "active", generation: "g", causes: new Set(), adapter: {}, reviewer: { displayName: "R", principal: "p", role: "reviewer" }, reverifyNote: null } as never,
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(screen.getByText("Authentication Error")).toBeVisible();
+    // No presenter and no LiveApprovalsSessionState sibling: the chat's
+    // own auth surface owns the route.
+    expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Verifying your session|Preparing the console|Sign in to continue/)).not.toBeInTheDocument();
+  });
+
+  it("shows the session surface with its sign-in path to an unverified visitor on / and /chat — never the Overview (N05)", () => {
+    // Standalone composition: no chat node, no surface — App before verification.
+    window.history.replaceState(null, "", "/");
+    renderComposite(null, {
+      approvals: {
+        snapshot: { phase: "fenced", generation: "g", causes: new Set(["auth"]), message: "Session fenced.", adapter: {}, reviewer: { displayName: "R", principal: "p", role: "reviewer" }, reverifyNote: null } as never,
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(screen.getByText(/Sign in to continue/)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Overview", level: 1 })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /sign in/i })).toBeInTheDocument();
+    cleanup();
+    window.history.replaceState(null, "", "/chat");
+    renderComposite(null, {
+      approvals: {
+        snapshot: { phase: "fenced", generation: "g", causes: new Set(["auth"]), message: "Session fenced.", adapter: {}, reviewer: { displayName: "R", principal: "p", role: "reviewer" }, reverifyNote: null } as never,
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(screen.getByText(/Sign in to continue/)).toBeVisible();
+    expect(screen.queryByText("Authentication Error")).not.toBeInTheDocument();
+  });
+
+  it("presents the conversation in the workspace region and suppresses the slot presenter — exactly one presenter (superset predicate)", async () => {
+    const conversation: WorkspaceConversationHost = { resolveBinding: () => qualifiedBinding("rr-1") };
+    window.history.replaceState(null, "", "/investigations/workspace/rr-1");
+    renderComposite(readySurface({ rrId: "rr-1", empty: false }), { workspaceConversation: conversation });
+    // The workspace region presents the conversation…
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    const presenter = await waitFor(() => {
+      const node = screen.getByTestId("surface-presenter");
+      expect(node.closest(".kn-inv-workspace-conversation")).not.toBeNull();
+      return node;
+    });
+    expect(presenter).toBeVisible();
+    // …and the slot does not ALSO mount the presenter (one presenter only).
+    expect(document.querySelectorAll('[data-testid="surface-presenter"]').length).toBe(1);
+    expect(document.querySelectorAll(".kn-inv-workspace-conversation").length).toBe(1);
+  });
+});
+
+describe("UT-CONSOLE-238-140: slot crash isolation (ErrB2) and gate dynamics", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  function renderComposite(surface: ChatSurfaceValue | null, props: Partial<Parameters<typeof ConsoleApp>[0]> = {}) {
+    const node = <ConsoleApp investigationsRead={investigationsWithWorkspace} {...props} />;
+    const wrapped = surface === null ? node : <ChatSurfaceContext.Provider value={surface}>{node}</ChatSurfaceContext.Provider>;
+    const { rerender } = render(wrapped);
+    return {
+      rerenderWith: (nextSurface: ChatSurfaceValue | null, nextProps: Partial<Parameters<typeof ConsoleApp>[0]> = {}) => rerender(
+        nextSurface === null
+          ? <ConsoleApp investigationsRead={investigationsWithWorkspace} {...nextProps} />
+          : <ChatSurfaceContext.Provider value={nextSurface}><ConsoleApp investigationsRead={investigationsWithWorkspace} {...nextProps} /></ChatSurfaceContext.Provider>,
+      ),
+    };
+  }
+
+  const readySurface = (conversation?: { rrId?: string; empty: boolean }): ChatSurfaceValue => ({
+    phase: "ready",
+    Presenter: SurfacePresenterStub as unknown as ChatSurfaceValue["Presenter"],
+    Surface: ChatSurface,
+    conversation: conversation as ChatSurfaceValue["conversation"],
+  });
+
+  it("UT-CONSOLE-238-141 (ErrB2): a presenter crash is caught by the slot boundary and never unmounts the console children", () => {
+    function ThrowingPresenter() {
+      throw new Error("presenter exploded");
+    }
+    const crashingSurface: ChatSurfaceValue = {
+      phase: "ready",
+      Presenter: ThrowingPresenter as unknown as ChatSurfaceValue["Presenter"],
+      Surface: ChatSurface,
+    };
+    renderComposite(crashingSurface);
+    // The console shell keeps rendering: the crash was contained to the slot
+    // (slot content boundary), exactly as App's old chat-only boundary did.
+    expect(screen.getByRole("navigation", { name: "Console navigation" })).toBeVisible();
+    expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-142: the conversation leaves the workspace when the surface drops out of ready — never a stranded presenter", async () => {
+    const conversation: WorkspaceConversationHost = { resolveBinding: () => qualifiedBinding("rr-1") };
+    window.history.replaceState(null, "", "/investigations/workspace/rr-1");
+    const harness = renderComposite(readySurface({ rrId: "rr-1", empty: false }), { workspaceConversation: conversation });
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    await waitFor(() => expect(screen.getByTestId("surface-presenter")).toBeVisible());
+
+    // A chat invalidation drops the surface out of ready (any non-ready
+    // phase): the gate closes — the region unmounts the presenter to the
+    // honest note. On the workspace route the slot's D9 phase surface is
+    // present but hidden (the slot only shows at /chat), so the observable
+    // contract is: no presenter anywhere, honest note visible in the
+    // workspace region, slot phase surface hidden in the DOM.
+    harness.rerenderWith({
+      phase: "auth-error",
+      Surface: ChatSurface,
+      error: "Session expired.",
+      retry: () => {},
+    }, { workspaceConversation: conversation });
+    expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
+    expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
+    const slotSurface = screen.getByText("Authentication Error");
+    expect(slotSurface.closest(".kn-console-chat")).toHaveAttribute("hidden");
+  });
+});

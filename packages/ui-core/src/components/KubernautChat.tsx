@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { AuthContext, AuthenticationRequiredError, AuthenticationSupersededError, AuthenticationUnavailableError, type AuthLifecycle, type KubernautAuthProvider, type KubernautUser } from "../providers/auth";
 import { ConfigContext, type KubernautConfig } from "../providers/config";
 import { checkConsoleAccess } from "../lib/access-check";
@@ -6,11 +7,27 @@ import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from 
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
 import { clearConsoleSessionState } from "../lib/session-state";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider, type ChatOwnerScopeProp } from "./ChatContainer";
+import { ChatOwnerBoundary, ChatOwnerSurfaceBridge, ChatSurface, ChatSurfaceContext, type ChatSurfacePhase, type ChatSurfaceValue } from "./chat-surface";
 import { addChatHistoryFence, deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
   config: KubernautConfig;
+  /**
+   * #238: children-composition mode. When present, children render in
+   * EVERY phase (so the console never unmounts on auth errors) above a
+   * ChatSurfaceContext the host slot consumes; the shared owner — one
+   * McpClient, one stream, one draft — stays mounted above the children
+   * and only the presenter is route-scoped (F7). Without children,
+   * today's exact behavior is preserved.
+   */
+  children?: ReactNode;
+  /**
+   * #238: re-attempts the owner/provider subtree after a crash on a
+   * session change (the approvals session generation) so degraded
+   * children never hold a stale snapshot past a session fence.
+   */
+  lifecycleResetKey?: string;
 }
 
 // console#48 / kubernaut#1919: gate rendering behind AF's coarse-grained
@@ -21,7 +38,7 @@ export interface KubernautChatProps {
 // shared KubernautChat component (not packages/standalone/App.tsx) so it
 // covers every consumer -- standalone, plugin-backstage, plugin-ocm -- for
 // free, since they all mount through this single integration point.
-type Phase = "loading" | "auth-error" | "access-denied" | "access-error" | "ready";
+type Phase = ChatSurfacePhase; // #238: the phase type lives in chat-surface (the extracted D9 surfaces)
 
 // console#48: in mock-A2A mode (standalone/accessibility E2E, local `pnpm dev`)
 // there is no real AF backend to answer GET /a2a/access, so the fail-closed
@@ -34,8 +51,8 @@ function hasTrustedPrincipalKey(user: KubernautUser): boolean {
   return typeof user?.principalKey === "string" && user.principalKey.trim().length > 0;
 }
 
-export function KubernautChat({ authProvider, config }: KubernautChatProps) {
-  const [phase, setPhase] = useState<Phase>("loading");
+export function KubernautChat({ authProvider, config, children, lifecycleResetKey }: KubernautChatProps) {
+  const [phase, setPhase] = useState<ChatSurfacePhase>("loading");
   const [user, setUser] = useState<KubernautUser | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authRetry, setAuthRetry] = useState(0);
@@ -525,76 +542,111 @@ export function KubernautChat({ authProvider, config }: KubernautChatProps) {
     [config.backendUrl, user?.principalKey, user?.authSession],
   );
 
-  if (
-    phase === "loading" ||
-    (phase === "ready" && (!lifecycle || verifiedSource?.provider !== authProvider || verifiedSource.backendUrl !== config.backendUrl))
-  ) {
+  // #238: the chat's own retry (unchanged behavior; stable so the surface
+  // value does not churn) and the base ChatSurfaceContext value —
+  // memoized so KubernautChat re-renders never re-render surface
+  // consumers. The Presenter is exposed ONLY in the ready phase (D9:
+  // the workspace conversation can never present through an unverified
+  // chat); the phase Surface is the extracted verbatim D9 DOM.
+  const retryAuth = useCallback(() => {
+    setAuthError(null);
+    setPhase("loading");
+    setAuthRetry((value) => value + 1);
+  }, []);
+  const baseSurface = useMemo<ChatSurfaceValue>(
+    () => ({
+      phase,
+      Presenter: phase === "ready" ? ChatPresenter : undefined,
+      Surface: ChatSurface,
+      error: phase === "auth-error" ? authError : null,
+      retry: retryAuth,
+    }),
+    [phase, authError, retryAuth],
+  );
+
+  // #238 children-composition mode: children render in EVERY phase and
+  // consume the surface context in the host slot; non-ready phases keep
+  // their D9 surfaces (rendered by the slot via the context — never a
+  // blank space, never a competing session surface).
+  if (children !== undefined) {
+    if (phase === "ready" && lifecycle && verifiedSource?.provider === authProvider && verifiedSource.backendUrl === config.backendUrl) {
+      // The owner/provider layer sits above the children so the slot
+      // presenter consumes the owner context; the custom boundary
+      // re-renders the children (with a degraded surface) if the
+      // provider layer ever crashes — loop-safe because that crash
+      // originates above the children's own inner boundary.
+      // NOTE: a mid-session phase transition (ready → auth-error → …)
+      // re-renders the children in a DIFFERENT tree position, which
+      // remounts the console — intended, not an O01/O02 violation: a
+      // chat invalidation is a session-level transition and the screens
+      // fail closed and re-read through their own fences, matching the
+      // existing session-key remount discipline.
+      return (
+        <ConfigContext.Provider value={config}>
+          <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
+            <ChatOwnerBoundary resetKey={lifecycleResetKey} fallbackChildren={children}>
+              {historyScope ? (
+                <ScopedChatOwnerProvider
+                  key={`${user!.principalKey}\u0000${user!.authSession}`}
+                  scope={historyScope}
+                >
+                  <ChatOwnerSurfaceBridge base={baseSurface}>{children}</ChatOwnerSurfaceBridge>
+                </ScopedChatOwnerProvider>
+              ) : (
+                <PageLifetimeChatOwnerProvider key={user!.principalKey}>
+                  <ChatOwnerSurfaceBridge base={baseSurface}>{children}</ChatOwnerSurfaceBridge>
+                </PageLifetimeChatOwnerProvider>
+              )}
+            </ChatOwnerBoundary>
+          </AuthContext.Provider>
+        </ConfigContext.Provider>
+      );
+    }
     return (
-      <div className="kn-chat kn-chat--loading" role="status" aria-label="Loading authentication">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", opacity: 0.6 }}>
-          <span>Authenticating...</span>
-        </div>
-      </div>
+      <ChatSurfaceContext.Provider value={baseSurface}>
+        {children}
+      </ChatSurfaceContext.Provider>
     );
+  }
+
+  // Children-less composition: today's exact behavior, with the four
+  // phase surfaces extracted verbatim into ChatSurface (same DOM, same
+  // copy) and the same owner-boundary protection.
+  if (phase === "loading"
+    || (phase === "ready" && (!lifecycle || verifiedSource?.provider !== authProvider || verifiedSource.backendUrl !== config.backendUrl))
+  ) {
+    return <ChatSurface phase="loading" />;
   }
 
   if (phase === "auth-error") {
-    return (
-      <div className="kn-chat kn-chat--error" role="alert">
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "0.5rem" }}>
-          <strong>Authentication Error</strong>
-          <span style={{ fontSize: "0.875rem", opacity: 0.7 }}>{authError}</span>
-          <button type="button" onClick={() => {
-            setAuthError(null);
-            setPhase("loading");
-            setAuthRetry((value) => value + 1);
-          }}>Retry</button>
-        </div>
-      </div>
-    );
+    return <ChatSurface phase="auth-error" error={authError} onRetry={retryAuth} />;
   }
 
   if (phase === "access-denied") {
-    return (
-      <div className="kn-chat kn-chat--denied" role="alert">
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "0.5rem", padding: "0 2rem", textAlign: "center" }}>
-          <strong>Access Denied</strong>
-          <span style={{ fontSize: "0.875rem", opacity: 0.7 }}>
-            You don't have permission to use Kubernaut. Contact your administrator to request access.
-          </span>
-        </div>
-      </div>
-    );
+    return <ChatSurface phase="access-denied" />;
   }
 
   if (phase === "access-error") {
-    return (
-      <div className="kn-chat kn-chat--error" role="alert">
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: "0.5rem", padding: "0 2rem", textAlign: "center" }}>
-          <strong>Unable to Verify Access</strong>
-          <span style={{ fontSize: "0.875rem", opacity: 0.7 }}>
-            Could not confirm Kubernaut access right now. Please try again shortly.
-          </span>
-        </div>
-      </div>
-    );
+    return <ChatSurface phase="access-error" />;
   }
 
   return (
     <ConfigContext.Provider value={config}>
       <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
-        {historyScope ? (
-          <ScopedChatOwnerProvider
-            key={`${user!.principalKey}\u0000${user!.authSession}`}
-            scope={historyScope}
-          >
-            <ChatPresenter />
-          </ScopedChatOwnerProvider>
-        ) : (
-          <PageLifetimeChatOwnerProvider key={user!.principalKey}>
-            <ChatPresenter />
-          </PageLifetimeChatOwnerProvider>
-        )}
+        <ChatOwnerBoundary resetKey={lifecycleResetKey}>
+          {historyScope ? (
+            <ScopedChatOwnerProvider
+              key={`${user!.principalKey}\u0000${user!.authSession}`}
+              scope={historyScope}
+            >
+              <ChatPresenter />
+            </ScopedChatOwnerProvider>
+          ) : (
+            <PageLifetimeChatOwnerProvider key={user!.principalKey}>
+              <ChatPresenter />
+            </PageLifetimeChatOwnerProvider>
+          )}
+        </ChatOwnerBoundary>
       </AuthContext.Provider>
     </ConfigContext.Provider>
   );
