@@ -480,3 +480,9 @@ degradation); (3) local validation now force-rebuilds (`pnpm build
 --force`) before pushing. Full local CI mirror re-run green: build,
 unit/component/IT suites, lint, design check, bundle size, standalone
 (11), accessibility (10), foundation (66), production (87) e2e.
+
+**CodeRabbit disposition (post-review):** the five PR #292 review threads
+are dispositioned in
+[CODERABBIT_DISPOSITION_PLAN.md](CODERABBIT_DISPOSITION_PLAN.md) —
+per-finding action records, the exact reply bodies, and the thread-resolve
+record.
