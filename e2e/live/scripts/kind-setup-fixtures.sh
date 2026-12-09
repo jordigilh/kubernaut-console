@@ -16,9 +16,9 @@ SCENARIOS_DIR=""
 STATE_FILE=""
 SUFFIX=""
 FIXTURES_LIST="$SCRIPT_DIR/fixtures.list"
-# Fleet cluster id the fixture rules' static `cluster` label must carry
-# (thanos#7327 — see bake-fleet-cluster-labels.py). Explicit arg wins;
-# the lane env var is the fallback for manual drivers.
+# Fleet cluster id for the alert-rule cluster label upstream's
+# fleet-helper.sh stamps (thanos#7327). Explicit arg wins; the lane env
+# var is the fallback for manual drivers.
 FLEET_CLUSTER_ID="${LIVE_E2E_FLEET_CLUSTER_ID:-}"
 
 usage() {
@@ -56,7 +56,7 @@ if [[ ! "$SUFFIX" =~ ^[a-z0-9][a-z0-9-]{0,24}[a-z0-9]$ ]]; then
   exit 1
 fi
 
-for command in kubectl jq python3; do
+for command in kubectl jq; do
   command -v "$command" >/dev/null 2>&1 || { echo "error: $command is required" >&2; exit 1; }
 done
 
@@ -68,6 +68,18 @@ fi
 
 target_kubectl() { kubectl_with_timeout --kubeconfig "$TARGET_KUBECONFIG" "$@"; }
 target_kubectl_wait() { kubectl_with_wait_timeout --kubeconfig "$TARGET_KUBECONFIG" "$@"; }
+
+# Fleet mode consumes the pinned demo-scenarios fleet helpers verbatim
+# (workload/monitoring deployment split + the alert-rule cluster label
+# thanos#7327 requires) instead of reimplementing them — the lane keeps
+# only what is genuinely its own: per-fixture namespaces (upstream's own
+# e2e pattern — E2E-FLEET-015: "workload namespace unique to this test
+# so it cannot race") and fault induction.
+if [[ "$MODE" == "fleet" ]]; then
+  export HUB_KUBECONFIG SPOKE_KUBECONFIG FLEET_CLUSTER_ID
+  # shellcheck disable=SC1090,SC1091  # pinned demo-scenarios helper; path comes from --scenarios-dir
+  source "$SCENARIOS_DIR/scripts/fleet-helper.sh"
+fi
 
 # Fleet mode runs two kind clusters on one runner and the memory-eater
 # fixtures consume real node memory as they ramp; rollouts that come
@@ -109,29 +121,24 @@ apply_retargeted() {
   sed "s/${source_namespace}/${namespace}/g" "$source_file" | target_kubectl apply -f - >/dev/null
 }
 
-# Fleet mode: bake the fleet cluster id into every fixture rule's static
-# labels AFTER apply. thanos#7327: the hub querier's /api/v1/alerts and
-# /api/v1/rules — the Rules-API proxy the AF severity triager queries —
-# do not carry the Prometheus CR's external_labels, so the triager's
-# fleet-mode cluster correlation (matchesCluster) drops every alert whose
-# rule lacks a static cluster label, and every kubernaut_investigate dies
-# at RR creation with "cannot determine severity" (first fleet suite run,
-# 2026-12-08: all 11 investigation specs). The demo-scenarios fleet
-# monitoring manifest bakes cluster into its own demo-alerts rules; the
-# retargeted fixture rules must match. JSON round-trip via the cluster's
-# own API (no YAML parsing dependency), idempotent.
-bake_fleet_cluster_labels() {
-  local namespace="$1"
-  [[ "$MODE" == "fleet" ]] || return 0
-  # An empty List (no rules in the namespace) would make the final
-  # `kubectl apply -f -` fail with "no objects passed to apply" and read
-  # as a bake bug — skip rule-less namespaces instead.
-  local rules_json
-  rules_json="$(target_kubectl get prometheusrules -n "$namespace" -o json)"
-  jq -e '.items | length > 0' <<<"$rules_json" >/dev/null || return 0
-  printf '%s' "$rules_json" \
-    | python3 "$SCRIPT_DIR/bake-fleet-cluster-labels.py" "$FLEET_CLUSTER_ID" \
-    | target_kubectl apply -f - >/dev/null
+# Deploy a rendered fixture dir. Fleet mode goes through upstream's own
+# fleet helpers: fleet_deploy_workload applies the workload documents,
+# fleet_deploy_monitoring applies the monitoring CRDs AND stamps the
+# fleet cluster id into every alert rule's static labels — thanos#7327:
+# federation drops Prometheus external labels from the alert path, so
+# the cluster attribution must live on the rule itself (first fleet
+# suite run, 2026-12-08: every investigation died at severity triage
+# without it). Local mode has no fleet attribution and applies the
+# rendered kustomization directly.
+deploy_fixture_dir() {
+  local dir="$1"
+  if [[ "$MODE" == "fleet" ]]; then
+    fleet_deploy_workload "$dir" >/dev/null
+    fleet_deploy_monitoring "$dir" >/dev/null
+  else
+    target_kubectl apply -k "$dir" >/dev/null
+  fi
+  rm -rf "$dir"
 }
 
 wait_deployment() {
@@ -140,12 +147,20 @@ wait_deployment() {
 }
 
 setup_crashloop() {
-  local namespace="$1"
+  local namespace="$1" dir
   create_namespace "$namespace" production
-  apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/configmap.yaml" demo-checkout "$namespace"
-  apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/deployment.yaml" demo-checkout "$namespace"
-  apply_retargeted "$SCENARIOS_DIR/scenarios/crashloop/manifests/prometheus-rule.yaml" demo-checkout "$namespace"
-  bake_fleet_cluster_labels "$namespace"
+  # Render the pinned scenario's manifests into a per-fixture dir with
+  # the namespace retargeted; the generated kustomization lists exactly
+  # the documents this fixture consumes (namespace creation is ours —
+  # its labels encode the inert/selection contract, not the scenario's).
+  dir="$(mktemp -d)"
+  local f
+  for f in configmap.yaml deployment.yaml prometheus-rule.yaml; do
+    sed "s/demo-checkout/${namespace}/g" \
+      "$SCENARIOS_DIR/scenarios/crashloop/manifests/$f" > "$dir/$f"
+  done
+  printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - configmap.yaml\n  - deployment.yaml\n  - prometheus-rule.yaml\n' > "$dir/kustomization.yaml"
+  deploy_fixture_dir "$dir"
   wait_deployment "$namespace" worker
   target_kubectl patch deployment worker -n "$namespace" --type=json \
     -p='[{"op":"add","path":"/spec/template/spec/containers/0/command","value":["sh","-c","echo fatal: bad release 1.1.0 -- aborting && exit 1"]}]' >/dev/null
@@ -162,7 +177,7 @@ setup_crashloop() {
 }
 
 setup_memory_eater() {
-  local namespace="$1"
+  local namespace="$1" dir
   # Inert fixture (demo-scenarios #473 coordination, revised after run
   # 46724114348): managed + kubernaut.ai/environment=development. SP's
   # environment policy accepts Development as a valid classification, and no
@@ -180,17 +195,18 @@ setup_memory_eater() {
   # The pinned repository calls this scenario memory-leak. The Console suite's
   # long-standing target contract is memory-eater, so retarget the validated
   # source manifest without inventing a workload or image.
-  sed -e "s/demo-telemetry/${namespace}/g" -e 's/data-service/memory-eater/g' \
-    "$SCENARIOS_DIR/scenarios/memory-leak/manifests/deployment.yaml" \
-    | target_kubectl apply -f - >/dev/null
   # NOTE: do NOT raise this rule's severity to critical, and keep the
   # namespace environment at development: either makes the fixture
   # selection-capable once demo-scenarios#473 widens
   # increase-memory-limits-v1's severity labels to include warning.
-  sed "s/demo-telemetry/${namespace}/g" \
-    "$SCENARIOS_DIR/scenarios/memory-leak/manifests/prometheus-rule.yaml" \
-    | target_kubectl apply -f - >/dev/null
-  bake_fleet_cluster_labels "$namespace"
+  dir="$(mktemp -d)"
+  local f
+  for f in deployment.yaml prometheus-rule.yaml; do
+    sed -e "s/demo-telemetry/${namespace}/g" -e 's/data-service/memory-eater/g' \
+      "$SCENARIOS_DIR/scenarios/memory-leak/manifests/$f" > "$dir/$f"
+  done
+  printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - deployment.yaml\n  - prometheus-rule.yaml\n' > "$dir/kustomization.yaml"
+  deploy_fixture_dir "$dir"
   # Fleet mode runs two kind clusters on one runner and the memory-eaters
   # are the dominant load (run 47611382058 fleet: with 2 replicas x 5-6
   # namespaces, the node ran out of memory to START containers and the
@@ -204,11 +220,18 @@ setup_memory_eater() {
 }
 
 setup_statefulset() {
-  local namespace="$1" source_namespace=demo-keystore storage_size
-  apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/namespace.yaml" "$source_namespace" "$namespace"
-  apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/statefulset.yaml" "$source_namespace" "$namespace"
-  apply_retargeted "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/prometheus-rule.yaml" "$source_namespace" "$namespace"
-  bake_fleet_cluster_labels "$namespace"
+  local namespace="$1" source_namespace=demo-keystore storage_size dir
+  # The scenario's own namespace.yaml carries the SP-relevant labels
+  # (environment, business-unit, criticality...), so this fixture uses it
+  # verbatim — retargeted — instead of create_namespace.
+  dir="$(mktemp -d)"
+  local f
+  for f in namespace.yaml statefulset.yaml prometheus-rule.yaml; do
+    sed "s/${source_namespace}/${namespace}/g" \
+      "$SCENARIOS_DIR/scenarios/statefulset-pvc-failure/manifests/$f" > "$dir/$f"
+  done
+  printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - namespace.yaml\n  - statefulset.yaml\n  - prometheus-rule.yaml\n' > "$dir/kustomization.yaml"
+  deploy_fixture_dir "$dir"
   target_kubectl_wait rollout status statefulset/kv-store -n "$namespace" --timeout=180s >/dev/null
   storage_size="$(target_kubectl get pvc data-kv-store-2 -n "$namespace" -o jsonpath='{.spec.resources.requests.storage}')"
   [[ -n "$storage_size" ]] || { echo "error: statefulset fixture PVC has no storage request" >&2; exit 1; }
