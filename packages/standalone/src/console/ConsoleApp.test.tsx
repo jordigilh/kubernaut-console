@@ -882,95 +882,94 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
   });
 });
 
-describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview screen and its read seam", () => {
+describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition tile", () => {
   const active = (generation = "gen-1") => ({ phase: "active", generation } as never);
-  const authFenced = { phase: "fenced", causes: new Set(["auth"]), message: "fenced" } as never;
   const approvalsProps = (snapshot: never) => ({ snapshot, retry: () => {}, retryFence: () => {} });
+
+  const listRead = () => ({
+    status: "ready" as const,
+    provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" },
+    rows: [
+      { id: "rr-live-1", name: "rr-live-1", phase: "Analyzing", target: "Deployment/api-server", alert: { signalName: "HighErrorRate", severity: "warning" }, startedAt: "2026-12-08T11:00:00Z" },
+    ],
+    hasMore: false,
+  });
+  const service = (readList: ReturnType<typeof vi.fn>) => ({ readList, readCase: vi.fn(async () => ({ status: "missing" as const })), readWorkspace: vi.fn(async () => ({ status: "missing" as const })) }) as never;
 
   afterEach(() => {
     cleanup();
     window.history.replaceState(null, "", "/");
   });
 
-  it("mounts the Overview screen at /overview with the honest pending-contract state and no read", () => {
+  it("mounts the Overview screen at /overview with the honest not-live state and no service", () => {
     window.history.replaceState(null, "", "/overview");
     render(<ConsoleApp chat={<ChatStub />} />);
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
-    expect(screen.getByText("Recorded attention: Unavailable")).toBeVisible();
-    expect(screen.getByText(/No qualified overview read is wired yet/i)).toBeVisible();
+    expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible();
+    expect(screen.getByText(/Live recorded-work reads are not wired in this host/i)).toBeVisible();
     // Navigation surface renders: unknown topology names its unknown fleet
     // availability; no cluster link, no counts.
     expect(screen.getByText("Fleet registry availability: unknown")).toBeVisible();
     expect(screen.queryByRole("link", { name: "Open clusters" })).toBeNull();
   });
 
-  it("renders attention from a host-injected read and navigates to the exact case", async () => {
-    const readOverview = vi.fn(async () => ({
-      status: "ready" as const,
-      provenance: { source: "overview-read", observedAt: "2026-12-08T12:00:00Z" },
-      attention: [{ id: "att-1", summary: "Recorded attention summary", recordedAt: "2026-12-08T11:00:00Z", caseId: "rr-live-1" }],
-    }));
+  it("renders recorded work from the host investigations service and navigates to the exact case", async () => {
+    const readList = vi.fn(listRead);
     window.history.replaceState(null, "", "/overview");
-    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} overviewRead={readOverview} />);
-    await waitFor(() => expect(screen.getByText("Recorded attention summary")).toBeVisible());
-    expect(screen.getByText("Source: overview-read · Observed: 2026-12-08T12:00:00Z")).toBeVisible();
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={service(readList)} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+    expect(screen.getByText("Source: remediation-request · Observed: 2026-12-08T12:00:00Z")).toBeVisible();
     await act(async () => {
       screen.getByRole("link", { name: "Open case rr-live-1" }).click();
     });
     expect(window.location.pathname).toBe("/investigations/case/rr-live-1");
   });
 
-  it("withdraws the overview reader while fenced for auth; recovery re-reads", async () => {
-    const readOverview = vi.fn(async () => ({
-      status: "ready" as const,
-      provenance: { source: "overview-read", observedAt: "2026-12-08T12:00:00Z" },
-      attention: [{ id: "att-1", summary: "Recorded attention summary" }],
-    }));
+  it("renders the service-level fence outcome honestly: a denied read withholds all work data", async () => {
+    // The investigations service carries its own auth-lifecycle fence
+    // (#171, fenceInvestigationsReadService): while fenced it resolves a
+    // data-free denied outcome. The overview tile must render that honest
+    // denial — no work rows, no fabricated pending reason — and recover on
+    // a verified re-read.
+    const readList = vi.fn()
+      .mockResolvedValueOnce({ status: "ready" as const, provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" }, rows: [{ id: "rr-live-1", name: "rr-live-1", alert: { signalName: "HighErrorRate" } }], hasMore: false })
+      .mockResolvedValueOnce({ status: "forbidden" as const, message: "Authentication is required for investigation reads." })
+      .mockResolvedValueOnce({ status: "ready" as const, provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" }, rows: [{ id: "rr-live-2", name: "rr-live-2", alert: { signalName: "RecoveredSignal" } }], hasMore: false });
     window.history.replaceState(null, "", "/overview");
-    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} overviewRead={readOverview} />);
-    await waitFor(() => expect(readOverview).toHaveBeenCalledTimes(1));
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={service(readList)} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate")).toBeVisible());
 
-    // The auth fence withdraws the reader. Unlike the resources screens
-    // (whose whole context disappears), the Overview screen keeps its
-    // navigation surface; the withdrawn seam resolves to the honest
-    // auth-denied outcome (naming session verification, not the pending
-    // contract), no new read fires, and the prior session's attention must
-    // not render.
-    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} overviewRead={readOverview} />);
-    await act(async () => { await Promise.resolve(); });
-    expect(readOverview).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.getByText("Recorded attention: Access denied")).toBeVisible());
-    expect(screen.getByText(/Authentication is required for overview reads/i)).toBeVisible();
-    expect(screen.queryByText(/No qualified overview read is wired yet/i)).toBeNull();
-    expect(screen.queryByText("Recorded attention summary")).not.toBeInTheDocument();
+    // Session generation change (fence/re-verify) remounts the tile: the
+    // fenced service outcome is the honest denial with all rows withheld.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps({ phase: "active", generation: "gen-2" } as never)} investigationsRead={service(readList)} />);
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Access denied")).toBeVisible());
+    expect(screen.queryByText("HighErrorRate")).toBeNull();
 
-    // Verified recovery (new generation): a fresh read fires.
-    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps({ phase: "active", generation: "gen-2" } as never)} overviewRead={readOverview} />);
-    await waitFor(() => expect(readOverview).toHaveBeenCalledTimes(2));
+    // Verified recovery (next generation): a fresh read replaces the denial.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps({ phase: "active", generation: "gen-3" } as never)} investigationsRead={service(readList)} />);
+    await waitFor(() => expect(screen.getByText("RecoveredSignal")).toBeVisible());
   });
 
-  it("keeps a stable withdrawn seam identity while fenced: unrelated re-renders never reset to loading or re-fire", async () => {
-    const readOverview = vi.fn(async () => ({
-      status: "ready" as const,
-      provenance: { source: "overview-read", observedAt: "2026-12-08T12:00:00Z" },
-      attention: [{ id: "att-1", summary: "Recorded attention summary" }],
-    }));
+  it("keeps a stable read identity across unrelated re-renders: no loading reset, no re-fire", async () => {
+    const readList = vi.fn(listRead);
+    const svc = service(readList);
     window.history.replaceState(null, "", "/overview");
-    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} overviewRead={readOverview} />);
-    await waitFor(() => expect(screen.getByText("Recorded attention: Access denied")).toBeVisible());
-    expect(readOverview).toHaveBeenCalledTimes(0);
+    const navigate = vi.fn();
+    void navigate;
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
 
-    // Unrelated re-renders (theme toggle, same fence state) must not hand the
-    // screen a fresh read identity. The assertions are deliberately
-    // SYNCHRONOUS after each click: fireEvent flushes the render and its
-    // effects but not microtasks, so a per-render closure bug would leave the
-    // panel showing "Loading" exactly here — the stable module-level seam
-    // keeps the effect (keyed on read identity) from re-running at all.
+    // Unrelated re-renders (theme toggle) must not change the service
+    // identity, so the memoized read never resets the tile to loading or
+    // re-fires the read. The assertions are deliberately SYNCHRONOUS after
+    // each click: fireEvent flushes the render and its effects but not
+    // microtasks, so an identity bug would show "Loading" exactly here.
     for (let toggle = 0; toggle < 3; toggle++) {
       fireEvent.click(screen.getByRole("button", { name: /Switch to (dark|light) theme/ }));
-      expect(screen.getByText("Recorded attention: Access denied")).toBeVisible();
-      expect(screen.queryByText("Recorded attention: Loading")).toBeNull();
-      expect(readOverview).toHaveBeenCalledTimes(0);
+      expect(screen.getByText("HighErrorRate · warning")).toBeVisible();
+      expect(screen.queryByText("Recorded remediation work: Loading")).toBeNull();
+      expect(readList).toHaveBeenCalledTimes(1);
     }
+    void view;
   });
 });

@@ -1,20 +1,24 @@
-// UT matrix for the #171 Overview screen: every ConsoleReadState renders
-// honestly, forbidden/missing/unavailable/empty withhold all attention data
-// (AC-6), the pending state names the open composition tracker
-// (kubernaut-console#171) without a
-// retry, least privilege keeps the reader uninvoked without the grant
-// (CC6.1/CC6.3, ASVS V4.1), attention records render verbatim with
-// not-recorded markers, case links navigate to the exact recorded identity
-// only, and no count, KPI or health claim is invented (AU-6 read honesty).
+// UT matrix for the #171 Overview screen (composition design): the
+// recorded-work tile consumes the kubernaut#2763 case-list read through the
+// host investigations service. Every ConsoleReadState renders honestly,
+// forbidden/missing/unavailable/empty withhold all row data (AC-6), the
+// loaded page is never a total, provenance renders only on data-bearing
+// statuses (AU-6), least-privilege presentation gate keeps the reader
+// uninvoked without the overview entry (N03), exact-identity case links
+// only, and no count, KPI or health claim is invented.
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OverviewScreen } from "./overview-page";
 import { parseConsoleRoute } from "./routes";
-import type { OverviewReadOutcome } from "./overview-read";
+import type { InvestigationListRead, InvestigationsReadService } from "./investigations-read";
 
 const route = parseConsoleRoute("/overview")!;
 const fullAccess = ["overview", "resources", "clusters", "investigations"] as const;
+
+function service(readList: () => Promise<InvestigationListRead>): InvestigationsReadService {
+  return { readList, readCase: vi.fn(), readWorkspace: vi.fn() };
+}
 
 function renderScreen(props: Partial<Parameters<typeof OverviewScreen>[0]> = {}) {
   const navigate = vi.fn();
@@ -30,33 +34,38 @@ function renderScreen(props: Partial<Parameters<typeof OverviewScreen>[0]> = {})
   return { navigate };
 }
 
-describe("UT-CONSOLE-171-OVERVIEW: access gate and pending-contract state", () => {
+const readyRead: InvestigationListRead = {
+  status: "ready",
+  provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" },
+  rows: [
+    { id: "rr-alpha", name: "rr-alpha", phase: "Analyzing", target: "Deployment/api-server", alert: { signalName: "HighErrorRate", severity: "warning" }, startedAt: "2026-12-08T11:00:00Z" },
+    { id: "rr-beta", name: "rr-beta", alert: { signalName: "" } },
+  ],
+  hasMore: false,
+};
+
+describe("UT-CONSOLE-171-OVERVIEW: access gate and no-service state", () => {
   afterEach(cleanup);
 
   it("renders the honest denied state and never invokes the reader without the overview presentation entry", () => {
-    const readOverview = vi.fn();
-    renderScreen({ access: ["resources"], readOverview });
-    expect(screen.getByText("Recorded attention: Access denied")).toBeVisible();
+    const readList = vi.fn();
+    renderScreen({ access: ["resources"], readInvestigations: service(readList as never) });
+    expect(screen.getByText("Recorded remediation work: Access denied")).toBeVisible();
     expect(screen.getByText("The overview area is not available.")).toBeVisible();
     // N03: `access` is presentation visibility, not authorization — the gate
     // suppresses the reader and links; the capability boundary stays
     // host/server-side.
-    expect(readOverview).not.toHaveBeenCalled();
+    expect(readList).not.toHaveBeenCalled();
   });
 
-  it("fails closed with the pending-upstream-contract reason when no read is wired", () => {
+  it("fails closed with the honest not-live state when no host service is wired", () => {
     renderScreen();
-    expect(screen.getByText("Recorded attention: Unavailable")).toBeVisible();
-    expect(screen.getByText(/No qualified overview read is wired yet/i)).toBeVisible();
-    // The tracker and composition phrases appear in both the read-state
-    // message and the explore note.
+    expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible();
+    expect(screen.getByText(/Live recorded-work reads are not wired in this host/i)).toBeVisible();
     expect(screen.getAllByText(/tracked in kubernaut-console#171/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/will compose the existing per-surface reads/i).length).toBeGreaterThan(0);
-    expect(screen.getByText(/No dashboard aggregate, KPI or fleet-health claim is authorized/i)).toBeVisible();
     // Nothing is wired to retry against: no retry affordance may render.
     expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
-    // No attention data and no aggregate claims.
-    expect(screen.queryByText(/open case/i)).toBeNull();
+    expect(screen.queryByRole("link", { name: /open case/i })).toBeNull();
     expect(document.querySelector(".kn-overview")?.getAttribute("data-not-live")).toBe("true");
     expect(document.querySelector(".kn-overview")?.getAttribute("data-live")).toBeNull();
   });
@@ -67,121 +76,109 @@ describe("UT-CONSOLE-171-OVERVIEW: access gate and pending-contract state", () =
   });
 });
 
-describe("UT-CONSOLE-171-OVERVIEW: read-state matrix with a host-injected read", () => {
+describe("UT-CONSOLE-171-OVERVIEW: recorded-work tile read-state matrix", () => {
   afterEach(cleanup);
 
   it("renders loading before the read settles", () => {
-    const readOverview = () => new Promise<OverviewReadOutcome>(() => {});
-    renderScreen({ readOverview });
-    expect(screen.getByText("Recorded attention: Loading")).toBeVisible();
+    renderScreen({ readInvestigations: service(() => new Promise<InvestigationListRead>(() => {})) });
+    expect(screen.getByText("Recorded remediation work: Loading")).toBeVisible();
   });
 
-  it("renders attention records verbatim with provenance and exact-identity case links on ready", async () => {
-    const readOverview = vi.fn().mockResolvedValue({
-      status: "ready",
-      provenance: { source: "overview-read", observedAt: "2026-12-08T12:00:00Z" },
-      attention: [
-        { id: "att-1", summary: "Signal: API server latency", recordedAt: "2026-12-08T11:00:00Z", caseId: "rr-alpha" },
-        { id: "att-2", summary: "Signal: node pressure" },
-      ],
-    } satisfies OverviewReadOutcome);
-    const { navigate } = renderScreen({ readOverview });
-    await waitFor(() => expect(screen.getByText("Signal: API server latency")).toBeVisible());
-    expect(screen.getByText("Source: overview-read · Observed: 2026-12-08T12:00:00Z")).toBeVisible();
-    // Verbatim record fields: an absent recordedAt is an explicit marker.
+  it("renders rows verbatim with provenance, not-recorded markers and exact-identity case links on ready", async () => {
+    const { navigate } = renderScreen({ readInvestigations: service(vi.fn().mockResolvedValue(readyRead)) });
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+    expect(screen.getByText("Source: remediation-request · Observed: 2026-12-08T12:00:00Z")).toBeVisible();
+    // Verbatim record fields: absent server fields are explicit markers.
+    expect(screen.getByText("RCA target: Deployment/api-server")).toBeVisible();
+    expect(screen.getByText("Recorded lifecycle: Analyzing")).toBeVisible();
     expect(screen.getByText("Recorded: 2026-12-08T11:00:00Z")).toBeVisible();
     expect(screen.getByText("Recorded: Not recorded")).toBeVisible();
-    // A recorded caseId navigates to the exact case identity only.
+    expect(screen.getByText("Not recorded")).toBeVisible();
+    // A recorded case id navigates to the exact case identity only.
     const link = screen.getByRole("link", { name: "Open case rr-alpha" });
     expect(link).toHaveAttribute("href", "/investigations/case/rr-alpha");
     fireEvent.click(link);
     expect(navigate).toHaveBeenCalledWith("/investigations/case/rr-alpha");
-    // A record without a caseId invents no link and no relationship.
-    expect(screen.queryByRole("link", { name: "Open case att-2" })).toBeNull();
-    // The pending-contract note must not render while a live read shows data
-    // (AU-6: the screen never claims no projection exists while presenting
-    // one); only the navigation-only sentence stays.
-    expect(screen.queryByText(/pending an upstream read contract/i)).toBeNull();
-    expect(screen.queryByText(/no qualified overview read is wired/i)).toBeNull();
-    expect(screen.getByText(/links above are navigation only/i)).toBeVisible();
+    // The loaded page is never a total.
+    expect(screen.getByText(/loaded page of authorized rows, not a total/i)).toBeVisible();
     expect(document.querySelector(".kn-overview")?.getAttribute("data-live")).toBe("true");
   });
 
-  it("renders no case link for a caseId outside the conservative identifier shape (exact identity)", async () => {
-    const readOverview = vi.fn().mockResolvedValue({
-      status: "ready",
-      attention: [{ id: "att-1", summary: "Malformed identity", caseId: "../other-case?x=1" }],
-    } satisfies OverviewReadOutcome);
-    renderScreen({ readOverview });
+  it("renders the more-may-exist note and the route to the full list when has_more is true", async () => {
+    const { navigate } = renderScreen({ readInvestigations: service(vi.fn().mockResolvedValue({ ...readyRead, hasMore: true, nextCursor: "v1:2" })) });
+    await waitFor(() => expect(screen.getByText(/More recorded work may exist/i)).toBeVisible());
+    const link = screen.getByRole("link", { name: "Open investigations" });
+    expect(link).toHaveAttribute("href", "/investigations");
+    fireEvent.click(link);
+    expect(navigate).toHaveBeenCalledWith("/investigations");
+  });
+
+  it("renders the honest empty list on an empty read and a data-bearing read with no rows", async () => {
+    // A server-declared empty read renders the panel's No-results state and
+    // withholds all row data (ReadStatePanel renders no children on empty).
+    renderScreen({ readInvestigations: service(vi.fn().mockResolvedValue({ status: "empty", rows: [] } satisfies InvestigationListRead)) });
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: No results")).toBeVisible());
+    expect(screen.queryByText("HighErrorRate · warning")).toBeNull();
+    cleanup();
+    // A data-bearing read with zero rows is an honest empty work list.
+    renderScreen({ readInvestigations: service(vi.fn().mockResolvedValue({ status: "ready", rows: [] } satisfies InvestigationListRead)) });
+    await waitFor(() => expect(screen.getByText("No recorded remediation work supplied.")).toBeVisible());
+  });
+
+  it("renders rows with the partial and stale status labels", async () => {
+    renderScreen({ readInvestigations: service(vi.fn().mockResolvedValue({ ...readyRead, status: "partial" })) });
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Partial")).toBeVisible());
+    expect(screen.getByText("HighErrorRate · warning")).toBeVisible();
+  });
+
+  it("withholds all row data on forbidden and missing reads (AC-6)", async () => {
+    for (const [status, label] of [["forbidden", "Access denied"], ["missing", "Missing or out of scope"]] as const) {
+      cleanup();
+      renderScreen({ readInvestigations: service(vi.fn().mockResolvedValue({ status, rows: [readyRead.rows![0]] } satisfies InvestigationListRead)) });
+      await waitFor(() => expect(screen.getByText(`Recorded remediation work: ${label}`)).toBeVisible());
+      expect(screen.queryByText("HighErrorRate · warning")).toBeNull();
+      expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+    }
+  });
+
+  it("renders the honest unavailable with retry for a service-declared unavailable read, and fails closed on a rejected read", async () => {
+    const readList = vi.fn().mockResolvedValue({ status: "unavailable", message: "Source offline." } satisfies InvestigationListRead);
+    renderScreen({ readInvestigations: service(readList) });
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible());
+    expect(screen.getByText("Source offline.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Retry Recorded remediation work" }));
+    await waitFor(() => expect(readList).toHaveBeenCalledTimes(2));
+    cleanup();
+    renderScreen({ readInvestigations: service(vi.fn().mockRejectedValue(new Error("boom"))) });
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible());
+    expect(screen.getByText("The read failed.")).toBeVisible();
+  });
+
+  it("renders no case link for a row id outside the conservative identifier shape (exact identity)", async () => {
+    renderScreen({ readInvestigations: service(vi.fn().mockResolvedValue({ status: "ready", rows: [{ id: "../other-case?x=1", name: "x", alert: { signalName: "Malformed identity" } }] } satisfies InvestigationListRead)) });
     await waitFor(() => expect(screen.getByText("Malformed identity")).toBeVisible());
     expect(screen.queryByRole("link", { name: /open case/i })).toBeNull();
   });
 
   it("suppresses the case link when the investigations section is out of presentation scope", async () => {
-    const readOverview = vi.fn().mockResolvedValue({
-      status: "ready",
-      attention: [{ id: "att-1", summary: "Scoped attention", caseId: "rr-alpha" }],
-    } satisfies OverviewReadOutcome);
-    renderScreen({ access: ["overview", "resources"], readOverview });
-    await waitFor(() => expect(screen.getByText("Scoped attention")).toBeVisible());
+    renderScreen({ access: ["overview", "resources"], readInvestigations: service(vi.fn().mockResolvedValue(readyRead)) });
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
     expect(screen.queryByRole("link", { name: "Open case rr-alpha" })).toBeNull();
   });
 
-  it("renders the honest empty attention list on an empty read", async () => {
-    const readOverview = vi.fn().mockResolvedValue({ status: "empty", attention: [] } satisfies OverviewReadOutcome);
-    renderScreen({ readOverview });
-    await waitFor(() => expect(screen.getByText("Recorded attention: No results")).toBeVisible());
-    expect(screen.queryByText(/open case/i)).toBeNull();
-  });
-
-  it("renders attention with the partial and stale status labels", async () => {
-    const read: OverviewReadOutcome = {
-      status: "partial",
-      provenance: { source: "overview-read", observedAt: "2026-12-08T12:00:00Z" },
-      attention: [{ id: "att-1", summary: "Degraded source attention" }],
-    };
-    renderScreen({ readOverview: vi.fn().mockResolvedValue(read) });
-    await waitFor(() => expect(screen.getByText("Recorded attention: Partial")).toBeVisible());
-    expect(screen.getByText("Degraded source attention")).toBeVisible();
-  });
-
-  it("withholds all attention data on forbidden, missing and unavailable reads (AC-6)", async () => {
-    for (const [status, label] of [["forbidden", "Access denied"], ["missing", "Missing or out of scope"]] as const) {
-      cleanup();
-      const readOverview = vi.fn().mockResolvedValue({ status, attention: [{ id: "att-1", summary: "Must not render" }] } satisfies OverviewReadOutcome);
-      renderScreen({ readOverview });
-      await waitFor(() => expect(screen.getByText(`Recorded attention: ${label}`)).toBeVisible());
-      expect(screen.queryByText("Must not render")).toBeNull();
-      expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
-    }
-    cleanup();
-    const readOverview = vi.fn().mockResolvedValue({ status: "unavailable", message: "Source offline." } satisfies OverviewReadOutcome);
-    renderScreen({ readOverview });
-    await waitFor(() => expect(screen.getByText("Recorded attention: Unavailable")).toBeVisible());
-    expect(screen.getByText("Source offline.")).toBeVisible();
-    // A service-declared unavailable is the one retryable state.
-    fireEvent.click(screen.getByRole("button", { name: "Retry Recorded attention" }));
-    await waitFor(() => expect(readOverview).toHaveBeenCalledTimes(2));
-  });
-
-  it("fails closed on a rejected read", async () => {
-    renderScreen({ readOverview: vi.fn().mockRejectedValue(new Error("boom")) });
-    await waitFor(() => expect(screen.getByText("Recorded attention: Unavailable")).toBeVisible());
-    expect(screen.getByText("The read failed.")).toBeVisible();
-  });
-
-  it("renders a server-declared data-bearing status with no attention records as an honest empty list", async () => {
-    renderScreen({ readOverview: vi.fn().mockResolvedValue({ status: "ready", attention: [] } satisfies OverviewReadOutcome) });
-    await waitFor(() => expect(screen.getByText("No recorded attention supplied.")).toBeVisible());
-  });
-
-  it("renders an explicit not-supplied marker when a data-bearing outcome omits the attention array", async () => {
-    // An omitted array is not an authoritative empty list: the panel must
-    // never render blank (nor claim "no attention") for a ready read that
-    // supplied no attention projection.
-    renderScreen({ readOverview: vi.fn().mockResolvedValue({ status: "ready" } satisfies OverviewReadOutcome) });
-    await waitFor(() => expect(screen.getByText("Attention not supplied by this read.")).toBeVisible());
-    expect(screen.queryByText("No recorded attention supplied.")).toBeNull();
+  it("keeps a stable read identity across unrelated re-renders (no loading reset)", async () => {
+    const readList = vi.fn().mockResolvedValue(readyRead);
+    // One service instance, as host factories are constructed once: the
+    // memoized read function must not change across re-renders, so the tile
+    // never resets to loading.
+    const svc = service(readList);
+    const navigate = vi.fn();
+    const view = render(<OverviewScreen route={route} access={[...fullAccess]} navigate={navigate} topology="unknown" readInvestigations={svc} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+    view.rerender(<OverviewScreen route={route} access={[...fullAccess]} navigate={navigate} topology="unknown" readInvestigations={svc} />);
+    expect(screen.getByText("HighErrorRate · warning")).toBeVisible();
+    expect(screen.queryByText("Recorded remediation work: Loading")).toBeNull();
+    expect(readList).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -218,12 +215,8 @@ describe("UT-CONSOLE-171-OVERVIEW: topology-specific explore surface (navigation
     expect(screen.queryByRole("link", { name: "Open managed resources" })).toBeNull();
   });
 
-  it("keeps the not-live notes naming the open tracker next to the links", () => {
+  it("keeps the navigation-only note next to the links", () => {
     renderScreen();
-    expect(screen.getByText(/no qualified overview read is wired in this host/i)).toBeVisible();
-    expect(screen.getAllByText(/will compose the existing per-surface reads/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/tracked in kubernaut-console#171/i).length).toBeGreaterThan(0);
-    expect(screen.getByText(/No dashboard aggregate, KPI or fleet-health claim is presented/i)).toBeVisible();
     expect(screen.getByText(/links above are navigation only/i)).toBeVisible();
   });
 });

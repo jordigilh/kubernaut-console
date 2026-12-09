@@ -11,12 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Console Overview screen (#171, kubernaut#857):** the `/overview`
   production route now mounts a purpose-built operational Overview screen
   wired to a host-injected read seam (`OverviewScreen`, `OverviewReadOutcome`)
-  instead of the generic not-live-ready fallback. No qualified overview read
-  is wired yet (tracked in kubernaut-console#171): the design ruling is
-  composition — the overview will consume the existing per-surface reads as
-  tiles; a dedicated upstream endpoint was rejected as a duplicate API
-  (kubernaut#2813 closed not-planned) and the fleet-dashboard epic
-  kubernaut#857 is deprecated — so
+  instead of the generic not-live-ready fallback, and composes the qualified
+  per-surface reads per the design ruling: the recorded-work tile consumes
+  the kubernaut#2763 case-list read through the host investigations service
+  (verbatim rows, provenance, no totals, exact-identity case links); without
+  a host service the honest not-live-ready state renders. A dedicated
+  upstream endpoint was rejected as a duplicate API (kubernaut#2813 closed
+  not-planned) and the fleet-dashboard epic kubernaut#857 is deprecated — so
+  with a wired service the screen presents real recorded work
   with no host read the screen fails closed to the honest
   pending-contract state — no fixture presentation, no invented live
   API, no counts, KPI or fleet-health claims. The explore surface is

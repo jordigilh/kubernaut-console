@@ -119,6 +119,19 @@ post-login landing only when that read ships — until then the chat stays the
 landing, because an orientation screen that cannot orient must not be the
 front door.
 
+**Rev 2 (composition, same day):** the dedicated-seam design above was
+superseded by the design-owner composition ruling — no new overview API
+(kubernaut#2813 closed not-planned; kubernaut#857 deprecated). The
+Overview's recorded-work tile now consumes the kubernaut#2763 case-list
+read through the same host-injected investigations service the
+/investigations screens use (including its service-level auth fence):
+server rows render verbatim with provenance and explicit not-recorded
+markers, the loaded page is never a total, exact-identity case links only,
+no client-side attention filtering, and no counts/KPI/health claims.
+Without a host service the honest not-live-ready state renders. The N05
+landing gate is satisfied by this composition; the route switch itself is
+a separate decision.
+
 PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
 addenda to the `policies.context` mount: (1) adapter hardening — semantic
 calendar/clock validation of every RFC 3339 timestamp field (impossible

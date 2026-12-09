@@ -1,53 +1,40 @@
 // Production Overview screen for kubernaut-console #171 (remaining scope).
 //
-// Presents the operational Overview at the production /overview route under
-// the #171 screen contract: "Loaded authorized attention/recorded work;
-// topology-specific registry/inventory links, explicit freshness and
-// completeness. No invented dashboard aggregate, live capacity, success-rate
-// trend, fleet health or urgency count."
+// COMPOSITION design (design ruling 2026-12-08, decision N05): the Overview
+// presents recorded work by consuming the existing qualified per-surface
+// reads — no dedicated overview aggregate API (a duplicate/derivable
+// endpoint was rejected upstream, kubernaut#2813 closed not-planned; the
+// fleet-dashboard epic kubernaut#857 is deprecated). The first tile is the
+// recorded remediation work read: the kubernaut#2763 case-list read through
+// the SAME host-injected investigations service the /investigations screens
+// use, rendered verbatim with its own provenance and read state.
 //
-// No upstream overview read contract exists (preflight 2026-12-08; the fleet
-// Overview projection is tracked in kubernaut#857 and is open), so this
-// screen wires a host-injected read seam and fails closed with the honest
-// pending-upstream-contract reason — never a fixture presentation, never an
-// invented live API, never counts/KPI/health claims. When a host supplies a
-// qualified read, every state renders through the shared ConsoleReadState
-// vocabulary with provenance on data-bearing statuses (AU-6), and
-// forbidden/missing/unavailable/empty withhold all attention data (AC-6).
-// The pending-contract note renders only while no read is wired — never
-// alongside live data.
-//
-// Honesty rules:
-// - presentation gate (N03): without the overview entry the reader never
-//   fires and the screen renders its honest denied state; `access` is
-//   presentation visibility only — authorization stays host/server-side;
-// - attention records render verbatim with explicit not-recorded markers; a
-//   case link navigates to the exact recorded case identity only — the
-//   console never invents a case or workspace relationship for a historical
-//   record;
-// - the explore surface is navigation, not data: managed resources whenever
-//   granted; clusters only for an authoritative fleet topology; unknown
-//   names its unknown availability; local mode (no cluster_id anywhere,
-//   DD-AF-022 v2) never fabricates cluster context;
-// - retry exists only for a service-declared unavailable read; the
-//   pending-contract state has nothing to retry;
-// - the session fence above this screen (ConsoleApp #249/#252) withdraws the
-//   reader while the session is unverified and remounts on a session
-//   generation change.
+// Honesty rules (#171 acceptance):
+// - the loaded page is never a total; has_more renders an explicit
+//   more-may-exist note with the route to the full list screen — no count,
+//   no KPI, no fleet-health or urgency claim anywhere;
+// - no client-side "attention" filtering: recorded work renders as
+//   recorded, each row with its server-supplied phase and alert summary;
+// - exact-identity case links only (shared validCaseReference guard);
+//   never an invented workspace relationship;
+// - presentation gate (N03): `access` is presentation visibility only —
+//   authorization stays host/server-side; without the overview entry the
+//   reader never fires;
+// - forbidden/missing/unavailable/empty withhold all row data (AC-6);
+//   provenance renders only on data-bearing statuses (AU-6);
+// - retry exists only for a service-declared unavailable read;
+// - without a host-supplied service the screen keeps the honest
+//   not-live-ready state — never a fixture presentation;
+// - the session fence above this screen (the service-level
+//   investigations auth fence plus the #249/#252 remount) governs the read.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { screenHeadings } from "./screen-content";
 import { useReadOutcome } from "./use-read-outcome";
 import { plainClick } from "./plain-click";
-import { validCaseReference } from "./investigations-read";
-import {
-  OVERVIEW_PENDING_CONTRACT_MESSAGE,
-  OVERVIEW_UPSTREAM_ISSUE,
-  type OverviewAttentionRecord,
-  type OverviewReadOutcome,
-} from "./overview-read";
+import { validCaseReference, type InvestigationListRead, type InvestigationCaseRow, type InvestigationsReadService } from "./investigations-read";
 import type { NavigationId, Topology } from "./registry";
 
 export interface OverviewPageProps {
@@ -57,21 +44,20 @@ export interface OverviewPageProps {
   /** Authoritative deployment topology (#226 gate); never cluster counts. */
   topology: Topology;
   /**
-   * Host-supplied qualified overview read; absent ⇒ the honest
-   * pending-upstream-contract state. No adapter ships with the console
-   * because no upstream contract exists (kubernaut#857).
+   * Host-supplied investigations read service (#171, kubernaut#2763): the
+   * recorded-work tile consumes its list read. Absent ⇒ the honest
+   * not-live-ready state. The service carries its own auth-lifecycle fence.
    */
-  readOverview?: () => Promise<OverviewReadOutcome>;
+  readInvestigations?: InvestigationsReadService;
 }
 
-function AttentionLink({ record, navigate }: { record: OverviewAttentionRecord; navigate: (path: string) => void }) {
-  // Exact-identity rule: a caseId outside the shared remediation-case
-  // identifier shape (investigations-read's validCaseReference, trim-then-
-  // validate parity with the case reads) renders no link rather than a route
-  // to some other record.
-  const caseId = record.caseId?.trim();
-  if (!caseId || !validCaseReference(caseId)) return null;
-  const path = formatConsoleRoute("investigations.case", { caseId });
+function AttentionLink({ row, navigate }: { row: InvestigationCaseRow; navigate: (path: string) => void }) {
+  // Exact-identity rule: a case id outside the shared remediation-case
+  // identifier shape renders no link rather than a route to some other
+  // record.
+  const id = row.id?.trim();
+  if (!id || !validCaseReference(id)) return null;
+  const path = formatConsoleRoute("investigations.case", { caseId: id });
   return (
     <a
       href={path}
@@ -82,92 +68,111 @@ function AttentionLink({ record, navigate }: { record: OverviewAttentionRecord; 
         }
       }}
     >
-      Open case {caseId}
+      Open case {id}
     </a>
   );
 }
 
-function AttentionList({ records, navigate, caseLinksAllowed }: { records: readonly OverviewAttentionRecord[]; navigate: (path: string) => void; caseLinksAllowed: boolean }) {
-  if (records.length === 0) {
-    // A server-declared data-bearing status with no attention records is an
-    // honest empty attention list, not a missing read.
-    return <p>No recorded attention supplied.</p>;
-  }
+function WorkRow({ row, navigate, caseLinksAllowed }: { row: InvestigationCaseRow; navigate: (path: string) => void; caseLinksAllowed: boolean }) {
+  // Verbatim server fields with explicit not-recorded markers; the console
+  // adds nothing and filters nothing (no client-side attention semantics).
+  const alert = [row.alert.signalName?.trim() ? row.alert.signalName : "Not recorded", row.alert.severity, row.alert.signalType]
+    .filter(Boolean).join(" · ");
   return (
-    <ul className="kn-overview-attention">
-      {records.map((record) => (
-        <li key={record.id}>
-          <p>{record.summary}</p>
-          <p>Recorded: {record.recordedAt && record.recordedAt.trim() ? record.recordedAt : "Not recorded"}</p>
-          {/* Presentation consistency (N03): the exact-identity case link
-              renders only when the investigations section is in this
-              console's presentation scope; the target screen still fails
-              closed on its own reads either way. */}
-          {caseLinksAllowed && <AttentionLink record={record} navigate={navigate} />}
-        </li>
-      ))}
-    </ul>
+    <li>
+      <p>{alert}</p>
+      <p>RCA target: {row.target ?? "Not supplied"}</p>
+      <p>Recorded lifecycle: {row.phase && row.phase.trim() ? row.phase : "Not yet recorded"}</p>
+      <p>Recorded: {row.startedAt && row.startedAt.trim() ? row.startedAt : "Not recorded"}</p>
+      {/* Presentation consistency (N03): the exact-identity case link
+          renders only when the investigations section is in this console's
+          presentation scope; the target screen still fails closed on its
+          own reads either way. */}
+      {caseLinksAllowed && <AttentionLink row={row} navigate={navigate} />}
+    </li>
   );
 }
 
-export function OverviewScreen({ route, access, navigate, topology, readOverview }: OverviewPageProps) {
+export function OverviewScreen({ route, access, navigate, topology, readInvestigations }: OverviewPageProps) {
   void route; // No route parameters.
-  // Presentation gate (N03): `access` is presentation visibility only, never
-  // authorization — the capability boundary stays host/server-side. Without
-  // the overview entry the screen suppresses its reader and links and renders
-  // the honest denied state, so an unlisted reader performs no host reads.
+  // Presentation gate (N03): without the overview entry the reader never
+  // fires and the screen renders its honest denied state.
   const granted = access.includes("overview");
   const [retryNonce, setRetryNonce] = useState(0);
-  const outcome = useReadOutcome(granted ? readOverview : undefined, retryNonce);
+  // Stable read identity per service (useReadOutcome keys its lifecycle on
+  // the function reference): memoized so unrelated re-renders never reset
+  // the tile to loading.
+  const readList = useMemo(
+    () => (granted && readInvestigations ? () => readInvestigations.readList() : undefined),
+    [granted, readInvestigations],
+  );
+  const outcome = useReadOutcome(readList, retryNonce);
   if (!granted) {
     return (
-      <section
-        className="kn-console-screen kn-overview"
-        data-screen="overview"
-        data-live={readOverview !== undefined ? "true" : undefined}
-        data-not-live={readOverview === undefined ? "true" : undefined}
-      >
+      <section className="kn-console-screen kn-overview" data-screen="overview" data-not-live="true">
         <h1>{screenHeadings.overview}</h1>
-        <ReadStatePanel label="Recorded attention" state={{ status: "forbidden", message: "The overview area is not available." }}>
+        <ReadStatePanel label="Recorded remediation work" state={{ status: "forbidden", message: "The overview area is not available." }}>
           {null}
         </ReadStatePanel>
       </section>
     );
   }
-  const effective: OverviewReadOutcome = readOverview === undefined
-    // No qualified read contract exists: the honest pending state, with no
-    // retry (nothing is wired to retry against) and no data.
-    ? { status: "unavailable", message: OVERVIEW_PENDING_CONTRACT_MESSAGE }
-    : outcome;
-  const data = effective.attention;
-  // data-live semantics (investigations-page precedent): "a host read is
-  // wired for this screen", NOT "data is live right now" — while the session
-  // fence withdraws a wired read the screen honestly renders its denied
-  // state under this attribute.
+  const rows = readInvestigations === undefined ? undefined : outcome.rows;
+  const dataBearing = outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty";
   return (
     <section
       className="kn-console-screen kn-overview"
       data-screen="overview"
-      data-live={readOverview !== undefined ? "true" : undefined}
-      data-not-live={readOverview === undefined ? "true" : undefined}
+      data-live={readInvestigations !== undefined ? "true" : undefined}
+      data-not-live={readInvestigations === undefined ? "true" : undefined}
     >
       <h1>{screenHeadings.overview}</h1>
-      <p>Recorded attention and inventory context for this console. No dashboard aggregate, live capacity, success-rate trend, fleet health or urgency count is presented.</p>
-      <ReadStatePanel
-        label="Recorded attention"
-        state={effective}
-        onRetry={effective.status === "unavailable" && readOverview !== undefined ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
-      >
-        {effective.status === "ready" || effective.status === "partial" || effective.status === "stale"
-          ? data !== undefined
-            ? <AttentionList records={data} navigate={navigate} caseLinksAllowed={access.includes("investigations")} />
-            // A data-bearing status whose outcome omitted the attention
-            // array entirely is not an authoritative empty list: an
-            // explicit not-supplied marker, never a blank panel and never
-            // a fabricated "no attention".
-            : <p role="note" className="kn-overview-not-supplied">Attention not supplied by this read.</p>
-          : null}
-      </ReadStatePanel>
+      <p>Recorded attention and inventory context for this console, composed from the qualified per-surface reads. No dashboard aggregate, live capacity, success-rate trend, fleet health or urgency count is presented.</p>
+      {readInvestigations === undefined ? (
+        // No host service: the honest not-live-ready state. Nothing is wired
+        // to retry against, so no retry affordance renders.
+        <ReadStatePanel
+          label="Recorded remediation work"
+          state={{ status: "unavailable", message: "Live recorded-work reads are not wired in this host. The overview composes the existing per-surface reads; until a host wires them, no live data is presented (tracked in kubernaut-console#171)." }}
+        >
+          {null}
+        </ReadStatePanel>
+      ) : (
+        <>
+          <ReadStatePanel
+            label="Recorded remediation work"
+            state={outcome}
+            onRetry={outcome.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined}
+          >
+            {dataBearing && (rows === undefined || rows.length === 0
+              ? <p>No recorded remediation work supplied.</p>
+              : <>
+                  <ul className="kn-overview-attention">
+                    {rows.map((row) => (
+                      <WorkRow key={row.id} row={row} navigate={navigate} caseLinksAllowed={access.includes("investigations")} />
+                    ))}
+                  </ul>
+                  {outcome.hasMore
+                    ? <p className="kn-overview-loaded-note">More recorded work may exist — this is the loaded page, not a total; no count is fabricated.</p>
+                    : <p className="kn-overview-loaded-note">This is the loaded page of authorized rows, not a total; no paging total exists.</p>}
+                </>
+            )}
+          </ReadStatePanel>
+          <p>
+            <a
+              href={formatConsoleRoute("investigations.list")}
+              onClick={(event) => {
+                if (plainClick(event)) {
+                  event.preventDefault();
+                  navigate(formatConsoleRoute("investigations.list"));
+                }
+              }}
+            >
+              Open investigations
+            </a>
+          </p>
+        </>
+      )}
       <section className="kn-overview-explore" aria-label="Explore scope">
         <h2>Explore scope</h2>
         {access.includes("resources") && (
@@ -205,10 +210,10 @@ export function OverviewScreen({ route, access, navigate, topology, readOverview
         <p role="note" className="kn-overview-not-live-note">
           Links above are navigation only and carry no live data of their own.
         </p>
-        {readOverview === undefined && (
+        {readInvestigations === undefined && (
           <p role="note" className="kn-overview-not-live-note">
-            No qualified overview read is wired in this host; the overview will compose the existing per-surface reads
-            (tracked in {OVERVIEW_UPSTREAM_ISSUE}). No dashboard aggregate, KPI or fleet-health claim is presented.
+            The overview composes the existing per-surface reads (tracked in kubernaut-console#171); no qualified
+            read is wired in this host.
           </p>
         )}
       </section>

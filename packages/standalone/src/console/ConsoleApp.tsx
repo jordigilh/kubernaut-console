@@ -43,7 +43,7 @@ import {
   type WorkflowsReadAdapter,
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
-import type { InvestigationsReadService, OverviewReadOutcome } from "@kubernaut/ui-core";
+import type { InvestigationsReadService } from "@kubernaut/ui-core";
 
 /**
  * Presentation visibility only — never authorization (N03). The per-user
@@ -82,7 +82,6 @@ export function ConsoleApp({
   readAccessContext,
   approvals,
   investigationsRead,
-  overviewRead,
 }: {
   chat: ChatSlot;
   access?: readonly NavigationId[];
@@ -107,8 +106,6 @@ export function ConsoleApp({
   approvals?: ApprovalsSessionProps;
   /** Host-supplied live investigation reads (#171); absent ⇒ the synthetic-labeled fallback. */
   investigationsRead?: InvestigationsReadService;
-  /** Host-supplied qualified overview read (#171); absent ⇒ honest pending-contract unavailable. */
-  overviewRead?: () => Promise<OverviewReadOutcome>;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -256,17 +253,12 @@ export function ConsoleApp({
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
-                // #171 Overview: the screen mounts with the context it
-                // needs (topology, access, navigation) and fails closed to
-                // the honest pending-upstream-contract state — no qualified
-                // overview read contract exists (kubernaut#857), so the
-                // standalone host wires no read. A host that later supplies
-                // one is gated by the same session fence as every reader:
-                // while the session is unverified the read is withdrawn and
-                // the screen renders the honest auth-denied state (naming
-                // session verification, not the pending contract) with all
-                // attention data withheld.
-                overview: { topology, access, navigate, readOverview: authVerified ? overviewRead : withdrawnOverviewRead(overviewRead) },
+                // #171 Overview (composition design): the recorded-work tile
+                // consumes the same host investigations service the
+                // /investigations screens use — including its service-level
+                // auth-lifecycle fence — so no separate session gating is
+                // needed here.
+                overview: { topology, access, navigate, readInvestigations: investigationsRead },
               }) ?? <NotLiveReadyScreen route={route} />}
               </Fragment>
             )
@@ -284,26 +276,6 @@ export function ConsoleApp({
  */
 function approvalsSessionKey(snapshot: ApprovalsSessionSnapshot): string {
   return snapshot.phase === "active" ? `active:${snapshot.generation}` : "unverified";
-}
-
-/**
- * #249/#252 uniform session fence, Overview reader: while the session is
- * unverified a wired host read is withdrawn. The screen must not report the
- * pending-upstream-contract reason for a read that exists but is fenced, so
- * the withdrawn seam resolves to an honest auth-denied outcome (data-free,
- * non-retryable) instead — the same denied semantics the investigations
- * screens use for auth loss. The seam is a single module-level function with
- * a single outcome object: useReadOutcome keys its fetch lifecycle on read
- * identity, so a fresh closure per render would reset the panel to loading
- * on every unrelated ConsoleApp re-render (theme toggle, snapshot message).
- */
-const WITHDRAWN_OVERVIEW_READ_OUTCOME: OverviewReadOutcome = {
-  status: "forbidden",
-  message: "Authentication is required for overview reads; no attention data is shown.",
-};
-const withdrawnRead = () => Promise.resolve(WITHDRAWN_OVERVIEW_READ_OUTCOME);
-function withdrawnOverviewRead(overviewRead: (() => Promise<OverviewReadOutcome>) | undefined): (() => Promise<OverviewReadOutcome>) | undefined {
-  return overviewRead === undefined ? undefined : withdrawnRead;
 }
 
 /** Live approvals session surface handed down by the host (#163). */

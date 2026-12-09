@@ -87,12 +87,10 @@ export { AdministrationScreen } from "./console/administration-page";
 export type { AdministrationPageProps } from "./console/administration-page";
 export { SettingsConsoleScreen, SettingsPlatformScreen, SettingsAccessScreen } from "./console/settings-screens";
 export type { SettingsConsoleScreenProps, SettingsPlatformScreenProps, SettingsAccessScreenProps, PlatformSettingRecord, PlatformSettingsData, PlatformSettingsReadOutcome, AccessContextRecord, AccessContextReadOutcome } from "./console/settings-screens";
-// #171 remaining scope: the operational Overview screen + its host-injected
-// read seam (no adapter ships: no upstream contract exists, kubernaut#857).
+// #171 remaining scope: the operational Overview screen — the composition
+// design over the existing qualified per-surface reads.
 export { OverviewScreen } from "./console/overview-page";
 export type { OverviewPageProps } from "./console/overview-page";
-export { OVERVIEW_UPSTREAM_ISSUE, OVERVIEW_PENDING_CONTRACT_MESSAGE } from "./console/overview-read";
-export type { OverviewAttentionRecord, OverviewReadOutcome } from "./console/overview-read";
 export { FixtureGovernance } from "./console/fixture-governance";
 export type { FixtureGovernanceProps, FixtureGovernanceScreen, FixtureGovernanceCapability } from "./console/fixture-governance";
 export { AuditTrailScreen, AuditEventScreen } from "./console/audit-screen";

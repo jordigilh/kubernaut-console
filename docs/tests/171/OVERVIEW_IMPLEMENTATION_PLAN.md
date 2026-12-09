@@ -88,9 +88,40 @@ the reviews. (1) An upstream tracker was briefly opened (kubernaut#2813,
 dedicated overview read endpoint) and then **closed not-planned** on the
 design-owner ruling that a duplicate/derivable API is bad design: the
 Overview is delivered by **composing the existing qualified per-surface
-reads** (remediation cases #2763 first), tracked in kubernaut-console#171.
-(2) kubernaut#857 (fleet-dashboard Backstage epic) is **deprecated** —
-console features live in this project — resolving #171's coordination
-obligation. The seam's honest state names kubernaut-console#171 as the open
-tracker; the landing switch (N05) is gated on the composition slice
-shipping.
+reads**. (2) kubernaut#857 (fleet-dashboard Backstage epic) is
+**deprecated** — console features live in this project — resolving #171's
+coordination obligation.
+
+## 5. Composition slice (rev 2, same day) — TDD delivery
+
+The seam-only delivery no longer completed #171 once the composition ruling
+landed (the reads exist; the design says compose them), so the Overview was
+reworked in-place on this PR:
+
+| Aspect | Decision |
+| --- | --- |
+| Tile | "Recorded remediation work": the kubernaut#2763 case-list read consumed through the SAME host-injected investigations service the /investigations screens use — no new adapter, no new service, no dedicated overview API. |
+| Honesty | Rows verbatim (alert summary, target, phase, startedAt) with explicit not-recorded markers; the loaded page is never a total (has_more ⇒ more-may-exist note + route to the full list); NO client-side attention filtering; no counts/KPI/health anywhere. |
+| Identity | Exact-identity case links only (shared `validCaseReference`); never an invented workspace relationship. |
+| Fencing | The service-level investigations auth fence (#171) governs the tile; the #249/#252 generation remount discards prior-session rows. A fenced service outcome renders the honest denial with all rows withheld. |
+| Stability | The list read is memoized on service identity — unrelated re-renders never reset the tile to loading (regression IT, proven red under mutation). |
+| No service | The honest not-live-ready state (no retry against nothing, `data-not-live`). |
+
+Test mapping (pyramid invariant, TDD red→green; the IT and browser lanes
+were verified load-bearing via mutation): UT matrix (18 cases: status
+vocabulary, withhold rules, deny-does-nothing, exact identity, scope gates,
+topology, identity stability), ConsoleApp IT (mount, composition wiring +
+exact-case navigation, service-fence denial + recovery, re-render identity
+stability), production browser lane (5 tests: contract-shaped composition
+render, fail-closed unavailable with retry, no-aggregate claim, explore
+surface, scoped Back return). Control objectives unchanged: AU-6, AC-6/
+AC-12, CC6.1/CC6.3, ASVS V4/V14; N03 presentation-gate wording throughout.
+
+**Confidence score (rev 2): 0.9.** The composition rides an already-merged,
+already-fenced read contract (#2763) and reuses the exact service and guard
+code the investigations screens exercise in production; the removed
+dedicated-seam uncertainty (rev 1's main residual risk) is gone. Remaining
+risk: duplicated first-page fetch when a user visits both /overview and
+/investigations (accepted — no caching is authorized without a contract;
+each screen owns its read), and future tiles (approvals, resources) will
+need their own composition decisions.
