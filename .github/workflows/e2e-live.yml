@@ -8,6 +8,79 @@ name: Live E2E (local and fleet Kind)
 on:
   schedule:
     - cron: "17 2 * * *"
+  # Release gate (kubernaut-console#184 endgame): release.yaml calls this
+  # workflow on every v* tag so nothing publishes until the live lane is
+  # green on the exact tag ref. workflow_call inputs are plain strings —
+  # `type: choice` is invalid for workflow_call — and every input the
+  # workflow references must be declared here or `inputs.*` fails to
+  # resolve; resolve-pins re-validates all of them in script below.
+  workflow_call:
+    inputs:
+      console_ref:
+        description: Optional Console SHA; must equal the workflow SHA
+        required: false
+        type: string
+        default: ""
+      kubernaut_ref:
+        description: Optional exact kubernaut ref/SHA; otherwise build from kubernaut main HEAD
+        required: false
+        type: string
+        default: ""
+      operator_ref:
+        description: Optional exact kubernaut-operator ref/SHA; otherwise build from operator main HEAD
+        required: false
+        type: string
+        default: ""
+      demo_scenarios_ref:
+        description: kubernaut-demo-scenarios ref (empty = main HEAD; explicit SHA for controlled comparisons)
+        required: false
+        type: string
+        default: ""
+      lifecycle_contract:
+        description: Lifecycle contract selected for the future live lane
+        required: false
+        type: string
+        default: "existing"
+      llm_mode:
+        description: LLM mode - mock deploys the in-cluster mock-llm CI provider; real requires the trusted LIVE_E2E_LLM_* configuration
+        required: false
+        type: string
+        default: "mock"
+      gateway_type:
+        description: Fleet gateway implementation
+        required: false
+        type: string
+        default: "eaigw"
+      investigation_timeout_ms:
+        description: Real-LLM investigation timeout in milliseconds (60000-300000)
+        required: false
+        type: string
+        default: "300000"
+      llm_provider:
+        description: LLM provider; if supplied, must equal the repository variable
+        required: false
+        type: string
+        default: ""
+      llm_model:
+        description: LLM model; if supplied, must equal the repository variable
+        required: false
+        type: string
+        default: ""
+      llm_endpoint:
+        description: LLM endpoint; if supplied, must equal the repository variable
+        required: false
+        type: string
+        default: ""
+      vertex_project:
+        description: Vertex project; if supplied, must equal the repository variable
+        required: false
+        type: string
+        default: ""
+      vertex_location:
+        description: Vertex location; if supplied, must equal the repository variable
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       console_ref:
@@ -89,8 +162,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: live-e2e-artifacts-${{ github.ref }}
-  cancel-in-progress: true
+  # Note: GitHub ignores a called workflow's top-level concurrency entirely
+  # under workflow_call — this group only governs the direct schedule and
+  # dispatch runs, where run_id keys each run uniquely. Do NOT revert to a
+  # github.ref-keyed group with cancel-in-progress: for the direct triggers
+  # that combination puts the nightly and any manual dispatch into one
+  # group and a dispatch would cancel the nightly mid-run; under
+  # workflow_call the block is dead either way (the release gate is
+  # protected structurally by `needs:` in release.yaml, not by this).
+  group: live-e2e-artifacts-${{ github.run_id }}
+  cancel-in-progress: false
 
 env:
   ARTIFACT_TAG: console-live-${{ github.run_id }}
@@ -142,12 +223,61 @@ jobs:
         run: |
           set -euo pipefail
 
-          [[ "${GITHUB_REF}" == "refs/heads/main" ]] || {
-            echo "::error::live E2E may only run from refs/heads/main"
-            exit 1
-          }
+          # Trust model: the live lane runs only from the default branch — for
+          # schedule/dispatch that is refs/heads/main by construction. The one
+          # sanctioned exception is the release gate: a workflow_call from the
+          # tag-pushed release.yaml, whose workflow files (including this one)
+          # come from the tag itself — a ref only creatable with write access,
+          # the same trust level as pushing to main. Fork pull_request callers
+          # arrive as refs/pull/* and are rejected here; no pull_request_target
+          # workflow exists anywhere in this repo that could forward PR-
+          # controlled refs (grep before ever adding one).
+          case "${GITHUB_REF}" in
+            refs/heads/main) ;;
+            refs/tags/v*)
+              # CodeRabbit (PR #291, r4861866224): a called workflow retains
+              # the CALLER's event — the tag-pushed release.yaml arrives as
+              # GITHUB_EVENT_NAME=push, never literally "workflow_call".
+              # Accepting "push" here is sound because e2e-live.yml declares
+              # no `push` trigger of its own: a push event on refs/tags/v*
+              # can only have come through the release caller (revisit this
+              # if a direct push trigger is ever added). Tag dispatches are
+              # impossible — dispatch runs only from the default branch.
+              if [[ "${GITHUB_EVENT_NAME}" != "push" && "${GITHUB_EVENT_NAME}" != "workflow_call" ]]; then
+                echo "::error::live E2E from a tag ref is only valid as the release-gate call (got event '${GITHUB_EVENT_NAME}')"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::live E2E may only run from refs/heads/main (or a release-gate workflow_call from refs/tags/v*)"
+              exit 1
+              ;;
+          esac
 
-          console_sha="${REQUESTED_CONSOLE_REF:-${GITHUB_SHA}}"
+          console_sha="${REQUESTED_CONSOLE_REF:-}"
+          console_sha_note=""
+          if [[ -z "${console_sha}" ]]; then
+            console_sha="${GITHUB_SHA}"
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              # Annotated-tag pushes (every tag this repo has ever cut is
+              # annotated): GITHUB_SHA is the TAG OBJECT, and upload-pack
+              # refuses to fetch a non-commit SHA ("not our ref"), so
+              # actions/checkout at the raw GITHUB_SHA fails and the release
+              # gate would die on its first run. Peel server-side by tag
+              # name — refs/tags/<name>^{} is empty for lightweight tags
+              # (where GITHUB_SHA is already the commit). Trust preserved:
+              # the peeled SHA comes from the server via the tag name over
+              # the same channel resolve_git_sha uses for sibling repos,
+              # and refs/tags/v* has already been restricted to
+              # release-gate workflow_call calls by the guard above.
+              peeled="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" \
+                "refs/tags/${GITHUB_REF_NAME}^{}" | awk '{print $1}' | head -n 1 || true)"
+              if [[ -n "${peeled}" ]]; then
+                console_sha="${peeled}"
+                console_sha_note=" (peeled from annotated tag ${GITHUB_REF_NAME}; GITHUB_SHA is the tag object)"
+              fi
+            fi
+          fi
 
           # Mirror upstream kubernaut ci-pipeline.yml's resolve-operator job:
           # resolve dependent repos to their default-branch HEAD at run time, so
@@ -198,10 +328,14 @@ jobs:
             fi
           done
 
-          if [[ "${console_sha}" != "${GITHUB_SHA}" ]]; then
+          if [[ -n "${REQUESTED_CONSOLE_REF}" && "${REQUESTED_CONSOLE_REF}" != "${GITHUB_SHA}" ]]; then
             echo "::error::console_ref must be empty or exactly GITHUB_SHA; arbitrary Console code is not trusted by the live lane"
             exit 1
           fi
+          # Note: for annotated-tag release calls, console_sha above is the
+          # PEELed commit while GITHUB_SHA is the tag object — the trust
+          # check above is on the raw requested input, not the derived pin.
+          [[ -n "${console_sha_note}" ]] && echo "console pin resolved${console_sha_note}" || true
 
           # operator_ref has no frozen allowlist: by design the lane builds the
           # operator from its current default-branch HEAD (or an explicit ref),

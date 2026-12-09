@@ -29,9 +29,26 @@ jobs:
       - run: pnpm build
       - run: pnpm test
 
+  # Live-E2E release gate (kubernaut-console#184 endgame, 2026-12-09): the
+  # full fleet lane runs against the exact tag ref before anything is
+  # published — build-and-push (Quay), tag-visual-baselines, and therefore
+  # provenance/trivy/github-release all wait for it. Deliberately has NO
+  # `needs:` — the lane resolves its console pin from GITHUB_SHA (the tag)
+  # itself and consumes no `test` output, so the two run in parallel
+  # (~55-60 min total release wall time instead of ~70 serial). mock LLM
+  # mode needs no secrets, so none are forwarded. NOTE: the called
+  # workflow resolves from the TAG's copy of e2e-live.yml — only tags cut
+  # after this change merged can release; older tags must be re-tagged or
+  # released manually.
+  live-e2e:
+    name: Live E2E gate (fleet Kind)
+    uses: ./.github/workflows/e2e-live.yml
+    with:
+      llm_mode: "mock"
+
   build-and-push:
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test, live-e2e]
     permissions:
       contents: read
       id-token: write
@@ -160,7 +177,9 @@ jobs:
 
   tag-visual-baselines:
     runs-on: ubuntu-latest
-    needs: [test]
+    # Gated by the live lane too: a release must publish NOTHING (not even
+    # the visual-baseline retag on the QUAY_CICD robot) while the lane is red.
+    needs: [test, live-e2e]
     steps:
       - name: Install oras
         run: |
