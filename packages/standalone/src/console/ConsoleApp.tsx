@@ -253,6 +253,12 @@ export function ConsoleApp({
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
+                // #171 Overview (composition design): the recorded-work tile
+                // consumes the same host investigations service the
+                // /investigations screens use — including its service-level
+                // auth-lifecycle fence — so no separate session gating is
+                // needed here.
+                overview: { topology, access, navigate, readInvestigations: investigationsRead },
               }) ?? <NotLiveReadyScreen route={route} />}
               </Fragment>
             )
@@ -271,7 +277,6 @@ export function ConsoleApp({
 function approvalsSessionKey(snapshot: ApprovalsSessionSnapshot): string {
   return snapshot.phase === "active" ? `active:${snapshot.generation}` : "unverified";
 }
-
 
 /** Live approvals session surface handed down by the host (#163). */
 export interface ApprovalsSessionProps {

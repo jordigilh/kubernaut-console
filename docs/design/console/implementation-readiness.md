@@ -72,11 +72,44 @@ reads and applies no read or topology gate of its own, while the policies
 access gate still applies)
 ([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
 [governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
-`overview` keeps the honest not-live-ready fallback; `policies.context`
+`policies.context`
 mounts reading the kubernaut#2772 contract, and `administration` plus the
 settings screens mount purpose-built production screens that fail closed
 honestly where no qualified read exists; no fixture data is presented as live
 on any production route.
+
+### #171 Overview production mount: scoped amendment (rev 1 — superseded by rev 2 below)
+
+> **Rev 2 note:** the rev-1 delivery (a dedicated `OverviewReadOutcome` host
+> seam with a pending-upstream-contract state and no host read wired) was
+> superseded the same day by the design-owner composition ruling; only this
+> note is retained as the decision trail. The shipped behavior is rev 2.
+> The rev-1 preflight finding stands — no upstream overview read contract
+> existed, and the complete kubernaut main console read surface was
+> policies/context, policy scope, managed resources, workflows, audit
+> lifecycle, clusters, remediation cases and executions — which is what
+> motivated the composition ruling recorded in rev 2 and in N05.
+
+**Rev 2 (composition, same day):** the dedicated-seam design above was
+superseded by the design-owner composition ruling — no new overview API
+(kubernaut#2813 closed not-planned; kubernaut#857 deprecated). The
+Overview's recorded-work tile now consumes the kubernaut#2763 case-list
+read through the same host-injected investigations service the
+/investigations screens use (including its service-level auth fence):
+server rows render verbatim with provenance and explicit not-recorded
+markers, the loaded page is never a total, exact-identity case links only,
+no client-side attention filtering, and no counts/KPI/health claims.
+Without a host service the honest not-live-ready state renders — no fixture
+presentation and no retry against nothing. Its explore surface is
+navigation only and topology-honest (#226 gate: managed resources whenever
+granted, clusters fleet-only, unknown names its unknown availability; local
+mode fabricates no cluster context per the #263/PR #266 no-token cluster_id
+model). Retry is offered only for unavailable outcomes (service-declared or
+a failed read, matching the cross-screen investigations/settings contract)
+while a service is wired — never for denied/missing, and never when no
+service is wired. The N05
+landing gate is satisfied by this composition; the route switch itself is
+a separate decision.
 
 PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
 addenda to the `policies.context` mount: (1) adapter hardening — semantic

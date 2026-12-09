@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "./ConsoleApp";
+import { notifyAuthLifecycleChanged } from "@kubernaut/ui-core";
 
 const CHAT_LABEL = "chat-stub";
 
@@ -879,5 +880,123 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(incarnationFenced)} topology="local" resourcesRead={read as never} />);
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition tile", () => {
+  const active = (generation = "gen-1") => ({ phase: "active", generation } as never);
+  const approvalsProps = (snapshot: never) => ({ snapshot, retry: () => {}, retryFence: () => {} });
+
+  const listRead = () => ({
+    status: "ready" as const,
+    provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" },
+    rows: [
+      { id: "rr-live-1", name: "rr-live-1", phase: "Analyzing", target: "Deployment/api-server", alert: { signalName: "HighErrorRate", severity: "warning" }, startedAt: "2026-12-08T11:00:00Z" },
+    ],
+    hasMore: false,
+  });
+  const service = (readList: ReturnType<typeof vi.fn>) => ({ readList, readCase: vi.fn(async () => ({ status: "missing" as const })), readWorkspace: vi.fn(async () => ({ status: "missing" as const })) }) as never;
+
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("mounts the Overview screen at /overview with the honest not-live state and no service", () => {
+    window.history.replaceState(null, "", "/overview");
+    render(<ConsoleApp chat={<ChatStub />} />);
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible();
+    expect(screen.getByText(/Live recorded-work reads are not wired in this host/i)).toBeVisible();
+    // Navigation surface renders: unknown topology names its unknown fleet
+    // availability; no cluster link, no counts.
+    expect(screen.getByText("Fleet registry availability: unknown")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Open clusters" })).toBeNull();
+  });
+
+  it("renders recorded work from the host investigations service and navigates to the exact case", async () => {
+    const readList = vi.fn(listRead);
+    window.history.replaceState(null, "", "/overview");
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={service(readList)} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+    expect(screen.getByText("Source: remediation-request · Observed: 2026-12-08T12:00:00Z")).toBeVisible();
+    await act(async () => {
+      screen.getByRole("link", { name: "Open case rr-live-1" }).click();
+    });
+    expect(window.location.pathname).toBe("/investigations/case/rr-live-1");
+  });
+
+  it("renders the service-level fence outcome honestly: a denied read withholds all work data", async () => {
+    // The investigations service carries its own auth-lifecycle fence
+    // (#171, fenceInvestigationsReadService): while fenced it resolves a
+    // data-free denied outcome. The overview tile must render that honest
+    // denial — no work rows, no fabricated pending reason — and recover on
+    // a verified re-read. ONE service instance across all renders: the
+    // rerender must change ONLY the session generation, so the proof rests
+    // on the generation-keyed remount, not on reader-identity churn.
+    const readList = vi.fn()
+      .mockResolvedValueOnce({ status: "ready" as const, provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" }, rows: [{ id: "rr-live-1", name: "rr-live-1", alert: { signalName: "HighErrorRate" } }], hasMore: false })
+      .mockResolvedValueOnce({ status: "forbidden" as const, message: "Authentication is required for investigation reads." })
+      .mockResolvedValueOnce({ status: "ready" as const, provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" }, rows: [{ id: "rr-live-2", name: "rr-live-2", alert: { signalName: "RecoveredSignal" } }], hasMore: false });
+    const svc = service(readList);
+    window.history.replaceState(null, "", "/overview");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate")).toBeVisible());
+
+    // Session generation change (fence/re-verify) remounts the tile: the
+    // fenced service outcome is the honest denial with all rows withheld.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps({ phase: "active", generation: "gen-2" } as never)} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Access denied")).toBeVisible());
+    expect(screen.queryByText("HighErrorRate")).toBeNull();
+
+    // Verified recovery (next generation): a fresh read replaces the denial.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps({ phase: "active", generation: "gen-3" } as never)} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("RecoveredSignal")).toBeVisible());
+  });
+
+  it("withdraws prior-session rows on a cross-tab sign-out with no approvals snapshot change", async () => {
+    // The service fence only denies NEW reads; the tile's own
+    // auth-lifecycle subscription must withdraw already-rendered rows the
+    // moment signout-started arrives — even when the approvals snapshot
+    // never changes (no remount, no reader-identity churn).
+    const readList = vi.fn(listRead);
+    const svc = service(readList);
+    window.history.replaceState(null, "", "/overview");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+
+    act(() => {
+      notifyAuthLifecycleChanged("signout-started");
+    });
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Access denied")).toBeVisible());
+    expect(screen.getByText("Authentication is required; no recorded work is shown.")).toBeVisible();
+    expect(screen.queryByText("HighErrorRate · warning")).toBeNull();
+    // No automatic replay of the read (an unknown write result reconciles by
+    // explicit revalidate, not replay).
+    expect(readList).toHaveBeenCalledTimes(1);
+    void view;
+  });
+
+  it("keeps a stable read identity across unrelated re-renders: no loading reset, no re-fire", async () => {
+    const readList = vi.fn(listRead);
+    const svc = service(readList);
+    window.history.replaceState(null, "", "/overview");
+    const navigate = vi.fn();
+    void navigate;
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+
+    // Unrelated re-renders (theme toggle) must not change the service
+    // identity, so the memoized read never resets the tile to loading or
+    // re-fires the read. The assertions are deliberately SYNCHRONOUS after
+    // each click: fireEvent flushes the render and its effects but not
+    // microtasks, so an identity bug would show "Loading" exactly here.
+    for (let toggle = 0; toggle < 3; toggle++) {
+      fireEvent.click(screen.getByRole("button", { name: /Switch to (dark|light) theme/ }));
+      expect(screen.getByText("HighErrorRate · warning")).toBeVisible();
+      expect(screen.queryByText("Recorded remediation work: Loading")).toBeNull();
+      expect(readList).toHaveBeenCalledTimes(1);
+    }
+    void view;
   });
 });

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Console Overview screen (#171, composition design):** the `/overview`
+  production route now mounts a purpose-built operational Overview screen
+  that composes the existing qualified per-surface reads — no new overview
+  API (a dedicated endpoint was rejected as duplicate/derivable,
+  kubernaut#2813 closed not-planned; the fleet-dashboard epic kubernaut#857
+  is deprecated). The recorded-work tile consumes the kubernaut#2763
+  case-list read through the same host-injected investigations service the
+  `/investigations` screens use, including its service-level auth fence and
+  a tile-level cross-tab sign-out subscription that withdraws rendered rows
+  immediately. Rows render verbatim with provenance and not-recorded
+  markers; the loaded page is never a total; case links are exact-identity
+  only; no counts, KPI or fleet-health claims. Without a host service the
+  honest not-live-ready state renders. `notifyAuthLifecycleChanged` /
+  `subscribeAuthLifecycleNotifications` are now exported for hosts.
+
 ### Changed
 - **Breaking (console reads, #263 / DD-AF-022 v2 / kubernaut#2796):** local-mode
   managed-resources and policy-scope reads no longer send `cluster_id=local` —

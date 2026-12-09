@@ -31,6 +31,7 @@ import type { PolicyContextReadOutcome } from "./policy-context-read";
 import { PoliciesHubScreen } from "./policies-hub";
 import { AdministrationScreen } from "./administration-page";
 import { SettingsAccessScreen, SettingsConsoleScreen, SettingsPlatformScreen } from "./settings-screens";
+import { OverviewScreen } from "./overview-page";
 import type { AccessContextReadOutcome, PlatformSettingsReadOutcome } from "./settings-screens";
 import type { NavigationId, Topology } from "./registry";
 
@@ -104,6 +105,17 @@ export interface ConsoleScreenContext {
     /** Host SPA navigation (useConsoleRoute.navigate). */
     onNavigate?: (path: string) => void;
   };
+  /** #171 Overview host services. The screen mounts with the context and
+   * composes the existing qualified reads: the recorded-work tile consumes
+   * the host investigations service (kubernaut#2763). Without a service the
+   * honest not-live-ready state renders. */
+  overview?: {
+    topology: Topology;
+    access: readonly NavigationId[];
+    navigate: (path: string) => void;
+    /** Host investigations read service; absent ⇒ honest not-live-ready. */
+    readInvestigations?: InvestigationsReadService;
+  };
 }
 
 export type ConsoleScreenRenderer = (route: ConsoleRoute, context?: ConsoleScreenContext) => ReactNode;
@@ -152,4 +164,10 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   "investigations.workspace": (route, context) => context?.investigations?.read
     ? <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context.investigations.read} />
     : undefined,
+  // #171 Overview: the composition design — the recorded-work tile consumes
+  // the same host investigations service (kubernaut#2763) the
+  // /investigations screens use, with its service-level auth fence. Without
+  // the service the honest not-live-ready state renders; never a fixture
+  // presentation, never counts or health claims.
+  "overview": (route, context) => context?.overview && <OverviewScreen route={route} topology={context.overview.topology} access={context.overview.access} navigate={context.overview.navigate} readInvestigations={context.overview.readInvestigations} />,
 };
