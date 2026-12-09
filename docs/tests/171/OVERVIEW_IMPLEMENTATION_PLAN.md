@@ -128,3 +128,21 @@ risk: duplicated first-page fetch when a user visits both /overview and
 /investigations (accepted — no caching is authorized without a contract;
 each screen owns its read), and future tiles (approvals, resources) will
 need their own composition decisions.
+
+## 6. Post-review addendum (rev 3, 2026-12-09): unresolved CodeRabbit comments
+
+Triage (Engram recall + in-tree evidence; no memory precedent found — the
+authoritative precedent is `investigations-page.tsx:305`):
+
+| Comment | Triage | Action |
+| --- | --- | --- |
+| #4850623861 — implementation-readiness.md rev-1 passages still name kubernaut#857 as coordination point and an upstream contract/adapter as the path | **Valid.** The superseded banner alone leaves contradictory instructions in the trail. | Scope the rev-1 reduction explicitly to the contradictory live-instruction sentences (#857-as-coordination-point, the pending-contract seam description, the adapter-into-seam path); RETAIN the rev-1 content not duplicated in rev 2 or N05 — the explore-surface topology-honesty constraints (#226 gate; clusters fleet-only; #263/PR #266 no-token cluster_id) and the no-retry-against-nothing constraint — relocating them into the rev-2 paragraph. Rev 2 stays authoritative; model framing: `screen-content.ts` readiness reason. |
+| #4850623869 — retry offered for a synthesized (rejected-read) unavailable, violating the tile's stated "service-declared only" rule | **Valid inconsistency, wrong fix direction.** The origin-agnostic retry on `unavailable` matches the cross-screen contract: `investigations-page.tsx:305` and both settings screens (`settings-screens.tsx:132,175`, the other `useReadOutcome` consumers) offer retry on any `unavailable` when a service is wired; no screen in the tree distinguishes origins, and origin-tracking would ripple a `useReadOutcome` API change into the settings screens. `#171`'s no-replay rule concerns write results, not user-initiated read refetches. | Correct the documented rule to the actual (and intended) semantics, stated completely: retry is offered for unavailable outcomes including a failed read; never for denied/missing; and never when no host service is wired. Extend the EXISTING test at `overview-page.test.tsx` (the rejected-read branch) — retitle to drop "service-declared" and assert the Retry button is present after a rejected read and that Retry refetches (call count 2). |
+
+Note: plan §2's "retry only for a service-declared unavailable" wording is
+superseded by this section's corrected rule (§3's "retry only with a
+service" remains true under the new semantics). No CHANGELOG entry: the
+changes are comment/doc/test-only with zero behavior change; this §6 record
+is the trail.
+
+Confidence: 0.95 (doc edit + one comment/UT change; no behavior change).

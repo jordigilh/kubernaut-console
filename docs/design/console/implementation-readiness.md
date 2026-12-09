@@ -80,49 +80,15 @@ on any production route.
 
 ### #171 Overview production mount: scoped amendment (rev 1 — superseded by rev 2 below)
 
-> **Rev 2 note:** the rev-1 delivery below (dedicated `OverviewReadOutcome`
-> host seam, pending-contract state, no host read wired) was superseded the
-> same day by the design-owner composition ruling; it is retained as the
-> decision trail only. The shipped behavior is rev 2.
-
-The remaining #171 scope (operational Overview) is delivered as the honest
-not-live-ready pattern: the preflight (2026-12-08,
-[docs/tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md](../../tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md))
-found **no upstream overview read contract** — the complete kubernaut main
-console read surface is policies/context, policy scope, managed resources,
-workflows, audit lifecycle, clusters, remediation cases and executions.
-Design outcome (2026-12-08, design-owner ruling): **composition, not a new
-API** — the Overview presents recorded work by consuming the existing
-qualified per-surface reads as per-surface tiles (each honoring its own
-capability and failing closed on its own state); a dedicated overview
-endpoint was rejected as a duplicate/derivable API (kubernaut#2813, closed
-not-planned), and the fleet-dashboard epic
-[kubernaut#857](https://github.com/jordigilh/kubernaut/issues/857) is
-**deprecated** (console features live in this project; its KPI-card /
-health-grid / aggregated-metrics shape is not carried forward — those
-projections require their own authoritative sources and are not authorized
-by composition). The `overview` route now mounts a purpose-built
-OverviewScreen instead of the generic fallback: it renders the shared
-read-state presentation wired to a host-injected read seam
-(`OverviewReadOutcome`), and with no host read it fails closed to the honest
-pending-contract unavailable state naming kubernaut#857 as the coordination
-point — no fixture
-presentation, no invented live API, no adapter (there is no wire contract to
-adapt), no counts, no KPI or fleet-health claims, and no retry against
-nothing. Its explore surface is navigation only and topology-honest
-(#226 gate: managed resources whenever granted, clusters fleet-only, unknown
-names its unknown availability; local mode fabricates no cluster context per
-the #263/PR #266 no-token cluster_id model). A host-supplied read renders the
-full ConsoleReadState vocabulary with provenance, attention records verbatim,
-exact-identity case links only (never an invented workspace relationship),
-and is withdrawn by the uniform session fence while the session is
-unverified. The standalone host wires no overview read because none exists;
-when a console overview read contract is defined and frozen upstream, an
-adapter slots into the seam per the established pattern. Landing direction
-recorded in the decision ledger (N05): `/overview` becomes the intended
-post-login landing only when that read ships — until then the chat stays the
-landing, because an orientation screen that cannot orient must not be the
-front door.
+> **Rev 2 note:** the rev-1 delivery (a dedicated `OverviewReadOutcome` host
+> seam with a pending-upstream-contract state and no host read wired) was
+> superseded the same day by the design-owner composition ruling; only this
+> note is retained as the decision trail. The shipped behavior is rev 2.
+> The rev-1 preflight finding stands — no upstream overview read contract
+> existed, and the complete kubernaut main console read surface was
+> policies/context, policy scope, managed resources, workflows, audit
+> lifecycle, clusters, remediation cases and executions — which is what
+> motivated the composition ruling recorded in rev 2 and in N05.
 
 **Rev 2 (composition, same day):** the dedicated-seam design above was
 superseded by the design-owner composition ruling — no new overview API
@@ -133,7 +99,15 @@ read through the same host-injected investigations service the
 server rows render verbatim with provenance and explicit not-recorded
 markers, the loaded page is never a total, exact-identity case links only,
 no client-side attention filtering, and no counts/KPI/health claims.
-Without a host service the honest not-live-ready state renders. The N05
+Without a host service the honest not-live-ready state renders — no fixture
+presentation and no retry against nothing. Its explore surface is
+navigation only and topology-honest (#226 gate: managed resources whenever
+granted, clusters fleet-only, unknown names its unknown availability; local
+mode fabricates no cluster context per the #263/PR #266 no-token cluster_id
+model). Retry is offered only for unavailable outcomes (service-declared or
+a failed read, matching the cross-screen investigations/settings contract)
+while a service is wired — never for denied/missing, and never when no
+service is wired. The N05
 landing gate is satisfied by this composition; the route switch itself is
 a separate decision.
 

@@ -22,7 +22,12 @@
 //   reader never fires;
 // - forbidden/missing/unavailable/empty withhold all row data (AC-6);
 //   provenance renders only on data-bearing statuses (AU-6);
-// - retry exists only for a service-declared unavailable read;
+// - retry is offered only while a host service is wired, and only for
+//   unavailable outcomes — service-declared or a failed read (an explicit,
+//   user-initiated refetch, matching the cross-screen investigations and
+//   settings contract; #171's no-replay rule concerns write results, not
+//   reads). Denied and missing never retry, and no service means nothing
+//   to retry against;
 // - without a host-supplied service the screen keeps the honest
 //   not-live-ready state — never a fixture presentation;
 // - the session fence above this screen (the service-level

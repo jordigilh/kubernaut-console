@@ -142,7 +142,7 @@ describe("UT-CONSOLE-171-OVERVIEW: recorded-work tile read-state matrix", () => 
     }
   });
 
-  it("renders the honest unavailable with retry for a service-declared unavailable read, and fails closed on a rejected read", async () => {
+  it("renders the honest unavailable with retry (service-declared or failed read) and refetches on retry", async () => {
     const readList = vi.fn().mockResolvedValue({ status: "unavailable", message: "Source offline." } satisfies InvestigationListRead);
     renderScreen({ readInvestigations: service(readList) });
     await waitFor(() => expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible());
@@ -150,9 +150,17 @@ describe("UT-CONSOLE-171-OVERVIEW: recorded-work tile read-state matrix", () => 
     fireEvent.click(screen.getByRole("button", { name: "Retry Recorded remediation work" }));
     await waitFor(() => expect(readList).toHaveBeenCalledTimes(2));
     cleanup();
-    renderScreen({ readInvestigations: service(vi.fn().mockRejectedValue(new Error("boom"))) });
+    // A rejected read synthesizes the unavailable outcome; retry is still
+    // offered (an explicit, user-initiated refetch — the cross-screen
+    // investigations/settings contract) and refetches.
+    const rejected = vi.fn().mockRejectedValue(new Error("boom"));
+    renderScreen({ readInvestigations: service(rejected) });
     await waitFor(() => expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible());
     expect(screen.getByText("The read failed.")).toBeVisible();
+    const retry = screen.getByRole("button", { name: "Retry Recorded remediation work" });
+    expect(retry).toBeVisible();
+    fireEvent.click(retry);
+    await waitFor(() => expect(rejected).toHaveBeenCalledTimes(2));
   });
 
   it("renders no case link for a row id outside the conservative identifier shape (exact identity)", async () => {
