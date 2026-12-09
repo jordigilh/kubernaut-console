@@ -46,9 +46,12 @@ describe("chat surface paired light/dark theming (#270)", () => {
   });
 
   it("follows the OS color scheme when the chat is embedded without the shell", () => {
-    expect(css).toMatch(
-      /@media \(prefers-color-scheme: dark\)[\s\S]*?\.kn-chat\s*\{[^}]*--kn-chat-bg:\s*#182334;[^}]*color-scheme:\s*dark;/,
-    );
+    // The match is bounded to the media block's own braces (one nesting
+    // level) so it cannot cross the closing brace and pass via the later
+    // explicit dark-shell rule.
+    const osDark = css.match(/@media \(prefers-color-scheme: dark\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/);
+    expect(osDark).not.toBeNull();
+    expect(osDark![1]).toMatch(/\.kn-chat\s*\{[^}]*--kn-chat-bg:\s*#182334;[^}]*color-scheme:\s*dark;/);
   });
 
   it("keeps every theme-relevant chat rule on chat-scoped tokens, not the standalone :root palette", () => {

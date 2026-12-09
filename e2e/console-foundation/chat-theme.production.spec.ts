@@ -32,25 +32,30 @@ test("E2E-CONSOLE-270-001: the chat surface follows the shell theme without remo
   const shell = page.locator(".kn-foundation");
   await expect(shell).toHaveAttribute("data-theme", "light");
 
-  // The chat panel renders the light paired surface.
+  // The chat panel renders the light paired surface. The element handle (not
+  // a locator, which re-resolves to whatever currently matches) and the
+  // composer draft are captured up front so a theme flip that REPLACED the
+  // chat subtree would fail the identity/value checks below.
   const chat = page.locator(".kn-chat");
   await expect(chat).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  const chatNode = await chat.elementHandle();
+  expect(chatNode).not.toBeNull();
+  await composer.fill("theme qualification prompt");
+  await expect(composer).toHaveValue("theme qualification prompt");
 
-  // Flip to dark: the SAME element handle must stay attached through the
-  // toggle — theming must not re-initialize the chat.
+  // Flip to dark: the SAME DOM node must stay connected through the toggle —
+  // theming must not re-initialize the chat.
   await page.getByRole("button", { name: "Switch to dark theme" }).click();
   await expect(shell).toHaveAttribute("data-theme", "dark");
   await expect(chat).toHaveCSS("background-color", "rgb(24, 35, 52)");
-  await expect(chat).toBeAttached();
-
-  // The composer still accepts input on the themed surface.
-  await composer.fill("theme qualification prompt");
+  expect(await chatNode!.evaluate((el) => el.isConnected)).toBe(true);
+  // The composer draft survives the first flip: the textarea was not re-created.
   await expect(composer).toHaveValue("theme qualification prompt");
 
   // Flip back to light: the paired surface restores, still without remount.
   await page.getByRole("button", { name: "Switch to light theme" }).click();
   await expect(shell).toHaveAttribute("data-theme", "light");
   await expect(chat).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  // The draft survives the round trip: the textarea was never re-created.
+  expect(await chatNode!.evaluate((el) => el.isConnected)).toBe(true);
   await expect(composer).toHaveValue("theme qualification prompt");
 });
