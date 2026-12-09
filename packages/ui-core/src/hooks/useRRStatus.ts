@@ -13,13 +13,33 @@ export interface UseRRStatusResult {
   statusConnection: StatusConnection;
   statusMetadata: Record<string, unknown> | undefined;
   isTerminal: boolean;
+  /**
+   * True once the stream delivered a phase that can only follow a workflow
+   * selection (AwaitingApproval/Executing/Verifying). A terminal RR alone is
+   * NOT proof anything was executed — discovery failure or an unmatched
+   * interactive session also completes the RR with nothing executed — so
+   * callers gating decision controls need this observed-progression signal.
+   */
+  sawExecutionPhase: boolean;
 }
+
+const EXECUTION_PHASES: Set<RRPhase> = new Set(["AwaitingApproval", "Executing", "Verifying"]);
 
 export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
   const [statusPhase, setStatusPhase] = useState<RRPhase | undefined>(undefined);
   const [statusConnection, setStatusConnection] = useState<StatusConnection>("idle");
   const [statusMetadata, setStatusMetadata] = useState<Record<string, unknown> | undefined>(undefined);
   const [isTerminal, setIsTerminal] = useState(false);
+  // The observation is scoped to the RR it was made on: a single state
+  // object makes the rrId transition atomic, and the exposed value is
+  // derived during render — otherwise the first render after an rrId
+  // change briefly exposes the PREVIOUS RR's observation (CodeRabbit,
+  // PR #286: RR A's AwaitingApproval disabled RR B's fresh decision card,
+  // and WorkflowCards latches `executed` from actionTaken on mount).
+  const [executionObserved, setExecutionObserved] = useState<{ rrId?: string; value: boolean }>({ value: false });
+  const rrIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => { rrIdRef.current = rrId; }, [rrId]);
+  const sawExecutionPhase = executionObserved.value && executionObserved.rrId === rrId;
   const abortRef = useRef<AbortController | null>(null);
   const prevRrIdRef = useRef<string | undefined>(undefined);
   const terminalRef = useRef(false);
@@ -34,6 +54,7 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
     setStatusPhase(phase);
     setStatusMetadata(metadata);
     setStatusConnection("connected");
+    if (EXECUTION_PHASES.has(phase)) setExecutionObserved({ rrId: rrIdRef.current, value: true });
   }, [lifecycle]);
 
   const handleTerminal = useCallback((_phase: RRPhase) => {
@@ -73,6 +94,7 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
         setStatusMetadata(undefined);
         setIsTerminal(false);
         setStatusConnection("idle");
+        setExecutionObserved({ value: false });
         terminalRef.current = false;
         prevRrIdRef.current = undefined;
       }
@@ -84,6 +106,7 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
       setStatusMetadata(undefined);
       setIsTerminal(false);
       setStatusConnection("idle");
+      setExecutionObserved({ value: false });
       terminalRef.current = false;
       everConnectedRef.current = false;
     }
@@ -132,7 +155,7 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
     };
   }, [rrId, handlePhaseChange, handleError, handleTerminal, handleNotFound, handleReconnecting, configCtx, authCtx, lifecycle]);
 
-  return { statusPhase, statusConnection, statusMetadata, isTerminal };
+  return { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase };
 }
 
 async function mockStatusStream(
