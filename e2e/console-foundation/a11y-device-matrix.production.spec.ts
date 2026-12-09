@@ -487,6 +487,11 @@ test.describe("contrast and color-vision across paired themes", () => {
       const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
       expect(serious).toEqual([]);
       await page.getByRole("link", { name: "Chat", exact: true }).click();
+      // Measure the welcome state itself before the seeded conversation
+      // replaces it, so both operator-facing presentations are gated. The
+      // heading check makes the pass meaningful: without it an empty chat
+      // would satisfy the scan vacuously.
+      await expect(page.getByRole("heading", { name: "Kubernaut Agent" })).toBeVisible();
       // Un-hiding the chat restarts entrance animations (.kn-fade-in) at
       // opacity 0; measuring contrast mid-fade reports blended (washed-out)
       // colors. Wait until every fade-in descendant has settled at full
@@ -510,10 +515,13 @@ test.describe("contrast and color-vision across paired themes", () => {
       // #270: the chat surface is theme-paired, so the dark run must measure
       // the dark chat, not the old theme-invariant light panel. Seeding a
       // mock conversation also surfaces what the welcome state never shows —
-      // user bubble, thinking panel, phase indicator, agent bubble and CTA —
-      // which is what an operator actually reads. The message must avoid the
-      // mock's remediation triggers ("use " / "git-revert",
-      // a2a-mock.ts:87) so the investigation branch streams to its CTA.
+      // user bubble, thinking panel, phase indicator, and the RCA/workflow
+      // cards the seeded payload renders. The message must avoid the mock's
+      // remediation triggers ("use " / "git-revert", a2a-mock.ts:87) so the
+      // investigation branch streams to its terminal cards. The plain agent
+      // bubble and CTA only render for workflow-only artifacts
+      // (AgentBubble.tsx); their token wiring is pinned at unit tier
+      // (theme-contrast.css.test.ts) rather than seeded here.
       const composer = page.getByRole("textbox", { name: /type your message/i });
       await composer.fill("why is the web frontend crashing?");
       await composer.press("Enter");

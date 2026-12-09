@@ -64,7 +64,7 @@ describe("chat surface paired-theme tokens (#270)", () => {
     // Approval-console precedent: OS-preference dark block plus explicit
     // .kn-foundation[data-theme] blocks (specificity 0,3,0 beats the media
     // block's 0,1,0), so a dark-OS session under a light shell stays light.
-    expect(chat).toMatch(/\.kn-chat\s*\{[^}]*--kn-chat-accent-soft:\s*#F0FDFA/);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-accent-soft:\s*#F0FDFA/m);
     expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-accent-soft:\s*#153C43/);
     expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-accent-soft:\s*#F0FDFA/);
     expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-accent-soft:\s*#153C43/);

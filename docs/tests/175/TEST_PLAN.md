@@ -42,9 +42,11 @@ Matrix dimensions and the surfaces they qualify:
    `.kn-foundation[data-theme]` blocks, approval-console precedent), closing
    the original scope limit where the dark-theme chat run re-measured a
    theme-invariant light panel; 030's chat pass now also seeds a mock
-   conversation so bubbles, thinking panel, phase indicator and CTA are
-   measured, not just the welcome state. Message-surface token wiring is
-   additionally pinned at unit tier (`theme-contrast.css.test.ts`).
+   conversation so the user bubble, thinking panel, phase indicator and
+   RCA/workflow cards are measured, not just the welcome state. The plain
+   agent bubble and CTA render only for workflow-only artifacts, so their
+   token wiring is additionally pinned at unit tier
+   (`theme-contrast.css.test.ts`).
    Forced-colors (Windows High Contrast) emulation keeps
    primary content and controls rendered with a visible, non-blank computed
    style (031); status/meaning is never conveyed by color alone

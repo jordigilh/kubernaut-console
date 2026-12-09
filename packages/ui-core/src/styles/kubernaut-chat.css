@@ -37,6 +37,23 @@
   --kn-text-dim: #A3A6A9;
   --kn-font-display: "Red Hat Display", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --kn-font-body: "Red Hat Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* #270: light defaults for the new chat accent tokens, so components
+     rendered outside .kn-chat (Storybook's bare AgentBubble/WelcomeState/
+     ThinkingPanel stories) keep their light styling. The .kn-chat blocks
+     below re-scope these per theme; they resolve to the same light values
+     inside the light-theme chat. */
+  --kn-chat-accent-soft: #F0FDFA;
+  --kn-chat-accent-strong: #00838F;
+  --kn-chat-accent-deep: #006064;
+  --kn-chat-link: #006064;
+  --kn-chat-link-hover: #003D42;
+  --kn-chat-danger-bg: #FEF2F2;
+  --kn-chat-danger: #B91C1C;
+  --kn-chat-welcome-heading: #1f2937;
+  --kn-chat-welcome-body: #6b7280;
+  --kn-chat-welcome-hover: rgba(255, 255, 255, 0.7);
+  --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
+  --kn-chat-scroll-thumb: #D1D5DB;
 }
 
 /* #270 paired light/dark chat-surface tokens. Light defaults live on .kn-chat
@@ -106,7 +123,7 @@
     --kn-chat-danger: #FF9A9A;
     --kn-chat-welcome-heading: #E8F0F9;
     --kn-chat-welcome-body: #A5B5CA;
-    --kn-chat-welcome-hover: rgba(226, 240, 249, 0.12);
+    --kn-chat-welcome-hover: rgba(226, 240, 249, 0.06);
     --kn-chat-welcome-icon-bg: rgba(77, 208, 205, 0.14);
     --kn-chat-scroll-thumb: #46586E;
   }
@@ -162,7 +179,7 @@
   --kn-chat-danger: #FF9A9A;
   --kn-chat-welcome-heading: #E8F0F9;
   --kn-chat-welcome-body: #A5B5CA;
-  --kn-chat-welcome-hover: rgba(226, 240, 249, 0.12);
+  --kn-chat-welcome-hover: rgba(226, 240, 249, 0.06);
   --kn-chat-welcome-icon-bg: rgba(77, 208, 205, 0.14);
   --kn-chat-scroll-thumb: #46586E;
 }
