@@ -110,7 +110,11 @@ exact-identity case links only (never an invented workspace relationship),
 and is withdrawn by the uniform session fence while the session is
 unverified. The standalone host wires no overview read because none exists;
 when a console overview read contract is defined and frozen upstream, an
-adapter slots into the seam per the established pattern.
+adapter slots into the seam per the established pattern. Landing direction
+recorded in the decision ledger (N05): `/overview` becomes the intended
+post-login landing only when that read ships — until then the chat stays the
+landing, because an orientation screen that cannot orient must not be the
+front door.
 
 PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
 addenda to the `policies.context` mount: (1) adapter hardening — semantic
