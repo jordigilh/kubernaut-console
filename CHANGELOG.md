@@ -13,10 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   #171; the chat has its own destination at `/chat`, still reachable in one
   interaction from the shell header on every route. The chat's
   auth/transport/session pipeline is unchanged: it stays mounted and hidden
-  across route changes (no second transport, no iframe). While the session
-  is unverified, the landing route renders the session surface with its
-  sign-in path — never the Overview with data. Browser Back/Forward and
-  direct links keep exact-match semantics.
+  across route changes (no second transport, no iframe). Before the first
+  successful verification, the landing route renders the session surface
+  with its sign-in path — never the Overview with data. After a verified
+  session is later fenced (e.g. a cross-tab sign-out), the chat stays
+  mounted and the Overview withdraws its rows through the existing
+  session fence. Browser Back/Forward and direct links keep exact-match
+  semantics.
 - **Console Overview screen (#171, composition design):** the `/overview`
   production route now mounts a purpose-built operational Overview screen
   that composes the existing qualified per-surface reads — no new overview
