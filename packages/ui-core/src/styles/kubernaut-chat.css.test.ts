@@ -12,11 +12,18 @@ import { resolve } from "node:path";
 const css = readFileSync(resolve(process.cwd(), "src/styles/kubernaut-chat.css"), "utf8");
 
 describe("chat surface paired light/dark theming (#270)", () => {
-  it("scopes the chat theme tokens to .kn-chat so the shell palette is never shadowed", () => {
-    // The chat defines its own presentation tokens on its own subtree; a
-    // :root-level chat token would leak into the shell's surfaces.
-    expect(css).toMatch(/\.kn-chat\s*\{[^}]*--kn-chat-bg:\s*#fff;/);
-    expect(css).not.toMatch(/:root\s*\{[^}]*--kn-chat-/);
+  it("defines namespaced chat tokens with light defaults and never redefines the shell's token names", () => {
+    // Chat components also render standalone (Storybook, isolated embedding),
+    // so the light defaults live at :root under --kn-chat-* names; the
+    // namespace cannot shadow the shell's own --kn-surface/--kn-text/--kn-
+    // border tokens, and the dark re-maps stay scoped to .kn-chat
+    // descendants (never a bare :root override).
+    expect(css).toMatch(/:root\s*\{[^}]*--kn-chat-bg:\s*#fff;/);
+    // The pre-existing standalone palette above keeps its own --kn-* names;
+    // the #270 dark re-maps must stay in the --kn-chat-* namespace so they
+    // never shadow the shell's tokens for chat descendants.
+    expect(css).not.toMatch(/\.kn-foundation\[data-theme="dark"\] \.kn-chat\s*\{[^}]*--kn-(?!chat-)/);
+    expect(css).not.toMatch(/@media \(prefers-color-scheme: dark\)\s*\{[^@]*?:root\s*\{/);
   });
 
   it("themes the chat shell surface through tokens instead of literal white", () => {

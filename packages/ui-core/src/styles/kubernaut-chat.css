@@ -42,11 +42,13 @@
 /* #270 paired chat theming: the chat surface follows the shell's data-theme.
    The tokens below are the light defaults (byte-equal to the previous literal
    values, so light rendering is unchanged); the blocks at the end of this
-   file re-map them for the dark theme. They are scoped to .kn-chat — not
-   :root — so the shell's own --kn-* tokens and the standalone :root palette
-   above are never shadowed outside the chat subtree. Precedent:
-   approval-console.css (#175). */
-.kn-chat {
+   file re-map them for the dark theme. They live at :root — not only on
+   .kn-chat — because chat components also render standalone (Storybook,
+   isolated embedding) and must resolve their tokens there; the --kn-chat-*
+   names cannot shadow the shell's own --kn-* tokens (distinct names). The
+   dark re-maps stay scoped to .kn-chat descendants so a standalone component
+   never goes dark on its own. Precedent: approval-console.css (#175). */
+:root {
   --kn-chat-bg: #fff;
   --kn-chat-border: #EBEBEB;
   --kn-chat-surface-secondary: #F9FAFB;
@@ -72,7 +74,6 @@
   --kn-chat-hover-overlay: rgba(255, 255, 255, 0.7);
   --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
   --kn-chat-scrollbar-thumb: #D1D5DB;
-  color-scheme: light;
 }
 
 .kn-chat *:focus-visible {
