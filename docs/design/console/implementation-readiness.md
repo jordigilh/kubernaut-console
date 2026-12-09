@@ -153,11 +153,11 @@ Coverage: UT (route resolution incl. the retired path, hook resolution,
 ConsoleApp landing/chat/session-surface composition at `/` and `/chat`,
 one-interaction return path without remount) and the production e2e lane
 (post-login landing, chat reachability, Back/direct-link semantics,
-retired-path 404, session fence unaffected). The unverified-landing
-invariant (session surface, never the Overview with data) is proven at
-UT level with the exact fenced/verifying snapshot shapes; the production
-lane has no session-mock seam (no oauth2 proxy fronts it), so it is not
-re-proven there.
+retired-path 404, fail-closed read honesty on the landing). The
+unverified-landing invariant (session surface, never the Overview with
+data) is proven at UT level with the exact fenced/verifying snapshot
+shapes; the production lane has no session-mock seam (no oauth2 proxy
+fronts it), so it is not re-proven there.
 
 
 PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
