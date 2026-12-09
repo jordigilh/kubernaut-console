@@ -93,7 +93,7 @@ test.beforeEach(async ({ page }) => {
 test.describe("keyboard navigation and focus behavior", () => {
   test("E2E-CONSOLE-175-001: tab traversal reaches shell, chat and composer with visible focus indicators", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.goto("/");
+    await page.goto("/chat");
     const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
 
@@ -166,7 +166,7 @@ test.describe("keyboard navigation and focus behavior", () => {
   test("E2E-CONSOLE-175-006: phone-width tab traversal shows a focus indicator on every stop", async ({ page }) => {
     await stubWorkflows(page, [contractRecord()]);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/");
+    await page.goto("/chat");
     await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
     // Derive the bound from the actual in-page tabbable count so the sweep
     // provably covers the whole order (plus wrap-around slack). Assumptions:
@@ -306,7 +306,7 @@ test.describe("zoom and responsive widths", () => {
       test(`E2E-CONSOLE-175-010: ${theme} ${width}px chat and catalog reflow without document overflow`, async ({ page }) => {
         await stubWorkflows(page, [contractRecord()]);
         await page.setViewportSize({ width, height: 844 });
-        await page.goto("/");
+        await page.goto("/chat");
         if (theme === "dark") await page.getByRole("button", { name: "Switch to dark theme" }).click();
         await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
         await noDocumentOverflow(page);
@@ -433,7 +433,7 @@ test.describe("virtual keyboard at phone widths", () => {
     // A soft keyboard covers roughly half a phone viewport; the geometry the
     // app must keep is the composer inside the remaining visual space.
     await page.setViewportSize({ width: 390, height: 375 });
-    await page.goto("/");
+    await page.goto("/chat");
     const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
     await composer.click();

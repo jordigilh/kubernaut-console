@@ -31,14 +31,20 @@ const P = (screenId: ConsoleScreenId, path: string): RoutePattern => ({
 // Order matters only for readability; matching below sorts by specificity
 // (more segments first, then more literal segments first) so `/approvals`
 // never shadows `/approvals/review/:requestId`.
+// N05: /overview is the post-login landing route and the chat has its own
+// destination at /chat (the route switch PR for decision N05; composition
+// shipped in PR #282). The pre-N05 /overview path is retired exactly the way
+// #233 retired /policies/approval: no alias, no redirect — exact-match
+// fail-closed routing hard-404s it so every path keeps one deterministic
+// meaning (design-and-navigation.md: one canonical set of destinations).
 const patterns: readonly RoutePattern[] = [
-  P("chat", "/"),
+  P("chat", "/chat"),
+  P("overview", "/"),
   P("approvals.inbox", "/approvals"),
   P("approvals.review", "/approvals/review/:requestId"),
   P("investigations.list", "/investigations"),
   P("investigations.case", "/investigations/case/:caseId"),
   P("investigations.workspace", "/investigations/workspace/:rrId"),
-  P("overview", "/overview"),
   P("workflows.catalog", "/workflows"),
   P("workflows.detail", "/workflows/:workflowId"),
   P("workflows.executions", "/executions"),

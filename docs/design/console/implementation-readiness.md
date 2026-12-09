@@ -111,6 +111,55 @@ service is wired. The N05
 landing gate is satisfied by this composition; the route switch itself is
 a separate decision.
 
+### N05 landing route switch: scoped amendment (rev 1)
+
+The route switch itself is this scoped change, separate from the #171
+composition (which stays closed). The production route table now resolves
+`/` to `overview` and `/chat` to `chat` (the chat's own destination, per
+N05's contemplated shapes). The pre-N05 `/overview` path is retired with a
+hard 404 exactly the way #233 retired `/policies/approval` — no alias, no
+redirect — so every path keeps one deterministic exact-match meaning and
+`formatConsoleRoute("overview")` emits the single canonical `/`.
+
+Scope and invariants, all verified by tests:
+
+- **Chat pipeline untouched (O01/O02):** the chat still mounts only after
+  App-level verification (#163) through the same host slot; a view change
+  keeps hiding it, never disposing it — no second transport, no iframe. The
+  shell header Chat link points at `/chat` (formatted via
+  `formatConsoleRoute("chat")`), so the conversation stays reachable in one
+  interaction from every route, with the plain-click/new-tab semantics
+  preserved.
+- **Landing honesty (AU-6/AC-6, N03):** the landing is the Overview for
+  *verified* sessions. While the chat slot is empty (pre-verification), the
+  landing route renders the session surface (`LiveApprovalsSessionState`)
+  with its sign-in path — the same surface `/chat` renders — never the
+  Overview with data. Once verified, the Overview renders through the
+  existing renderer with the #249/#252 session fence and the #171
+  service-level auth fence plus tile-level cross-tab sign-out subscription
+  unchanged. N03 presentation visibility is never authorization; the
+  Overview's own access gate is untouched.
+- **Exact-match semantics (ASVS V4/V14 fail-closed):** unknown and retired
+  paths 404 honestly; Back/Forward, direct links and new tabs keep normal
+  browser semantics on both `/` and `/chat`.
+- **A11y contract:** route-change focus management is unchanged; the
+  production device-matrix lane re-proves focus-on-route-change from the
+  landing and tabbability/reflow on `/chat`; hidden-chat tabbability and
+  routed-screen reflow stay proven on the routed screens (`/workflows`),
+  and the production overview spec proves the chat slot is attached and
+  hidden on the landing itself.
+
+Coverage: UT (route resolution incl. the retired path, hook resolution,
+ConsoleApp landing/chat/session-surface composition at `/` and `/chat`,
+one-interaction return path without remount) and the production e2e lane
+(post-login landing, chat reachability, Back/direct-link semantics,
+retired-path 404, fail-closed read honesty on the landing). The
+unverified-landing invariant (session surface, never the Overview with
+data) is proven at UT level with the exact fenced/verifying snapshot
+shapes; the production lane has no session-mock seam (no oauth2 proxy
+fronts it), so it is not re-proven there.
+
+
 PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
 addenda to the `policies.context` mount: (1) adapter hardening — semantic
 calendar/clock validation of every RFC 3339 timestamp field (impossible

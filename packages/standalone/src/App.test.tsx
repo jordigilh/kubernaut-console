@@ -109,7 +109,8 @@ vi.mock("@kubernaut/ui-core", () => ({
   NotLiveReadyScreen: () => null,
   // #113: the Workflows catalog renderer must exist for ConsoleApp's import.
   WorkflowsPage: () => null,
-  formatConsoleRoute: () => "/",
+  formatConsoleRoute: () => "/chat",
+  plainClick: () => true,
   sectionForScreen: () => undefined,
   sectionScreens: {
     approvals: "approvals.inbox",
@@ -123,7 +124,7 @@ vi.mock("@kubernaut/ui-core", () => ({
   },
   useConsoleRoute: () => ({
     route: { screenId: "chat" as const, params: {}, query: {} },
-    location: { pathname: "/", search: "" },
+    location: { pathname: "/chat", search: "" },
     navigate: () => {},
   }),
 }));

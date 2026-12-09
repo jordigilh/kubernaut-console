@@ -9,7 +9,7 @@ const ALL: NavigationId[] = ["approvals", "investigations", "overview", "workflo
 const HREFS: Partial<Record<NavigationId, string>> = {
   approvals: "/approvals",
   investigations: "/investigations",
-  overview: "/overview",
+  overview: "/",
   workflows: "/workflows",
   resources: "/resources",
   clusters: "/clusters",

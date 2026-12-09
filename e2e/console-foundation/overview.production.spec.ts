@@ -1,14 +1,17 @@
 import { expect, test, type Route } from "@playwright/test";
 
 // Cross-stack validation for the #171 remaining scope (operational Overview,
-// composition design) against the real standalone app (production entrypoint,
-// real ConsoleApp routing). The recorded-work tile consumes the same
-// kubernaut#2763 case-list read the /investigations screens use through the
-// host investigations service, so this lane mocks the frozen-contract surface
-// and proves: the composed tile renders server rows verbatim with
+// composition design) and the N05 route switch against the real standalone
+// app (production entrypoint, real ConsoleApp routing). The recorded-work tile
+// consumes the same kubernaut#2763 case-list read the /investigations screens
+// use through the host investigations service, so this lane mocks the
+// frozen-contract surface and proves: the post-login landing ("/", N05)
+// renders the composed Overview with the chat mounted and hidden; the
+// composed tile renders server rows verbatim with
 // provenance, exact-identity case links and no totals; the honest states
 // fail closed (unrouted backend ⇒ unavailable with retry, never fixture
-// data); and no dashboard aggregate, KPI or fleet-health claim renders
+// data); the retired /overview path hard-404s with no silent redirect; and
+// no dashboard aggregate, KPI or fleet-health claim renders
 // (AU-6 read honesty, AC-6/AC-12, ASVS V4/V14).
 
 const CASES = "/api/v1/console/remediation-cases";
@@ -43,10 +46,16 @@ test.beforeEach(({ page }) => {
   page.route("**/api/**", (route) => fulfill(route, 503, { state: "unavailable", message: "unrouted" }));
 });
 
-test("direct link to /overview renders the composed recorded-work tile from the contract", async ({ page }) => {
+test("the N05 post-login landing at / renders the composed recorded-work tile from the contract", async ({ page }) => {
   await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
-  await page.goto("/overview");
+  await page.goto("/");
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  // N05/O02: the chat stays mounted at its hidden slot on the landing route
+  // — a view change is not cancellation — and stays reachable in one
+  // interaction from the shell header.
+  const chatSlot = page.locator(".kn-console-chat[hidden]");
+  await expect(chatSlot).toBeAttached();
+  await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveAttribute("href", "/chat");
   // Server rows render verbatim with provenance (AU-6).
   await expect(page.getByText("HighErrorRate · warning")).toBeVisible();
   await expect(page.getByText("RCA target: Deployment/api-server")).toBeVisible();
@@ -59,8 +68,29 @@ test("direct link to /overview renders the composed recorded-work tile from the 
   await expect(page.locator("[data-screen=overview]")).toHaveAttribute("data-live", "true");
 });
 
-test("an unreachable backend fails closed to the honest unavailable state with retry", async ({ page }) => {
+test("the chat is reachable from the landing in one interaction and Back returns to the Overview", async ({ page }) => {
+  await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Chat", exact: true }).click();
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
+  // Normal browser Back semantics: the landing route is an exact history
+  // entry, and returning re-renders the Overview.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+});
+
+test("the retired /overview path hard-404s with no silent redirect (N05, #233 precedent)", async ({ page }) => {
   await page.goto("/overview");
+  await expect(page.getByRole("heading", { name: /not found/i })).toBeVisible();
+  // The chat stays mounted (O02) even on the unknown route.
+  await expect(page.locator(".kn-console-chat[hidden]")).toBeAttached();
+});
+
+test("an unreachable backend fails closed to the honest unavailable state with retry", async ({ page }) => {
+  await page.goto("/");
   await expect(page.getByText("Recorded remediation work: Unavailable")).toBeVisible();
   // Honest failure with a retry affordance — never fixture data, never a
   // fabricated empty list.
@@ -70,13 +100,13 @@ test("an unreachable backend fails closed to the honest unavailable state with r
 
 test("the overview claims no aggregate, KPI or health", async ({ page }) => {
   await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
-  await page.goto("/overview");
+  await page.goto("/");
   await expect(page.getByText(/No dashboard aggregate, live capacity, success-rate trend, fleet health or urgency count/i)).toBeVisible();
 });
 
 test("the explore surface is navigation only and topology-honest under unknown topology", async ({ page }) => {
   await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
-  await page.goto("/overview");
+  await page.goto("/");
   await expect(page.getByRole("link", { name: "Open managed resources" })).toHaveAttribute("href", "/resources");
   // Unknown topology names its unknown fleet availability; no cluster link.
   await expect(page.getByText("Fleet registry availability: unknown")).toBeVisible();
@@ -86,12 +116,12 @@ test("the explore surface is navigation only and topology-honest under unknown t
 
 test("SPA navigation from the overview reaches the managed-resources screen and Back returns", async ({ page }) => {
   await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
-  await page.goto("/overview");
+  await page.goto("/");
   await page.getByRole("link", { name: "Open managed resources" }).click();
   await expect(page).toHaveURL(/\/resources$/);
   await expect(page.getByRole("heading", { name: "Managed resources", level: 1 })).toBeVisible();
-  // Scoped return: normal browser Back returns to the overview screen.
+  // Scoped return: normal browser Back returns to the landing Overview.
   await page.goBack();
-  await expect(page).toHaveURL(/\/overview$/);
+  await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 });
