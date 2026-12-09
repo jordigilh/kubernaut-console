@@ -1210,14 +1210,14 @@ export function ChatPresenter() {
         <div className="kn-modal-backdrop" onClick={() => setClearConfirmOpen(false)}>
           <div className="kn-modal" onClick={(e) => e.stopPropagation()}>
             <h2>Start new conversation?</h2>
-            <p style={{ fontSize: "0.75rem", color: "var(--kn-text-secondary)", marginBottom: "1rem" }}>
+            <p style={{ fontSize: "0.75rem", color: "var(--kn-chat-text-secondary)", marginBottom: "1rem" }}>
               Current history will be cleared. This cannot be undone.
             </p>
             <div style={{ display: "flex", gap: "0.5rem", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 onClick={() => setClearConfirmOpen(false)}
-                style={{ padding: "0.375rem 0.75rem", borderRadius: "0.375rem", border: "1px solid var(--kn-border)", fontSize: "0.75rem", color: "var(--kn-text-secondary)", background: "none", cursor: "pointer" }}
+                style={{ padding: "0.375rem 0.75rem", borderRadius: "0.375rem", border: "1px solid var(--kn-chat-border)", fontSize: "0.75rem", color: "var(--kn-chat-text-secondary)", background: "none", cursor: "pointer" }}
               >
                 Cancel
               </button>

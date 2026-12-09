@@ -45,6 +45,9 @@ describe("chat composer keyboard focus indicator (#175)", () => {
     // bounded to their block so a sibling rule with the same declaration
     // cannot satisfy them.
     expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\] textarea:focus-visible\s*\{[^}]*outline: none !important;/);
-    expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\]:focus-within\s*\{[^}]*outline: 2px solid var\(--kn-teal-600\);/);
+    // #270: the ring color moved to the chat-scoped --kn-chat-focus token so
+    // the paired dark theme re-maps it (light #0097A7 / dark #4DD0CD) while
+    // the ring itself stays visible in both themes.
+    expect(chat).toMatch(/\.kn-chat \[data-focus-delegate\]:focus-within\s*\{[^}]*outline: 2px solid var\(--kn-chat-focus\);/);
   });
 });

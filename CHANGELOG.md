@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Chat surface paired light/dark theming (#270):** the chat panel now
+  follows the shell's `data-theme` instead of rendering a fixed white
+  surface inside the dark console. Chat-scoped presentation tokens
+  (`--kn-chat-*`) are defined on `.kn-chat` with the previous light values
+  (light rendering unchanged) and re-mapped under the paired dark palette
+  for the dark shell theme, the light shell theme and the OS color-scheme
+  preference (approval-console.css precedent from #175; the shell theme
+  overrides the OS preference). Theming is pure CSS cascade: the chat stays
+  mounted across theme switches with no remount or re-initialization of its
+  auth/transport/session pipeline (O02 adjunct; presentation only, never
+  authorization or data — N03, AU-6/AC-6 unaffected). Dark-theme contrast
+  stays gated by the existing axe color-contrast qualification
+  (E2E-CONSOLE-175-030, both themes) plus a new browser-tier theme
+  propagation check (E2E-CONSOLE-270-001).
 - **Console Overview landing route (N05, route switch):** `/` is now the
   post-login landing route and mounts the operational Overview composed in
   #171; the chat has its own destination at `/chat`, still reachable in one

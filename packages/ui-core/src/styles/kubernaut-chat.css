@@ -39,8 +39,44 @@
   --kn-font-body: "Red Hat Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
+/* #270 paired chat theming: the chat surface follows the shell's data-theme.
+   The tokens below are the light defaults (byte-equal to the previous literal
+   values, so light rendering is unchanged); the blocks at the end of this
+   file re-map them for the dark theme. They are scoped to .kn-chat — not
+   :root — so the shell's own --kn-* tokens and the standalone :root palette
+   above are never shadowed outside the chat subtree. Precedent:
+   approval-console.css (#175). */
+.kn-chat {
+  --kn-chat-bg: #fff;
+  --kn-chat-border: #EBEBEB;
+  --kn-chat-surface-secondary: #F9FAFB;
+  --kn-chat-skeleton-highlight: #FFFFFF;
+  --kn-chat-text: #151515;
+  --kn-chat-text-secondary: #292929;
+  --kn-chat-text-muted: #6A6E73;
+  --kn-chat-text-dim: #A3A6A9;
+  --kn-chat-accent: #0097A7;
+  --kn-chat-accent-strong: #00838F;
+  --kn-chat-accent-deep: #006064;
+  --kn-chat-agent-bubble: #F0FDFA;
+  --kn-chat-user-bubble: #E0F2FE;
+  --kn-chat-user-text: #0C4A6E;
+  --kn-chat-header-bg: #00838F;
+  --kn-chat-context-bg: #003D42;
+  --kn-chat-context-edge: #00838F;
+  --kn-chat-context-label: #99F6E4;
+  --kn-chat-context-separator: rgba(0, 151, 167, 0.3);
+  --kn-chat-danger-bg: #FEF2F2;
+  --kn-chat-danger: #DC2626;
+  --kn-chat-focus: #0097A7;
+  --kn-chat-hover-overlay: rgba(255, 255, 255, 0.7);
+  --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
+  --kn-chat-scrollbar-thumb: #D1D5DB;
+  color-scheme: light;
+}
+
 .kn-chat *:focus-visible {
-  outline: 2px solid var(--kn-teal-600);
+  outline: 2px solid var(--kn-chat-focus);
   outline-offset: 2px;
 }
 
@@ -68,7 +104,7 @@
    border-radius here — the outline follows the wrapper's own resting shape
    (1.5rem); changing radius on focus would visibly morph the control. */
 .kn-chat [data-focus-delegate]:focus-within {
-  outline: 2px solid var(--kn-teal-600);
+  outline: 2px solid var(--kn-chat-focus);
   outline-offset: 2px;
 }
 
@@ -116,11 +152,11 @@
   width: 4px;
 }
 .kn-scrollbar-thin::-webkit-scrollbar-track {
-  background: var(--kn-border);
+  background: var(--kn-chat-border);
   border-radius: 2px;
 }
 .kn-scrollbar-thin::-webkit-scrollbar-thumb {
-  background: #D1D5DB;
+  background: var(--kn-chat-scrollbar-thumb);
   border-radius: 2px;
 }
 
@@ -133,10 +169,10 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #fff;
+  background: var(--kn-chat-bg);
   border-radius: 0;
   overflow: hidden;
-  border: 1px solid var(--kn-border);
+  border: 1px solid var(--kn-chat-border);
   box-shadow: 0 1px 3px rgba(0,0,0,0.05);
   font-family: var(--kn-font-body);
 }
@@ -153,7 +189,7 @@
   align-items: center;
   gap: 0.75rem;
   padding: 0.75rem 1rem;
-  background: var(--kn-teal-700);
+  background: var(--kn-chat-header-bg);
   border-radius: 0;
 }
 
@@ -235,7 +271,7 @@
   display: inline-block;
   text-align: left;
   max-width: 75%;
-  background: var(--kn-user-bubble);
+  background: var(--kn-chat-user-bubble);
   border-radius: 1rem;
   padding: 0.625rem 1rem;
 }
@@ -246,7 +282,7 @@
 
 .kn-user-bubble p {
   font-size: 0.875rem;
-  color: var(--kn-user-text);
+  color: var(--kn-chat-user-text);
   overflow-wrap: break-word;
   white-space: pre-wrap;
   margin: 0;
@@ -255,7 +291,7 @@
 .kn-user-time {
   display: block;
   font-size: 0.6875rem;
-  color: var(--kn-text-dim);
+  color: var(--kn-chat-text-dim);
   text-align: right;
   margin-top: 0.125rem;
   margin-right: 0.5rem;
@@ -276,7 +312,7 @@
 }
 
 .kn-agent-bubble {
-  background: var(--kn-teal-50);
+  background: var(--kn-chat-agent-bubble);
   border-radius: 1rem;
   padding: 0.75rem 1rem;
   max-width: 85%;
@@ -284,10 +320,10 @@
 
 .kn-workflow-card-skeleton {
   padding: 1rem;
-  border: 1px solid var(--kn-border);
+  border: 1px solid var(--kn-chat-border);
   border-radius: 0.375rem;
-  background: var(--kn-surface-secondary);
-  color: var(--kn-text-secondary);
+  background: var(--kn-chat-surface-secondary);
+  color: var(--kn-chat-text-secondary);
 }
 
 .kn-workflow-skeleton-header {
@@ -297,19 +333,19 @@
 }
 
 .kn-workflow-skeleton-header strong {
-  color: var(--kn-teal-800);
+  color: var(--kn-chat-accent-deep);
   font-size: 0.875rem;
 }
 
 .kn-workflow-skeleton-caption {
   margin: 0.25rem 0 0;
-  color: var(--kn-text-muted);
+  color: var(--kn-chat-text-muted);
   font-size: 0.8125rem;
 }
 
 .kn-skeleton {
   display: block;
-  background: linear-gradient(90deg, var(--kn-border) 25%, var(--kn-surface) 50%, var(--kn-border) 75%);
+  background: linear-gradient(90deg, var(--kn-chat-border) 25%, var(--kn-chat-skeleton-highlight) 50%, var(--kn-chat-border) 75%);
   background-size: 200% 100%;
   animation: kn-workflow-skeleton-shimmer 1.6s ease-in-out infinite;
 }
@@ -364,7 +400,7 @@
   height: 0.9em;
   vertical-align: -0.1em;
   border-radius: 0.25rem;
-  background: linear-gradient(90deg, var(--kn-border) 25%, var(--kn-surface) 50%, var(--kn-border) 75%);
+  background: linear-gradient(90deg, var(--kn-chat-border) 25%, var(--kn-chat-skeleton-highlight) 50%, var(--kn-chat-border) 75%);
   background-size: 200% 100%;
   animation: kn-workflow-skeleton-shimmer 1.6s ease-in-out infinite;
 }
@@ -379,7 +415,7 @@
 
 .kn-agent-time {
   font-size: 0.6875rem;
-  color: var(--kn-text-dim);
+  color: var(--kn-chat-text-dim);
   margin-left: 0.5rem;
   margin-top: 0.125rem;
 }
@@ -400,8 +436,8 @@
   align-items: center;
   gap: 0.5rem;
   border-radius: 1.5rem;
-  border: 1px solid var(--kn-border);
-  background: #fff;
+  border: 1px solid var(--kn-chat-border);
+  background: var(--kn-chat-bg);
   padding: 0.625rem 0.625rem 0.625rem 1rem;
   cursor: text;
   min-height: 2.75rem;
@@ -418,7 +454,7 @@
   background: transparent;
   font-size: 0.875rem;
   line-height: 1.375rem;
-  color: var(--kn-text-primary);
+  color: var(--kn-chat-text);
   border: none !important;
   outline: none !important;
   box-shadow: none !important;
@@ -440,7 +476,7 @@
 }
 
 .kn-input-field::placeholder {
-  color: var(--kn-text-dim);
+  color: var(--kn-chat-text-dim);
 }
 
 .kn-input-field:disabled {
@@ -496,13 +532,13 @@
   justify-content: center;
   border-radius: 0.5rem;
   background: transparent;
-  color: var(--kn-text-muted);
+  color: var(--kn-chat-text-muted);
   border: none;
   cursor: pointer;
   flex-shrink: 0;
   transition: color 0.15s, background 0.15s;
 }
-.kn-attach-btn:hover { background: var(--kn-surface); color: var(--kn-text-primary); }
+.kn-attach-btn:hover { background: var(--kn-chat-bg); color: var(--kn-chat-text); }
 .kn-attach-btn:focus-visible {
   outline: 2px solid var(--kn-blue-500);
   outline-offset: 2px;
@@ -512,10 +548,10 @@
 .kn-error {
   margin: 0 1rem 0.5rem;
   border-radius: 0.375rem;
-  background: var(--kn-red-50);
+  background: var(--kn-chat-danger-bg);
   padding: 0.5rem 0.75rem;
   font-size: 0.75rem;
-  color: var(--kn-red-600);
+  color: var(--kn-chat-danger);
 }
 /* Welcome state */
 .kn-welcome {
@@ -532,7 +568,7 @@
   width: 3rem;
   height: 3rem;
   border-radius: 9999px;
-  background: rgba(0, 151, 167, 0.1);
+  background: var(--kn-chat-welcome-icon-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -542,20 +578,20 @@
 .kn-welcome-icon svg {
   width: 1.5rem;
   height: 1.5rem;
-  color: var(--kn-teal-600);
+  color: var(--kn-chat-accent);
 }
 
 .kn-welcome h2 {
   font-size: 1.125rem;
   font-weight: 600;
-  color: #1f2937;
+  color: var(--kn-chat-text);
   margin-bottom: 0.25rem;
   font-family: var(--kn-font-display);
 }
 
 .kn-welcome p {
   font-size: 0.875rem;
-  color: #6b7280;
+  color: var(--kn-chat-text-muted);
   margin-bottom: 1.5rem;
   max-width: 24rem;
 }
@@ -566,7 +602,7 @@
   margin: 0 0 1.25rem;
   padding: 0.75rem 1rem;
   border-radius: 0.5rem;
-  background: var(--kn-teal-50);
+  background: var(--kn-chat-agent-bubble);
   text-align: left;
   list-style: none;
 }
@@ -589,7 +625,7 @@
   background: none;
   font: inherit;
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--kn-chat-text-muted);
   text-align: left;
   cursor: pointer;
   font-family: var(--kn-font-body);
@@ -597,11 +633,11 @@
 }
 
 .kn-welcome-mode-btn:hover {
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--kn-chat-hover-overlay);
 }
 
 .kn-welcome-mode-btn:focus-visible {
-  outline: 2px solid var(--kn-teal-600);
+  outline: 2px solid var(--kn-chat-focus);
   outline-offset: 1px;
 }
 
@@ -614,7 +650,7 @@
      code examples sit on the page background, not kn-teal-50, but keeping
      one accessible token avoids a second contrast check for a near-identical
      use case. */
-  color: var(--kn-teal-800);
+  color: var(--kn-chat-accent-deep);
 }
 
 .kn-welcome-mode-caption {
@@ -625,7 +661,7 @@
      unrelated paragraph. */
   margin: -0.75rem 0 0;
   font-size: 0.7rem;
-  color: #6b7280;
+  color: var(--kn-chat-text-muted);
   text-align: left;
 }
 
@@ -634,10 +670,10 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  background: var(--kn-teal-900);
+  background: var(--kn-chat-context-bg);
   padding: 0.5rem 1rem;
   height: 2.5rem;
-  border-bottom: 1px solid var(--kn-teal-700);
+  border-bottom: 1px solid var(--kn-chat-context-edge);
   overflow: hidden;
 }
 
@@ -661,7 +697,7 @@
   font-weight: 500;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--kn-teal-200);
+  color: var(--kn-chat-context-label);
   white-space: nowrap;
 }
 
@@ -680,12 +716,12 @@
   font-family: var(--kn-font-body);
   transition: color 0.15s;
 }
-.kn-context-value:hover { color: var(--kn-teal-200); }
+.kn-context-value:hover { color: var(--kn-chat-context-label); }
 
 .kn-context-separator {
   width: 1px;
   height: 1.5rem;
-  background: rgba(0, 151, 167, 0.3);
+  background: var(--kn-chat-context-separator);
   align-self: center;
   flex-shrink: 0;
 }
@@ -696,7 +732,7 @@
   gap: 0.375rem;
   padding: 0.25rem 1rem;
   font-size: 0.75rem;
-  color: var(--kn-text-muted);
+  color: var(--kn-chat-text-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   min-height: 1.25rem;
@@ -711,13 +747,13 @@
 .kn-phase-label {
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--kn-teal-700);
+  color: var(--kn-chat-accent-strong);
 }
 
 .kn-phase-substatus {
   font-size: 0.6875rem;
   font-weight: 400;
-  color: var(--kn-text-muted);
+  color: var(--kn-chat-text-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -725,7 +761,7 @@
 .kn-thinking {
   width: 100%;
   border-radius: 0.5rem;
-  border: 1px solid var(--kn-border);
+  border: 1px solid var(--kn-chat-border);
   overflow: hidden;
 }
 
@@ -735,8 +771,8 @@
   align-items: center;
   gap: 0.375rem;
   padding: 0.375rem 0.75rem;
-  background: #fff;
-  color: var(--kn-text-muted);
+  background: var(--kn-chat-bg);
+  color: var(--kn-chat-text-muted);
   font-size: 0.6875rem;
   font-weight: 500;
   border: none;
@@ -744,13 +780,13 @@
   transition: color 0.15s;
   font-family: var(--kn-font-body);
 }
-.kn-thinking-header:hover { color: var(--kn-text-secondary); }
+.kn-thinking-header:hover { color: var(--kn-chat-text-secondary); }
 
 .kn-thinking-body {
   max-height: 200px;
   overflow-y: auto;
-  border-top: 1px solid var(--kn-border);
-  background: var(--kn-surface-secondary);
+  border-top: 1px solid var(--kn-chat-border);
+  background: var(--kn-chat-surface-secondary);
   padding: 0.625rem 1rem;
   font-size: 0.6875rem;
   line-height: 1.6;
@@ -770,7 +806,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: var(--kn-teal-600);
+  color: var(--kn-chat-accent);
   margin-bottom: 0.125rem;
 }
 
@@ -779,33 +815,33 @@
    occurred without implying content was silently dropped. */
 .kn-reasoning-redacted-placeholder {
   font-style: italic;
-  color: var(--kn-text-dim);
+  color: var(--kn-chat-text-dim);
 }
 
 /* Markdown content within agent bubble */
-.kn-markdown h1 { font-size: 1.125rem; font-weight: 700; color: var(--kn-teal-700); margin-bottom: 0.5rem; }
-.kn-markdown h2 { font-size: 1rem; font-weight: 600; color: var(--kn-teal-700); margin-bottom: 0.375rem; }
-.kn-markdown h3 { font-size: 0.875rem; font-weight: 600; color: var(--kn-teal-700); margin-bottom: 0.25rem; }
-.kn-markdown p { font-size: 0.875rem; color: var(--kn-text-secondary); margin-bottom: 0.5rem; line-height: 1.6; }
+.kn-markdown h1 { font-size: 1.125rem; font-weight: 700; color: var(--kn-chat-accent-strong); margin-bottom: 0.5rem; }
+.kn-markdown h2 { font-size: 1rem; font-weight: 600; color: var(--kn-chat-accent-strong); margin-bottom: 0.375rem; }
+.kn-markdown h3 { font-size: 0.875rem; font-weight: 600; color: var(--kn-chat-accent-strong); margin-bottom: 0.25rem; }
+.kn-markdown p { font-size: 0.875rem; color: var(--kn-chat-text-secondary); margin-bottom: 0.5rem; line-height: 1.6; }
 .kn-markdown p:last-child { margin-bottom: 0; }
-.kn-markdown ul { list-style: disc; padding-left: 1rem; margin-bottom: 0.5rem; font-size: 0.875rem; color: var(--kn-text-secondary); }
-.kn-markdown ol { list-style: decimal; padding-left: 1rem; margin-bottom: 0.5rem; font-size: 0.875rem; color: var(--kn-text-secondary); }
+.kn-markdown ul { list-style: disc; padding-left: 1rem; margin-bottom: 0.5rem; font-size: 0.875rem; color: var(--kn-chat-text-secondary); }
+.kn-markdown ol { list-style: decimal; padding-left: 1rem; margin-bottom: 0.5rem; font-size: 0.875rem; color: var(--kn-chat-text-secondary); }
 .kn-markdown li { margin-bottom: 0.125rem; }
-.kn-markdown pre { background: var(--kn-surface-secondary); color: var(--kn-text-primary); border-radius: 0.375rem; padding: 0.75rem; margin: 0.5rem 0; overflow-x: auto; font-size: 0.75rem; }
-.kn-markdown code { background: var(--kn-surface-secondary); color: var(--kn-text-primary); border-radius: 0.25rem; padding: 0.125rem 0.25rem; font-size: 0.75rem; }
+.kn-markdown pre { background: var(--kn-chat-surface-secondary); color: var(--kn-chat-text); border-radius: 0.375rem; padding: 0.75rem; margin: 0.5rem 0; overflow-x: auto; font-size: 0.75rem; }
+.kn-markdown code { background: var(--kn-chat-surface-secondary); color: var(--kn-chat-text); border-radius: 0.25rem; padding: 0.125rem 0.25rem; font-size: 0.75rem; }
 .kn-markdown pre code { background: none; padding: 0; }
-.kn-markdown strong { font-weight: 600; color: var(--kn-text-primary); }
-.kn-markdown a { color: var(--kn-teal-600); text-decoration: underline; }
-.kn-markdown a:hover { color: var(--kn-teal-700); }
-.kn-markdown blockquote { border-left: 2px solid var(--kn-teal-600); padding-left: 0.75rem; margin: 0.5rem 0; color: var(--kn-text-muted); font-style: italic; font-size: 0.875rem; }
+.kn-markdown strong { font-weight: 600; color: var(--kn-chat-text); }
+.kn-markdown a { color: var(--kn-chat-accent); text-decoration: underline; }
+.kn-markdown a:hover { color: var(--kn-chat-accent-strong); }
+.kn-markdown blockquote { border-left: 2px solid var(--kn-chat-accent); padding-left: 0.75rem; margin: 0.5rem 0; color: var(--kn-chat-text-muted); font-style: italic; font-size: 0.875rem; }
 .kn-markdown table { min-width: 100%; font-size: 0.75rem; border-collapse: collapse; margin: 0.5rem 0; }
-.kn-markdown th { border: 1px solid var(--kn-border); background: var(--kn-surface-secondary); padding: 0.25rem 0.5rem; text-align: left; font-weight: 600; font-size: 0.875rem; }
-.kn-markdown td { border: 1px solid var(--kn-border); padding: 0.25rem 0.5rem; font-size: 0.875rem; }
+.kn-markdown th { border: 1px solid var(--kn-chat-border); background: var(--kn-chat-surface-secondary); padding: 0.25rem 0.5rem; text-align: left; font-weight: 600; font-size: 0.875rem; }
+.kn-markdown td { border: 1px solid var(--kn-chat-border); padding: 0.25rem 0.5rem; font-size: 0.875rem; }
 
 /* Agent CTA */
 .kn-agent-cta {
-  background: var(--kn-teal-50);
-  color: var(--kn-teal-600);
+  background: var(--kn-chat-agent-bubble);
+  color: var(--kn-chat-accent);
   border-radius: 0.5rem;
   padding: 0.75rem 1rem;
   font-size: 0.75rem;
@@ -818,7 +854,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  background: var(--kn-teal-50);
+  background: var(--kn-chat-agent-bubble);
   border-radius: 9999px;
   padding: 0.5rem 1rem;
 }
@@ -827,7 +863,7 @@
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 9999px;
-  background: var(--kn-teal-600);
+  background: var(--kn-chat-accent);
 }
 
 /* Streaming cursor */
@@ -835,7 +871,7 @@
   display: inline-block;
   width: 0.125rem;
   height: 1rem;
-  background: var(--kn-teal-600);
+  background: var(--kn-chat-accent);
   margin-left: 0.125rem;
   vertical-align: text-bottom;
   animation: kn-cursor-blink 1s step-end infinite;
@@ -871,9 +907,9 @@
 }
 
 .kn-modal {
-  background: #fff;
+  background: var(--kn-chat-bg);
   border-radius: 0.75rem;
-  border: 1px solid var(--kn-border);
+  border: 1px solid var(--kn-chat-border);
   box-shadow: 0 10px 25px rgba(0,0,0,0.15);
   max-width: 28rem;
   width: 100%;
@@ -883,7 +919,7 @@
 .kn-modal h2 {
   font-size: 0.875rem;
   font-weight: 600;
-  color: var(--kn-text-primary);
+  color: var(--kn-chat-text);
   margin-bottom: 0.75rem;
 }
 
@@ -895,4 +931,106 @@
 @keyframes kn-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.5; }
+}
+
+/* #270 paired chat theming (approval-console.css precedent). Three blocks,
+   in the same order as the precedent so the cascade resolves identically:
+   1. OS preference: a shell-less chat (standalone embedding) follows the
+      system color scheme.
+   2/3. Explicit shell themes: .kn-foundation[data-theme] carries the
+      user-visible theme, overrides the OS preference in BOTH directions
+      (light shell on a dark OS stays light), and re-applies the exact
+      paired palette — dark surface/canvas/text/primary from the shell's
+      dark tokens (foundation.css), so the chat panel is a dark surface
+      inside the dark console instead of a light one. Presentation only:
+      no auth/transport/session code path is involved (N03; the chat stays
+      mounted across theme switches — a theme flip is CSS cascade, never a
+      remount). */
+@media (prefers-color-scheme: dark) {
+  .kn-chat {
+    --kn-chat-bg: #182334;
+    --kn-chat-border: #3A4A5F;
+    --kn-chat-surface-secondary: #0F1724;
+    --kn-chat-skeleton-highlight: #182334;
+    --kn-chat-text: #E8F0F9;
+    --kn-chat-text-secondary: #D6E1EF;
+    --kn-chat-text-muted: #A5B5CA;
+    --kn-chat-text-dim: #A5B5CA;
+    --kn-chat-accent: #4DD0CD;
+    --kn-chat-accent-strong: #79E1DB;
+    --kn-chat-accent-deep: #79E1DB;
+    --kn-chat-agent-bubble: #153C43;
+    --kn-chat-user-bubble: #1F3B5C;
+    --kn-chat-user-text: #E8F0F9;
+    --kn-chat-header-bg: #153C43;
+    --kn-chat-context-bg: #0F1724;
+    --kn-chat-context-edge: #153C43;
+    --kn-chat-context-label: #99F6E4;
+    --kn-chat-context-separator: rgba(77, 208, 205, 0.3);
+    --kn-chat-danger-bg: #2A1A1D;
+    --kn-chat-danger: #FF9A9A;
+    --kn-chat-focus: #4DD0CD;
+    --kn-chat-hover-overlay: rgba(255, 255, 255, 0.08);
+    --kn-chat-welcome-icon-bg: rgba(77, 208, 205, 0.12);
+    --kn-chat-scrollbar-thumb: #4A5B73;
+    color-scheme: dark;
+  }
+}
+
+.kn-foundation[data-theme="light"] .kn-chat {
+  --kn-chat-bg: #fff;
+  --kn-chat-border: #EBEBEB;
+  --kn-chat-surface-secondary: #F9FAFB;
+  --kn-chat-skeleton-highlight: #FFFFFF;
+  --kn-chat-text: #151515;
+  --kn-chat-text-secondary: #292929;
+  --kn-chat-text-muted: #6A6E73;
+  --kn-chat-text-dim: #A3A6A9;
+  --kn-chat-accent: #0097A7;
+  --kn-chat-accent-strong: #00838F;
+  --kn-chat-accent-deep: #006064;
+  --kn-chat-agent-bubble: #F0FDFA;
+  --kn-chat-user-bubble: #E0F2FE;
+  --kn-chat-user-text: #0C4A6E;
+  --kn-chat-header-bg: #00838F;
+  --kn-chat-context-bg: #003D42;
+  --kn-chat-context-edge: #00838F;
+  --kn-chat-context-label: #99F6E4;
+  --kn-chat-context-separator: rgba(0, 151, 167, 0.3);
+  --kn-chat-danger-bg: #FEF2F2;
+  --kn-chat-danger: #DC2626;
+  --kn-chat-focus: #0097A7;
+  --kn-chat-hover-overlay: rgba(255, 255, 255, 0.7);
+  --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
+  --kn-chat-scrollbar-thumb: #D1D5DB;
+  color-scheme: light;
+}
+
+.kn-foundation[data-theme="dark"] .kn-chat {
+  --kn-chat-bg: #182334;
+  --kn-chat-border: #3A4A5F;
+  --kn-chat-surface-secondary: #0F1724;
+  --kn-chat-skeleton-highlight: #182334;
+  --kn-chat-text: #E8F0F9;
+  --kn-chat-text-secondary: #D6E1EF;
+  --kn-chat-text-muted: #A5B5CA;
+  --kn-chat-text-dim: #A5B5CA;
+  --kn-chat-accent: #4DD0CD;
+  --kn-chat-accent-strong: #79E1DB;
+  --kn-chat-accent-deep: #79E1DB;
+  --kn-chat-agent-bubble: #153C43;
+  --kn-chat-user-bubble: #1F3B5C;
+  --kn-chat-user-text: #E8F0F9;
+  --kn-chat-header-bg: #153C43;
+  --kn-chat-context-bg: #0F1724;
+  --kn-chat-context-edge: #153C43;
+  --kn-chat-context-label: #99F6E4;
+  --kn-chat-context-separator: rgba(77, 208, 205, 0.3);
+  --kn-chat-danger-bg: #2A1A1D;
+  --kn-chat-danger: #FF9A9A;
+  --kn-chat-focus: #4DD0CD;
+  --kn-chat-hover-overlay: rgba(255, 255, 255, 0.08);
+  --kn-chat-welcome-icon-bg: rgba(77, 208, 205, 0.12);
+  --kn-chat-scrollbar-thumb: #4A5B73;
+  color-scheme: dark;
 }

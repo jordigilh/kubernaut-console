@@ -155,6 +155,34 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     expect(chatMounts).toBe(1);
   });
 
+  it("flips the shell theme without remounting the chat (#270: theming is presentation only)", async () => {
+    // The paired chat theming rides the shell's data-theme attribute; a
+    // theme switch must be pure CSS cascade — the chat's auth/transport/
+    // session pipeline must not re-initialize (O02 adjunct, N03: the theme
+    // is presentation visibility, never authorization or data).
+    chatMounts = 0;
+    window.history.replaceState(null, "", "/chat");
+    renderApp();
+    expect(chatMounts).toBe(1);
+    const shell = document.querySelector(".kn-foundation");
+    expect(shell).toHaveAttribute("data-theme", "light");
+    const chatElement = screen.getByTestId(CHAT_LABEL);
+    await act(async () => {
+      screen.getByRole("button", { name: "Switch to dark theme" }).click();
+    });
+    expect(shell).toHaveAttribute("data-theme", "dark");
+    expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeInTheDocument();
+    // Same DOM node, no remount: the mounted chat survived the theme flip.
+    expect(screen.getByTestId(CHAT_LABEL)).toBe(chatElement);
+    expect(chatMounts).toBe(1);
+    await act(async () => {
+      screen.getByRole("button", { name: "Switch to light theme" }).click();
+    });
+    expect(shell).toHaveAttribute("data-theme", "light");
+    expect(screen.getByTestId(CHAT_LABEL)).toBe(chatElement);
+    expect(chatMounts).toBe(1);
+  });
+
   it("restores the chat on browser Back", async () => {
     window.history.replaceState(null, "", "/chat");
     renderApp();

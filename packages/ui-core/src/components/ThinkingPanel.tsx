@@ -75,15 +75,15 @@ export function ThinkingPanel({ entries, isActive, startTime, label, showRawThin
         {isActive ? (
           <span style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
             <span>{label || "Thinking"}</span>
-            <span className="kn-typing-dot" style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--kn-teal-600)" }} />
-            <span className="kn-typing-dot" style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--kn-teal-600)" }} />
-            <span className="kn-typing-dot" style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--kn-teal-600)" }} />
+            <span className="kn-typing-dot" style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--kn-chat-accent)" }} />
+            <span className="kn-typing-dot" style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--kn-chat-accent)" }} />
+            <span className="kn-typing-dot" style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--kn-chat-accent)" }} />
           </span>
         ) : (
           <span>Thought for {entries.length} steps</span>
         )}
         {startTime && (
-          <span data-testid="elapsed-time" style={{ marginLeft: "auto", color: "var(--kn-text-dim)", fontSize: "0.6875rem" }}>
+          <span data-testid="elapsed-time" style={{ marginLeft: "auto", color: "var(--kn-chat-text-dim)", fontSize: "0.6875rem" }}>
             {elapsed}
           </span>
         )}
@@ -98,7 +98,7 @@ export function ThinkingPanel({ entries, isActive, startTime, label, showRawThin
           {visibleEntries.map((entry) => (
             <div key={entry.id} className="kn-fade-in" style={{ padding: "0.125rem 0" }}>
               {entry.type === "tool_call" ? (
-                <code style={{ fontFamily: "monospace", color: "var(--kn-text-dim)" }}>{entry.text}</code>
+                <code style={{ fontFamily: "monospace", color: "var(--kn-chat-text-dim)" }}>{entry.text}</code>
               ) : entry.redacted ? (
                 <div className="kn-markdown kn-reasoning-content" style={{ fontSize: "0.6875rem" }}>
                   <span className="kn-reasoning-content-label">Reasoning</span>
