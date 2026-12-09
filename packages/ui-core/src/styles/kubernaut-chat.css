@@ -54,6 +54,8 @@
   --kn-chat-welcome-hover: rgba(255, 255, 255, 0.7);
   --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
   --kn-chat-scroll-thumb: #D1D5DB;
+  /* #270/CodeRabbit: composer control focus rings — dark value below. */
+  --kn-chat-send-focus: #0066CC;
 }
 
 /* #270 paired light/dark chat-surface tokens. Light defaults live on .kn-chat
@@ -100,6 +102,8 @@
   --kn-chat-welcome-hover: rgba(255, 255, 255, 0.7);
   --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
   --kn-chat-scroll-thumb: #D1D5DB;
+  /* #270/CodeRabbit: composer control focus rings — dark value below. */
+  --kn-chat-send-focus: #0066CC;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -126,6 +130,7 @@
     --kn-chat-welcome-hover: rgba(226, 240, 249, 0.06);
     --kn-chat-welcome-icon-bg: rgba(77, 208, 205, 0.14);
     --kn-chat-scroll-thumb: #46586E;
+    --kn-chat-send-focus: #86B5FF;
   }
 }
 
@@ -157,6 +162,8 @@
   --kn-chat-welcome-hover: rgba(255, 255, 255, 0.7);
   --kn-chat-welcome-icon-bg: rgba(0, 151, 167, 0.1);
   --kn-chat-scroll-thumb: #D1D5DB;
+  /* #270/CodeRabbit: composer control focus rings — dark value below. */
+  --kn-chat-send-focus: #0066CC;
 }
 
 .kn-foundation[data-theme="dark"] .kn-chat {
@@ -182,6 +189,10 @@
   --kn-chat-welcome-hover: rgba(226, 240, 249, 0.06);
   --kn-chat-welcome-icon-bg: rgba(77, 208, 205, 0.14);
   --kn-chat-scroll-thumb: #46586E;
+  /* blue-500 focus outlines measure 2.84:1 on the dark surface (below the
+     3:1 non-text threshold, WCAG 1.4.11); the shell's light focus blue
+     clears it (7.6:1). */
+  --kn-chat-send-focus: #86B5FF;
 }
 
 .kn-chat *:focus-visible {
@@ -609,7 +620,7 @@
 .kn-send-btn:hover { background: var(--kn-blue-600); }
 .kn-send-btn:disabled { opacity: 0.4; cursor: default; }
 .kn-send-btn:focus-visible {
-  outline: 2px solid var(--kn-blue-500);
+  outline: 2px solid var(--kn-chat-send-focus);
   outline-offset: 2px;
 }
 
@@ -649,7 +660,7 @@
 }
 .kn-attach-btn:hover { background: var(--kn-surface); color: var(--kn-text-primary); }
 .kn-attach-btn:focus-visible {
-  outline: 2px solid var(--kn-blue-500);
+  outline: 2px solid var(--kn-chat-send-focus);
   outline-offset: 2px;
 }
 
@@ -958,8 +969,12 @@
 .kn-markdown a:hover { color: var(--kn-chat-link-hover); }
 .kn-markdown blockquote { border-left: 2px solid var(--kn-chat-accent-strong); padding-left: 0.75rem; margin: 0.5rem 0; color: var(--kn-text-muted); font-style: italic; font-size: 0.875rem; }
 .kn-markdown table { min-width: 100%; font-size: 0.75rem; border-collapse: collapse; margin: 0.5rem 0; }
-.kn-markdown th { border: 1px solid var(--kn-border); background: var(--kn-surface-secondary); padding: 0.25rem 0.5rem; text-align: left; font-weight: 600; font-size: 0.875rem; }
-.kn-markdown td { border: 1px solid var(--kn-border); padding: 0.25rem 0.5rem; font-size: 0.875rem; }
+/* #270/CodeRabbit: th/td carry an explicit ink so the OS-dark standalone
+   chat (no .kn-foundation ancestor) does not fall back to UA black on the
+   dark surface-secondary cells. In the themed shell this resolves to the
+   same near-identical value inheritance produced before. */
+.kn-markdown th { border: 1px solid var(--kn-border); background: var(--kn-surface-secondary); color: var(--kn-text-primary); padding: 0.25rem 0.5rem; text-align: left; font-weight: 600; font-size: 0.875rem; }
+.kn-markdown td { border: 1px solid var(--kn-border); color: var(--kn-text-primary); padding: 0.25rem 0.5rem; font-size: 0.875rem; }
 
 /* Agent CTA */
 .kn-agent-cta {

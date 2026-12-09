@@ -108,6 +108,13 @@ describe("chat surface paired-theme tokens (#270)", () => {
     expect(chat).toMatch(/\.kn-welcome-mode-btn:hover\s*\{[^}]*background: var\(--kn-chat-welcome-hover\);/);
     // Error banner.
     expect(chat).toMatch(/\.kn-error\s*\{[^}]*background: var\(--kn-chat-danger-bg\);[^}]*color: var\(--kn-chat-danger\);/);
+    // Composer control focus rings stay ≥3:1 on both surfaces (blue-500 was
+    // 2.84:1 on dark; WCAG 1.4.11 non-text).
+    expect(chat).toMatch(/\.kn-send-btn:focus-visible\s*\{[^}]*outline: 2px solid var\(--kn-chat-send-focus\);/);
+    expect(chat).toMatch(/\.kn-attach-btn:focus-visible\s*\{[^}]*outline: 2px solid var\(--kn-chat-send-focus\);/);
+    // Markdown table cells carry explicit ink so the OS-dark standalone chat
+    // (no .kn-foundation ancestor) cannot fall back to UA black on dark cells.
+    expect(chat).toMatch(/\.kn-markdown td\s*\{[^}]*color: var\(--kn-text-primary\);/);
   });
 
   it("keeps the copy popover readable on its fixed-white inline background in both themes", () => {
