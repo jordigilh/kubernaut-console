@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import {
   Alert, Button, Card, CardBody, CardHeader, CardTitle,
   Content, ContentVariants, Flex, FlexItem, Label, Split, SplitItem, TextInput,
@@ -49,9 +49,14 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   // armed, the auto-fire at zero would send kubernaut_select_workflow
   // against a terminal RR. Cancel pending countdowns when selection
   // becomes impossible, and guard both dispatch paths via a ref so a
-  // same-tick click can't race the cancel either.
+  // same-tick click can't race the cancel either. The sync runs in a
+  // LAYOUT effect (CodeRabbit follow-up on 4851692777): a passive effect
+  // leaves a window where the browser can deliver a click or timer
+  // callback against the stale `false` ref before the cancellation lands —
+  // useLayoutEffect commits the ref update and the countdown cancellation
+  // synchronously, before the browser regains control.
   const selectBlockedRef = useRef(selectBlocked);
-  useEffect(() => {
+  useLayoutEffect(() => {
     selectBlockedRef.current = selectBlocked;
     if (selectBlocked) {
       setCountdown(null);
@@ -279,6 +284,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                         setExecuted(true);
                         if (recommended) onExecuteRef.current?.(recommended.workflowId);
                       }}
+                      isDisabled={selectBlocked}
                       aria-label={`Execute now (${countdown}s remaining)`}
                     >
                       Executing in {countdown}s...
@@ -371,6 +377,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                               if (confirmingId) onExecuteRef.current?.(confirmingId);
                               setConfirmingId(null);
                             }}
+                            isDisabled={selectBlocked}
                             aria-label={`Proceed now (${ruledOutCountdown}s remaining)`}
                           >
                             Proceeding in {ruledOutCountdown}s...
