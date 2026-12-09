@@ -45,7 +45,6 @@ import { validCaseReference } from "./investigations-read";
 import {
   OVERVIEW_PENDING_CONTRACT_MESSAGE,
   OVERVIEW_UPSTREAM_ISSUE,
-  OVERVIEW_FLEET_COORDINATION_ISSUE,
   type OverviewAttentionRecord,
   type OverviewReadOutcome,
 } from "./overview-read";
@@ -208,10 +207,8 @@ export function OverviewScreen({ route, access, navigate, topology, readOverview
         </p>
         {readOverview === undefined && (
           <p role="note" className="kn-overview-not-live-note">
-            No qualified overview read exists yet; the read projection is tracked in{" "}
-            {OVERVIEW_UPSTREAM_ISSUE} and fleet Overview scope is coordinated with{" "}
-            {OVERVIEW_FLEET_COORDINATION_ISSUE} (fleet-dashboard requirements, not a console read
-            projection). No qualified overview read is wired in this host.
+            No qualified overview read is wired in this host; the overview will compose the existing per-surface reads
+            (tracked in {OVERVIEW_UPSTREAM_ISSUE}). No dashboard aggregate, KPI or fleet-health claim is presented.
           </p>
         )}
       </section>

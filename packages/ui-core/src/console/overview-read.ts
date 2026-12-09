@@ -18,18 +18,21 @@
 
 import type { ConsoleReadState } from "./foundation";
 
-/** Upstream trackers: the read projection issue and the fleet-scope coordination point. */
-export const OVERVIEW_UPSTREAM_ISSUE = "kubernaut#2813";
-export const OVERVIEW_FLEET_COORDINATION_ISSUE = "kubernaut#857";
+/** Open tracker for the overview read work: composing existing per-surface reads. */
+export const OVERVIEW_UPSTREAM_ISSUE = "kubernaut-console#171";
 
 /**
  * The honest message rendered when no qualified overview read exists. Names
- * the upstream tracker; never claims unavailable data is merely empty.
+ * the open tracker; never claims unavailable data is merely empty. The
+ * delivery design is composition: the overview presents recorded work by
+ * consuming the existing qualified per-surface reads (remediation cases,
+ * managed resources, …), each tile honoring its own capability — no new
+ * duplicate aggregate API upstream (kubernaut#2813 was rejected on those
+ * grounds; the fleet-dashboard epic kubernaut#857 is deprecated).
  */
 export const OVERVIEW_PENDING_CONTRACT_MESSAGE =
-  "No qualified overview read contract exists yet — the operational overview stays unavailable " +
-  "(read projection tracked in " + OVERVIEW_UPSTREAM_ISSUE + "; fleet Overview scope is coordinated with " +
-  OVERVIEW_FLEET_COORDINATION_ISSUE + ", which tracks the fleet-dashboard requirements, not a console read projection). " +
+  "No qualified overview read is wired yet — the operational overview stays unavailable " +
+  "(tracked in " + OVERVIEW_UPSTREAM_ISSUE + ": the overview will compose the existing per-surface reads). " +
   "No dashboard aggregate, KPI or fleet-health claim is authorized.";
 
 /** One recorded attention item exactly as a qualified host read supplied it. */

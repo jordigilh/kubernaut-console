@@ -3,7 +3,8 @@ import { expect, test, type Route } from "@playwright/test";
 // Cross-stack validation for the #171 remaining scope (operational Overview)
 // against the real standalone app (production entrypoint, real ConsoleApp
 // routing). No qualified overview read contract exists upstream (fleet
-// Overview projection tracked in kubernaut#857), so this lane proves the
+// Overview projection was deprecated and the composition design recorded),
+// so this lane proves the
 // honest delivery: the purpose-built screen mounts at /overview, fails
 // closed with the pending-upstream-contract reason, issues no /api request,
 // claims no dashboard aggregate/KPI/fleet health, and its explore surface is
@@ -23,8 +24,8 @@ test("direct link to /overview mounts the screen with the honest pending-contrac
   await page.goto("/overview");
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
   await expect(page.getByText("Recorded attention: Unavailable")).toBeVisible();
-  await expect(page.getByText(/No qualified overview read contract exists yet/i)).toBeVisible();
-  await expect(page.getByText(/kubernaut#857/).first()).toBeVisible();
+  await expect(page.getByText(/No qualified overview read is wired yet/i)).toBeVisible();
+  await expect(page.getByText(/tracked in kubernaut-console#171/i).first()).toBeVisible();
   // No fabricated live readiness: no retry against nothing, no fixture data.
   await expect(page.getByRole("button", { name: /retry/i })).toHaveCount(0);
   await expect(page.locator("[data-screen=overview]")).toHaveAttribute("data-not-live", "true");

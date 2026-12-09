@@ -85,15 +85,18 @@ not-live-ready pattern: the preflight (2026-12-08,
 [docs/tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md](../../tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md))
 found **no upstream overview read contract** — the complete kubernaut main
 console read surface is policies/context, policy scope, managed resources,
-workflows, audit lifecycle, clusters, remediation cases and executions. The
-read projection is now tracked in
-[kubernaut#2813](https://github.com/jordigilh/kubernaut/issues/2813)
-(opened with this delivery); [kubernaut#857](https://github.com/jordigilh/kubernaut/issues/857)
-(milestone v1.6.z) is the coordination point #171 names for fleet Overview
-scope, but it tracks the fleet-dashboard *requirements* (KPI cards, cluster
-health grid, aggregated metrics — a Backstage-plugin epic whose shape this
-screen must not render without an authoritative sanitized projection), not a
-console read projection. The `overview` route now mounts a purpose-built
+workflows, audit lifecycle, clusters, remediation cases and executions.
+Design outcome (2026-12-08, design-owner ruling): **composition, not a new
+API** — the Overview presents recorded work by consuming the existing
+qualified per-surface reads as per-surface tiles (each honoring its own
+capability and failing closed on its own state); a dedicated overview
+endpoint was rejected as a duplicate/derivable API (kubernaut#2813, closed
+not-planned), and the fleet-dashboard epic
+[kubernaut#857](https://github.com/jordigilh/kubernaut/issues/857) is
+**deprecated** (console features live in this project; its KPI-card /
+health-grid / aggregated-metrics shape is not carried forward — those
+projections require their own authoritative sources and are not authorized
+by composition). The `overview` route now mounts a purpose-built
 OverviewScreen instead of the generic fallback: it renders the shared
 read-state presentation wired to a host-injected read seam
 (`OverviewReadOutcome`), and with no host read it fails closed to the honest
