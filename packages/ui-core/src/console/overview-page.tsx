@@ -28,7 +28,7 @@
 // - the session fence above this screen (the service-level
 //   investigations auth fence plus the #249/#252 remount) governs the read.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { screenHeadings } from "./screen-content";
@@ -44,7 +44,8 @@ const SIGNOUT_DENIED: InvestigationListRead = {
   message: "Authentication is required; no recorded work is shown.",
 };
 
-export interface OverviewPageProps {  route: ConsoleRoute;
+export interface OverviewPageProps {
+  route: ConsoleRoute;
   access: readonly NavigationId[];
   navigate: (path: string) => void;
   /** Authoritative deployment topology (#226 gate); never cluster counts. */
@@ -79,7 +80,8 @@ function AttentionLink({ row, navigate }: { row: InvestigationCaseRow; navigate:
   );
 }
 
-function WorkRow({ row, navigate, caseLinksAllowed }: { row: InvestigationCaseRow; navigate: (path: string) => void; caseLinksAllowed: boolean }) {  // Verbatim server fields with explicit not-recorded markers; the console
+function WorkRow({ row, navigate, caseLinksAllowed }: { row: InvestigationCaseRow; navigate: (path: string) => void; caseLinksAllowed: boolean }) {
+  // Verbatim server fields with explicit not-recorded markers; the console
   // adds nothing and filters nothing (no client-side attention semantics).
   const alert = [row.alert.signalName?.trim() ? row.alert.signalName : "Not recorded", row.alert.severity, row.alert.signalType]
     .filter(Boolean).join(" · ");
@@ -112,18 +114,15 @@ export function OverviewScreen({ route, access, navigate, topology, readInvestig
   // change) clears synchronously and refetches under the current
   // credentials.
   const [deniedAfterSignout, setDeniedAfterSignout] = useState(false);
-  const signedOut = useRef(false);
   useEffect(() => {
     if (!readInvestigations) return;
     return subscribeAuthLifecycleNotifications((notification) => {
       if (notification?.action === "signout-started") {
-        signedOut.current = true;
         setDeniedAfterSignout(true);
         return;
       }
       // A malformed cross-tab payload (undefined) is not a revalidate.
       if (notification === undefined) return;
-      signedOut.current = false;
       // Clear synchronously (useReadOutcome's nonce guard returns loading
       // for the superseded outcome on the very next render) and refetch.
       setDeniedAfterSignout(false);
