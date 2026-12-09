@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import {
   Alert, Button, Card, CardBody, CardHeader, CardTitle,
   Content, ContentVariants, Flex, FlexItem, Label, Split, SplitItem, TextInput,
@@ -15,6 +15,13 @@ interface Props {
   alignmentVerdict?: AlignmentVerdict;
   targetDivergence?: TargetDivergence;
   actionTaken?: boolean;
+  /**
+   * Workflow selection is impossible against the backend (e.g. the RR is
+   * terminal or lost): blocks Execute/confirm buttons only — the escape
+   * hatches (No action needed / Escalate) stay on their own gate, because
+   * a terminal RR that executed nothing must still be dismissible.
+   */
+  selectBlocked?: boolean;
   /** Bumped by the parent after a failed selection so the card re-enables its action buttons. */
   resetToken?: number;
 }
@@ -27,7 +34,7 @@ function targetsAreDifferent(d: TargetDivergence): boolean {
   return s.kind !== t.kind || s.name !== t.name || (s.namespace ?? "") !== (t.namespace ?? "");
 }
 
-export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recoverySignal, alignmentVerdict, targetDivergence, actionTaken = false, resetToken }: Props) {
+export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recoverySignal, alignmentVerdict, targetDivergence, actionTaken = false, selectBlocked = false, resetToken }: Props) {
   const recommended = options.find((o) => o.recommended);
   const ruledOut = options.filter((o) => !o.recommended);
   const showDivergence = targetDivergence && targetsAreDifferent(targetDivergence);
@@ -38,6 +45,25 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   const [ruledOutCountdown, setRuledOutCountdown] = useState<number | null>(null);
   const onExecuteRef = useRef(onExecute);
   useEffect(() => { onExecuteRef.current = onExecute; });
+  // CodeRabbit (PR #286): if the RR goes terminal while a countdown is
+  // armed, the auto-fire at zero would send kubernaut_select_workflow
+  // against a terminal RR. Cancel pending countdowns when selection
+  // becomes impossible, and guard both dispatch paths via a ref so a
+  // same-tick click can't race the cancel either. The sync runs in a
+  // LAYOUT effect (CodeRabbit follow-up on 4851692777): a passive effect
+  // leaves a window where the browser can deliver a click or timer
+  // callback against the stale `false` ref before the cancellation lands —
+  // useLayoutEffect commits the ref update and the countdown cancellation
+  // synchronously, before the browser regains control.
+  const selectBlockedRef = useRef(selectBlocked);
+  useLayoutEffect(() => {
+    selectBlockedRef.current = selectBlocked;
+    if (selectBlocked) {
+      setCountdown(null);
+      setRuledOutCountdown(null);
+      setConfirmingId(null);
+    }
+  }, [selectBlocked]);
 
   // A failed selection must not leave the card permanently latched: the
   // parent bumps resetToken when kubernaut_select_workflow returns an error
@@ -61,7 +87,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       setCountdown((c) => {
         if (c === null) return null;
         if (c <= 1) {
-          if (recommended) onExecuteRef.current?.(recommended.workflowId);
+          if (!selectBlockedRef.current && recommended) onExecuteRef.current?.(recommended.workflowId);
           setExecuted(true);
           return null;
         }
@@ -77,7 +103,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       setRuledOutCountdown((c) => {
         if (c === null) return null;
         if (c <= 1) {
-          if (confirmingId) onExecuteRef.current?.(confirmingId);
+          if (!selectBlockedRef.current && confirmingId) onExecuteRef.current?.(confirmingId);
           setConfirmingId(null);
           setExecuted(true);
           return null;
@@ -240,7 +266,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                     variant="primary"
                     isBlock
                     onClick={handleExecute}
-                    isDisabled={executed}
+                    isDisabled={executed || selectBlocked}
                     aria-label={executed ? "Workflow executed" : `Execute ${recommended.name}`}
                   >
                     {executed ? "Executed" : "Execute"}
@@ -253,10 +279,12 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                       variant="primary"
                       isBlock
                       onClick={() => {
+                        if (selectBlockedRef.current) return;
                         setCountdown(null);
                         setExecuted(true);
                         if (recommended) onExecuteRef.current?.(recommended.workflowId);
                       }}
+                      isDisabled={selectBlocked}
                       aria-label={`Execute now (${countdown}s remaining)`}
                     >
                       Executing in {countdown}s...
@@ -332,7 +360,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                   <Split hasGutter>
                     {ruledOutCountdown === null ? (
                       <SplitItem isFilled>
-                        <Button variant="warning" isBlock onClick={handleConfirmRuledOut} isDisabled={executed} aria-label="Proceed anyway">
+                        <Button variant="warning" isBlock onClick={handleConfirmRuledOut} isDisabled={executed || selectBlocked} aria-label="Proceed anyway">
                           Proceed anyway
                         </Button>
                       </SplitItem>
@@ -343,11 +371,13 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                             variant="warning"
                             isBlock
                             onClick={() => {
+                              if (selectBlockedRef.current) return;
                               setRuledOutCountdown(null);
                               setExecuted(true);
                               if (confirmingId) onExecuteRef.current?.(confirmingId);
                               setConfirmingId(null);
                             }}
+                            isDisabled={selectBlocked}
                             aria-label={`Proceed now (${ruledOutCountdown}s remaining)`}
                           >
                             Proceeding in {ruledOutCountdown}s...
