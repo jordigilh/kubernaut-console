@@ -143,8 +143,11 @@ Scope and invariants, all verified by tests:
   paths 404 honestly; Back/Forward, direct links and new tabs keep normal
   browser semantics on both `/` and `/chat`.
 - **A11y contract:** route-change focus management is unchanged; the
-  production device-matrix lane re-proves focus, hidden-chat tabbability
-  and reflow on the new route shapes.
+  production device-matrix lane re-proves focus-on-route-change from the
+  landing and tabbability/reflow on `/chat`; hidden-chat tabbability and
+  routed-screen reflow stay proven on the routed screens (`/workflows`),
+  and the production overview spec proves the chat slot is attached and
+  hidden on the landing itself.
 
 Coverage: UT (route resolution incl. the retired path, hook resolution,
 ConsoleApp landing/chat/session-surface composition at `/` and `/chat`,

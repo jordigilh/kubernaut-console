@@ -28,7 +28,11 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   const page = await context.newPage();
 
   try {
-    await page.goto(baseURL, { waitUntil: "domcontentloaded" });
+    // N05: "/" is the Overview landing and the chat is mounted-hidden there,
+    // so this setup requests the chat's own /chat destination — the oauth2
+    // proxy protects every path identically and returns to the requested
+    // URL after login, and a visible .kn-chat there proves verification.
+    await page.goto(new URL("/chat", baseURL).toString(), { waitUntil: "domcontentloaded" });
 
     const loginField = page.locator("#username");
     if (await loginField.isVisible({ timeout: 10_000 }).catch(() => false)) {

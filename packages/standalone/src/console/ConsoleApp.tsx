@@ -23,6 +23,7 @@ import {
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  plainClick,
   ApprovalsPage,
   ApprovalReviewPage,
   type ApprovalsSessionSnapshot,
@@ -189,7 +190,7 @@ export function ConsoleApp({
             href={formatConsoleRoute("chat")}
             aria-label="Chat"
             onClick={(event) => {
-              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+              if (plainClick(event)) {
                 event.preventDefault();
                 navigate(formatConsoleRoute("chat"));
               }
