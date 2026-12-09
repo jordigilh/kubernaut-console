@@ -15,7 +15,7 @@ const items: Omit<NavigationItem, "availability">[] = [
   { id: "resources", label: "Managed resources", group: "Explore" },
   { id: "clusters", label: "Clusters", group: "Explore" },
   { id: "policies", label: "Policies & audit", group: "Manage" },
-  { id: "administration", label: "Administration", group: "Manage" },
+  { id: "administration", label: "Settings", group: "Manage" },
 ];
 
 export function navigationFor(

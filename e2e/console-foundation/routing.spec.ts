@@ -25,11 +25,11 @@ test("mobile navigation exposes fixture screens without mounting a second shell"
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/e2e/console-foundation/fixture.html?view=routing#fixture/approvals");
   await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("link", { name: "Administration" }).click();
-  await expect(page.getByRole("heading", { name: "Administration", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   await expect(page.locator('[aria-label="Fixture section"]')).toBeFocused();
   await expect(page.getByRole("navigation", { name: "Console navigation" })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: /More, current section: Administration/ })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: /More, current section: Settings/ })).toHaveAttribute("aria-expanded", "false");
 });
 
 test("administration theme preview updates the shell and survives section changes", async ({ page }) => {
@@ -41,7 +41,7 @@ test("administration theme preview updates the shell and survives section change
   await expect(shell).toHaveAttribute("data-theme", "light");
   await page.getByRole("link", { name: "Workflows" }).click();
   await expect(shell).toHaveAttribute("data-theme", "light");
-  await page.getByRole("link", { name: "Administration" }).click();
+  await page.getByRole("link", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Open console settings" }).click();
   await page.getByRole("button", { name: "Preview dark theme" }).click();
   await expect(shell).toHaveAttribute("data-theme", "dark");

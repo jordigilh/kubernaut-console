@@ -587,10 +587,10 @@
     },
     {
       "screenId": "administration",
-      "menu": "Administration",
+      "menu": "Settings",
       "prototypeRouteTemplate": "#administration",
       "routeKind": "offline hash study, not mandated production URL/API",
-      "headingHint": "Administration",
+      "headingHint": "Settings",
       "purpose": "Ownership overview, not a write surface",
       "sourceBoundary": "Effective preferences/platform/access context gated",
       "actions": "read detail destinations",
@@ -616,7 +616,7 @@
     },
     {
       "screenId": "settings.console",
-      "menu": "Administration",
+      "menu": "Settings",
       "prototypeRouteTemplate": "#settings/console",
       "routeKind": "offline hash study, not mandated production URL/API",
       "headingHint": "Settings detail",
@@ -645,7 +645,7 @@
     },
     {
       "screenId": "settings.platform",
-      "menu": "Administration",
+      "menu": "Settings",
       "prototypeRouteTemplate": "#settings/platform",
       "routeKind": "offline hash study, not mandated production URL/API",
       "headingHint": "Settings detail",
@@ -674,7 +674,7 @@
     },
     {
       "screenId": "settings.access",
-      "menu": "Administration",
+      "menu": "Settings",
       "prototypeRouteTemplate": "#settings/access",
       "routeKind": "offline hash study, not mandated production URL/API",
       "headingHint": "Settings detail",

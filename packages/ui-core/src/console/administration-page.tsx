@@ -27,7 +27,7 @@ function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
 export function AdministrationScreen({ route, access, navigate }: AdministrationPageProps) {
   void route; // The hub has no route parameters.
   if (!access.includes("administration")) {
-    return <ReadStatePanel label="Administration" state={{ status: "forbidden", message: "The administration area is not available." }} />;
+    return <ReadStatePanel label="Settings" state={{ status: "forbidden", message: "The settings area is not available." }} />;
   }
   const link = (path: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (plainClick(event)) {
@@ -39,7 +39,7 @@ export function AdministrationScreen({ route, access, navigate }: Administration
   const platformPath = formatConsoleRoute("settings.platform");
   const accessPath = formatConsoleRoute("settings.access");
   return <div className="kn-console-administration">
-    <header><h1>Administration</h1><p>Read-only ownership overview. Browser preferences, platform configuration and identity/access context have separate owners.</p></header>
+    <header><h1>Settings</h1><p>Read-only ownership overview. Browser preferences, platform configuration and identity/access context have separate owners.</p></header>
     <div className="kn-console-administration-grid">
       <section className="kn-console-card">
         <h2>Console preferences</h2>

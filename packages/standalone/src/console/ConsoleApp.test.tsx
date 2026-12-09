@@ -34,7 +34,7 @@ describe("UT-CONSOLE-169-050: shared shell renders the accepted navigation", () 
     expect(nav).toBeVisible();
     expect(screen.getByRole("link", { name: "Approvals" })).toHaveAttribute("href", "/approvals");
     expect(screen.getByRole("link", { name: "Workflows" })).toHaveAttribute("href", "/workflows");
-    expect(screen.getByRole("link", { name: "Administration" })).toHaveAttribute("href", "/administration");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/administration");
   });
 
   it("marks the current section link", async () => {
@@ -548,8 +548,8 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
 
   it("renders the administration hub and the settings destinations through the production routes", async () => {
     renderApp();
-    await clickNav("Administration");
-    expect(screen.getByRole("heading", { name: "Administration", level: 1 })).toBeInTheDocument();
+    await clickNav("Settings");
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeInTheDocument();
     await act(async () => { screen.getByRole("link", { name: "Open console settings" }).click(); });
     expect(screen.getByRole("heading", { name: "Console settings", level: 1 })).toBeInTheDocument();
     // The browser-local theme preview is wired to the shell theme state and
@@ -558,7 +558,7 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     expect(document.querySelector(".kn-foundation")).toHaveAttribute("data-theme", "dark");
     await act(async () => { screen.getByRole("button", { name: "Preview light theme" }).click(); });
     expect(document.querySelector(".kn-foundation")).toHaveAttribute("data-theme", "light");
-    await act(async () => { screen.getByRole("link", { name: "Back to administration" }).click(); });
+    await act(async () => { screen.getByRole("link", { name: "Back to settings" }).click(); });
     await act(async () => { screen.getByRole("link", { name: "Open platform settings" }).click(); });
     expect(screen.getByText(/No authorized sanitized platform-configuration read exists yet/i)).toBeInTheDocument();
   });
