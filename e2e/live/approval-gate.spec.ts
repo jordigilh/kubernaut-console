@@ -65,20 +65,18 @@ function investigateMessageForTest(title: string): string {
  * kubernaut_complete_no_action) against the real AF, real Dex-issued JWT,
  * real per-persona SAR authorization.
  *
- * Scope note (2026-08-02): AF has its own `/mcp` endpoint
- * (pkg/apifrontend/handler/mcp.go) with its own Authorizer and Bridge to
- * KA — architecturally distinct from KA's `/api/v1/mcp` (port :8088),
- * which is what every existing upstream MCP E2E test
- * (test/e2e/fullpipeline/05_mcp_interactive_lifecycle_test.go) exercises,
- * always via a K8s ServiceAccount token, never a Dex-issued persona JWT.
- * This suite is the only place either repo tests AF's own MCP surface with
- * the auth model a real interactive client (the console, per
- * docs/integration-guide.md) actually uses — deep protocol/session-lifecycle
- * correctness (takeover contention, disconnect recovery, etc.) is upstream's
- * job and is already covered there; this suite stays narrowly scoped to "does
- * our production UI correctly drive AF's real MCP endpoint for the actions
- * our UI exposes." Filed the coverage gap itself upstream as
- * jordigilh/kubernaut#1827 rather than building it out here.
+ * Scope note (updated 2026-12-09, supersedes the #1827-era claim below):
+ * upstream kubernaut's test/e2e/apifrontend/ suite now covers AF's own
+ * MCP surface with real Dex persona JWTs (fetchDEXTokenForPersona, all 21
+ * tools via the SRE persona, per-persona RBAC denial matrices,
+ * kubernaut_complete_no_action dismiss+escalate, present_decision incl.
+ * its IsLongRunning semantics). The console-consumed contract flows that
+ * remained uncovered upstream are tracked in kubernaut#2817
+ * (session-join replay, the orchestrated SSE journey, status-event RR
+ * context metadata) — see kubernaut#1827 for the original August gap
+ * report, since closed by that work. This suite's remaining unique value
+ * is the browser side: driving AF's real MCP endpoint from the production
+ * UI and asserting what the operator actually sees.
  *
  * Confirmed RBAC gap (2026-08-02, via live reproduction on this cluster —
  * not just a values.yaml read): charts/kubernaut/values.yaml's (and the
