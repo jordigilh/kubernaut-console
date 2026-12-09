@@ -51,6 +51,7 @@ export type { InvestigationsPageProps, InvestigationsReadService } from "./conso
 export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE, INVESTIGATIONS_CASES_PATH, validCaseReference } from "./console/investigations-read";
 export { fenceInvestigationsReadService } from "./lib/investigations-auth-fence";
 export type { FencedInvestigationsReadService } from "./lib/investigations-auth-fence";
+export { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "./lib/auth-notifications";
 export type { InvestigationsReadFactoryOptions, InvestigationListRead, InvestigationCaseRead, InvestigationCaseRow, InvestigationCaseRecord, InvestigationTargetScope, InvestigationAlertScope, InvestigationAlertSummary, InvestigationWorkspaceRead } from "./console/investigations-read";
 export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";

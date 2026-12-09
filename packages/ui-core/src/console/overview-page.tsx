@@ -28,17 +28,23 @@
 // - the session fence above this screen (the service-level
 //   investigations auth fence plus the #249/#252 remount) governs the read.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ReadStatePanel } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { screenHeadings } from "./screen-content";
 import { useReadOutcome } from "./use-read-outcome";
 import { plainClick } from "./plain-click";
 import { validCaseReference, type InvestigationListRead, type InvestigationCaseRow, type InvestigationsReadService } from "./investigations-read";
+import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import type { NavigationId, Topology } from "./registry";
 
-export interface OverviewPageProps {
-  route: ConsoleRoute;
+/** Data-free denied outcome shown immediately on a cross-tab sign-out. */
+const SIGNOUT_DENIED: InvestigationListRead = {
+  status: "forbidden",
+  message: "Authentication is required; no recorded work is shown.",
+};
+
+export interface OverviewPageProps {  route: ConsoleRoute;
   access: readonly NavigationId[];
   navigate: (path: string) => void;
   /** Authoritative deployment topology (#226 gate); never cluster counts. */
@@ -73,8 +79,7 @@ function AttentionLink({ row, navigate }: { row: InvestigationCaseRow; navigate:
   );
 }
 
-function WorkRow({ row, navigate, caseLinksAllowed }: { row: InvestigationCaseRow; navigate: (path: string) => void; caseLinksAllowed: boolean }) {
-  // Verbatim server fields with explicit not-recorded markers; the console
+function WorkRow({ row, navigate, caseLinksAllowed }: { row: InvestigationCaseRow; navigate: (path: string) => void; caseLinksAllowed: boolean }) {  // Verbatim server fields with explicit not-recorded markers; the console
   // adds nothing and filters nothing (no client-side attention semantics).
   const alert = [row.alert.signalName?.trim() ? row.alert.signalName : "Not recorded", row.alert.severity, row.alert.signalType]
     .filter(Boolean).join(" · ");
@@ -99,6 +104,32 @@ export function OverviewScreen({ route, access, navigate, topology, readInvestig
   // fires and the screen renders its honest denied state.
   const granted = access.includes("overview");
   const [retryNonce, setRetryNonce] = useState(0);
+  // Cross-tab sign-out fence: the service-level fence only denies NEW reads,
+  // so the tile carries its own subscription (the same pattern as the
+  // investigations screens) — a signout-started notification immediately
+  // swaps the presentation to a data-free denied outcome, so prior-session
+  // rows never linger; a revalidate notification (possible principal
+  // change) clears synchronously and refetches under the current
+  // credentials.
+  const [deniedAfterSignout, setDeniedAfterSignout] = useState(false);
+  const signedOut = useRef(false);
+  useEffect(() => {
+    if (!readInvestigations) return;
+    return subscribeAuthLifecycleNotifications((notification) => {
+      if (notification?.action === "signout-started") {
+        signedOut.current = true;
+        setDeniedAfterSignout(true);
+        return;
+      }
+      // A malformed cross-tab payload (undefined) is not a revalidate.
+      if (notification === undefined) return;
+      signedOut.current = false;
+      // Clear synchronously (useReadOutcome's nonce guard returns loading
+      // for the superseded outcome on the very next render) and refetch.
+      setDeniedAfterSignout(false);
+      setRetryNonce((nonce) => nonce + 1);
+    });
+  }, [readInvestigations]);
   // Stable read identity per service (useReadOutcome keys its lifecycle on
   // the function reference): memoized so unrelated re-renders never reset
   // the tile to loading.
@@ -106,7 +137,11 @@ export function OverviewScreen({ route, access, navigate, topology, readInvestig
     () => (granted && readInvestigations ? () => readInvestigations.readList() : undefined),
     [granted, readInvestigations],
   );
-  const outcome = useReadOutcome(readList, retryNonce);
+  const fetched = useReadOutcome(readList, retryNonce);
+  // A cross-tab sign-out swaps the presentation to this data-free denied
+  // outcome immediately — the service fence only denies new reads, so
+  // already-rendered rows must be withdrawn here (AC-6).
+  const outcome = deniedAfterSignout ? SIGNOUT_DENIED : fetched;
   if (!granted) {
     return (
       <section className="kn-console-screen kn-overview" data-screen="overview" data-not-live="true">
@@ -118,7 +153,9 @@ export function OverviewScreen({ route, access, navigate, topology, readInvestig
     );
   }
   const rows = readInvestigations === undefined ? undefined : outcome.rows;
-  const dataBearing = outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale" || outcome.status === "empty";
+  // ReadStatePanel renders children only for ready/partial/stale; "empty" is
+  // its own no-results state with no children.
+  const dataBearing = outcome.status === "ready" || outcome.status === "partial" || outcome.status === "stale";
   return (
     <section
       className="kn-console-screen kn-overview"
@@ -148,8 +185,10 @@ export function OverviewScreen({ route, access, navigate, topology, readInvestig
               ? <p>No recorded remediation work supplied.</p>
               : <>
                   <ul className="kn-overview-attention">
-                    {rows.map((row) => (
-                      <WorkRow key={row.id} row={row} navigate={navigate} caseLinksAllowed={access.includes("investigations")} />
+                    {rows.map((row, index) => (
+                      // Index-qualified key: the server owns id stability,
+                      // and a duplicated id must not misassociate rows.
+                      <WorkRow key={`${row.id}#${index}`} row={row} navigate={navigate} caseLinksAllowed={access.includes("investigations")} />
                     ))}
                   </ul>
                   {outcome.hasMore
@@ -158,19 +197,24 @@ export function OverviewScreen({ route, access, navigate, topology, readInvestig
                 </>
             )}
           </ReadStatePanel>
-          <p>
-            <a
-              href={formatConsoleRoute("investigations.list")}
-              onClick={(event) => {
-                if (plainClick(event)) {
-                  event.preventDefault();
-                  navigate(formatConsoleRoute("investigations.list"));
-                }
-              }}
-            >
-              Open investigations
-            </a>
-          </p>
+          {/* Presentation consistency (N03): like the row-level case links,
+              the full-list route renders only when the investigations
+              section is in this console's presentation scope. */}
+          {access.includes("investigations") && (
+            <p>
+              <a
+                href={formatConsoleRoute("investigations.list")}
+                onClick={(event) => {
+                  if (plainClick(event)) {
+                    event.preventDefault();
+                    navigate(formatConsoleRoute("investigations.list"));
+                  }
+                }}
+              >
+                Open investigations
+              </a>
+            </p>
+          )}
         </>
       )}
       <section className="kn-overview-explore" aria-label="Explore scope">

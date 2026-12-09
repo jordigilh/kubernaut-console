@@ -78,7 +78,12 @@ settings screens mount purpose-built production screens that fail closed
 honestly where no qualified read exists; no fixture data is presented as live
 on any production route.
 
-### #171 Overview production mount: scoped amendment (rev 1)
+### #171 Overview production mount: scoped amendment (rev 1 — superseded by rev 2 below)
+
+> **Rev 2 note:** the rev-1 delivery below (dedicated `OverviewReadOutcome`
+> host seam, pending-contract state, no host read wired) was superseded the
+> same day by the design-owner composition ruling; it is retained as the
+> decision trail only. The shipped behavior is rev 2.
 
 The remaining #171 scope (operational Overview) is delivered as the honest
 not-live-ready pattern: the preflight (2026-12-08,

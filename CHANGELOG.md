@@ -8,25 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Console Overview screen (#171, kubernaut#857):** the `/overview`
+- **Console Overview screen (#171, composition design):** the `/overview`
   production route now mounts a purpose-built operational Overview screen
-  wired to a host-injected read seam (`OverviewScreen`, `OverviewReadOutcome`)
-  instead of the generic not-live-ready fallback, and composes the qualified
-  per-surface reads per the design ruling: the recorded-work tile consumes
-  the kubernaut#2763 case-list read through the host investigations service
-  (verbatim rows, provenance, no totals, exact-identity case links); without
-  a host service the honest not-live-ready state renders. A dedicated
-  upstream endpoint was rejected as a duplicate API (kubernaut#2813 closed
-  not-planned) and the fleet-dashboard epic kubernaut#857 is deprecated — so
-  with a wired service the screen presents real recorded work
-  with no host read the screen fails closed to the honest
-  pending-contract state — no fixture presentation, no invented live
-  API, no counts, KPI or fleet-health claims. The explore surface is
-  navigation only and topology-honest (resources whenever granted; clusters
-  fleet-only; unknown names unknown; local mode fabricates no cluster
-  context). A host-supplied read renders the full ConsoleReadState vocabulary
-  with provenance, verbatim attention records and exact-identity case links
-  only, and is withdrawn by the uniform session fence (#249/#252).
+  that composes the existing qualified per-surface reads — no new overview
+  API (a dedicated endpoint was rejected as duplicate/derivable,
+  kubernaut#2813 closed not-planned; the fleet-dashboard epic kubernaut#857
+  is deprecated). The recorded-work tile consumes the kubernaut#2763
+  case-list read through the same host-injected investigations service the
+  `/investigations` screens use, including its service-level auth fence and
+  a tile-level cross-tab sign-out subscription that withdraws rendered rows
+  immediately. Rows render verbatim with provenance and not-recorded
+  markers; the loaded page is never a total; case links are exact-identity
+  only; no counts, KPI or fleet-health claims. Without a host service the
+  honest not-live-ready state renders. `notifyAuthLifecycleChanged` /
+  `subscribeAuthLifecycleNotifications` are now exported for hosts.
 
 ### Changed
 - **Breaking (console reads, #263 / DD-AF-022 v2 / kubernaut#2796):** local-mode

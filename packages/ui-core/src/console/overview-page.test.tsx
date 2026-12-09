@@ -7,10 +7,11 @@
 // uninvoked without the overview entry (N03), exact-identity case links
 // only, and no count, KPI or health claim is invented.
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OverviewScreen } from "./overview-page";
 import { parseConsoleRoute } from "./routes";
+import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import type { InvestigationListRead, InvestigationsReadService } from "./investigations-read";
 
 const route = parseConsoleRoute("/overview")!;
@@ -160,10 +161,36 @@ describe("UT-CONSOLE-171-OVERVIEW: recorded-work tile read-state matrix", () => 
     expect(screen.queryByRole("link", { name: /open case/i })).toBeNull();
   });
 
-  it("suppresses the case link when the investigations section is out of presentation scope", async () => {
+  it("suppresses the case link and the full-list route when the investigations section is out of presentation scope", async () => {
     renderScreen({ access: ["overview", "resources"], readInvestigations: service(vi.fn().mockResolvedValue(readyRead)) });
     await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
     expect(screen.queryByRole("link", { name: "Open case rr-alpha" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open investigations" })).toBeNull();
+  });
+
+  it("withdraws rendered rows immediately on a cross-tab sign-out; revalidate clears and refetches", async () => {
+    const readList = vi.fn().mockResolvedValue(readyRead);
+    renderScreen({ readInvestigations: service(readList) });
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+
+    // The service fence only denies new reads; the tile's own subscription
+    // must withdraw already-rendered rows immediately (AC-6) — no automatic
+    // replay of the read.
+    act(() => {
+      notifyAuthLifecycleChanged("signout-started");
+    });
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Access denied")).toBeVisible());
+    expect(screen.getByText("Authentication is required; no recorded work is shown.")).toBeVisible();
+    expect(screen.queryByText("HighErrorRate · warning")).toBeNull();
+    expect(readList).toHaveBeenCalledTimes(1);
+
+    // A revalidate notification (possible principal change) clears and
+    // refetches under the current credentials.
+    act(() => {
+      notifyAuthLifecycleChanged();
+    });
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+    expect(readList).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a stable read identity across unrelated re-renders (no loading reset)", async () => {

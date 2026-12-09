@@ -5,6 +5,9 @@ list/detail/workspace reads landed in PRs #223/#235 and are out of scope here).
 
 ## 1. Preflight conclusions (2026-12-08)
 
+> **Rev-1 sections:** §1–4 below describe the superseded dedicated-seam
+> design; §5 (composition slice, rev 2) is the shipped delivery.
+
 | Question | Finding | Evidence |
 | --- | --- | --- |
 | Upstream Overview read contract? | **None exists.** The complete kubernaut main console read surface is: `policies/scope`, `policies/context`, `inventory/managed-resources` (+detail), `workflows` (+detail), `audit/lifecycle`, `clusters` (+detail), `remediation-cases` (+detail/workspace), `executions` (+detail/verification). No overview, summary, aggregate, health or KPI projection. | `api/apifrontend/openapi/apifrontend-v1.yaml` on kubernaut main (all `/api/v1/console/*` paths enumerated); `pkg/apifrontend/handler/router.go` read registrations. |
