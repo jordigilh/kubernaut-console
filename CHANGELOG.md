@@ -12,9 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   production route now mounts a purpose-built operational Overview screen
   wired to a host-injected read seam (`OverviewScreen`, `OverviewReadOutcome`)
   instead of the generic not-live-ready fallback. No upstream overview read
-  contract exists or is tracked (fleet Overview scope is coordinated with
-  kubernaut#857, which tracks the fleet-dashboard requirements, not a console
-  read projection), so
+  contract exists yet — the read projection is tracked in kubernaut#2813, and
+  fleet Overview scope is coordinated with kubernaut#857 (fleet-dashboard
+  requirements, not a console read projection) — so
   with no host read the screen fails closed to the honest
   pending-contract state — no fixture presentation, no invented live
   API, no counts, KPI or fleet-health claims. The explore surface is

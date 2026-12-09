@@ -46,7 +46,8 @@ describe("UT-CONSOLE-171-OVERVIEW: access gate and pending-contract state", () =
   it("fails closed with the pending-upstream-contract reason when no read is wired", () => {
     renderScreen();
     expect(screen.getByText("Recorded attention: Unavailable")).toBeVisible();
-    expect(screen.getByText(/No qualified overview read contract exists or is tracked yet/i)).toBeVisible();
+    expect(screen.getByText(/No qualified overview read contract exists yet/i)).toBeVisible();
+    expect(screen.getByText(/read projection tracked in kubernaut#2813/i)).toBeVisible();
     expect(screen.getAllByText(/kubernaut#857/).length).toBeGreaterThan(0);
     expect(screen.getByText(/No dashboard aggregate, KPI or fleet-health claim is authorized/i)).toBeVisible();
     // Nothing is wired to retry against: no retry affordance may render.
@@ -214,10 +215,11 @@ describe("UT-CONSOLE-171-OVERVIEW: topology-specific explore surface (navigation
     expect(screen.queryByRole("link", { name: "Open managed resources" })).toBeNull();
   });
 
-  it("keeps the not-live notes naming the coordination point and the untracked contract next to the links", () => {
+  it("keeps the not-live notes naming the upstream trackers next to the links", () => {
     renderScreen();
-    expect(screen.getByText(/no console overview read contract exists or is tracked yet/i)).toBeVisible();
-    // The coordination phrase appears in both the read-state message and the
+    expect(screen.getByText(/no qualified overview read exists yet/i)).toBeVisible();
+    expect(screen.getByText(/read projection is tracked in kubernaut#2813/i)).toBeVisible();
+    // The coordination phrases appear in both the read-state message and the
     // explore note; both must name #857 as coordination, not as a tracker.
     expect(screen.getAllByText(/fleet Overview scope is coordinated with kubernaut#857/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/fleet-dashboard requirements, not a console read projection/i).length).toBeGreaterThan(0);

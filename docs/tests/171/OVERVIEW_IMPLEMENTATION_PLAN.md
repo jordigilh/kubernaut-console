@@ -82,3 +82,10 @@ prefer the generic `NotLiveReadyScreen` over a purpose-built screen with a
 pending state — the settings-screen precedent supports the purpose-built
 choice because the screen carries real navigation surface (topology-specific
 links) that the generic fallback cannot render.
+
+**Postscript (2026-12-08, post-review):** the missing upstream tracker was
+opened with this delivery — kubernaut#2813 (console overview
+recorded-attention read projection, #2584/#2763 pattern). The seam's honest
+state and the readiness register now name #2813 as the read tracker, with
+#857 remaining the fleet-scope coordination point; the landing switch (N05)
+is gated on #2813 shipping.

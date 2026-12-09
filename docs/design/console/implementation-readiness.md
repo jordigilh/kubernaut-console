@@ -83,17 +83,17 @@ on any production route.
 The remaining #171 scope (operational Overview) is delivered as the honest
 not-live-ready pattern: the preflight (2026-12-08,
 [docs/tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md](../../tests/171/OVERVIEW_IMPLEMENTATION_PLAN.md))
-found **no upstream overview read contract, and none is tracked**: the
-complete kubernaut main console read surface is policies/context, policy
-scope, managed resources, workflows, audit lifecycle, clusters, remediation
-cases and executions. [kubernaut#857](https://github.com/jordigilh/kubernaut/issues/857)
+found **no upstream overview read contract** — the complete kubernaut main
+console read surface is policies/context, policy scope, managed resources,
+workflows, audit lifecycle, clusters, remediation cases and executions. The
+read projection is now tracked in
+[kubernaut#2813](https://github.com/jordigilh/kubernaut/issues/2813)
+(opened with this delivery); [kubernaut#857](https://github.com/jordigilh/kubernaut/issues/857)
 (milestone v1.6.z) is the coordination point #171 names for fleet Overview
 scope, but it tracks the fleet-dashboard *requirements* (KPI cards, cluster
 health grid, aggregated metrics — a Backstage-plugin epic whose shape this
 screen must not render without an authoritative sanitized projection), not a
-console read projection; a console overview read DD in the #2584/#2763
-pattern is the vehicle that would eventually feed this seam, and none
-exists. The `overview` route now mounts a purpose-built
+console read projection. The `overview` route now mounts a purpose-built
 OverviewScreen instead of the generic fallback: it renders the shared
 read-state presentation wired to a host-injected read seam
 (`OverviewReadOutcome`), and with no host read it fails closed to the honest
