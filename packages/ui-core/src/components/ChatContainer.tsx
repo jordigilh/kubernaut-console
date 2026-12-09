@@ -786,6 +786,9 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   return {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
     currentPhase, investigationEngaged, rrId, effectiveRrId, statusConnection, statusMetadata,
+    // #238: live-vs-restored rrId provenance (D2) — the conversation-surface
+    // snapshot derives the transcript's live-case lineage from it.
+    isLiveRrId,
     bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user, userIdentity,
     input, setInput, scrollRef, inputRef, lastRcaMessageId, rcaAnchorRef, handleScroll, userScrolledUpRef, savedScrollTopRef, programmaticScrollRef,
     clearConfirmOpen, setClearConfirmOpen, cancellingInvestigation, rawThinkingEnabled,

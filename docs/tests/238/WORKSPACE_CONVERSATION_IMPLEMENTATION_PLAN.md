@@ -461,3 +461,22 @@ state (no unrelated diff noise in this PR).
    input, so flipping the deployed gate also needs host-side wiring and a
    release. All three docs corrected: "no console reissue" now applies
    only to hosts already supplying the seam's input.
+
+**CI loop 1 (standalone e2e failure, post-CodeRabbit-fix push):** the
+lineage fix called `owner.isLiveRrId` — destructured from
+`useChatWithSession` but never returned by `useChatOwner`. TypeScript
+should have flagged it, but Turbo served a stale cached green build
+locally; CI built fresh and the e2e (mocked A2A through the real App)
+crashed the owner layer at the first populated transcript, caught by the
+new `ChatOwnerBoundary` ("The conversation surface failed"). All
+component suites missed it because no test streamed a populated
+rrId-bearing message through the real owner (the empty-conversation path
+short-circuits before touching `isLiveRrId`). Fixes: (1) `isLiveRrId`
+exposed on the owner's returned shape alongside `effectiveRrId` and
+`restoredRrIds`; (2) IT-CONSOLE-238-161 streams a real
+`investigation_summary` artifact through the mock transport and asserts
+the lineage path stays alive (fails on the pre-fix code via the boundary
+degradation); (3) local validation now force-rebuilds (`pnpm build
+--force`) before pushing. Full local CI mirror re-run green: build,
+unit/component/IT suites, lint, design check, bundle size, standalone
+(11), accessibility (10), foundation (66), production (87) e2e.

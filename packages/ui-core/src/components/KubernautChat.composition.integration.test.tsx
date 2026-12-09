@@ -15,7 +15,7 @@
  * ASVS V4 access control) and the one-owner invariant — no second
  * transport surface to leak through (FedRAMP AC-6).
  */
-import { render, screen, fireEvent, act, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, act, cleanup, waitFor } from "@testing-library/react";
 import { useContext, useEffect, useState } from "react";
 import { KubernautChat } from "./KubernautChat";
 import { ChatSurfaceContext, slotSuppressesPresenter, workspacePresentsConversation } from "./chat-surface";
@@ -296,5 +296,105 @@ describe("IT-CONSOLE-238-130: presenter swap across the slot and the workspace r
     expect(composer.closest(".kn-inv-workspace-conversation")).toBeNull();
     expect(document.querySelectorAll(".kn-chat").length).toBe(1);
     expect(mockStreamA2A).not.toHaveBeenCalled();
+  });
+});
+
+describe("IT-CONSOLE-238-160: populated transcripts through the real pipeline (lineage regression)", () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeAll(() => {
+    // A real RCA presentation anchors via scrollIntoView, which jsdom does
+    // not implement (same stub the sibling integration suites use).
+    Element.prototype.scrollTo = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    mockStreamA2A.mockReset();
+    mockSubscribeStatus.mockReset();
+    mockSubscribeStatus.mockImplementation(async () => {});
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  });
+
+  afterEach(() => {
+    cleanup();
+    globalThis.fetch = originalFetch;
+  });
+
+  it("IT-CONSOLE-238-161: a real rrId-bearing response keeps the owner and the presenter alive — the lineage snapshot never crashes the surface (CI regression: owner.isLiveRrId)", async () => {
+    // Regression shape found by CI (standalone lane): once a real stream
+    // delivers an agent message that carries an rrId, the snapshot hook
+    // filters the transcript through the owner's live-rrId provenance. In
+    // jsdom the empty-conversation suites never armed this path; this test
+    // streams a REAL investigation_summary artifact through the mock
+    // transport so the lineage computation runs against populated state.
+    mockStreamA2A.mockImplementation(async (_req, opts) => {
+      opts.onEvent({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        artifact: {
+          artifactId: "inv-summary-1",
+          parts: [{
+            kind: "data",
+            data: {
+              session_id: "sess-001",
+              rr_id: "rr-1",
+              summary: "ConfigMap contains invalid directive",
+              rca: {
+                severity: "critical",
+                confidence: 0.95,
+                target: "ConfigMap/app-config",
+                causal_chain: ["Bad config"],
+                tool_calls_count: 5,
+                llm_turns: 3,
+              },
+              options: [],
+            },
+            mediaType: "application/json",
+          }],
+          metadata: { schema: "investigation_summary" },
+        },
+        lastChunk: true,
+        append: false,
+      });
+      opts.onComplete?.();
+    });
+
+    const provider = makeAuthProvider();
+    const config = { backendUrl: "https://kubernaut.test" } satisfies KubernautConfig;
+    const conversation: WorkspaceConversationHost = {
+      resolveBinding: (rrId): QualifiedConversationBinding => ({
+        rrId,
+        scope: { source: "https://af", principal: "issuer|subject", session: "session-1", driver: "driver-1" },
+      }),
+    };
+    render(
+      <KubernautChat authProvider={provider} config={config}>
+        <SwapHarness conversation={conversation} />
+      </KubernautChat>,
+    );
+
+    const composer = await screen.findByLabelText("Type your message");
+    await act(async () => {
+      fireEvent.change(composer, { target: { value: "Investigate this alert" } });
+      fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(mockStreamA2A).toHaveBeenCalled());
+    // The rrId-bearing transcript rendered — no owner-layer crash, no
+    // degraded surface fallback, the presenter stayed alive.
+    expect(await screen.findByText(/ConfigMap contains invalid directive/)).toBeVisible();
+    expect(screen.queryByText(/conversation surface failed/i)).not.toBeInTheDocument();
+
+    // The live conversation now belongs to rr-1: the workspace region for
+    // rr-1 still presents it (single-case lineage under the binding)…
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("to-workspace"));
+    });
+    const regionComposer = await screen.findByLabelText("Type your message");
+    expect(regionComposer).toHaveValue("");
+    expect(document.querySelectorAll('[data-testid="conversation-in-region"], .kn-inv-workspace-conversation .kn-input-field').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/conversation surface failed/i)).not.toBeInTheDocument();
   });
 });
