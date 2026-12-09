@@ -36,6 +36,12 @@ describe("UT-CONSOLE-169-010: history routing hook", () => {
   it("resolves the initial route from the current location", async () => {
     window.history.replaceState(null, "", "/");
     const h = await renderHarness();
+    expect(h.screen()).toBe("overview");
+  });
+
+  it("resolves the chat route at its own /chat destination (N05)", async () => {
+    window.history.replaceState(null, "", "/chat");
+    const h = await renderHarness();
     expect(h.screen()).toBe("chat");
   });
 
@@ -62,7 +68,7 @@ describe("UT-CONSOLE-169-010: history routing hook", () => {
     await act(async () => {
       window.history.back();
     });
-    await waitFor(() => expect(h.screen()).toBe("chat"));
+    await waitFor(() => expect(h.screen()).toBe("overview"));
     await act(async () => {
       window.history.forward();
     });

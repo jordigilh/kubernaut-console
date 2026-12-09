@@ -14,7 +14,7 @@ test.describe("Authenticated Console logout", () => {
       sessionStorage.setItem("kubernaut-console-context", "issue-139-old-context");
     }, { previousText });
 
-    await page.goto("/");
+    await page.goto("/chat");
     // #190 (page-memory chat): a fresh page owner never adopts legacy
     // sessionStorage transcripts, so the private message must NOT render
     // even before logout — privacy holds from mount, not just after.

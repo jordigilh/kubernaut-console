@@ -14,7 +14,9 @@ import { parseConsoleRoute } from "./routes";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import type { InvestigationListRead, InvestigationsReadService } from "./investigations-read";
 
-const route = parseConsoleRoute("/overview")!;
+const parsedRoute = parseConsoleRoute("/");
+if (parsedRoute === null) throw new Error("The N05 landing route must resolve; this fixture cannot silently rot.");
+const route = parsedRoute;
 const fullAccess = ["overview", "resources", "clusters", "investigations"] as const;
 
 function service(readList: () => Promise<InvestigationListRead>): InvestigationsReadService {

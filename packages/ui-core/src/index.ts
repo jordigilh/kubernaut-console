@@ -36,6 +36,7 @@ export { parseConsoleRoute, formatConsoleRoute, sectionForScreen, sectionScreens
 export type { ConsoleRoute, ConsoleScreenId } from "./console/routes";
 export { useConsoleRoute } from "./console/use-console-route";
 export type { ConsoleLocation, UseConsoleRouteResult } from "./console/use-console-route";
+export { plainClick } from "./console/plain-click";
 export { NotLiveReadyScreen, ConsoleRouteNotFound } from "./console/console-screens";
 export type { ChatSlot } from "./console/console-screens";
 export { ClustersPage } from "./console/clusters-page";

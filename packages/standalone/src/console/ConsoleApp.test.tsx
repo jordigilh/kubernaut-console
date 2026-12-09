@@ -69,10 +69,20 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("renders the chat at the root route", () => {
+  it("renders the chat at its own /chat destination and the Overview landing at / (N05)", () => {
+    window.history.replaceState(null, "", "/chat");
     renderApp();
     expect(screen.getByTestId(CHAT_LABEL)).toBeVisible();
     expect(screen.getByLabelText("Console chat")).toBeVisible();
+
+    // The landing route renders the Overview with the chat mounted but
+    // hidden: a view change is not cancellation (O02).
+    cleanup();
+    window.history.replaceState(null, "", "/");
+    renderApp();
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
   });
 
   it("navigates to a section screen with heading and focus on the new route", async () => {
@@ -117,7 +127,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     renderApp();
     await clickNav("Workflows");
     const chatLink = screen.getByRole("link", { name: "Chat" });
-    expect(chatLink).toHaveAttribute("href", "/");
+    expect(chatLink).toHaveAttribute("href", "/chat");
     await act(async () => {
       chatLink.click();
     });
@@ -134,6 +144,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
 
   it("does not remount the chat when navigating away and back (O01)", async () => {
     chatMounts = 0;
+    window.history.replaceState(null, "", "/chat");
     renderApp();
     expect(chatMounts).toBe(1);
     await clickNav("Investigations");
@@ -145,6 +156,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
   });
 
   it("restores the chat on browser Back", async () => {
+    window.history.replaceState(null, "", "/chat");
     renderApp();
     await clickNav("Investigations");
     // #171: without a wired live read the route mounts the synthetic-labeled
@@ -490,13 +502,13 @@ describe("UT-CONSOLE-163-002: approvals session affordances are wired", () => {
   });
 });
 
-describe("UT-CONSOLE-163-003: signed-out visitors on the chat route get a session surface", () => {
+describe("UT-CONSOLE-163-003: signed-out visitors on the landing and chat routes get a session surface", () => {
   afterEach(() => {
     cleanup();
     window.history.replaceState(null, "", "/");
   });
 
-  it("renders the fence with a sign-in path when the chat slot is empty on /", async () => {
+  it("renders the fence with a sign-in path when the chat slot is empty on the / landing (N05)", async () => {
     window.history.replaceState(null, "", "/");
     renderApp({
       chat: null,
@@ -510,6 +522,23 @@ describe("UT-CONSOLE-163-003: signed-out visitors on the chat route get a sessio
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
     expect(screen.getByRole("button", { name: "Re-verify" })).toBeVisible();
     expect(screen.queryByTestId(CHAT_LABEL)).not.toBeInTheDocument();
+    // The landing never renders the Overview before verification: an
+    // unverified session trusts no read (AU-6/AC-6).
+    expect(screen.queryByRole("heading", { name: "Overview" })).not.toBeInTheDocument();
+  });
+
+  it("renders the same fence on the chat's own /chat destination", async () => {
+    window.history.replaceState(null, "", "/chat");
+    renderApp({
+      chat: null,
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"] as const), message: "Sign-in is required to review approvals." },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Sign-in is required to review approvals/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
   });
 
   it("renders a verifying state on / while the chat is not mounted", async () => {
@@ -538,6 +567,46 @@ describe("UT-CONSOLE-163-004: an active session with an unmounted chat renders n
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Sign in to continue/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-N05-LANDING: /overview is the post-login landing route", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("lands a verified session on the Overview with the chat mounted and hidden", () => {
+    window.history.replaceState(null, "", "/");
+    renderApp();
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    // O01/O02: the chat is mounted (not disposed) and hidden — a view change
+    // is not cancellation; no second transport or iframe exists.
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
+  });
+
+  it("reaches the conversation from the landing in one interaction without remounting the chat", async () => {
+    chatMounts = 0;
+    window.history.replaceState(null, "", "/");
+    renderApp();
+    expect(chatMounts).toBe(1);
+    const chatLink = screen.getByRole("link", { name: "Chat" });
+    expect(chatLink).toHaveAttribute("href", "/chat");
+    await act(async () => {
+      chatLink.click();
+    });
+    await waitFor(() => expect(screen.getByTestId(CHAT_LABEL)).toBeVisible());
+    expect(window.location.pathname).toBe("/chat");
+    expect(chatMounts).toBe(1);
+  });
+
+  it("hard-404s the retired /overview path (no silent redirect, #233 precedent)", () => {
+    window.history.replaceState(null, "", "/overview");
+    renderApp();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Console route not found/i);
+    // The chat stays mounted even on the unknown route (O01/O02).
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
   });
 });
 
@@ -902,8 +971,8 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition
     window.history.replaceState(null, "", "/");
   });
 
-  it("mounts the Overview screen at /overview with the honest not-live state and no service", () => {
-    window.history.replaceState(null, "", "/overview");
+  it("mounts the Overview screen at the / landing (N05) with the honest not-live state and no service", () => {
+    window.history.replaceState(null, "", "/");
     render(<ConsoleApp chat={<ChatStub />} />);
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
     expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible();
@@ -916,7 +985,7 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition
 
   it("renders recorded work from the host investigations service and navigates to the exact case", async () => {
     const readList = vi.fn(listRead);
-    window.history.replaceState(null, "", "/overview");
+    window.history.replaceState(null, "", "/");
     render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={service(readList)} />);
     await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
     expect(screen.getByText("Source: remediation-request · Observed: 2026-12-08T12:00:00Z")).toBeVisible();
@@ -939,7 +1008,7 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition
       .mockResolvedValueOnce({ status: "forbidden" as const, message: "Authentication is required for investigation reads." })
       .mockResolvedValueOnce({ status: "ready" as const, provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" }, rows: [{ id: "rr-live-2", name: "rr-live-2", alert: { signalName: "RecoveredSignal" } }], hasMore: false });
     const svc = service(readList);
-    window.history.replaceState(null, "", "/overview");
+    window.history.replaceState(null, "", "/");
     const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
     await waitFor(() => expect(screen.getByText("HighErrorRate")).toBeVisible());
 
@@ -961,7 +1030,7 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition
     // never changes (no remount, no reader-identity churn).
     const readList = vi.fn(listRead);
     const svc = service(readList);
-    window.history.replaceState(null, "", "/overview");
+    window.history.replaceState(null, "", "/");
     const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
     await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
 
@@ -980,7 +1049,7 @@ describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition
   it("keeps a stable read identity across unrelated re-renders: no loading reset, no re-fire", async () => {
     const readList = vi.fn(listRead);
     const svc = service(readList);
-    window.history.replaceState(null, "", "/overview");
+    window.history.replaceState(null, "", "/");
     const navigate = vi.fn();
     void navigate;
     const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
