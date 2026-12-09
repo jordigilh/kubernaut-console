@@ -1204,6 +1204,7 @@ jobs:
             --scenarios-dir "${LIVE_E2E_SCENARIOS_DIR}"
             --state-file "${LIVE_E2E_STATE_FILE}"
             --suffix "${LIVE_E2E_NS_SUFFIX}"
+            --fleet-cluster-id "${LIVE_E2E_FLEET_CLUSTER_ID}"
           )
           if [[ "${MODE}" == "fleet" ]]; then
             args+=(--spoke-kubeconfig "${SPOKE_KUBECONFIG}")
