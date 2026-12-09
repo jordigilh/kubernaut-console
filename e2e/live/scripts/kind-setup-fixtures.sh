@@ -133,8 +133,11 @@ apply_retargeted() {
 deploy_fixture_dir() {
   local dir="$1"
   if [[ "$MODE" == "fleet" ]]; then
-    fleet_deploy_workload "$dir" >/dev/null
-    fleet_deploy_monitoring "$dir" >/dev/null
+    # Bounded like every other lane-invoked process (run 47611382058): a
+    # hung kubectl inside the upstream helpers must cost its bounded
+    # slice, never stall the fixtures step (CodeRabbit review finding).
+    run_bounded 300 fleet_deploy_workload "$dir" >/dev/null
+    run_bounded 300 fleet_deploy_monitoring "$dir" >/dev/null
   else
     target_kubectl apply -k "$dir" >/dev/null
   fi
