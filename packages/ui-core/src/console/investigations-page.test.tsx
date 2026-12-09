@@ -820,7 +820,7 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
   beforeEach(() => { presenterMounts = 0; });
 
   it("UT-CONSOLE-238-111: a verified workspace without a host binding contract keeps the #236 honest note and mounts nothing", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false }), undefined);
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), undefined);
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     // The #236 note, verbatim — the gate is closed by honest absence.
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
@@ -830,14 +830,14 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
   });
 
   it("UT-CONSOLE-238-112: a binding for a different case never qualifies this route (AC-6: never a cross-case binding)", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-2", empty: false }), conversationHost({ "rr-2": qualifiedBinding("rr-2") }), "rr-1");
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-2", empty: false, rrIds: ["rr-2"] }), conversationHost({ "rr-2": qualifiedBinding("rr-2") }), "rr-1");
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
   });
 
   it("UT-CONSOLE-238-113: a qualified binding whose live conversation belongs to another case renders the distinct honest line, never the transcript (AC-6 / ASVS V4)", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-2", empty: false }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-2", empty: false, rrIds: ["rr-2"] }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.getByText(/bound to a different case than this workspace/)).toBeVisible();
     expect(screen.getByText(/open the Chat destination/)).toBeVisible();
@@ -846,7 +846,7 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
   });
 
   it("UT-CONSOLE-238-114: a verified read, qualified binding, matching live conversation and ready surface present the presenter exactly once", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByTestId("conversation-stub")).toBeVisible();
     const region = screen.getByTestId("conversation-stub").closest(".kn-inv-workspace-conversation");
     expect(region).not.toBeNull();
@@ -860,8 +860,25 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
   });
 
   it("UT-CONSOLE-238-115: an empty live conversation may start under a qualified binding (fresh conversation)", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: undefined, empty: true }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    renderWorkspace(surfaceValue("ready", { rrId: undefined, empty: true, rrIds: [] }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByTestId("conversation-stub")).toBeVisible();
+  });
+
+  it("UT-CONSOLE-238-115b: a MIXED-case transcript (A then B without a reset) never presents under this case's workspace (CodeRabbit major; AC-6 lineage check)", async () => {
+    // The live conversation investigated this case AND retained an earlier
+    // case's messages: the workspace shows the distinct honest line, and
+    // the canonical chat history itself is never cleared.
+    const rrIds = ["rr-0", "rr-1"];
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false, rrIds }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/bound to a different case than this workspace/)).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-115c: a first send under the binding (non-empty, rrId not yet observed) keeps the presenter — no vanish mid-send (CodeRabbit minor)", async () => {
+    renderWorkspace(surfaceValue("ready", { rrId: undefined, empty: false, rrIds: [] }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByTestId("conversation-stub")).toBeVisible();
+    expect(screen.queryByText(/bound to a different case/)).not.toBeInTheDocument();
   });
 
   it("UT-CONSOLE-238-116: a non-ready chat surface never presents, whatever the binding (D9 verified-chat gate)", async () => {
@@ -873,7 +890,7 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
 
   it("UT-CONSOLE-238-117: a binding with an unpopulated scope field fails closed (fail-closed validation, never fabricated qualification)", async () => {
     const malformed: QualifiedConversationBinding = { ...qualifiedBinding("rr-1"), scope: { source: "", principal: "p", session: "s", driver: "d" } };
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false }), conversationHost({ "rr-1": malformed }));
+    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), conversationHost({ "rr-1": malformed }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
@@ -902,7 +919,7 @@ describe("UT-CONSOLE-238-150: workspace conversation crash isolation (ErrB2, reg
       phase: "ready",
       Presenter: ThrowingPresenter as unknown as ChatSurfaceValue["Presenter"],
       Surface: ChatSurface,
-      conversation: { rrId: "rr-1", empty: false },
+      conversation: { rrId: "rr-1", empty: false, rrIds: ["rr-1"] },
     };
     render(
       <ChatSurfaceContext.Provider value={surface}>

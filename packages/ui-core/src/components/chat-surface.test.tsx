@@ -29,7 +29,7 @@ import {
 // snapshot hook; driving it through a partial mock pins the identity
 // contract without mounting a whole owner.
 const { ownerIdentity } = vi.hoisted(() => ({
-  ownerIdentity: { current: undefined as undefined | { rrId: string | undefined; empty: boolean } },
+  ownerIdentity: { current: undefined as undefined | { rrId: string | undefined; empty: boolean; rrIds: string[] } },
 }));
 vi.mock("./ChatContainer", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ChatContainer")>();
@@ -64,6 +64,13 @@ describe("chat-surface binding validation (UT-CONSOLE-238-B01 access control: ne
     expect(bindingQualifiesRoute(binding("rr-1", { session: "" }), "rr-1")).toBe(false);
     expect(bindingQualifiesRoute(binding("rr-1", { driver: undefined as unknown as string }), "rr-1")).toBe(false);
   });
+
+  it("UT-CONSOLE-238-B01c: a binding without a scope object fails closed instead of throwing during render (CodeRabbit minor)", () => {
+    const malformed = { rrId: "rr-1" } as unknown as QualifiedConversationBinding;
+    expect(bindingQualifiesRoute(malformed, "rr-1")).toBe(false);
+    const nullScope = { rrId: "rr-1", scope: null } as unknown as QualifiedConversationBinding;
+    expect(bindingQualifiesRoute(nullScope, "rr-1")).toBe(false);
+  });
 });
 
 describe("chat-surface matchesLiveConversation (UT-CONSOLE-238-B02 cross-case presentation)", () => {
@@ -71,33 +78,36 @@ describe("chat-surface matchesLiveConversation (UT-CONSOLE-238-B02 cross-case pr
     expect(matchesLiveConversation("rr-1", undefined)).toBe(false);
   });
 
-  it("an empty conversation qualifies (a fresh conversation may start under the binding)", () => {
-    expect(matchesLiveConversation("rr-1", { rrId: undefined, empty: true })).toBe(true);
+  it("a fresh conversation (or a first send whose rrId has not resolved) qualifies — nothing case-scoped can leak (CodeRabbit minor)", () => {
+    expect(matchesLiveConversation("rr-1", { rrId: undefined, empty: true, rrIds: [] })).toBe(true);
+    // First-send window: non-empty, live rrId not yet observed.
+    expect(matchesLiveConversation("rr-1", { rrId: undefined, empty: false, rrIds: [] })).toBe(true);
   });
 
-  it("a live conversation qualifies only its own case (AC-6 / ASVS V4: never case A's transcript under case B's chrome)", () => {
-    expect(matchesLiveConversation("rr-1", { rrId: "rr-1", empty: false })).toBe(true);
-    expect(matchesLiveConversation("rr-1", { rrId: "rr-2", empty: false })).toBe(false);
+  it("a single-case transcript qualifies only its own case (AC-6 / ASVS V4: never case A's transcript under case B's chrome)", () => {
+    expect(matchesLiveConversation("rr-1", { rrId: "rr-1", empty: false, rrIds: ["rr-1"] })).toBe(true);
+    expect(matchesLiveConversation("rr-1", { rrId: "rr-2", empty: false, rrIds: ["rr-2"] })).toBe(false);
   });
 
-  it("a non-empty conversation with no live rrId fails closed under any binding", () => {
-    expect(matchesLiveConversation("rr-1", { rrId: undefined, empty: false })).toBe(false);
+  it("a MIXED-case transcript (investigated A then B without a reset) never presents under either case (CodeRabbit major: validate the lineage, not the latest rrId)", () => {
+    expect(matchesLiveConversation("rr-1", { rrId: "rr-1", empty: false, rrIds: ["rr-1", "rr-2"] })).toBe(false);
+    expect(matchesLiveConversation("rr-2", { rrId: "rr-2", empty: false, rrIds: ["rr-1", "rr-2"] })).toBe(false);
   });
 });
 
 describe("chat-surface predicates (UT-CONSOLE-238-B03 zero-or-one presenters, D9 verified-chat gate)", () => {
   it("workspacePresentsConversation requires verified read, ready surface, presenter, valid binding and a matching live conversation", () => {
-    const surface = readySurface({ rrId: "rr-1", empty: false });
+    const surface = readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] });
     expect(workspacePresentsConversation({ rrId: "rr-1", verified: true, surface, binding: binding("rr-1") })).toBe(true);
     expect(workspacePresentsConversation({ rrId: "rr-1", verified: false, surface, binding: binding("rr-1") })).toBe(false);
     expect(workspacePresentsConversation({ rrId: "rr-1", verified: true, surface: { ...surface, phase: "auth-error", Presenter: undefined }, binding: binding("rr-1") })).toBe(false);
-    expect(workspacePresentsConversation({ rrId: "rr-1", verified: true, surface: readySurface({ rrId: "rr-2", empty: false }), binding: binding("rr-1") })).toBe(false);
-    expect(workspacePresentsConversation({ rrId: "rr-1", verified: true, surface: readySurface({ rrId: "rr-1", empty: false }), binding: binding("rr-2") })).toBe(false);
+    expect(workspacePresentsConversation({ rrId: "rr-1", verified: true, surface: readySurface({ rrId: "rr-2", empty: false, rrIds: ["rr-2"] }), binding: binding("rr-1") })).toBe(false);
+    expect(workspacePresentsConversation({ rrId: "rr-1", verified: true, surface: readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), binding: binding("rr-2") })).toBe(false);
     expect(workspacePresentsConversation({ rrId: "rr-1", verified: true, surface: null, binding: binding("rr-1") })).toBe(false);
   });
 
   it("slotSuppressesPresenter is the read-free superset: identical without the verified input, so anomalies fail toward zero presenters", () => {
-    const surface = readySurface({ rrId: "rr-1", empty: false });
+    const surface = readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] });
     expect(slotSuppressesPresenter({ rrId: "rr-1", surface, binding: binding("rr-1") })).toBe(true);
     expect(slotSuppressesPresenter({ rrId: undefined, surface, binding: binding("rr-1") })).toBe(false);
     expect(slotSuppressesPresenter({ rrId: "rr-1", surface: null, binding: binding("rr-1") })).toBe(false);
@@ -108,7 +118,7 @@ describe("chat-surface predicates (UT-CONSOLE-238-B03 zero-or-one presenters, D9
     // The slot suppresses on the binding it can see; the workspace's
     // verified=false predicate outcome is false — the only possible
     // divergence is zero presenters, never two.
-    const surface = readySurface({ rrId: "rr-1", empty: false });
+    const surface = readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] });
     const suppressed = slotSuppressesPresenter({ rrId: "rr-1", surface, binding: binding("rr-1") });
     const presents = workspacePresentsConversation({ rrId: "rr-1", verified: false, surface, binding: binding("rr-1") });
     expect(suppressed).toBe(true);
@@ -206,7 +216,7 @@ describe("ChatOwnerBoundary error isolation (UT-CONSOLE-238-E01 ErrB3, loop-3 MA
 describe("ChatOwnerSurfaceBridge (UT-CONSOLE-238-I01 identity stability, loop-3 MINOR-1)", () => {
   it("exposes the conversation identity through the surface context and keeps the value stable across unrelated re-renders", async () => {
     const observedValues: Array<unknown> = [];
-    const identity: ChatConversationIdentity = { rrId: "rr-1", empty: false };
+    const identity: ChatConversationIdentity = { rrId: "rr-1", empty: false, rrIds: ["rr-1"] };
     ownerIdentity.current = identity;
     let nextRerender: (() => void) | undefined;
     const base: ChatSurfaceValue = readySurface(identity);
@@ -254,6 +264,6 @@ describe("ChatOwnerSurfaceBridge (UT-CONSOLE-238-I01 identity stability, loop-3 
       </ChatOwnerSurfaceBridge>,
     );
     expect(observed?.phase).toBe("ready");
-    expect(observed?.conversation).toEqual({ rrId: undefined, empty: false });
+    expect(observed?.conversation).toEqual({ rrId: undefined, empty: false, rrIds: [] });
   });
 });

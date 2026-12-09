@@ -32,8 +32,16 @@ export type ChatSurfacePhase = "loading" | "auth-error" | "access-denied" | "acc
 export interface ChatConversationIdentity {
   /** The owner's effectiveRrId — live-observed, never restored/RCA-derived. */
   rrId: string | undefined;
-  /** Whether the conversation has any messages (a fresh conversation may start under a binding). */
+  /** Whether the conversation has any messages. */
   empty: boolean;
+  /**
+   * The transcript's live-case lineage (unique live-observed rrIds across
+   * the retained history). A conversation that investigated case A and then
+   * case B without a reset carries BOTH: a single-case binding must never
+   * present a mixed-case transcript (CodeRabbit review, major). Empty for a
+   * fresh conversation or case-less Q&A — no case-scoped content exists.
+   */
+  rrIds: readonly string[];
 }
 
 export interface ChatSurfaceValue {
@@ -171,30 +179,45 @@ function populatedString(value: unknown): value is string {
  * Fail-closed binding validation for a route: the binding qualifies the
  * route only when every scope field is populated and the rrId matches
  * the requested case exactly (never a cross-case binding; AC-6 / ASVS
- * V4 access control).
+ * V4 access control). Malformed shapes (missing `scope` — a JS host can
+ * produce one at this seam) fail closed instead of throwing during
+ * render (CodeRabbit review, minor).
  */
 export function bindingQualifiesRoute(binding: QualifiedConversationBinding | undefined, rrId: string): binding is QualifiedConversationBinding {
   if (!binding) return false;
   if (binding.rrId !== rrId) return false;
-  return populatedString(binding.scope.source)
-    && populatedString(binding.scope.principal)
-    && populatedString(binding.scope.session)
-    && populatedString(binding.scope.driver);
+  const scope = binding.scope as QualifiedConversationBinding["scope"] | undefined;
+  if (scope === null || typeof scope !== "object") return false;
+  return populatedString(scope.source)
+    && populatedString(scope.principal)
+    && populatedString(scope.session)
+    && populatedString(scope.driver);
 }
 
 /**
- * The presentation-binding rule (loop-1 MAJOR-3): a binding presents
- * the conversation only when it corresponds to the LIVE conversation —
- * rrId equal, or a fresh empty conversation one may start under the
- * binding. A conversation with no live rrId (casual Q&A) fails closed
- * under any binding, and a missing conversation identity (non-ready
- * edges, undefined) never qualifies. Never case A's transcript under
- * case B's chrome.
+ * The presentation-binding rule: a binding presents the conversation
+ * only when the transcript cannot leak another case under this
+ * binding's chrome.
+ *
+ * - A conversation with NO live case yet (fresh, or a first send whose
+ *   rrId has not resolved — CodeRabbit review, minor; or case-less Q&A)
+ *   has no case-scoped content to leak and MAY present: it is whatever
+ *   the operator starts under the qualified binding.
+ * - Once a case engages, EVERY live rrId in the retained transcript must
+ *   equal this binding's case — a mixed-case history (investigated A,
+ *   then B, without a "New conversation" reset) never presents under
+ *   either case's workspace (CodeRabbit review, major); the canonical
+ *   chat history itself is never cleared by this rule.
+ * - A missing conversation identity (non-ready edges, undefined) never
+ *   qualifies — fail-closed.
  */
 export function matchesLiveConversation(bindingRrId: string, conversation: ChatConversationIdentity | undefined): boolean {
   if (!conversation) return false;
-  if (conversation.empty) return true;
-  return conversation.rrId !== undefined && conversation.rrId === bindingRrId;
+  // Defensive: a hand-rolled context shape without the lineage array is
+  // treated as having no case content (qualifies nothing either way
+  // truthfully) rather than throwing during render.
+  const lineage = Array.isArray(conversation.rrIds) ? conversation.rrIds : [];
+  return lineage.every((rrId) => rrId === bindingRrId);
 }
 
 /**
@@ -312,10 +335,14 @@ export function ChatOwnerSurfaceBridge({ base, children }: { base: ChatSurfaceVa
   const ownerConversation = useChatConversationSnapshot();
   const rrId = ownerConversation?.rrId;
   const empty = ownerConversation?.empty ?? false;
+  // The lineage array is rebuilt per owner render; the memo keys on its
+  // serialized form so unrelated owner re-renders keep the context value
+  // identity-stable (draft keystrokes never re-render surface consumers).
+  const lineageKey = ownerConversation?.rrIds.join("\u0000") ?? "";
   const value = useMemo<ChatSurfaceValue>(
-    () => ({ ...base, conversation: { rrId, empty } }),
+    () => ({ ...base, conversation: { rrId, empty, rrIds: ownerConversation?.rrIds ?? [] } }),
     // eslint-disable-next-line react-hooks/preserve-manual-memoization -- memo keyed on the identity-relevant scalars only
-    [base, rrId, empty],
+    [base, rrId, empty, lineageKey],
   );
   return <ChatSurfaceContext.Provider value={value}>{children}</ChatSurfaceContext.Provider>;
 }

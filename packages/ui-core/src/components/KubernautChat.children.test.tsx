@@ -16,7 +16,7 @@ import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
 
 const { ownerIdentity } = vi.hoisted(() => ({
-  ownerIdentity: { current: undefined as undefined | { rrId: string | undefined; empty: boolean } },
+  ownerIdentity: { current: undefined as undefined | { rrId: string | undefined; empty: boolean; rrIds: string[] } },
 }));
 
 vi.mock("./ChatContainer", async () => {
@@ -111,7 +111,7 @@ describe("KubernautChat #238 children composition", () => {
   });
 
   it("UT-CONSOLE-238-K01: ready phase renders the children inside the providers and exposes presenter + conversation identity", async () => {
-    ownerIdentity.current = { rrId: "rr-1", empty: false };
+    ownerIdentity.current = { rrId: "rr-1", empty: false, rrIds: ["rr-1"] };
     render(
       <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()}>
         <ConsoleChildren />
@@ -172,7 +172,7 @@ describe("KubernautChat #238 children composition", () => {
   });
 
   it("UT-CONSOLE-238-K05: the exposed identity follows the owner snapshot; an absent identity stays absent (fail-closed)", async () => {
-    ownerIdentity.current = { rrId: "rr-1", empty: true };
+    ownerIdentity.current = { rrId: "rr-1", empty: true, rrIds: [] };
     const { unmount } = render(
       <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()}>
         <ConsoleChildren />
@@ -184,7 +184,7 @@ describe("KubernautChat #238 children composition", () => {
 
     // A different live owner state exposes a different identity — the
     // value derives from the owner's snapshot at mount, never a capture.
-    ownerIdentity.current = { rrId: "rr-2", empty: false };
+    ownerIdentity.current = { rrId: "rr-2", empty: false, rrIds: ["rr-2"] };
     render(
       <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()}>
         <ConsoleChildren />
@@ -243,8 +243,33 @@ describe("KubernautChat #238 children composition — remaining phases and crash
     expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
   });
 
+  it("UT-CONSOLE-238-K08: a provider swap mid-ready exposes NO presenter — the transient reports the loading surface, not a dangling owner (CodeRabbit minor)", async () => {
+    const first = makeMockAuthProvider();
+    const second = makeMockAuthProvider();
+    const { rerender } = render(
+      <KubernautChat authProvider={first} config={makeMockConfig()}>
+        <ConsoleChildren />
+      </KubernautChat>,
+    );
+    // Ready: presenter exposed.
+    await waitFor(() => expect(screen.getAllByTestId("chat-container").length).toBe(1));
+
+    // A library host swaps the provider while phase is transiently "ready":
+    // the surface must not offer a Presenter against a not-yet-bound owner
+    // ("ChatPresenter requires ChatOwnerProvider" against the slot
+    // boundary). The reported phase is the loading surface.
+    rerender(
+      <KubernautChat authProvider={second} config={makeMockConfig()}>
+        <ConsoleChildren />
+      </KubernautChat>,
+    );
+    expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("slot")).toHaveAttribute("data-phase", "loading"));
+    expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
+  });
+
   it("UT-CONSOLE-238-E02 (ErrB1 wiring): a console-side crash caught by the children's own boundary does not dispose the owner-provided presenter", async () => {
-    ownerIdentity.current = { rrId: undefined, empty: true };
+    ownerIdentity.current = { rrId: undefined, empty: true, rrIds: [] };
     function Crash(): never {
       throw new Error("console screen exploded");
     }

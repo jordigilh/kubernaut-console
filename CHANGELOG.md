@@ -22,7 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversation bound to another case all fail closed to the honest
   #236 note or a distinct honest line. Today's host supplies no binding —
   every deployment keeps rendering the honest not-live-ready note until
-  the qualified host contract flips the gate. The `/chat` slot keeps the
+  the qualified host contract (#184) supplies one: opening the gate in
+  the deployed console additionally requires wiring the binding input in
+  the standalone host (`App.tsx`) and a release; hosts already supplying
+  `workspaceConversation` need no console-side change. The `/chat` slot keeps the
   chat's own D9 phase surfaces in every non-ready phase; the App-level
   verification gate and N05 landing semantics are preserved; sign-out
   and principal fences route through the chat's existing pipeline.

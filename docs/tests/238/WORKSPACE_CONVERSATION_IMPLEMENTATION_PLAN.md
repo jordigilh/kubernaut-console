@@ -423,3 +423,41 @@ RCA-present re-anchor after a presenter remount is unproven under the
 current mock. (3) loop-2 NIT-3: the accidentally-deleted
 `packages/standalone/tsconfig.tsbuildinfo` is restored to its main
 state (no unrelated diff noise in this PR).
+
+## 9. CodeRabbit post-merge-gate review disposition (PR #292)
+
+**Loop 1 (full review, 1 major + 4 minors; all addressed):**
+1. MAJOR (transcript lineage): a conversation can investigate case A and
+   then case B without a "New conversation" reset; matching only the
+   latest live rrId would present A's retained messages under B's
+   workspace. Fix: the conversation snapshot now carries the transcript's
+   live-case lineage (`rrIds`), and `matchesLiveConversation` requires
+   EVERY live rrId in the retained history to equal the binding's case —
+   mixed-case transcripts never present under either case
+   (UT-CONSOLE-238-115b); the canonical chat history is never cleared.
+2. Minor (malformed binding): a binding without a `scope` object threw a
+   `TypeError` during render from the slot predicate (outside the slot
+   boundary — whole-console crash). `bindingQualifiesRoute` now fails
+   closed on missing/null scope (UT-238-B01c).
+3. Minor (first-send window): a fresh conversation's first send flips
+   `empty` before the live rrId resolves, closing the gate mid-send and
+   vanishing the transcript. Fix: a transcript with NO live case yet
+   (fresh, first-send window, or case-less Q&A) has no case-scoped
+   content that can leak and presents; once a case engages, the lineage
+   rule (finding 1) applies (UT-238-115c; the distinct
+   bound-to-a-different-case line now triggers only on actual other-case
+   content).
+4. Minor (transient Presenter exposure): a provider/backendUrl swap left
+   `phase === "ready"` with an unbound owner, exposing a Presenter that
+   throws against the slot boundary ("ChatPresenter requires
+   ChatOwnerProvider", plus a telemetry beacon). Fix: the surface's
+   Presenter and reported phase are gated on the full owner-ready
+   condition (phase ∧ lifecycle ∧ verified source match); the transient
+   reports the loading surface, same as the children-less path
+   (UT-238-K08).
+5. Minor (activation claim): the readiness amendment, matrix paragraph
+   and CHANGELOG said the qualified contract flips the gate "with no
+   console reissue" — the standalone host wires no `workspaceConversation`
+   input, so flipping the deployed gate also needs host-side wiring and a
+   release. All three docs corrected: "no console reissue" now applies
+   only to hosts already supplying the seam's input.

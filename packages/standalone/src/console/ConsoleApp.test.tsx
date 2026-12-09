@@ -1109,7 +1109,7 @@ describe("UT-CONSOLE-238-120: conversation slot in children-composition form", (
     window.history.replaceState(null, "", "/");
   });
 
-  const readySurface = (conversation?: { rrId?: string; empty: boolean }): ChatSurfaceValue => ({
+  const readySurface = (conversation?: { rrId?: string; empty: boolean; rrIds?: string[] }): ChatSurfaceValue => ({
     phase: "ready",
     Presenter: SurfacePresenterStub as unknown as ChatSurfaceValue["Presenter"],
     Surface: ChatSurface,
@@ -1184,7 +1184,7 @@ describe("UT-CONSOLE-238-120: conversation slot in children-composition form", (
   it("presents the conversation in the workspace region and suppresses the slot presenter — exactly one presenter (superset predicate)", async () => {
     const conversation: WorkspaceConversationHost = { resolveBinding: () => qualifiedBinding("rr-1") };
     window.history.replaceState(null, "", "/investigations/workspace/rr-1");
-    renderComposite(readySurface({ rrId: "rr-1", empty: false }), { workspaceConversation: conversation });
+    renderComposite(readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), { workspaceConversation: conversation });
     // The workspace region presents the conversation…
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     const presenter = await waitFor(() => {
@@ -1218,7 +1218,7 @@ describe("UT-CONSOLE-238-140: slot crash isolation (ErrB2) and gate dynamics", (
     };
   }
 
-  const readySurface = (conversation?: { rrId?: string; empty: boolean }): ChatSurfaceValue => ({
+  const readySurface = (conversation?: { rrId?: string; empty: boolean; rrIds?: string[] }): ChatSurfaceValue => ({
     phase: "ready",
     Presenter: SurfacePresenterStub as unknown as ChatSurfaceValue["Presenter"],
     Surface: ChatSurface,
@@ -1244,7 +1244,7 @@ describe("UT-CONSOLE-238-140: slot crash isolation (ErrB2) and gate dynamics", (
   it("UT-CONSOLE-238-142: the conversation leaves the workspace when the surface drops out of ready — never a stranded presenter", async () => {
     const conversation: WorkspaceConversationHost = { resolveBinding: () => qualifiedBinding("rr-1") };
     window.history.replaceState(null, "", "/investigations/workspace/rr-1");
-    const harness = renderComposite(readySurface({ rrId: "rr-1", empty: false }), { workspaceConversation: conversation });
+    const harness = renderComposite(readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), { workspaceConversation: conversation });
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     await waitFor(() => expect(screen.getByTestId("surface-presenter")).toBeVisible());
 

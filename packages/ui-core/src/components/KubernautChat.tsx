@@ -545,23 +545,33 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   // #238: the chat's own retry (unchanged behavior; stable so the surface
   // value does not churn) and the base ChatSurfaceContext value —
   // memoized so KubernautChat re-renders never re-render surface
-  // consumers. The Presenter is exposed ONLY in the ready phase (D9:
-  // the workspace conversation can never present through an unverified
-  // chat); the phase Surface is the extracted verbatim D9 DOM.
+  // consumers. The Presenter is exposed ONLY while the owner is really
+  // bound to THIS source (phase ready AND a current lifecycle AND the
+  // verified source matches this provider/backend): a provider or
+  // backendUrl swap mid-session leaves `phase === "ready"` transiently,
+  // and exposing the Presenter there would let a slot present against a
+  // not-yet-bound owner ("ChatPresenter requires ChatOwnerProvider"
+  // against the slot boundary). In that transient the surface reports the
+  // loading phase — the same honest surface the children-less path shows
+  // (CodeRabbit review, minor).
   const retryAuth = useCallback(() => {
     setAuthError(null);
     setPhase("loading");
     setAuthRetry((value) => value + 1);
   }, []);
+  const ownerReady = phase === "ready"
+    && lifecycle !== null
+    && verifiedSource?.provider === authProvider
+    && verifiedSource.backendUrl === config.backendUrl;
   const baseSurface = useMemo<ChatSurfaceValue>(
     () => ({
-      phase,
-      Presenter: phase === "ready" ? ChatPresenter : undefined,
+      phase: ownerReady ? "ready" : (phase === "ready" ? "loading" : phase),
+      Presenter: ownerReady ? ChatPresenter : undefined,
       Surface: ChatSurface,
       error: phase === "auth-error" ? authError : null,
       retry: retryAuth,
     }),
-    [phase, authError, retryAuth],
+    [ownerReady, phase, authError, retryAuth],
   );
 
   // #238 children-composition mode: children render in EVERY phase and
@@ -569,7 +579,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   // their D9 surfaces (rendered by the slot via the context — never a
   // blank space, never a competing session surface).
   if (children !== undefined) {
-    if (phase === "ready" && lifecycle && verifiedSource?.provider === authProvider && verifiedSource.backendUrl === config.backendUrl) {
+    if (ownerReady) {
       // The owner/provider layer sits above the children so the slot
       // presenter consumes the owner context; the custom boundary
       // re-renders the children (with a degraded surface) if the
@@ -611,10 +621,9 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
 
   // Children-less composition: today's exact behavior, with the four
   // phase surfaces extracted verbatim into ChatSurface (same DOM, same
-  // copy) and the same owner-boundary protection.
-  if (phase === "loading"
-    || (phase === "ready" && (!lifecycle || verifiedSource?.provider !== authProvider || verifiedSource.backendUrl !== config.backendUrl))
-  ) {
+  // copy) and the same owner-boundary protection. A ready-but-not-bound
+  // transient renders the loading surface, same as before.
+  if (phase === "loading" || (phase === "ready" && !ownerReady)) {
     return <ChatSurface phase="loading" />;
   }
 

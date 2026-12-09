@@ -27,8 +27,7 @@ import { shouldAnchorToNewRca, userScrolledUpAfterSubmit } from "../lib/chat-scr
 import { formatUserIdentity } from "../lib/user-identity";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
-import type { ChatConversationIdentity } from "./chat-surface";
-import { UserBubble } from "./UserBubble";
+import type { ChatConversationIdentity } from "./chat-surface";import { UserBubble } from "./UserBubble";
 import { AgentBubble } from "./AgentBubble";
 import { InvestigationContext } from "./InvestigationContext";
 import { PhaseIndicator } from "./PhaseIndicator";
@@ -811,12 +810,22 @@ const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(n
  * context itself stays internal). D2 provenance: effectiveRrId is the
  * live-observed rrId, never a restored/RCA-derived id; undefined when
  * no owner is mounted (never qualifies a binding — fail-closed).
+ * `rrIds` is the transcript's live-case LINEAGE (CodeRabbit review,
+ * major): `resetContext` retains prior-case messages, so a conversation
+ * that investigated A then B carries both cases in its history — the
+ * workspace gate must see that set, not only the latest rrId, or a
+ * single-case binding would present a mixed-case transcript.
  */
 // eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with chat-surface
 export function useChatConversationSnapshot(): ChatConversationIdentity | undefined {
   const owner = useContext(ChatOwnerContext);
   if (!owner) return undefined;
-  return { rrId: owner.effectiveRrId, empty: owner.messages.length === 0 };
+  const rrIds = Array.from(new Set(
+    owner.messages
+      .filter((message) => message.role === "agent" && message.rrId !== undefined && owner.isLiveRrId(message.rrId))
+      .map((message) => message.rrId as string),
+  ));
+  return { rrId: owner.effectiveRrId, empty: owner.messages.length === 0, rrIds };
 }
 
 /** Internal single-chat lifecycle boundary; not a scoped multi-user owner or live integration. */

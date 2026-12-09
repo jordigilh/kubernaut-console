@@ -43,8 +43,11 @@ distinct honest line; the only anomaly direction between the slot's
 read-free superset predicate and the workspace's full predicate is ZERO
 presenters, never two. Because no qualified host contract exists at
 runtime today, every deployment renders the honest not-live-ready note —
-that IS the truthful G1–G5 state, not a regression; the qualified host
-contract flips the gate with no console reissue. The G1–G5, SAFE-01 and
+that IS the truthful G1–G5 state, not a regression; opening the gate for
+the deployed console additionally requires the standalone host to wire
+its binding input and a release (the console-side `workspaceConversation`
+contract is unchanged — "no console reissue" applies only to hosts that
+already supply the seam's input). The G1–G5, SAFE-01 and
 INV/OWN gates otherwise REMAIN OPEN: per-investigation scoping of the
 conversation itself, reload/restart/cross-tab/no-replay qualification
 (#184) and the dock-layout decision are all unchanged.

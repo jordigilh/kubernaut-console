@@ -567,15 +567,15 @@ function WorkspaceConversationArea({ caseId, verified, conversation }: {
   const surface = useChatSurface();
   const binding: QualifiedConversationBinding | undefined = conversation?.resolveBinding(caseId);
   const presents = workspacePresentsConversation({ rrId: caseId, verified, surface, binding });
-  // Distinct honest line for the cross-case hole: a qualified binding
-  // for THIS case, but the live conversation belongs to a different
-  // case — never present A's transcript under B's chrome.
+  // Distinct honest line for the cross-case hole: a qualified binding for
+  // THIS case, but the retained transcript carries content from another
+  // live case (a mixed A-then-B history or a conversation live on another
+  // case) — never another case's transcript under this case's chrome.
   const boundElsewhere = !presents
     && bindingQualifiesRoute(binding, caseId)
     && surface !== null
     && surface.conversation !== undefined
-    && !surface.conversation.empty
-    && surface.conversation.rrId !== caseId;
+    && surface.conversation.rrIds.some((rrId) => rrId !== caseId);
   return (
     <>
       {presents && surface?.Presenter ? (

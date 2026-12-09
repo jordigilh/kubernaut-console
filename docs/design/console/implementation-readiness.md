@@ -266,8 +266,14 @@ D9 phase surfaces in the slot; sign-out and principal change fence
 through the chat's existing invalidation pipeline. Today's host
 (#168/#184 not yet qualified) supplies no binding, so every deployment
 renders the honest not-live-ready note — the truthful state; the
-qualified host contract flips the gate with no console reissue. The
-#236 tests and their honest states are unchanged. The dock remains a
+qualified host contract opens the gate through the host seam — but the
+**standalone host does not wire the seam yet**: flipping the gate for the
+deployed console still requires the host-side binding input in `App.tsx`
+(deriving the binding from the qualified identity/session state) plus a
+console release. "No console reissue" applies only to hosts that already
+supply the binding through `workspaceConversation`; the console-side
+contract itself is unchanged by qualification. The #236 tests and their
+honest states are unchanged. The dock remains a
 separate decision; ADR-011's retiring rows are not reintroduced.
 
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
