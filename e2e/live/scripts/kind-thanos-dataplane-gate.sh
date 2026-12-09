@@ -52,6 +52,26 @@
 # restarts any forward whose process has died, and the failure message
 # reports how often that happened.
 #
+# THE PROBES SPEAK HTTPS (run 48086973580 + helios08 live repro,
+# 2026-12-08): the fleet monitoring stack serves its web ports over TLS —
+# the spoke Prometheus CR sets web.tlsConfig, and kubernaut's own
+# infrastructure configures every client with https://prometheus-svc...:9090
+# (test/infrastructure/demo_operator.go, monitoring_tls.go's
+# tls_server_config covers prometheus-svc AND thanos-querier-svc). A
+# plain-http request against those ports is answered with HTTP 400, so a
+# `curl -sf http://...` fails on every cycle while the data plane is
+# perfectly healthy — the exact false-diagnosis class this gate exists to
+# kill, and the one every fleet run reported until now ("SPOKE Prometheus
+# ALSO lacks them", runs 48055157113 and 48086973580; the helios08
+# reproduction of 48086973580 showed http:// -> 400 from both endpoints
+# while https:// served 6 firing console-e2e alerts on the spoke AND
+# through the hub querier). Verification is skipped (-k) by the same
+# division of labor as kind-preflight.sh's `curl -ksS` edge probes: this
+# gate tests the DATA PLANE, endpoint identity is preflight's job — and
+# the port-forward presents the in-cluster service cert, whose SANs
+# (prometheus-svc, thanos-querier-svc) do not include 127.0.0.1, so
+# verification would need --resolve gymnastics for no extra signal.
+#
 # The jq filters are extracted into pure functions over a JSON file so
 # test-kind-thanos-dataplane-gate.sh can regress them cluster-free (same
 # convention as test-deploy-mock-llm.sh, wired into ci.yml's
@@ -119,8 +139,8 @@ main() {
     command -v "$command" >/dev/null 2>&1 || { echo "error: $command is required" >&2; exit 2; }
   done
 
-  local QUERIER_API="http://127.0.0.1:19099"
-  local SPOKE_PROM_API="http://127.0.0.1:19098"
+  local QUERIER_API="https://127.0.0.1:19099"
+  local SPOKE_PROM_API="https://127.0.0.1:19098"
   local querier_pf_pid="" spoke_pf_pid="" pf_restarts=0
 
   # shellcheck disable=SC2329  # invoked via trap
@@ -157,13 +177,13 @@ main() {
   # store path).
   fixture_signal_visible() {
     local api_url="$1"
-    if curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" "${api_url}/api/v1/rules" -o /tmp/thanos-gate-rules.$$ 2>/dev/null \
+    if curl -s -k -f --max-time "$PROBE_TIMEOUT_SECONDS" "${api_url}/api/v1/rules" -o /tmp/thanos-gate-rules.$$ 2>/dev/null \
       && fixture_alerts_in_rules_json "/tmp/thanos-gate-rules.$$"; then
       rm -f "/tmp/thanos-gate-rules.$$"
       return 0
     fi
     rm -f "/tmp/thanos-gate-rules.$$"
-    if curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" -G "${api_url}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o /tmp/thanos-gate-query.$$ 2>/dev/null \
+    if curl -s -k -f --max-time "$PROBE_TIMEOUT_SECONDS" -G "${api_url}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o /tmp/thanos-gate-query.$$ 2>/dev/null \
       && fixture_alerts_in_query_json "/tmp/thanos-gate-query.$$"; then
       rm -f "/tmp/thanos-gate-query.$$"
       return 0
@@ -185,10 +205,27 @@ main() {
     mkdir -p "$DIAGNOSTICS_DIR" 2>/dev/null || return 0
     local d="$DIAGNOSTICS_DIR/thanos-gate"
     mkdir -p "$d" 2>/dev/null || return 0
-    curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" "${SPOKE_PROM_API}/api/v1/rules" -o "$d/spoke-rules.json" 2>/dev/null || true
-    curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" -G "${SPOKE_PROM_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/spoke-alerts-query.json" 2>/dev/null || true
-    curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" "${QUERIER_API}/api/v1/rules" -o "$d/querier-rules.json" 2>/dev/null || true
-    curl -sf --max-time "$PROBE_TIMEOUT_SECONDS" -G "${QUERIER_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/querier-alerts-query.json" 2>/dev/null || true
+    # The forwards can die on the final poll cycle — the same supervision
+    # gap the poll loop guards against — so re-establish them before
+    # dumping, or the probes below test a dead tunnel instead of the
+    # endpoints (review finding on the TLS fix, run 48086973580's dump
+    # wrote no JSON at all and hid why).
+    local status="$d/probe-status.txt" rc
+    {
+      echo "# probe exit codes: 0=ok 7=connection refused (dead forward?) 22=HTTP>=400 28=timeout 35/52/56=TLS/protocol/empty-reply"
+    } > "$status"
+    local pf_before="$pf_restarts"
+    ensure_pf querier_pf_pid "$HUB_KUBECONFIG" thanos-querier-svc 19099
+    ensure_pf spoke_pf_pid "$SPOKE_KUBECONFIG" prometheus-svc 19098
+    # ensure_pf gives a restarted forward only a 2s bind window; give a
+    # fresh restart a short grace so a slow bind is not recorded as
+    # "connection refused" — a misleading class for the postmortem the
+    # dump exists for (review round 2).
+    (( pf_restarts > pf_before )) && sleep 5
+    rc=0; curl -s -k -f --max-time "$PROBE_TIMEOUT_SECONDS" "${SPOKE_PROM_API}/api/v1/rules" -o "$d/spoke-rules.json" 2>/dev/null || rc=$?; echo "spoke-rules curl_exit=${rc}" >> "$status"
+    rc=0; curl -s -k -f --max-time "$PROBE_TIMEOUT_SECONDS" -G "${SPOKE_PROM_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/spoke-alerts-query.json" 2>/dev/null || rc=$?; echo "spoke-alerts-query curl_exit=${rc}" >> "$status"
+    rc=0; curl -s -k -f --max-time "$PROBE_TIMEOUT_SECONDS" "${QUERIER_API}/api/v1/rules" -o "$d/querier-rules.json" 2>/dev/null || rc=$?; echo "querier-rules curl_exit=${rc}" >> "$status"
+    rc=0; curl -s -k -f --max-time "$PROBE_TIMEOUT_SECONDS" -G "${QUERIER_API}/api/v1/query" --data-urlencode "query=${ALERTS_QUERY}" -o "$d/querier-alerts-query.json" 2>/dev/null || rc=$?; echo "querier-alerts-query curl_exit=${rc}" >> "$status"
     kubectl --request-timeout="$KUBECTL_REQUEST_TIMEOUT" --kubeconfig "$SPOKE_KUBECONFIG" get prometheusrules -A -o yaml > "$d/spoke-prometheusrules.yaml" 2>"$d/spoke-prometheusrules.error" || true
     kubectl --request-timeout="$KUBECTL_REQUEST_TIMEOUT" --kubeconfig "$SPOKE_KUBECONFIG" -n monitoring get prometheus -o yaml > "$d/spoke-prometheus-cr.yaml" 2>"$d/spoke-prometheus-cr.error" || true
     echo "querier_ok=${querier_ok} spoke_ok=${spoke_ok} pf_restarts=${pf_restarts}" > "$d/gate-state.txt"
@@ -211,8 +248,6 @@ main() {
   done
 
   local pf_note=""
-  (( pf_restarts > 0 )) && pf_note=" (port-forwards restarted ${pf_restarts}x during the wait — treat a failure with restarts>0 as suspect before trusting the diagnosis)"
-
   if [[ "$querier_ok" == "yes" ]]; then
     echo "[PASS] Thanos querier serves spoke fixture alerts (data plane propagated)"
     exit 0
@@ -220,10 +255,16 @@ main() {
 
   dump_evidence
 
+  # Computed AFTER dump_evidence: the dump's own ensure_pf calls can
+  # restart a forward that died on the final poll cycle, and the message
+  # must not claim "restarted 0x" while gate-state.txt records a restart
+  # (review round 2).
+  (( pf_restarts > 0 )) && pf_note=" (port-forwards restarted ${pf_restarts}x during the wait — treat a failure with restarts>0 as suspect before trusting the diagnosis)"
+
   if [[ "$spoke_ok" == "yes" ]]; then
     echo "[FAIL] Thanos querier has no spoke fixture alerts after ${TIMEOUT_SECONDS}s — SPOKE Prometheus HAS them: the thanos bridge (sidecar->store->querier) is not propagating cross-cluster (kubernaut#2787 mechanism 2)${pf_note}" >&2
   else
-    echo "[FAIL] Thanos querier has no spoke fixture alerts after ${TIMEOUT_SECONDS}s — SPOKE Prometheus ALSO lacks them: fixture PrometheusRules are not loading or their alerts are not firing on the spoke (kubernaut#2787 mechanism 2, rule-loading issue)${pf_note}" >&2
+    echo "[FAIL] Thanos querier has no spoke fixture alerts after ${TIMEOUT_SECONDS}s — SPOKE Prometheus ALSO lacks them: fixture PrometheusRules are not loading, their alerts are not firing, or the probe itself failed — raw evidence and probe exit codes are in ${DIAGNOSTICS_DIR:-the diagnostics dir}/thanos-gate (kubernaut#2787 mechanism 2, rule-loading issue)${pf_note}" >&2
   fi
   exit 1
 }
