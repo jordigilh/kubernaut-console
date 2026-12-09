@@ -65,7 +65,7 @@ export async function openConsole(page: Page): Promise<void> {
   await page.addInitScript(() => {
     sessionStorage.setItem("kubernaut-console-context", crypto.randomUUID());
   });
-  await page.goto("/");
+  await page.goto("/chat");
   await page.waitForLoadState("networkidle");
   await expect(page.locator(".kn-chat")).toBeVisible();
 }

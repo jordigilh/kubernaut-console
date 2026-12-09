@@ -75,7 +75,7 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   test("welcome state has no critical accessibility violations", async ({
     page,
   }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const results = await new AxeBuilder({ page })
@@ -99,7 +99,7 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("chat input has accessible label", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const textarea = page.locator("textarea").first();
@@ -110,7 +110,7 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("send button has accessible name", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     // Fill input to make send button appear
@@ -125,7 +125,7 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("color contrast meets AA standards", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const results = await new AxeBuilder({ page })
@@ -139,7 +139,7 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("keyboard navigation works for message input", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     await page.keyboard.press("Tab");

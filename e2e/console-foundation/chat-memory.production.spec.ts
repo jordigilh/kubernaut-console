@@ -20,7 +20,7 @@ test("E2E-CONSOLE-170-PROD-001: standalone mounts page-memory chat without trans
     sessionStorage.setItem("kubernaut-pending-context", JSON.stringify(["legacy pending"]));
   }, { messages: LEGACY_MESSAGES });
 
-  await page.goto("/");
+  await page.goto("/chat");
   const input = page.getByRole("textbox", { name: /type your message/i });
   await expect(input).toBeVisible();
   await expect(page.getByText("legacy transcript", { exact: true })).not.toBeVisible();

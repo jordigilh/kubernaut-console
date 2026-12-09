@@ -32,9 +32,18 @@ describe("UT-CONSOLE-169-001: every screen purpose has a stable production route
     }
   });
 
-  it("resolves the chat route at the application root", () => {
-    expect(parseConsoleRoute("/")).toEqual({ screenId: "chat", params: {}, query: {} });
-    expect(parseConsoleRoute("")).toEqual({ screenId: "chat", params: {}, query: {} });
+  it("resolves the overview landing at the application root and the chat at /chat (N05)", () => {
+    expect(parseConsoleRoute("/")).toEqual({ screenId: "overview", params: {}, query: {} });
+    expect(parseConsoleRoute("")).toEqual({ screenId: "overview", params: {}, query: {} });
+    expect(parseConsoleRoute("/chat")).toEqual({ screenId: "chat", params: {}, query: {} });
+  });
+
+  it("hard-404s the retired /overview route (N05: no silent redirect)", () => {
+    // The pre-N05 Overview URL is gone, exactly like #233's retired
+    // /policies/approval: exact-match fail-closed routing means no alias and
+    // no redirect — the unknown-route result drives the 404 screen, and "/"
+    // is the one canonical Overview destination.
+    expect(parseConsoleRoute("/overview")).toBeNull();
   });
 
   it("is trailing-slash tolerant without changing the screen", () => {
@@ -119,8 +128,9 @@ describe("UT-CONSOLE-169-005: format is strict about required references", () =>
     expect(() => formatConsoleRoute("not-a-screen" as never)).toThrow(/No console route/);
   });
 
-  it("formats the chat route as the application root", () => {
-    expect(formatConsoleRoute("chat")).toBe("/");
+  it("formats the chat route at its own /chat destination (N05)", () => {
+    expect(formatConsoleRoute("chat")).toBe("/chat");
+    expect(formatConsoleRoute("overview")).toBe("/");
   });
 
   it("rejects dot-segment references that would escape the route path", () => {
