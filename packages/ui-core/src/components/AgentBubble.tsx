@@ -21,6 +21,8 @@ interface Props {
   userName?: string;
   recoverySignal?: "problem_resolved" | "alignment_check_failed" | null;
   workflowActionTaken?: boolean;
+  /** Workflow selection is impossible against the backend (terminal/lost RR): blocks Execute, not the escape hatches. */
+  workflowSelectBlocked?: boolean;
   /** Bumped after a failed workflow selection; re-enables the decision card for a retry. */
   workflowResetToken?: number;
   /** console#53: forwarded to ThinkingPanel to gate the raw-thinking content stream. Defaults to true. */
@@ -32,7 +34,7 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
+export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
   const hasContent = message.text.trim().length > 0;
   const hasThinking = message.thinking && message.thinking.length > 0;
   const hasRCA = !!message.rca;
@@ -122,6 +124,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
             recoverySignal={recoverySignal}
             targetDivergence={message.targetDivergence}
             actionTaken={workflowActionTaken}
+            selectBlocked={workflowSelectBlocked}
             resetToken={workflowResetToken}
           />
         )}

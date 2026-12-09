@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "./ConsoleApp";
+import { notifyAuthLifecycleChanged } from "@kubernaut/ui-core";
 
 const CHAT_LABEL = "chat-stub";
 
@@ -34,7 +35,7 @@ describe("UT-CONSOLE-169-050: shared shell renders the accepted navigation", () 
     expect(nav).toBeVisible();
     expect(screen.getByRole("link", { name: "Approvals" })).toHaveAttribute("href", "/approvals");
     expect(screen.getByRole("link", { name: "Workflows" })).toHaveAttribute("href", "/workflows");
-    expect(screen.getByRole("link", { name: "Administration" })).toHaveAttribute("href", "/administration");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/administration");
   });
 
   it("marks the current section link", async () => {
@@ -68,10 +69,20 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("renders the chat at the root route", () => {
+  it("renders the chat at its own /chat destination and the Overview landing at / (N05)", () => {
+    window.history.replaceState(null, "", "/chat");
     renderApp();
     expect(screen.getByTestId(CHAT_LABEL)).toBeVisible();
     expect(screen.getByLabelText("Console chat")).toBeVisible();
+
+    // The landing route renders the Overview with the chat mounted but
+    // hidden: a view change is not cancellation (O02).
+    cleanup();
+    window.history.replaceState(null, "", "/");
+    renderApp();
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
   });
 
   it("navigates to a section screen with heading and focus on the new route", async () => {
@@ -116,7 +127,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     renderApp();
     await clickNav("Workflows");
     const chatLink = screen.getByRole("link", { name: "Chat" });
-    expect(chatLink).toHaveAttribute("href", "/");
+    expect(chatLink).toHaveAttribute("href", "/chat");
     await act(async () => {
       chatLink.click();
     });
@@ -133,6 +144,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
 
   it("does not remount the chat when navigating away and back (O01)", async () => {
     chatMounts = 0;
+    window.history.replaceState(null, "", "/chat");
     renderApp();
     expect(chatMounts).toBe(1);
     await clickNav("Investigations");
@@ -144,6 +156,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
   });
 
   it("restores the chat on browser Back", async () => {
+    window.history.replaceState(null, "", "/chat");
     renderApp();
     await clickNav("Investigations");
     // #171: without a wired live read the route mounts the synthetic-labeled
@@ -489,13 +502,13 @@ describe("UT-CONSOLE-163-002: approvals session affordances are wired", () => {
   });
 });
 
-describe("UT-CONSOLE-163-003: signed-out visitors on the chat route get a session surface", () => {
+describe("UT-CONSOLE-163-003: signed-out visitors on the landing and chat routes get a session surface", () => {
   afterEach(() => {
     cleanup();
     window.history.replaceState(null, "", "/");
   });
 
-  it("renders the fence with a sign-in path when the chat slot is empty on /", async () => {
+  it("renders the fence with a sign-in path when the chat slot is empty on the / landing (N05)", async () => {
     window.history.replaceState(null, "", "/");
     renderApp({
       chat: null,
@@ -509,6 +522,23 @@ describe("UT-CONSOLE-163-003: signed-out visitors on the chat route get a sessio
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
     expect(screen.getByRole("button", { name: "Re-verify" })).toBeVisible();
     expect(screen.queryByTestId(CHAT_LABEL)).not.toBeInTheDocument();
+    // The landing never renders the Overview before verification: an
+    // unverified session trusts no read (AU-6/AC-6).
+    expect(screen.queryByRole("heading", { name: "Overview" })).not.toBeInTheDocument();
+  });
+
+  it("renders the same fence on the chat's own /chat destination", async () => {
+    window.history.replaceState(null, "", "/chat");
+    renderApp({
+      chat: null,
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"] as const), message: "Sign-in is required to review approvals." },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    expect(await screen.findByText(/Sign-in is required to review approvals/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/oauth2/sign_in");
   });
 
   it("renders a verifying state on / while the chat is not mounted", async () => {
@@ -540,6 +570,46 @@ describe("UT-CONSOLE-163-004: an active session with an unmounted chat renders n
   });
 });
 
+describe("UT-CONSOLE-N05-LANDING: /overview is the post-login landing route", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("lands a verified session on the Overview with the chat mounted and hidden", () => {
+    window.history.replaceState(null, "", "/");
+    renderApp();
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    // O01/O02: the chat is mounted (not disposed) and hidden — a view change
+    // is not cancellation; no second transport or iframe exists.
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
+  });
+
+  it("reaches the conversation from the landing in one interaction without remounting the chat", async () => {
+    chatMounts = 0;
+    window.history.replaceState(null, "", "/");
+    renderApp();
+    expect(chatMounts).toBe(1);
+    const chatLink = screen.getByRole("link", { name: "Chat" });
+    expect(chatLink).toHaveAttribute("href", "/chat");
+    await act(async () => {
+      chatLink.click();
+    });
+    await waitFor(() => expect(screen.getByTestId(CHAT_LABEL)).toBeVisible());
+    expect(window.location.pathname).toBe("/chat");
+    expect(chatMounts).toBe(1);
+  });
+
+  it("hard-404s the retired /overview path (no silent redirect, #233 precedent)", () => {
+    window.history.replaceState(null, "", "/overview");
+    renderApp();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Console route not found/i);
+    // The chat stays mounted even on the unknown route (O01/O02).
+    expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
+  });
+});
+
 describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and settings context", () => {
   afterEach(() => {
     cleanup();
@@ -548,8 +618,8 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
 
   it("renders the administration hub and the settings destinations through the production routes", async () => {
     renderApp();
-    await clickNav("Administration");
-    expect(screen.getByRole("heading", { name: "Administration", level: 1 })).toBeInTheDocument();
+    await clickNav("Settings");
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeInTheDocument();
     await act(async () => { screen.getByRole("link", { name: "Open console settings" }).click(); });
     expect(screen.getByRole("heading", { name: "Console settings", level: 1 })).toBeInTheDocument();
     // The browser-local theme preview is wired to the shell theme state and
@@ -558,7 +628,7 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     expect(document.querySelector(".kn-foundation")).toHaveAttribute("data-theme", "dark");
     await act(async () => { screen.getByRole("button", { name: "Preview light theme" }).click(); });
     expect(document.querySelector(".kn-foundation")).toHaveAttribute("data-theme", "light");
-    await act(async () => { screen.getByRole("link", { name: "Back to administration" }).click(); });
+    await act(async () => { screen.getByRole("link", { name: "Back to settings" }).click(); });
     await act(async () => { screen.getByRole("link", { name: "Open platform settings" }).click(); });
     expect(screen.getByText(/No authorized sanitized platform-configuration read exists yet/i)).toBeInTheDocument();
   });
@@ -879,5 +949,123 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(incarnationFenced)} topology="local" resourcesRead={read as never} />);
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition tile", () => {
+  const active = (generation = "gen-1") => ({ phase: "active", generation } as never);
+  const approvalsProps = (snapshot: never) => ({ snapshot, retry: () => {}, retryFence: () => {} });
+
+  const listRead = () => ({
+    status: "ready" as const,
+    provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" },
+    rows: [
+      { id: "rr-live-1", name: "rr-live-1", phase: "Analyzing", target: "Deployment/api-server", alert: { signalName: "HighErrorRate", severity: "warning" }, startedAt: "2026-12-08T11:00:00Z" },
+    ],
+    hasMore: false,
+  });
+  const service = (readList: ReturnType<typeof vi.fn>) => ({ readList, readCase: vi.fn(async () => ({ status: "missing" as const })), readWorkspace: vi.fn(async () => ({ status: "missing" as const })) }) as never;
+
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("mounts the Overview screen at the / landing (N05) with the honest not-live state and no service", () => {
+    window.history.replaceState(null, "", "/");
+    render(<ConsoleApp chat={<ChatStub />} />);
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+    expect(screen.getByText("Recorded remediation work: Unavailable")).toBeVisible();
+    expect(screen.getByText(/Live recorded-work reads are not wired in this host/i)).toBeVisible();
+    // Navigation surface renders: unknown topology names its unknown fleet
+    // availability; no cluster link, no counts.
+    expect(screen.getByText("Fleet registry availability: unknown")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Open clusters" })).toBeNull();
+  });
+
+  it("renders recorded work from the host investigations service and navigates to the exact case", async () => {
+    const readList = vi.fn(listRead);
+    window.history.replaceState(null, "", "/");
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={service(readList)} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+    expect(screen.getByText("Source: remediation-request · Observed: 2026-12-08T12:00:00Z")).toBeVisible();
+    await act(async () => {
+      screen.getByRole("link", { name: "Open case rr-live-1" }).click();
+    });
+    expect(window.location.pathname).toBe("/investigations/case/rr-live-1");
+  });
+
+  it("renders the service-level fence outcome honestly: a denied read withholds all work data", async () => {
+    // The investigations service carries its own auth-lifecycle fence
+    // (#171, fenceInvestigationsReadService): while fenced it resolves a
+    // data-free denied outcome. The overview tile must render that honest
+    // denial — no work rows, no fabricated pending reason — and recover on
+    // a verified re-read. ONE service instance across all renders: the
+    // rerender must change ONLY the session generation, so the proof rests
+    // on the generation-keyed remount, not on reader-identity churn.
+    const readList = vi.fn()
+      .mockResolvedValueOnce({ status: "ready" as const, provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" }, rows: [{ id: "rr-live-1", name: "rr-live-1", alert: { signalName: "HighErrorRate" } }], hasMore: false })
+      .mockResolvedValueOnce({ status: "forbidden" as const, message: "Authentication is required for investigation reads." })
+      .mockResolvedValueOnce({ status: "ready" as const, provenance: { source: "remediation-request", observedAt: "2026-12-08T12:00:00Z" }, rows: [{ id: "rr-live-2", name: "rr-live-2", alert: { signalName: "RecoveredSignal" } }], hasMore: false });
+    const svc = service(readList);
+    window.history.replaceState(null, "", "/");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate")).toBeVisible());
+
+    // Session generation change (fence/re-verify) remounts the tile: the
+    // fenced service outcome is the honest denial with all rows withheld.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps({ phase: "active", generation: "gen-2" } as never)} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Access denied")).toBeVisible());
+    expect(screen.queryByText("HighErrorRate")).toBeNull();
+
+    // Verified recovery (next generation): a fresh read replaces the denial.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps({ phase: "active", generation: "gen-3" } as never)} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("RecoveredSignal")).toBeVisible());
+  });
+
+  it("withdraws prior-session rows on a cross-tab sign-out with no approvals snapshot change", async () => {
+    // The service fence only denies NEW reads; the tile's own
+    // auth-lifecycle subscription must withdraw already-rendered rows the
+    // moment signout-started arrives — even when the approvals snapshot
+    // never changes (no remount, no reader-identity churn).
+    const readList = vi.fn(listRead);
+    const svc = service(readList);
+    window.history.replaceState(null, "", "/");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+
+    act(() => {
+      notifyAuthLifecycleChanged("signout-started");
+    });
+    await waitFor(() => expect(screen.getByText("Recorded remediation work: Access denied")).toBeVisible());
+    expect(screen.getByText("Authentication is required; no recorded work is shown.")).toBeVisible();
+    expect(screen.queryByText("HighErrorRate · warning")).toBeNull();
+    // No automatic replay of the read (an unknown write result reconciles by
+    // explicit revalidate, not replay).
+    expect(readList).toHaveBeenCalledTimes(1);
+    void view;
+  });
+
+  it("keeps a stable read identity across unrelated re-renders: no loading reset, no re-fire", async () => {
+    const readList = vi.fn(listRead);
+    const svc = service(readList);
+    window.history.replaceState(null, "", "/");
+    const navigate = vi.fn();
+    void navigate;
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} investigationsRead={svc} />);
+    await waitFor(() => expect(screen.getByText("HighErrorRate · warning")).toBeVisible());
+
+    // Unrelated re-renders (theme toggle) must not change the service
+    // identity, so the memoized read never resets the tile to loading or
+    // re-fires the read. The assertions are deliberately SYNCHRONOUS after
+    // each click: fireEvent flushes the render and its effects but not
+    // microtasks, so an identity bug would show "Loading" exactly here.
+    for (let toggle = 0; toggle < 3; toggle++) {
+      fireEvent.click(screen.getByRole("button", { name: /Switch to (dark|light) theme/ }));
+      expect(screen.getByText("HighErrorRate · warning")).toBeVisible();
+      expect(screen.queryByText("Recorded remediation work: Loading")).toBeNull();
+      expect(readList).toHaveBeenCalledTimes(1);
+    }
+    void view;
   });
 });

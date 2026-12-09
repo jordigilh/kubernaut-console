@@ -150,9 +150,9 @@ function App() {
     return <div role="alert">Unable to clear session storage. <button onClick={() => { storageReady = clearUnboundState(); setReady(storageReady); }}>Retry</button></div>;
   }
 
-  // Console #169: the accepted shared shell owns production routing; the chat
-  // stays mounted at "/" through the host-owned slot with its existing auth,
-  // transport and session behavior unchanged (no iframe, no second
+  // Console #169/N05: the accepted shared shell owns production routing; the
+  // chat stays mounted at /chat through the host-owned slot with its existing
+  // auth, transport and session behavior unchanged (no iframe, no second
   // transport). A view change is not cancellation, so the chat is hidden
   // rather than unmounted on other routes.
   const chat = chatMounted ? (

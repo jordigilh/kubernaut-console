@@ -36,6 +36,7 @@ export { parseConsoleRoute, formatConsoleRoute, sectionForScreen, sectionScreens
 export type { ConsoleRoute, ConsoleScreenId } from "./console/routes";
 export { useConsoleRoute } from "./console/use-console-route";
 export type { ConsoleLocation, UseConsoleRouteResult } from "./console/use-console-route";
+export { plainClick } from "./console/plain-click";
 export { NotLiveReadyScreen, ConsoleRouteNotFound } from "./console/console-screens";
 export type { ChatSlot } from "./console/console-screens";
 export { ClustersPage } from "./console/clusters-page";
@@ -48,9 +49,10 @@ export type { FixtureInvestigationsProps } from "./console/fixture-investigation
 // #171: production Investigations screens + live recorded-investigation reads.
 export { InvestigationsPage } from "./console/investigations-page";
 export type { InvestigationsPageProps, InvestigationsReadService } from "./console/investigations-page";
-export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE, INVESTIGATIONS_CASES_PATH } from "./console/investigations-read";
+export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE, INVESTIGATIONS_CASES_PATH, validCaseReference } from "./console/investigations-read";
 export { fenceInvestigationsReadService } from "./lib/investigations-auth-fence";
 export type { FencedInvestigationsReadService } from "./lib/investigations-auth-fence";
+export { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "./lib/auth-notifications";
 export type { InvestigationsReadFactoryOptions, InvestigationListRead, InvestigationCaseRead, InvestigationCaseRow, InvestigationCaseRecord, InvestigationTargetScope, InvestigationAlertScope, InvestigationAlertSummary, InvestigationWorkspaceRead } from "./console/investigations-read";
 export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";
@@ -87,6 +89,10 @@ export { AdministrationScreen } from "./console/administration-page";
 export type { AdministrationPageProps } from "./console/administration-page";
 export { SettingsConsoleScreen, SettingsPlatformScreen, SettingsAccessScreen } from "./console/settings-screens";
 export type { SettingsConsoleScreenProps, SettingsPlatformScreenProps, SettingsAccessScreenProps, PlatformSettingRecord, PlatformSettingsData, PlatformSettingsReadOutcome, AccessContextRecord, AccessContextReadOutcome } from "./console/settings-screens";
+// #171 remaining scope: the operational Overview screen — the composition
+// design over the existing qualified per-surface reads.
+export { OverviewScreen } from "./console/overview-page";
+export type { OverviewPageProps } from "./console/overview-page";
 export { FixtureGovernance } from "./console/fixture-governance";
 export type { FixtureGovernanceProps, FixtureGovernanceScreen, FixtureGovernanceCapability } from "./console/fixture-governance";
 export { AuditTrailScreen, AuditEventScreen } from "./console/audit-screen";

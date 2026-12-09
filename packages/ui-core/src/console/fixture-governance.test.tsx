@@ -139,10 +139,10 @@ describe("read-only governance screens", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open console settings" }));
     fireEvent.click(screen.getByRole("button", { name: "Preview dark theme" }));
     expect(screen.getByText("Theme preview: dark")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Back to administration" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
     fireEvent.click(screen.getByRole("button", { name: "Open platform settings" }));
     expect(screen.getByText("Ownership source: Operator / GitOps")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Back to administration" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to settings" }));
     fireEvent.click(screen.getByRole("button", { name: "Open access context" }));
     expect(screen.getByText("Trusted principal: Unknown")).toBeInTheDocument();
     expect(screen.getByText(/Display name, avatar and email/)).toBeInTheDocument();

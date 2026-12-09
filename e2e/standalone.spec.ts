@@ -57,7 +57,7 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("loads the application and shows welcome state", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     await expect(page.locator("body")).toBeVisible();
@@ -67,7 +67,7 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("renders chat container", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const chatbot = page.locator(".kn-chat");
@@ -75,7 +75,7 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("message bar is visible and accepts input", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const input = page.locator("textarea[aria-label='Type your message']");
@@ -96,7 +96,7 @@ test.describe("Standalone Mode E2E", () => {
       });
     });
 
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
     const input = page.locator("textarea[aria-label='Type your message']");
     await input.fill(previousText);
@@ -104,7 +104,7 @@ test.describe("Standalone Mode E2E", () => {
     await expect(page.getByText(previousText)).toBeVisible();
 
     await page.getByRole("link", { name: /sign out/i }).click();
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     await expect(page.getByRole("heading", { name: "Kubernaut Agent" })).toBeVisible();
@@ -114,7 +114,7 @@ test.describe("Standalone Mode E2E", () => {
   test("sending a message shows user bubble and triggers agent response", async ({
     page,
   }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const input = page.locator("textarea[aria-label='Type your message']");
@@ -131,7 +131,7 @@ test.describe("Standalone Mode E2E", () => {
   test("PF6 styles are loaded (PatternFly CSS custom properties present)", async ({
     page,
   }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const hasKnVars = await page.evaluate(() => {
@@ -149,7 +149,7 @@ test.describe("Standalone Mode E2E", () => {
       }
     });
 
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
     await page.waitForTimeout(1000);
 
@@ -163,7 +163,7 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("accessibility: main landmarks are present", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const mainContent = page.locator("main[role='log'], .kn-chat");
@@ -171,7 +171,7 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("stop streaming then send follow-up message succeeds", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const input = page.locator("textarea[aria-label='Type your message']");
@@ -197,7 +197,7 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("input remains enabled during agent streaming", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const input = page.locator("textarea[aria-label='Type your message']");
@@ -275,7 +275,7 @@ test.describe("Standalone Mode E2E", () => {
       });
     });
 
-    await page.goto("/");
+    await page.goto("/chat");
     await page.waitForLoadState("networkidle");
 
     const input = page.locator("textarea[aria-label='Type your message']");

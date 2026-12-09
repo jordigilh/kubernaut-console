@@ -1830,6 +1830,165 @@ describe("ChatContainer Integration", () => {
     expect(screen.getByRole("button", { name: /escalate to team/i })).not.toBeDisabled();
   });
 
+  // Found 2026-12-09 on the fleet lane (48086973580): a terminal RR is not
+  // proof a workflow was acted on even when the decision message presented
+  // options. When discovery fails or concludes unmatched for an interactive
+  // session, the RR goes terminal (Completed / ManualReviewRequired) with
+  // nothing executed — the phase stream jumps straight from the decision to
+  // Completed with no AwaitingApproval/Executing/Verifying in between. The
+  // old unconditional (isPastDecisionPhase || isTerminal) gate then disabled
+  // both escape hatches and rendered the misleading "Executed" chip on a
+  // decision where nothing was executed. Only an observed post-decision
+  // phase, a lost RR (IT-CONSOLE-MCP-006), or the operator's own recorded
+  // resolution may prove action past the decision.
+  it("IT-CONSOLE-MCP-008: escape hatches stay enabled (no false 'Executed' chip) when the RR goes terminal without any execution phase", async () => {
+    mockSubscribeStatus.mockImplementation(async (
+      _rrId: string,
+      opts: StatusSubscribeOptions,
+    ) => {
+      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Completed", {});
+      opts.onTerminal?.("Completed");
+    });
+
+    mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        artifact: {
+          artifactId: "inv-1",
+          parts: [{ kind: "data", data: { session_id: "s1", rr_id: "rr-terminal-noexec-008", signal_name: "TestAlert", rca: { summary: "Test" }, options: [{ workflow_id: "wf-1", name: "Test WF", description: "desc", recommended: true }] } }],
+          metadata: { type: "investigation_summary" },
+        },
+      });
+      opts.onComplete?.();
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /no action needed/i })).toBeInTheDocument();
+    });
+
+    // Terminal without execution: the escape hatches must stay clickable…
+    expect(screen.getByRole("button", { name: /no action needed/i })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /escalate to team/i })).not.toBeDisabled();
+    // …and the decision card must not claim an execution that never happened.
+    expect(screen.queryByRole("button", { name: "Workflow executed" })).not.toBeInTheDocument();
+    // …but executing a stale pre-discovery option against a terminal RR can
+    // only fail server-side, so the Execute button itself stays blocked.
+    expect(screen.getByRole("button", { name: /execute test wf/i })).toBeDisabled();
+  });
+
+  // The counterpart that keeps the backend-terminality gate honest: once an
+  // execution phase IS observed on the stream (someone selected a workflow —
+  // another tab, an autonomous remediation), the escape hatches must be
+  // dead even before the RR reaches its terminal phase.
+  it("IT-CONSOLE-MCP-009: escape hatches are disabled once an execution phase is observed on the status stream", async () => {
+    mockSubscribeStatus.mockImplementation(async (
+      _rrId: string,
+      opts: StatusSubscribeOptions,
+    ) => {
+      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Executing", { workflow_id: "wf-1" });
+    });
+
+    mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        artifact: {
+          artifactId: "inv-1",
+          parts: [{ kind: "data", data: { session_id: "s1", rr_id: "rr-executing-009", signal_name: "TestAlert", rca: { summary: "Test" }, options: [{ workflow_id: "wf-1", name: "Test WF", description: "desc", recommended: true }] } }],
+          metadata: { type: "investigation_summary" },
+        },
+      });
+      opts.onComplete?.();
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /no action needed/i })).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("button", { name: /no action needed/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /escalate to team/i })).toBeDisabled();
+    // The decision card must now truthfully report the execution it observed.
+    expect(screen.getByRole("button", { name: "Workflow executed" })).toBeInTheDocument();
+  });
+
+  // The lost-RR path after a phase was delivered (connection drop, RR
+  // deleted/TTL-expired mid-stream, resubscribe 404s): onNotFound marks
+  // isTerminal with statusPhase still holding the last delivered phase, so
+  // the gate must key off statusConnection "not_found" — otherwise every
+  // decision control would re-enable against a vanished RR.
+  it("IT-CONSOLE-MCP-010: escape hatches are disabled when the RR is lost after a phase was delivered", async () => {
+    mockSubscribeStatus.mockImplementation(async (
+      _rrId: string,
+      opts: StatusSubscribeOptions,
+    ) => {
+      opts.onPhaseChange?.("Investigating", {});
+      opts.onNotFound?.();
+    });
+
+    mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        artifact: {
+          artifactId: "inv-1",
+          parts: [{ kind: "data", data: { session_id: "s1", rr_id: "rr-lost-010", signal_name: "TestAlert", rca: { summary: "Test" }, options: [{ workflow_id: "wf-1", name: "Test WF", description: "desc", recommended: true }] } }],
+          metadata: { type: "investigation_summary" },
+        },
+      });
+      opts.onComplete?.();
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /no action needed/i })).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("button", { name: /no action needed/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /escalate to team/i })).toBeDisabled();
+    // Pre-existing lost-RR presentation is preserved wholesale: the card
+    // renders its terminal "Workflow executed" state, so there is no live
+    // Execute button to click either.
+    expect(screen.getByRole("button", { name: "Workflow executed" })).toBeInTheDocument();
+  });
+
   // AC-6: Dismiss calls kubernaut_complete_no_action via MCP (no escalation_reason)
   it("IT-CONSOLE-DISMISS-001: 'No action needed' calls MCP kubernaut_complete_no_action without escalation_reason", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");

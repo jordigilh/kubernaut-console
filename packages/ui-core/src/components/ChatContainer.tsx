@@ -4,7 +4,7 @@ import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
-import { isPastDecisionPhase, isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
+import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
 import { DEFAULT_SHOW_RAW_THINKING, getShowRawThinking, setShowRawThinking } from "../lib/preferences";
 import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
 import {
@@ -69,7 +69,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   // D10: only rrIds observed on the live stream may drive status, approval
   // fetch and the session-reset effect; restored rrIds are presentation-only.
   const effectiveRrId = investigationEngaged && isLiveRrId(rrId) ? rrId : undefined;
-  const { statusPhase, statusConnection, statusMetadata, isTerminal } = useRRStatus(effectiveRrId);
+  const { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase } = useRRStatus(effectiveRrId);
   const lastAgentPhase = messages.findLast(m => m.role === "agent" && m.phase)?.phase;
   const chatPhase = currentPhase ?? lastAgentPhase;
   const statusMapped = statusPhase ? PHASE_MAP[statusPhase] : undefined;
@@ -94,9 +94,40 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   // no-options escape-hatch decision -- only the operator's own recorded
   // resolution (workflowResolved, set by markWorkflowResolved once one of
   // these calls actually succeeds) should gate it.
+  //
+  // Found 2026-12-09 (fleet lane 48086973580, live RCA on the
+  // approval-gate dismiss / consent-gate kubernaut#1912 paths): a terminal
+  // RR is not proof a workflow was acted on even when the decision message
+  // DID present options. When discovery fails or concludes unmatched for
+  // an interactive session, the RR goes terminal (Completed /
+  // ManualReviewRequired) with nothing executed -- yet the decision
+  // message still presents its (pre-discovery) workflow options. The old
+  // unconditional (isPastDecisionPhase || isTerminal) then disabled the
+  // escape hatches and rendered the misleading "Executed" chip on a
+  // decision where nothing was executed. Backend terminality alone is
+  // ambiguous; only an actually-observed post-decision phase
+  // (AwaitingApproval/Executing/Verifying -- someone selected a workflow,
+  // tracked by useRRStatus as sawExecutionPhase), a lost RR (not_found),
+  // or the operator's own recorded resolution proves action past the
+  // decision.
   const lastDecisionMessage = messages.findLast((m) => m.role === "agent" && m.phase === "decision");
   const hasWorkflowOptions = (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0;
-  const workflowActionTaken = workflowResolved || (hasWorkflowOptions && (isPastDecisionPhase(bannerPhase) || isTerminal));
+  // CodeRabbit (PR #286): a terminal-valued bannerPhase is NOT action proof
+  // either — the chat stream can report phase "Completed" (e.g. via
+  // status-update metadata) before the status subscription confirms
+  // terminality, and WorkflowCards latches `executed` from actionTaken on
+  // mount, so one such render permanently kills the decision controls. The
+  // banner is deliberately absent from this gate: only the observed status
+  // stream progression, a lost RR, or the operator's own recorded
+  // resolution count.
+  const backendActedPastDecision = sawExecutionPhase
+    // RR lost / never observed (useRRStatus's onNotFound path marks
+    // isTerminal and, once a phase was delivered, statusConnection
+    // "not_found"): treat it as acted — clicking into a vanished RR
+    // (or executing a stale option against one) can only produce a
+    // server-side error.
+    || (isTerminal && (statusPhase === undefined || statusConnection === "not_found"));
+  const workflowActionTaken = workflowResolved || (hasWorkflowOptions && backendActedPastDecision);
   const alertName = messages.findLast(m => m.role === "agent" && m.alertName)?.alertName
     ?? lastRca?.signalName
     ?? (statusMetadata?.alert_name as string | undefined)
@@ -763,6 +794,11 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: history?.degraded ?? false,
+    // Workflow selection is impossible against the backend (terminal/lost
+    // RR, or a read-only restored conversation): blocks the Execute button
+    // only — the escape hatches stay on the workflowActionTaken gate so a
+    // terminal RR that executed nothing remains dismissible.
+    workflowSelectBlocked: isTerminal,
   };
 }
 
@@ -896,7 +932,7 @@ export function ChatPresenter() {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, workflowSelectBlocked,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
   useLayoutEffect(() => {
@@ -1043,6 +1079,7 @@ export function ChatPresenter() {
                 showRawThinking={showRawThinking}
                 rcaAnchorRef={msg.id === lastRcaMessageId ? rcaAnchorRef : undefined}
                 workflowActionTaken={workflowActionTaken || restoredReadOnly}
+                workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
                 workflowResetToken={workflowResetToken}
               />
             ),

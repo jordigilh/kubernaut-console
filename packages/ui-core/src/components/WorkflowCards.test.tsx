@@ -397,4 +397,38 @@ describe("WorkflowCards", () => {
     fireEvent.click(screen.getByRole("button", { name: /execute now/i }));
     expect(onExecute).toHaveBeenCalledTimes(2);
   });
+
+  // CodeRabbit follow-up on PR #286 (4851692777): the selectBlocked
+  // transition must land before the browser can deliver a click or timer
+  // callback — the ref sync and countdown cancellation run in a layout
+  // effect, and the countdown action buttons disable from selectBlocked.
+  it("UT-CONSOLE-WF-036: selectBlocked cancels the recommended countdown and blocks the auto-fire at zero", () => {
+    const onExecute = vi.fn();
+    const { rerender } = render(<WorkflowCards options={options} onExecute={onExecute} />);
+    fireEvent.click(screen.getByRole("button", { name: /execute/i }));
+    expect(screen.getByText(/Executing in 10s/)).toBeInTheDocument();
+
+    rerender(<WorkflowCards options={options} onExecute={onExecute} selectBlocked />);
+    // Countdown cancelled synchronously with the block: the plain Execute
+    // button is back and disabled by selectBlocked.
+    expect(screen.queryByText(/Executing in/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /execute/i })).toBeDisabled();
+
+    act(() => { vi.advanceTimersByTime(15000); });
+    expect(onExecute).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-WF-037: selectBlocked cancels the ruled-out countdown and blocks the auto-fire at zero", () => {
+    const onExecute = vi.fn();
+    const { rerender } = render(<WorkflowCards options={options} onExecute={onExecute} />);
+    fireEvent.click(screen.getByTestId("workflow-card-patch-configuration-v1"));
+    fireEvent.click(screen.getByRole("button", { name: /proceed anyway/i }));
+    expect(screen.getByText(/Proceeding in 10s/)).toBeInTheDocument();
+
+    rerender(<WorkflowCards options={options} onExecute={onExecute} selectBlocked />);
+    expect(screen.queryByText(/Proceeding in/)).not.toBeInTheDocument();
+
+    act(() => { vi.advanceTimersByTime(15000); });
+    expect(onExecute).not.toHaveBeenCalled();
+  });
 });

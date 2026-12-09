@@ -63,6 +63,67 @@ describe("useRRStatus — Integration Tests", () => {
     });
   });
 
+  // Found 2026-12-09 (fleet lane): a terminal RR alone is not proof anything
+  // was executed — discovery failure / an unmatched interactive session also
+  // completes the RR with nothing executed. sawExecutionPhase is the
+  // observed-progression signal callers need to tell the two apart.
+  it("IT-CONSOLE-STATUS-021: sawExecutionPhase stays false when the RR goes terminal without an execution phase", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Completed", {});
+      opts.onTerminal?.("Completed");
+    });
+
+    const { result } = renderHook(() => useRRStatus("rr-1"));
+
+    await waitFor(() => {
+      expect(result.current.isTerminal).toBe(true);
+    });
+    expect(result.current.statusPhase).toBe("Completed");
+    expect(result.current.sawExecutionPhase).toBe(false);
+  });
+
+  it("IT-CONSOLE-STATUS-022: sawExecutionPhase becomes true on AwaitingApproval/Executing/Verifying", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("AwaitingApproval", {});
+      opts.onPhaseChange("Executing", {});
+      opts.onPhaseChange("Verifying", {});
+      opts.onPhaseChange("Completed", {});
+      opts.onTerminal?.("Completed");
+    });
+
+    const { result } = renderHook(() => useRRStatus("rr-1"));
+
+    await waitFor(() => {
+      expect(result.current.isTerminal).toBe(true);
+    });
+    expect(result.current.sawExecutionPhase).toBe(true);
+  });
+
+  it("IT-CONSOLE-STATUS-023: sawExecutionPhase resets when the rrId changes", async () => {
+    // Only the first subscription delivers an execution phase; the second
+    // RR's stream stays silent so the reset is observable.
+    mockSubscribe.mockImplementationOnce(async (_rrId, opts) => {
+      opts.onPhaseChange("Executing", {});
+    });
+    mockSubscribe.mockImplementationOnce(async () => {});
+
+    const { result, rerender } = renderHook(({ rrId }) => useRRStatus(rrId), {
+      initialProps: { rrId: "rr-1" as string | undefined },
+    });
+
+    await waitFor(() => {
+      expect(result.current.sawExecutionPhase).toBe(true);
+    });
+
+    rerender({ rrId: "rr-2" });
+
+    await waitFor(() => {
+      expect(result.current.sawExecutionPhase).toBe(false);
+    });
+  });
+
   it("IT-CONSOLE-STATUS-005: onTerminal sets isTerminal to true", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Completed", {});

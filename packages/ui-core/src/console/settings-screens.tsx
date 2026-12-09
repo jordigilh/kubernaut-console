@@ -20,14 +20,12 @@
 // Every read fails closed to its honest state; none of these screens ever
 // renders fixture data as live.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
+import { useReadOutcome } from "./use-read-outcome";
+import { plainClick } from "./plain-click";
 import type { NavigationId } from "./registry";
-
-function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
-}
 
 /** One sanitized platform setting projection supplied by a qualified host read. */
 export interface PlatformSettingRecord {
@@ -68,40 +66,7 @@ export interface AccessContextReadOutcome {
 
 function AdministrationBackLink({ navigate }: { navigate: (path: string) => void }) {
   const path = formatConsoleRoute("administration");
-  return <p><a href={path} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(path); } }}>Back to administration</a></p>;
-}
-
-/**
- * Hook shared by the read-backed settings screens: fetch on read-identity or
- * retry change, guard the outcome to the read that produced it, and fail
- * closed on a thrown read. The read must be referentially stable across
- * renders (host factories are constructed once).
- */
-function useReadOutcome<T extends { status: ReadStatus; message?: string }>(read: (() => Promise<T>) | undefined, retryNonce: number): T {
-  const [live, setLive] = useState<{ read: () => Promise<T>; nonce: number; outcome: T } | null>(null);
-  useEffect(() => {
-    if (!read) {
-      setLive(null);
-      return;
-    }
-    let cancelled = false;
-    setLive({ read, nonce: retryNonce, outcome: { status: "loading" } as T });
-    // A synchronous throw from the reader itself is handled by the same
-    // fail-closed path as a rejected promise.
-    Promise.resolve()
-      .then(() => read!())
-      .then((outcome) => {
-        if (!cancelled) setLive({ read, nonce: retryNonce, outcome });
-      })
-      .catch(() => {
-        if (!cancelled) setLive({ read, nonce: retryNonce, outcome: { status: "unavailable", message: "The read failed." } as T });
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- read identity and retry nonce own the fetch lifecycle
-  }, [read, retryNonce]);
-  return live !== null && live.read === read && live.nonce === retryNonce ? live.outcome : ({ status: "loading" } as T);
+  return <p><a href={path} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(path); } }}>Back to settings</a></p>;
 }
 
 export interface SettingsConsoleScreenProps {

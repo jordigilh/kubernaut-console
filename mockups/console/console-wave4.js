@@ -34,7 +34,7 @@
     policy:['Policy context','Two Rego engines — AIAnalysis and SignalProcessing · historical evaluation is not deployed policy.'],
     audit:['Audit trail','Attributable recorded events within an authorized scope. Read access is separate from approval rights.'],
     event:['Audit event','Sanitized recorded detail. An event outcome is not workload health.'],
-    administration:['Administration','Console preferences are separate from platform configuration, credentials and access administration.'],
+    administration:['Settings','Console preferences are separate from platform configuration, credentials and access administration.'],
     settings:['Settings detail','Ownership determines where a setting can be changed. No platform write controls are enabled.'],
     blocked:['View unavailable','No protected record is substituted or revealed.']
   };
@@ -49,7 +49,7 @@
   }
   replaceFuture('Overview','nav-overview','#overview','Overview');
   replaceFuture('Policies','nav-governance','#policies','Policies & audit');
-  replaceFuture('Administration','nav-administration','#administration','Administration');
+  replaceFuture('Settings','nav-administration','#administration','Settings');
   document.querySelector('.main > .foot').textContent='DESIGN PROPOSAL · All content is synthetic. No operational requests, agent calls, policy/configuration writes, workflow runs or decision submissions. Source-backed shapes and unverified projection gaps are separated in the handoff. Not production code, full accessibility qualification or an editable Figma deliverable.';
   const mobile=document.createElement('button');mobile.className='button mobile-menu-control';mobile.type='button';mobile.id='mobile-menu';mobile.textContent='Console navigation';mobile.setAttribute('aria-controls','console-nav');mobile.setAttribute('aria-expanded','false');
   const nav=document.querySelector('.sidebar');nav.id='console-nav';nav.setAttribute('data-mobile-expanded','false');nav.before(mobile);

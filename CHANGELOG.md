@@ -7,7 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Console Overview landing route (N05, route switch):** `/` is now the
+  post-login landing route and mounts the operational Overview composed in
+  #171; the chat has its own destination at `/chat`, still reachable in one
+  interaction from the shell header on every route. The chat's
+  auth/transport/session pipeline is unchanged: it stays mounted and hidden
+  across route changes (no second transport, no iframe). Before the first
+  successful verification, the landing route renders the session surface
+  with its sign-in path — never the Overview with data. After a verified
+  session is later fenced (e.g. a cross-tab sign-out), the chat stays
+  mounted and the Overview withdraws its rows through the existing
+  session fence. Browser Back/Forward and direct links keep exact-match
+  semantics.
+- **Console Overview screen (#171, composition design):** the `/overview`
+  production route now mounts a purpose-built operational Overview screen
+  that composes the existing qualified per-surface reads — no new overview
+  API (a dedicated endpoint was rejected as duplicate/derivable,
+  kubernaut#2813 closed not-planned; the fleet-dashboard epic kubernaut#857
+  is deprecated). The recorded-work tile consumes the kubernaut#2763
+  case-list read through the same host-injected investigations service the
+  `/investigations` screens use, including its service-level auth fence and
+  a tile-level cross-tab sign-out subscription that withdraws rendered rows
+  immediately. Rows render verbatim with provenance and not-recorded
+  markers; the loaded page is never a total; case links are exact-identity
+  only; no counts, KPI or fleet-health claims. Without a host service the
+  honest not-live-ready state renders. `notifyAuthLifecycleChanged` /
+  `subscribeAuthLifecycleNotifications` are now exported for hosts.
+
 ### Changed
+- **Breaking (console routes, N05 landing switch):** the pre-N05 `/overview`
+  path is retired and now fails closed with the honest route-not-found
+  screen — no alias, no redirect (the #233 no-silent-redirect precedent).
+  `/` is the one canonical Overview destination; the chat lives at `/chat`.
+  Update bookmarks accordingly.
 - **Chat surface paired light/dark theming (#270):** `.kn-chat` now defines
   paired theme token blocks (light defaults, an OS-preference dark fallback,
   and `.kn-foundation[data-theme]` overrides that let the shell theme win

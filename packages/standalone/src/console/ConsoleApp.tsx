@@ -23,6 +23,7 @@ import {
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  plainClick,
   ApprovalsPage,
   ApprovalReviewPage,
   type ApprovalsSessionSnapshot,
@@ -124,6 +125,12 @@ export function ConsoleApp({
   }, [currentPath]);
 
   const isChat = route?.screenId === "chat";
+  // N05: "/" is the Overview landing. Before App-level verification the chat
+  // slot is empty, and the landing route must not render the Overview (an
+  // unverified session trusts no read): the visitor gets the session surface
+  // with its sign-in path — the same surface the chat's own /chat destination
+  // shows while unverified.
+  const isLanding = route?.screenId === "overview";
   const section = route ? sectionForScreen(route.screenId) : undefined;
   // #249 (resolving the CodeRabbit major from #246): the cross-screen
   // session fence is two layers, applied uniformly. Layer 1: every live
@@ -176,16 +183,16 @@ export function ConsoleApp({
       onNavigate={navigate}
       headerActions={
         <>
-          {/* Host-level affordance: the accepted navigation has no chat
-              destination, so the shell header keeps a visible return path
-              to the mounted chat at "/". */}
+          {/* Host-level affordance: N05 gives the chat its own /chat
+              destination, so the shell header keeps a visible return path to
+              the mounted chat — reachable in one interaction from any route. */}
           <a
-            href="/"
+            href={formatConsoleRoute("chat")}
             aria-label="Chat"
             onClick={(event) => {
-              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+              if (plainClick(event)) {
                 event.preventDefault();
-                navigate("/");
+                navigate(formatConsoleRoute("chat"));
               }
             }}
           >
@@ -215,10 +222,12 @@ export function ConsoleApp({
         </div>
         {route === null ? (
           <ConsoleRouteNotFound />
-        ) : isChat && !chat ? (
-          // #163: the chat mounts only after App-level verification; a
-          // signed-out visitor on "/" still gets the session surface with
-          // its sign-in path instead of a blank console.
+        ) : (isChat || isLanding) && !chat ? (
+          // #163/N05: the chat mounts only after App-level verification; a
+          // signed-out visitor on the landing route or the chat's own /chat
+          // destination still gets the session surface with its sign-in path
+          // instead of a blank console — and never the Overview with data
+          // before the session is verified.
           (approvals && <LiveApprovalsSessionState approvals={approvals} />)
         ) : (
           // Purpose-built screens registered in consoleScreenRenderers render
@@ -253,6 +262,12 @@ export function ConsoleApp({
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
+                // #171 Overview (composition design): the recorded-work tile
+                // consumes the same host investigations service the
+                // /investigations screens use — including its service-level
+                // auth-lifecycle fence — so no separate session gating is
+                // needed here.
+                overview: { topology, access, navigate, readInvestigations: investigationsRead },
               }) ?? <NotLiveReadyScreen route={route} />}
               </Fragment>
             )
@@ -272,7 +287,6 @@ function approvalsSessionKey(snapshot: ApprovalsSessionSnapshot): string {
   return snapshot.phase === "active" ? `active:${snapshot.generation}` : "unverified";
 }
 
-
 /** Live approvals session surface handed down by the host (#163). */
 export interface ApprovalsSessionProps {
   snapshot: ApprovalsSessionSnapshot;
@@ -286,7 +300,9 @@ function isApprovalsRoute(screenId: string): boolean {
 
 /**
  * Session-state surface (verifying / retryable / fenced) shared by the
- * approvals routes and the chat route while the chat is not mounted.
+ * approvals routes, the chat's /chat destination and the N05 landing route
+ * while the chat is not mounted (an unverified session gets this surface —
+ * with its sign-in path — instead of any live screen).
  */
 function LiveApprovalsSessionState({ approvals }: { approvals: ApprovalsSessionProps }) {
   const { snapshot } = approvals;

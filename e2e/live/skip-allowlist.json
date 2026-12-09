@@ -1,7 +1,4 @@
 {
   "schemaVersion": 1,
-  "allowed": [
-    "chromium:approval-gate.spec.ts › Approval gate — real MCP calls › dismiss path: real kubernaut_complete_no_action, no workflow executed",
-    "chromium:consent-gate-regression.spec.ts › Consent gate — unsolicited investigation regressions › same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)"
-  ]
+  "allowed": []
 }

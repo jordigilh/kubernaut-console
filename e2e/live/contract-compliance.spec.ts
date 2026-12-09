@@ -51,6 +51,14 @@ const TARGETS = {
   summary: crashloopTarget(fixtureNamespace("console-e2e-contract-3")),
 };
 
+// Real-backend budget for UI that renders AFTER the investigation_summary
+// artifact (workflow cards, investigation banner context): these arrive one
+// discover_workflows + present_decision hop later (~6.6s observed on the
+// fleet lane, 2026-12-08) and race Playwright's default 5s expect timeout.
+// Generous on purpose — under fleet load the hop can take longer than the
+// observed minimum.
+const WORKFLOW_CARDS_TIMEOUT_MS = 60_000;
+
 test.describe("Contract compliance — integration-guide.md checklist", () => {
   // See startPeriodicScreenshots' doc comment (helpers.ts) — this suite's own
   // screenshot/video/trace config is all on-failure only, so a passing run
@@ -60,8 +68,48 @@ test.describe("Contract compliance — integration-guide.md checklist", () => {
     stopScreenshots = startPeriodicScreenshots(page, testInfo.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase());
     await openConsole(page);
   });
-  test.afterEach(() => {
+  test.afterEach(async ({ page }) => {
     stopScreenshots();
+    // Terminal cleanup (kubernaut-console#54, found live 2026-08-05;
+    // re-found on the fleet lane 2026-12-08): any test that started an
+    // investigation must close its session. A failed assertion below
+    // used to skip the inline "No action needed" click, leaving a
+    // decision-pending interactive session that KA only force-cancels
+    // at its 10-minute inactivity TTL — by which time AIAnalysis has
+    // already failed the RR (ManualReviewRequired) and the session
+    // manager's dedup can degrade the next run of this test (stale
+    // session_active/early_rca fallback). "No action needed"
+    // (kubernaut_complete_no_action) is available regardless of whether
+    // a workflow was found and cleanly terminates the session; a test
+    // that already terminal-closed its own session simply has no button
+    // left. Best-effort: a hard page failure must not mask the test's
+    // own result.
+    try {
+      const noActionButton = page.getByRole("button", { name: "No action needed" });
+      // The 2s isVisible() probe here raced the discover_workflows +
+      // present_decision hop (~5.4s observed on the fleet lane) and left a
+      // decision-pending session un-terminal-closed on a PASSING run
+      // (fleet lane 2026-12-08 RCA: the next suite run on the same
+      // deterministic non-terminal RR then joined the stale session and
+      // got no investigation_summary at all). If an investigation engaged
+      // (PhaseIndicator mounted), give the button a real budget — but stop
+      // waiting once the session is already terminal (Complete/Failed/
+      // Timed Out — PhaseIndicator's full terminal-phase set), so a test
+      // that closed its own session doesn't burn the full timeout here.
+      await expect(async () => {
+        const phase = (await page.locator(".kn-phase-label").textContent().catch(() => null))?.trim();
+        if (phase && /^(Complete|Failed|Timed Out)$/.test(phase)) return;
+        expect(await noActionButton.count()).toBeGreaterThan(0);
+      }).toPass({ timeout: 30_000, intervals: [1_000] });
+      if (await noActionButton.isVisible().catch(() => false)) {
+        // Bounded + swallowed: a best-effort cleanup click must never
+        // stall or fail a passing test (the button can vanish between
+        // the poll above and this click, e.g. session TTL force-cancel).
+        await noActionButton.click({ timeout: 5_000 }).catch(() => {});
+      }
+    } catch {
+      // page already closed — nothing to clean up
+    }
   });
 
   test("[checklist] SSE streaming endpoint at /a2a/ + status events with type metadata", async ({ page }) => {
@@ -87,7 +135,7 @@ test.describe("Contract compliance — integration-guide.md checklist", () => {
     await waitForInvestigationSummaryOrFailure(page);
 
     const context = page.getByTestId("investigation-context");
-    await expect(context).toBeVisible();
+    await expect(context).toBeVisible({ timeout: WORKFLOW_CARDS_TIMEOUT_MS });
     // rr_id is opaque/generated per-run; namespace/resource are this test's
     // own dedicated, always-on real target (see TARGETS above).
     await expect(context.getByLabel(/^Namespace:/i)).toContainText(TARGETS.rrContext.namespace);
@@ -135,26 +183,24 @@ test.describe("Contract compliance — integration-guide.md checklist", () => {
     // we only need to confirm *some* real alternative rendered, not count
     // every mention.
     const workflowCards = page.getByTestId(/^workflow-card-/);
-    await expect(workflowCards.first()).toBeVisible();
-    await expect(workflowCards.first().getByText(CRASHLOOP_WORKFLOW)).toBeVisible();
+    // Workflow cards arrive one discover_workflows + present_decision hop
+    // AFTER the investigation_summary artifact that
+    // waitForInvestigationSummaryOrFailure returns on (observed ~6.6s
+    // later on the fleet lane, 2026-12-08 first post-triage-fix run: the
+    // RCA renders first, discovery completes after it) — Playwright's
+    // default 5s expect timeout races that hop and failed 1.5s early.
+    // Real-backend budget, same convention as approval-gate.spec.ts.
+    await expect(workflowCards.first()).toBeVisible({ timeout: WORKFLOW_CARDS_TIMEOUT_MS });
+    await expect(workflowCards.first().getByText(CRASHLOOP_WORKFLOW)).toBeVisible({ timeout: WORKFLOW_CARDS_TIMEOUT_MS });
     await expect(
       workflowCards.getByText(new RegExp(CRASHLOOP_ALTERNATIVE_WORKFLOWS.join("|"))).first(),
-    ).toBeVisible();
+    ).toBeVisible({ timeout: WORKFLOW_CARDS_TIMEOUT_MS });
 
-    // Cleanup (kubernaut-console#54, found live 2026-08-05): this test only
-    // asserts on the artifact shape, so it never clicks Execute — left as-is,
-    // the investigation stays decision-pending indefinitely on this shared
-    // `console-e2e-contract-3` target. KA's interactive-session dedup
-    // (session/manager.go, ~10min inactivity TTL, independent of the
-    // RR/AIAnalysis CRs' own terminal phase) then makes the *next* run of
-    // this same test reconnect to the stale pending session and get the
-    // lightweight session_active/early_rca fallback instead of a fresh
-    // investigation — confirmed live by re-running this test twice in a row.
-    // "No action needed" (kubernaut_complete_no_action) is available
-    // regardless of whether a workflow was found, and cleanly terminates the
-    // session so the next run starts fresh instead of relying on the passive
-    // TTL to expire.
-    await page.getByRole("button", { name: "No action needed" }).click();
+    // Terminal cleanup moved to this file's afterEach: a failed
+    // assertion above used to skip the inline "No action needed" click,
+    // leaving the decision-pending session to AIAnalysis's 10-minute
+    // timeout (RR -> ManualReviewRequired). See afterEach for the full
+    // rationale (kubernaut-console#54).
   });
 
   // No audit telemetry test: the console used to emit a client-side

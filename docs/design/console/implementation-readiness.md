@@ -72,11 +72,93 @@ reads and applies no read or topology gate of its own, while the policies
 access gate still applies)
 ([scope](scope-stage-5-fixtures.md#172-managed-resources-production-mount-scoped-amendment-rev-1),
 [governance](governance-stage-5-fixtures.md#173-policies-hub-and-scope-policy-production-mount-scoped-amendment-rev-1)).
-`overview` keeps the honest not-live-ready fallback; `policies.context`
+`policies.context`
 mounts reading the kubernaut#2772 contract, and `administration` plus the
 settings screens mount purpose-built production screens that fail closed
 honestly where no qualified read exists; no fixture data is presented as live
 on any production route.
+
+### #171 Overview production mount: scoped amendment (rev 1 — superseded by rev 2 below)
+
+> **Rev 2 note:** the rev-1 delivery (a dedicated `OverviewReadOutcome` host
+> seam with a pending-upstream-contract state and no host read wired) was
+> superseded the same day by the design-owner composition ruling; only this
+> note is retained as the decision trail. The shipped behavior is rev 2.
+> The rev-1 preflight finding stands — no upstream overview read contract
+> existed, and the complete kubernaut main console read surface was
+> policies/context, policy scope, managed resources, workflows, audit
+> lifecycle, clusters, remediation cases and executions — which is what
+> motivated the composition ruling recorded in rev 2 and in N05.
+
+**Rev 2 (composition, same day):** the dedicated-seam design above was
+superseded by the design-owner composition ruling — no new overview API
+(kubernaut#2813 closed not-planned; kubernaut#857 deprecated). The
+Overview's recorded-work tile now consumes the kubernaut#2763 case-list
+read through the same host-injected investigations service the
+/investigations screens use (including its service-level auth fence):
+server rows render verbatim with provenance and explicit not-recorded
+markers, the loaded page is never a total, exact-identity case links only,
+no client-side attention filtering, and no counts/KPI/health claims.
+Without a host service the honest not-live-ready state renders — no fixture
+presentation and no retry against nothing. Its explore surface is
+navigation only and topology-honest (#226 gate: managed resources whenever
+granted, clusters fleet-only, unknown names its unknown availability; local
+mode fabricates no cluster context per the #263/PR #266 no-token cluster_id
+model). Retry is offered only for unavailable outcomes (service-declared or
+a failed read, matching the cross-screen investigations/settings contract)
+while a service is wired — never for denied/missing, and never when no
+service is wired. The N05
+landing gate is satisfied by this composition; the route switch itself is
+a separate decision.
+
+### N05 landing route switch: scoped amendment (rev 1)
+
+The route switch itself is this scoped change, separate from the #171
+composition (which stays closed). The production route table now resolves
+`/` to `overview` and `/chat` to `chat` (the chat's own destination, per
+N05's contemplated shapes). The pre-N05 `/overview` path is retired with a
+hard 404 exactly the way #233 retired `/policies/approval` — no alias, no
+redirect — so every path keeps one deterministic exact-match meaning and
+`formatConsoleRoute("overview")` emits the single canonical `/`.
+
+Scope and invariants, all verified by tests:
+
+- **Chat pipeline untouched (O01/O02):** the chat still mounts only after
+  App-level verification (#163) through the same host slot; a view change
+  keeps hiding it, never disposing it — no second transport, no iframe. The
+  shell header Chat link points at `/chat` (formatted via
+  `formatConsoleRoute("chat")`), so the conversation stays reachable in one
+  interaction from every route, with the plain-click/new-tab semantics
+  preserved.
+- **Landing honesty (AU-6/AC-6, N03):** the landing is the Overview for
+  *verified* sessions. While the chat slot is empty (pre-verification), the
+  landing route renders the session surface (`LiveApprovalsSessionState`)
+  with its sign-in path — the same surface `/chat` renders — never the
+  Overview with data. Once verified, the Overview renders through the
+  existing renderer with the #249/#252 session fence and the #171
+  service-level auth fence plus tile-level cross-tab sign-out subscription
+  unchanged. N03 presentation visibility is never authorization; the
+  Overview's own access gate is untouched.
+- **Exact-match semantics (ASVS V4/V14 fail-closed):** unknown and retired
+  paths 404 honestly; Back/Forward, direct links and new tabs keep normal
+  browser semantics on both `/` and `/chat`.
+- **A11y contract:** route-change focus management is unchanged; the
+  production device-matrix lane re-proves focus-on-route-change from the
+  landing and tabbability/reflow on `/chat`; hidden-chat tabbability and
+  routed-screen reflow stay proven on the routed screens (`/workflows`),
+  and the production overview spec proves the chat slot is attached and
+  hidden on the landing itself.
+
+Coverage: UT (route resolution incl. the retired path, hook resolution,
+ConsoleApp landing/chat/session-surface composition at `/` and `/chat`,
+one-interaction return path without remount) and the production e2e lane
+(post-login landing, chat reachability, Back/direct-link semantics,
+retired-path 404, fail-closed read honesty on the landing). The
+unverified-landing invariant (session surface, never the Overview with
+data) is proven at UT level with the exact fenced/verifying snapshot
+shapes; the production lane has no session-mock seam (no oauth2 proxy
+fronts it), so it is not re-proven there.
+
 
 PR #246 (the #234 wiring, consolidated over the #243 landing) adds two scoped
 addenda to the `policies.context` mount: (1) adapter hardening — semantic
