@@ -284,6 +284,20 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
   });
 
   test("renders the server-authoritative 403 as Access denied for a persona without the grant", async ({ browser }) => {
+    // Gate this to the Keycloak-provisioned lanes: the preserved fullpipeline
+    // harness (playwright.live.config.ts, pnpm test:e2e:live) runs against a
+    // Dex-token dev console and the v15 OpenShift lane (fetch-creds.sh) stages
+    // no reader-user realm or deny binding — only the disposable Kind lane
+    // imports keycloak-realm-demo.json and binds the console cluster-reader
+    // capabilities to the sre group. The workflow exports
+    // LIVE_E2E_KEYCLOAK_USERNAME at job level for both matrix modes, so this
+    // test never skips where CI runs (and the skip-allowlist gate stays
+    // untouched — an unexpected skip elsewhere must fail loudly).
+    test.skip(
+      !process.env.LIVE_E2E_KEYCLOAK_USERNAME,
+      "the deny persona requires the Keycloak-provisioned disposable lane (the preserved Dex harness and the v15 OpenShift lane stage no reader-user realm)",
+    );
+
     // reader-user (console-remediation-reader) holds only the remediation-case
     // reader grants in the fleet lane (and none at all in the local lane,
     // where the qualification RBAC phase does not run), so in either topology
@@ -298,6 +312,20 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     });
     try {
       const freshPage = await context.newPage();
+
+      // Wire proof of the typed denial (CodeRabbit: presentation cannot
+      // distinguish 403 from 401 — the adapter maps both to forbidden).
+      // waitForResponse with a status-403 predicate is registered before
+      // navigation so the oauth2-proxy pre-auth redirect (302, on the same
+      // path) can never match; the predicate sidesteps its non-JSON body.
+      // The .catch(null) converts the event timeout into a named
+      // assertion failure and leaves no unhandled rejection behind.
+      const listPath = "/api/v1/console/clusters";
+      const list403 = freshPage.waitForResponse(
+        (response) => new URL(response.url()).pathname === listPath && response.status() === 403,
+        { timeout: CLUSTER_READ_TIMEOUT_MS },
+      ).catch(() => null);
+
       await freshPage.goto("/clusters");
 
       // The lane's Keycloak login form (same journey as local-auth.setup):
@@ -319,6 +347,14 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       await waitForClusterReadState(freshPage, "forbidden", { clickRetry: false });
       await expect(freshPage.getByText("Cluster registry read: Access denied")).toBeVisible();
 
+      // The wire-level denial is a typed 403 forbidden envelope, not a 401 or
+      // a proxy intercept: the capability denial is genuinely server-side.
+      const denial = await list403;
+      expect(denial, "the deny persona's list read never returned a 403 — expected the typed forbidden envelope").not.toBeNull();
+      const denialBody = await (denial as import("@playwright/test").Response).json().catch(() => null);
+      expect(denialBody, "the denial envelope must be typed JSON").not.toBeNull();
+      expect((denialBody as { state?: string }).state).toBe("forbidden");
+
       // No registry content whatsoever: the browser never receives records
       // it is not authorized for (server-authoritative withhold on 403).
       await expect(freshPage.getByText(/^Registry ID: /)).toHaveCount(0);
@@ -328,8 +364,18 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       // The deny persona's identity really is the deny persona: a grant-less
       // login that silently resolved to sre-user would render ready instead.
       if (fleetMode) {
+        const detailPath = `${listPath}/${encodeURIComponent(fleetClusterId)}`;
+        const detail403 = freshPage.waitForResponse(
+          (response) => new URL(response.url()).pathname === detailPath && response.status() === 403,
+          { timeout: CLUSTER_READ_TIMEOUT_MS },
+        ).catch(() => null);
         await freshPage.goto(`/clusters/${fleetClusterId}`);
         await waitForClusterReadState(freshPage, "forbidden", { clickRetry: false });
+        const detailDenial = await detail403;
+        expect(detailDenial, "the deny persona's detail read never returned a 403 — expected the typed forbidden envelope").not.toBeNull();
+        const detailDenialBody = await (detailDenial as import("@playwright/test").Response).json().catch(() => null);
+        expect(detailDenialBody, "the detail denial envelope must be typed JSON").not.toBeNull();
+        expect((detailDenialBody as { state?: string }).state).toBe("forbidden");
         await expect(freshPage.getByText(/^Registry ID: /)).toHaveCount(0);
       }
     } finally {
@@ -344,6 +390,30 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     page.on("request", (request) => {
       if (request.url().includes("/api/v1/console/clusters")) listReads.push(request.url());
     });
+    // Response-side captures (CodeRabbit: presentation cannot distinguish a
+    // typed 503 from a list-404 — the adapter maps list 404 to unavailable
+    // too). The invariant below proves every observed response on this exact
+    // path is itself the typed 503 unavailable envelope. Bodies are parsed
+    // defensively: a stray non-JSON response (proxy error page) is a
+    // non-match that fails the invariant, never a thrown poll.
+    const listResponses: import("@playwright/test").Response[] = [];
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname === "/api/v1/console/clusters") listResponses.push(response);
+    });
+    const everyResponseIsTypedUnavailable = async (): Promise<boolean> => {
+      if (listResponses.length === 0) return false;
+      for (const response of listResponses) {
+        // A wrong status is a proven defect — fail immediately with the
+        // offending URL (a thrown poll callback is fatal, which is the
+        // desired diagnostic here; only a not-yet-readable body re-polls).
+        if (response.status() !== 503) {
+          throw new Error(`clusters list read on ${response.url()} returned HTTP ${response.status()} — expected the typed 503 fleet-only gate`);
+        }
+        const body = await response.json().catch(() => null);
+        if ((body as { state?: string } | null)?.state !== "unavailable") return false;
+      }
+      return true;
+    };
 
     await page.goto("/clusters");
     // A local deployment runs no fleet registry: AF fails every console
@@ -359,15 +429,19 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     await expect(page.getByText(/^Registry ID: /)).toHaveCount(0);
     await expect(page.locator('[data-variant="live"]')).toBeVisible();
     await expect(page.locator('[data-fixture="true"]')).toHaveCount(0);
+    await expect
+      .poll(everyResponseIsTypedUnavailable, { timeout: 10_000 })
+      .toBe(true);
 
     // The explicit retry affordance: a nonce-refetch, and the failed read
     // stays failed — still unavailable, never a silent fallback. Clicking
-    // it must issue a real re-read of the same contract path. The count is
+    // it must issue a real re-read of the same contract path. Counts are
     // snapshot-relative, not absolute: the App-level verification
     // lifecycle legitimately remounts live screens when the session key
     // settles (unverified → active generation), so the first settled
     // unavailable can already carry several honest reads.
     const readsBeforeRetry = listReads.length;
+    const responsesBeforeRetry = listResponses.length;
     const retry = retryButton(page);
     await expect(retry).toBeVisible();
     await retry.click();
@@ -375,6 +449,15 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     await expect
       .poll(async () => listReads.length, { timeout: 5_000 })
       .toBeGreaterThan(readsBeforeRetry);
+    // The retry's response must itself be the typed 503: wait for it to
+    // arrive (the request-side count above fires before the response lands)
+    // and re-run the all-reads wire invariant.
+    await expect
+      .poll(async () => listResponses.length, { timeout: 10_000 })
+      .toBeGreaterThan(responsesBeforeRetry);
+    await expect
+      .poll(everyResponseIsTypedUnavailable, { timeout: 10_000 })
+      .toBe(true);
     for (const url of listReads) {
       expect(url, `clusters read must carry no query parameters: ${url}`).not.toContain("?");
     }

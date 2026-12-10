@@ -219,10 +219,20 @@ test("keeps real History-API semantics across list, detail and the filtered-reso
 
   await page.goBack();
   await expect(page).toHaveURL(/\/clusters$/);
+  // Rendered-screen proof, not just a re-read (CodeRabbit: a stale detail
+  // ready could satisfy the state wait alone if popstate stopped updating
+  // the screen) — the LIVE list screen must actually render; the
+  // fixture-backed branch renders the same headings and screen id.
+  await expect(page.locator('[data-screen="clusters.list"]')).toBeVisible();
+  await expect(page.locator("h1", { hasText: "Clusters" })).toBeVisible();
+  await expect(page.locator('[data-fixture="true"]')).toHaveCount(0);
   await waitForReadState(page, "ready");
 
   await page.goForward();
   await expect(page).toHaveURL(new RegExp(`/clusters/${SPOKE_ID}$`));
+  await expect(page.locator('[data-screen="clusters.detail"]')).toBeVisible();
+  await expect(page.getByText(`Registry ID: ${SPOKE_ID}`, { exact: true })).toBeVisible();
+  await expect(page.locator('[data-fixture="true"]')).toHaveCount(0);
   await waitForReadState(page, "ready");
 
   // Detail → the honest filtered-resources destination with the filter
