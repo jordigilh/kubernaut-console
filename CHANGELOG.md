@@ -62,6 +62,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   screen — no alias, no redirect (the #233 no-silent-redirect precedent).
   `/` is the one canonical Overview destination; the chat lives at `/chat`.
   Update bookmarks accordingly.
+- **Chat surface paired light/dark theming (#270):** `.kn-chat` now defines
+  paired theme token blocks (light defaults, an OS-preference dark fallback,
+  and `.kn-foundation[data-theme]` overrides that let the shell theme win
+  over the OS preference, approval-console precedent), replacing the
+  hardcoded light palette — the dark shell no longer renders a light chat
+  panel. In-chat PatternFly cards (RCA, workflows) follow the theme through
+  PF's own dark token palette scoped to the dark chat (removed with #271).
+  Sub-AA light pairs fixed in passing: the error banner, markdown
+  headings/links/CTA and reasoning label moved to the deep accent; the dim
+  ink used by timestamps and placeholders now meets 4.5:1. `E2E-CONSOLE-
+  175-030` now seeds a mock conversation so bubbles, thinking panel and
+  cards are contrast-measured in both themes, closing the #175 scope limit
+  recorded in `docs/tests/175/TEST_PLAN.md`.
 - **Breaking (console reads, #263 / DD-AF-022 v2 / kubernaut#2796):** local-mode
   managed-resources and policy-scope reads no longer send `cluster_id=local` —
   the parameter is omitted entirely (the hub cluster has no name). `cluster_id`
