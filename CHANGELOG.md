@@ -54,6 +54,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   175-030` now seeds a mock conversation so bubbles, thinking panel and
   cards are contrast-measured in both themes, closing the #175 scope limit
   recorded in `docs/tests/175/TEST_PLAN.md`.
+- **Chat inline-style tokenization (#293):** the three chat surfaces whose
+  colors lived in TSX inline styles — out of reach of #270's CSS-only
+  cascade for literals — now read paired `--kn-chat-*` theme tokens, so
+  they follow the shell's light/dark theme like the rest of the chat. The
+  connection-loss status banners render on the theme-invariant teal header
+  where their old bare colors were sub-AA in *both* themes
+  (`#fef08a` 3.89:1, `#fecaca` 3.13:1 on `#00838F`); they render as small
+  status pills whose warning/danger ink meets WCAG 1.4.3 AA in both themes
+  (6.37/5.91:1 light, 9.09/8.48:1 dark), with `role="status"` and the
+  pulse animation unchanged. ThinkingPanel's typing dots, elapsed time and
+  tool-call code read `--kn-chat-accent-strong`/`--kn-chat-text-dim`
+  (dot ink ≥4.5:1 non-text target, dim ink ≥4.9:1 on every surface,
+  including standalone Storybook renders that previously fell back to the
+  legacy 2.45:1 dim value). The investigation-context copy popover reads
+  the themed surface/ink/edge tokens plus a new paired
+  `--kn-chat-tooltip-shadow` (the old fixed 15% shadow is invisible on the
+  dark canvas), letting #270's `--kn-text-primary` CSS pin be removed.
+  Banners and popover are unreachable by the E2E-CONSOLE-175-030 gate
+  without behavior fixtures, so their token wiring is pinned at unit tier
+  (`theme-contrast.css.test.ts`); the gate keeps proving the token
+  machinery and the thinking panel rendered in both themes. Control
+  objectives: FedRAMP AC-6/AC-12 presentation adjuncts (Section 508),
+  SOC 2 CC6.1, OWASP ASVS V14.1 — scoped engineering evidence, not a
+  certification.
 - **Breaking (console reads, #263 / DD-AF-022 v2 / kubernaut#2796):** local-mode
   managed-resources and policy-scope reads no longer send `cluster_id=local` —
   the parameter is omitted entirely (the hub cluster has no name). `cluster_id`
