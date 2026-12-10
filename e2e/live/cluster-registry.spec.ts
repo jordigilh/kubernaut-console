@@ -349,7 +349,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // A local deployment runs no fleet registry: AF fails every console
     // cluster read closed as the typed 503 state-only unavailable envelope
     // ("fleet topology required") — the authoritative topology signal, and
-    // never fixture data (AC-5). The helper's data-variant="live" gate
+    // never fixture data (AC-4's fleet-only flow). The helper's data-variant="live" gate
     // waits through the pre-verification fixture-backed transient, so the
     // asserted unavailable is the live read's own state. No retry clicking
     // here: unavailable is this test's expected terminal state and its
@@ -423,7 +423,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     await expect(page).toHaveURL(fleetDetailUrlPattern);
     await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
     await page.getByRole("button", { name: `Open resources for ${fleetClusterId}` }).click();
-    await expect(page).toHaveURL(new RegExp(`/resources\\?cluster=${fleetClusterId}$`));
+    await expect(page).toHaveURL(new RegExp(`/resources\\?cluster=${fleetClusterIdPattern}$`));
     await expect(page.getByText(`Cluster filter: ${fleetClusterId}`, { exact: true })).toBeVisible();
     await expect(readPanel(page)).toBeVisible();
   });
