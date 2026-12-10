@@ -199,10 +199,12 @@ describe("UT-CONSOLE-173-PC-READ: policy-context read adapter", () => {
 });
 
 describe("UT-CONSOLE-173-PC-FACTORY: policy-context host factory", () => {
-  const success = jsonResponse(200, page([engine("aiAnalysis"), engine("signalProcessing")]));
+  // A Response body can be consumed only once, so every test fresh Response
+  // must come from a factory; a shared instance makes the suite order-dependent.
+  const success = () => jsonResponse(200, page([engine("aiAnalysis"), engine("signalProcessing")]));
 
   it("attaches the bearer token from the host seam and preserves the parameterless path", async () => {
-    const fetchFn = fetchReturning([success]);
+    const fetchFn = fetchReturning([success()]);
     const read = createPolicyContextRead({ getToken: () => "token-1", fetchImpl: fetchFn });
     const outcome = await read();
     expect(outcome.status).toBe("ready");
@@ -212,7 +214,7 @@ describe("UT-CONSOLE-173-PC-FACTORY: policy-context host factory", () => {
   });
 
   it("omits the Authorization header for an empty token", async () => {
-    const fetchFn = fetchReturning([success]);
+    const fetchFn = fetchReturning([success()]);
     const read = createPolicyContextRead({ getToken: () => "", fetchImpl: fetchFn });
     await read();
     const [, init] = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
@@ -220,27 +222,27 @@ describe("UT-CONSOLE-173-PC-FACTORY: policy-context host factory", () => {
   });
 
   it("maps a rejected token acquisition to forbidden, not unavailable", async () => {
-    const read = createPolicyContextRead({ getToken: () => Promise.reject(new Error("auth required")), fetchImpl: fetchReturning([success]) });
+    const read = createPolicyContextRead({ getToken: () => Promise.reject(new Error("auth required")), fetchImpl: fetchReturning([success()]) });
     const outcome = await read();
     expect(outcome.status).toBe("forbidden");
   });
 
   it("maps an authentication dependency failure to unavailable, not forbidden", async () => {
-    const read = createPolicyContextRead({ getToken: () => Promise.reject(new AuthenticationUnavailableError("down")), fetchImpl: fetchReturning([success]) });
+    const read = createPolicyContextRead({ getToken: () => Promise.reject(new AuthenticationUnavailableError("down")), fetchImpl: fetchReturning([success()]) });
     const outcome = await read();
     expect(outcome.status).toBe("unavailable");
     expect(outcome.message).toBe("Authentication is temporarily unavailable for the policy-context read.");
   });
 
   it("maps a hanging token acquisition to unavailable within the budget", async () => {
-    const read = createPolicyContextRead({ getToken: () => new Promise<string>(() => { /* never */ }), fetchImpl: fetchReturning([success]), timeoutMs: 5 });
+    const read = createPolicyContextRead({ getToken: () => new Promise<string>(() => { /* never */ }), fetchImpl: fetchReturning([success()]), timeoutMs: 5 });
     const outcome = await read();
     expect(outcome.status).toBe("unavailable");
     expect(outcome.message).toBe("Policy-context read timed out.");
   });
 
   it("prefixes the configured baseUrl", async () => {
-    const fetchFn = fetchReturning([success]);
+    const fetchFn = fetchReturning([success()]);
     const read = createPolicyContextRead({ fetchImpl: fetchFn, baseUrl: "https://af.example" });
     await read();
     const [url] = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
