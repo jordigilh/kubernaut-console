@@ -80,4 +80,30 @@ describe("useRRStatus — mock status stream (VITE_MOCK_A2A)", () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
   });
+
+  it("IT-CONSOLE-STATUS-MOCK-003: resync() is a no-op in mock mode — the scripted timeline never restarts", async () => {
+    const useRRStatus = await importHook();
+    const { result } = renderHook(() => useRRStatus("rr-mock-3"));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(result.current.statusPhase).toBe("Investigating");
+
+    // #295: a resync must not abort/re-run mockStatusStream — the scripted
+    // demo stream would regress back to the first phase and double-fire
+    // every subsequent transition.
+    act(() => {
+      result.current.resync();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    // The ORIGINAL timeline's Investigating→Executing step fires at t=3500ms
+    // (500ms + 3000ms) — exactly now. A restarted timeline would still be in
+    // its pre-Investigating window and fail this assertion.
+    expect(result.current.statusPhase).toBe("Executing");
+    expect(result.current.statusMetadata).toEqual({ workflow_id: "git-revert-v2" });
+  });
 });

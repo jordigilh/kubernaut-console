@@ -90,14 +90,17 @@ export async function openConsole(page: Page): Promise<void> {
  */
 /**
  * Snapshots `page` to `test-results/screenshots/<label>/NNN.png` on a fixed
- * interval, for manually reviewing a long real-cluster run's visual progress
- * without waiting for the test to finish. Playwright's own
- * `screenshot`/`video`/`trace` config is opt-in for this lane, so nothing is
- * captured in CI unless browser artifacts are explicitly retained. A local
- * run can still opt in when a first-ever run of a new spec benefits from a
- * human being able to sanity-check what actually rendered at each stage
- * (kubernaut-console#77's autonomous-fix.spec.ts, its first live confirmation
- * run). `test-results/` is already gitignored.
+ * interval, for reviewing a long real-cluster run's visual progress without
+ * waiting for the test to finish. Deliberately decoupled (console#295) from
+ * LIVE_E2E_RETAIN_BROWSER_ARTIFACTS: that env turns on Playwright's
+ * `trace`/`video`/`screenshot` retention, which can carry request headers
+ * and cookies and stays opt-in; these viewport-only PNGs are safe for the
+ * lane's credential-scanned artifact upload (e2e-live.yml sets
+ * LIVE_E2E_PERIODIC_SCREENSHOTS=1 in CI, so a passing run leaves a visual
+ * record and a failing one pins which UI state the chat was actually in —
+ * the #295 RCA could not tell a dead status subscription from an rr_id the
+ * browser never received, because test-results/ was never uploaded). A
+ * local run can still opt in explicitly. `test-results/` is gitignored.
  *
  * Returns a stop function; callers must call it (e.g. in a `finally`) once
  * the run is done, or the interval leaks past the test's own lifetime.
@@ -105,7 +108,7 @@ export async function openConsole(page: Page): Promise<void> {
  * this is a best-effort observability aid, never a source of test flakiness.
  */
 export function startPeriodicScreenshots(page: Page, label: string, intervalMs = 15_000): () => void {
-  if (process.env.LIVE_E2E_RETAIN_BROWSER_ARTIFACTS !== "1") {
+  if (process.env.LIVE_E2E_PERIODIC_SCREENSHOTS !== "1" && process.env.LIVE_E2E_RETAIN_BROWSER_ARTIFACTS !== "1") {
     return () => {};
   }
   const dir = join("test-results", "screenshots", label);
