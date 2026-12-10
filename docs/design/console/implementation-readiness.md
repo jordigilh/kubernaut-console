@@ -241,6 +241,41 @@ fixture-fallback amendment (rev 2) covers the list and case routes only and
 is not extended here. No new upstream surface is required or faked; the
 conversation-surface gap remains tracked in the stage-4 matrix gates.
 
+### #238 Workspace conversation surface: scoped amendment (rev 1 — gated early landing)
+
+The conversation surface of `investigations.workspace` lands **behind a
+runtime gate** (owner direction, this issue's open scope decision): the
+wiring is complete, but the conversation presents only when the host
+supplies a **qualified per-case scope binding** for the exact requested
+rrId through the new `workspaceConversation` host seam. The console
+never fabricates qualification — absent binding, mismatched rrId,
+unpopulated scope fields, a non-ready chat surface (D9) or a live
+conversation bound to a different case all fail closed to the honest
+note or a distinct honest line (never another case's transcript; AC-6 /
+ASVS V4). Mechanism per the parity inventory F7: the chat's shared
+owner stays mounted above the console children (one McpClient, one
+stream, one draft); only the `ChatPresenter` is route-scoped and moves
+between the `/chat` slot and the workspace conversation region
+(presenter swap is render-only — no send, cancel, reconnect or dispose
+on navigation; drafts and in-flight updates survive within the page
+lifetime). No second chat instance can exist: mounting is
+`WorkspaceView`'s decision alone and the slot's read-free superset
+predicate can only suppress more, so the only divergence direction on
+an anomaly is zero presenters. The verified chat surface keeps its own
+D9 phase surfaces in the slot; sign-out and principal change fence
+through the chat's existing invalidation pipeline. Today's host
+(#168/#184 not yet qualified) supplies no binding, so every deployment
+renders the honest not-live-ready note — the truthful state; the
+qualified host contract opens the gate through the host seam — but the
+**standalone host does not wire the seam yet**: flipping the gate for the
+deployed console still requires the host-side binding input in `App.tsx`
+(deriving the binding from the qualified identity/session state) plus a
+console release. "No console reissue" applies only to hosts that already
+supply the binding through `workspaceConversation`; the console-side
+contract itself is unchanged by qualification. The #236 tests and their
+honest states are unchanged. The dock remains a
+separate decision; ADR-011's retiring rows are not reintroduced.
+
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
 
 Select an explicitly authorized implementation slice, register its actual requirement/test mappings and resolve applicable contracts before wiring live actions. Source-only frontend components/tests may use clearly separated typed fixtures while upstream contracts are unresolved, but must not be presented as live-ready. Real-device/virtual-keyboard/AT, alternate-browser, cross-user and deployed acceptance need their own evidence.

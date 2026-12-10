@@ -27,7 +27,7 @@ import { shouldAnchorToNewRca, userScrolledUpAfterSubmit } from "../lib/chat-scr
 import { formatUserIdentity } from "../lib/user-identity";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
-import { UserBubble } from "./UserBubble";
+import type { ChatConversationIdentity } from "./chat-surface";import { UserBubble } from "./UserBubble";
 import { AgentBubble } from "./AgentBubble";
 import { InvestigationContext } from "./InvestigationContext";
 import { PhaseIndicator } from "./PhaseIndicator";
@@ -786,6 +786,9 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   return {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
     currentPhase, investigationEngaged, rrId, effectiveRrId, statusConnection, statusMetadata,
+    // #238: live-vs-restored rrId provenance (D2) — the conversation-surface
+    // snapshot derives the transcript's live-case lineage from it.
+    isLiveRrId,
     bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user, userIdentity,
     input, setInput, scrollRef, inputRef, lastRcaMessageId, rcaAnchorRef, handleScroll, userScrolledUpRef, savedScrollTopRef, programmaticScrollRef,
     clearConfirmOpen, setClearConfirmOpen, cancellingInvestigation, rawThinkingEnabled,
@@ -803,6 +806,36 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
 }
 
 const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(null);
+
+/**
+ * #238: the live conversation identity for the workspace presentation
+ * gate — the only owner surface exposed outside this module (the
+ * context itself stays internal). D2 provenance: `effectiveRrId` is the
+ * live-observed rrId, never a restored/RCA-derived id; undefined when
+ * no owner is mounted (never qualifies a binding — fail-closed).
+ * `rrIds` is the transcript's retained case LINEAGE for PRESENTATION
+ * (CodeRabbit reviews, two majors): every agent-message case
+ * association in the retained history, RESTORED included — a restored
+ * case-2 transcript presented under a case-1 binding is the same leak
+ * as a live one. (`resetContext` retains prior-case messages, and a
+ * restored conversation's rrIds are not in the live set; filtering
+ * live-only here would hide retained case content from the very gate
+ * whose job is to withhold it. Status subscriptions and operational
+ * actions keep the stricter live-only rule via `effectiveRrId`/
+ * `isLiveRrId`, unchanged.) An empty lineage means genuinely no
+ * case-scoped content: a fresh conversation or case-less Q&A.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with chat-surface
+export function useChatConversationSnapshot(): ChatConversationIdentity | undefined {
+  const owner = useContext(ChatOwnerContext);
+  if (!owner) return undefined;
+  const rrIds = Array.from(new Set(
+    owner.messages
+      .filter((message) => message.role === "agent" && message.rrId !== undefined)
+      .map((message) => message.rrId as string),
+  ));
+  return { rrId: owner.effectiveRrId, empty: owner.messages.length === 0, rrIds };
+}
 
 /** Internal single-chat lifecycle boundary; not a scoped multi-user owner or live integration. */
 export function ChatOwnerProvider({ children }: { children: ReactNode }) {
