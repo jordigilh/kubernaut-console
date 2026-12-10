@@ -91,8 +91,12 @@ must be explicitly allowlisted in `e2e/live/skip-allowlist.json`.
 
 Diagnostics are sanitized and scanned for bearer tokens, cookies, JWTs,
 kubeconfig fields, Kubernetes Secrets, and credential-bearing paths before
-upload. Traces, videos, and screenshots are not retained in CI; local
-debugging can opt in with `LIVE_E2E_RETAIN_BROWSER_ARTIFACTS=1`.
+upload. Traces and videos are not retained in CI (they carry request
+headers and cookies); local debugging can opt in with
+`LIVE_E2E_RETAIN_BROWSER_ARTIFACTS=1`. CI separately keeps the lane's
+periodic per-spec screenshots on (`LIVE_E2E_PERIODIC_SCREENSHOTS=1`,
+viewport-only PNGs, safe for the scanned artifact upload); a local run can
+opt in with either that env or the retain-all one.
 
 On failure the lane also runs the built must-gather image per cluster
 (hub always, spoke in fleet mode): a `podman run --network kind`
