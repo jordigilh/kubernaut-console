@@ -1156,22 +1156,22 @@ export function ChatPresenter() {
         <img src="/logo.svg" alt="Kubernaut" style={{ height: 28, width: 28, borderRadius: 6 }} />
         <h1 className="kn-header-title">Kubernaut Console</h1>
         {effectiveRrId && statusConnection === "reconnecting" && (
-          <span style={{ fontSize: "0.75rem", color: "#fef08a", animation: "kn-pulse 2s infinite" }} role="status">Status reconnecting...</span>
+          <span className="kn-status-pill-warning" style={{ fontSize: "0.75rem", animation: "kn-status-pill-pulse 2s infinite" }} role="status">Status reconnecting...</span>
         )}
         {effectiveRrId && statusConnection === "error" && (
-          <span style={{ fontSize: "0.75rem", color: "#fecaca" }} role="status">Status stream lost</span>
+          <span className="kn-status-pill-danger" style={{ fontSize: "0.75rem" }} role="status">Status stream lost</span>
         )}
         {effectiveRrId && statusConnection === "not_found" && (
-          <span style={{ fontSize: "0.75rem", color: "#fecaca" }} role="status">Status unavailable</span>
+          <span className="kn-status-pill-danger" style={{ fontSize: "0.75rem" }} role="status">Status unavailable</span>
         )}
         {connectionStatus === "reconnecting" && (
-          <span style={{ fontSize: "0.75rem", color: "#fef08a", animation: "kn-pulse 2s infinite" }} role="status">Chat reconnecting...</span>
+          <span className="kn-status-pill-warning" style={{ fontSize: "0.75rem", animation: "kn-status-pill-pulse 2s infinite" }} role="status">Chat reconnecting...</span>
         )}
         {connectionStatus === "lost" && (
-          <span style={{ fontSize: "0.75rem", color: "#fecaca" }} role="status">Chat connection lost</span>
+          <span className="kn-status-pill-danger" style={{ fontSize: "0.75rem" }} role="status">Chat connection lost</span>
         )}
         {connectionStatus === "interrupted" && (
-          <span style={{ fontSize: "0.75rem", color: "#fecaca" }} role="status">Connection lost -- investigation may still be running</span>
+          <span className="kn-status-pill-danger" style={{ fontSize: "0.75rem" }} role="status">Connection lost -- investigation may still be running</span>
         )}
         {canCancelInvestigation && (
           <button
