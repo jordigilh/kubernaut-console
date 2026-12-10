@@ -14,8 +14,9 @@ import { test, expect, type Page } from "@playwright/test";
 // the same-origin reverse proxy and the real oauth2-proxy identity reaching
 // AF's per-request SAR authorization against the deployed fleet registry.
 //
-// Control objectives carried by the assertions below (mirroring the upstream
-// contract suite's registry):
+// Control objectives carried by the assertions below (framed for the
+// browser side of this contract; the upstream API-level registry is
+// AC-4/AC-6/AU-3/SI-10/CC7.2, kubernaut E2E-AF-2750):
 //   FedRAMP AC-4  — the fleet-only information flow (list/detail read served
 //                   only from the fleet registry; a local deployment's typed
 //                   503 is rendered as its honest state, never widened)
@@ -25,14 +26,15 @@ import { test, expect, type Page } from "@playwright/test";
 //                   envelope rendered as Access denied with every registry
 //                   record withheld; the console's nav/access props are
 //                   presentation-only and never the authorization boundary
-//   AU-3 / SI-10  — honest fail-closed states (404 not_found → Missing with
-//                   no fallback record; malformed never coerced)
+//   FedRAMP SI-10 — honest fail-closed states: the 404 not_found envelope
+//                   renders Missing with no fallback record, and a null
+//                   classification is never coerced
 //   SOC2 CC7.2    — the exact registry record renders, never another
 //                   record's, and provenance (source, observed_at,
 //                   completeness) is presented verbatim from the typed
 //                   backend response, not synthesized
-//   OWASP ASVS V5 — authorization is enforced server-side per request; the
-//                   browser never receives registry content for the deny
+//   OWASP ASVS V4.x/V5 — authorization is enforced server-side per request;
+//                   the browser never receives registry content for the deny
 //                   persona, and the no-health-inference presentation cannot
 //                   leak operational claims the contract does not carry.
 //
@@ -62,7 +64,7 @@ import { test, expect, type Page } from "@playwright/test";
 //     no fleet registry: AF's clusterread registry is nil and every console
 //     cluster read fails closed as the typed 503 state-only unavailable
 //     envelope ("fleet topology required") — the authoritative topology
-//     signal, per AC-5.
+//     signal consistent with AC-4's fleet-only flow.
 //   - Browser-level baseline: the 2026-12-03 joint console↔AF validation on
 //     helios08 (console main 3752c0b → real HEAD AF) rendered
 //     hub/prod-east/prod-west/remote-cluster with the unassessed treatment
@@ -73,6 +75,10 @@ import { test, expect, type Page } from "@playwright/test";
 /** Fleet mode marker: the spoke registry identity, set only in fleet mode. */
 const fleetClusterId = process.env.LIVE_E2E_FLEET_CLUSTER_ID ?? "";
 const fleetMode = fleetClusterId !== "";
+/** The spoke id is manifest-driven, not a literal — escape it before it
+ * lands in any toHaveURL regex. */
+const fleetClusterIdPattern = fleetClusterId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const fleetDetailUrlPattern = new RegExp(`/clusters/${fleetClusterIdPattern}$`);
 
 /** Live-cluster reads are one AF hop, but a freshly provisioned fleet
  * registry may legitimately still be syncing: AF fails such reads closed as
@@ -199,11 +205,13 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // treatment, never a coerced default, never blank.
     await expect(prodEastItem.getByText("Classification: Unknown")).toBeVisible();
 
-    // No-health-inference presentation (screen-contracts.md): registry
-    // identity and classification only. The contract carries no
+    // No-health-inference presentation (screen-contracts.md), scoped to the
+    // registry list itself: the contract carries no
     // provider/version/node/last-seen/health fields and the list must not
-    // invent any.
-    await expect(page.getByText(/Healthy|Health:|Provider:|Version:|Node count:|Last seen:/)).toHaveCount(0);
+    // invent any. (The chat pane stays mounted-hidden on every route and
+    // getByText matches hidden text, so a document-wide negation would span
+    // content this screen does not own.)
+    await expect(readPanel(page).getByText(/Healthy|Health:|Provider:|Version:|Node count:|Last seen:/)).toHaveCount(0);
 
     // Wire hygiene (SI-10): the list read is parameterless — exactly the
     // contract path, never a query string.
@@ -229,7 +237,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     await waitForClusterReadState(page, "ready");
     await page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` }).getByRole("button", { name: `Open cluster ${fleetClusterId}` }).click();
 
-    await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
+    await expect(page).toHaveURL(fleetDetailUrlPattern);
     await expect(page.locator("h1", { hasText: "Cluster context" })).toBeVisible();
     await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
 
@@ -380,7 +388,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // screen gate in each wait pins the new route's own read, not a stale
     // pre-transition panel.
     await page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` }).getByRole("button", { name: `Open cluster ${fleetClusterId}` }).click();
-    await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
+    await expect(page).toHaveURL(fleetDetailUrlPattern);
     await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
     await expect(page.getByText(`Registry ID: ${fleetClusterId}`, { exact: true })).toBeVisible();
 
@@ -390,7 +398,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     await expect(page.locator("h1", { hasText: "Clusters" })).toBeVisible();
 
     await page.goForward();
-    await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
+    await expect(page).toHaveURL(fleetDetailUrlPattern);
     await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
     await expect(page.getByText(`Registry ID: ${fleetClusterId}`, { exact: true })).toBeVisible();
 
@@ -412,7 +420,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // destination with the filter echoed; the destination screen owns its
     // own read state and never invents one from this screen's data.
     await page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` }).getByRole("button", { name: `Open cluster ${fleetClusterId}` }).click();
-    await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
+    await expect(page).toHaveURL(fleetDetailUrlPattern);
     await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
     await page.getByRole("button", { name: `Open resources for ${fleetClusterId}` }).click();
     await expect(page).toHaveURL(new RegExp(`/resources\\?cluster=${fleetClusterId}$`));
