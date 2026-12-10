@@ -62,8 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where their old bare colors were sub-AA in *both* themes
   (`#fef08a` 3.89:1, `#fecaca` 3.13:1 on `#00838F`); they render as small
   status pills whose warning/danger ink meets WCAG 1.4.3 AA in both themes
-  (6.37/5.91:1 light, 9.09/8.48:1 dark), with `role="status"` and the
-  pulse animation unchanged. ThinkingPanel's typing dots, elapsed time and
+  (6.37/5.91:1 light, 9.09/8.48:1 dark). `role="status"` is unchanged and
+  the reconnecting banners still pulse every 2s — but on a new decorative
+  glow-ring keyframe (`kn-status-pill-pulse`, paired
+  `--kn-chat-status-warning-glow` token) instead of the opacity-based
+  `kn-pulse`: CSS opacity at its 0.5 keyframe composites pill text and
+  background onto the teal header, dropping mid-cycle contrast to
+  ~3.07:1, so the AA values now hold through the entire animation cycle
+  (CodeRabbit review finding). ThinkingPanel's typing dots, elapsed time and
   tool-call code read `--kn-chat-accent-strong`/`--kn-chat-text-dim`
   (dot ink ≥4.5:1 non-text target, dim ink ≥4.9:1 on every surface,
   including standalone Storybook renders that previously fell back to the

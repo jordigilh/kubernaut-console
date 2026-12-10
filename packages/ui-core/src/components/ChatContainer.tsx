@@ -966,7 +966,7 @@ export function ChatPresenter() {
         <img src="/logo.svg" alt="Kubernaut" style={{ height: 28, width: 28, borderRadius: 6 }} />
         <h1 className="kn-header-title">Kubernaut Console</h1>
         {effectiveRrId && statusConnection === "reconnecting" && (
-          <span className="kn-status-pill-warning" style={{ fontSize: "0.75rem", animation: "kn-pulse 2s infinite" }} role="status">Status reconnecting...</span>
+          <span className="kn-status-pill-warning" style={{ fontSize: "0.75rem", animation: "kn-status-pill-pulse 2s infinite" }} role="status">Status reconnecting...</span>
         )}
         {effectiveRrId && statusConnection === "error" && (
           <span className="kn-status-pill-danger" style={{ fontSize: "0.75rem" }} role="status">Status stream lost</span>
@@ -975,7 +975,7 @@ export function ChatPresenter() {
           <span className="kn-status-pill-danger" style={{ fontSize: "0.75rem" }} role="status">Status unavailable</span>
         )}
         {connectionStatus === "reconnecting" && (
-          <span className="kn-status-pill-warning" style={{ fontSize: "0.75rem", animation: "kn-pulse 2s infinite" }} role="status">Chat reconnecting...</span>
+          <span className="kn-status-pill-warning" style={{ fontSize: "0.75rem", animation: "kn-status-pill-pulse 2s infinite" }} role="status">Chat reconnecting...</span>
         )}
         {connectionStatus === "lost" && (
           <span className="kn-status-pill-danger" style={{ fontSize: "0.75rem" }} role="status">Chat connection lost</span>

@@ -205,6 +205,11 @@ describe("chat inline-style tokenization (#293)", () => {
     expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-fg:\s*#FCD34D/);
     expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-fg:\s*#92400E/);
     expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-fg:\s*#FCD34D/);
+    expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(146, 64, 14, 0\.25\)/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(146, 64, 14, 0\.25\)/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(252, 211, 77, 0\.25\)/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(146, 64, 14, 0\.25\)/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(252, 211, 77, 0\.25\)/);
     expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-tooltip-shadow:\s*0 4px 12px rgba\(0, 0, 0, 0\.15\)/m);
     expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-tooltip-shadow:\s*0 4px 12px rgba\(0, 0, 0, 0\.15\)/m);
     expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-tooltip-shadow:\s*0 4px 12px rgba\(0, 0, 0, 0\.55\)/);
@@ -236,7 +241,18 @@ describe("chat inline-style tokenization (#293)", () => {
     expect((chatContainerComponent.match(/className="kn-status-pill-warning"/g) ?? []).length).toBe(2);
     expect((chatContainerComponent.match(/className="kn-status-pill-danger"/g) ?? []).length).toBe(4);
     expect((chatContainerComponent.match(/className="kn-status-pill-(?:warning|danger)"[^>]*role="status"/g) ?? []).length).toBe(6);
-    expect((chatContainerComponent.match(/animation: "kn-pulse 2s infinite"/g) ?? []).length).toBe(2);
+    // #293/CodeRabbit: the reconnecting banners keep their 2s infinite pulse
+    // but on the glow-ring keyframe, NOT the opacity-based kn-pulse — the
+    // 0.5-opacity keyframe composites pill text and background onto the
+    // teal header, dropping mid-cycle text contrast to ~3.07:1 light /
+    // ~3.05:1 dark. box-shadow does not touch the ink/surface pair, so the
+    // AA ratios hold through the whole animation cycle.
+    expect((chatContainerComponent.match(/animation: "kn-status-pill-pulse 2s infinite"/g) ?? []).length).toBe(2);
+    expect(chatContainerComponent).not.toMatch(/animation: "kn-pulse/);
+    // The glow ring reads the paired per-theme token and the keyframe must
+    // never animate opacity on the pill.
+    expect(chat).toMatch(/@keyframes kn-status-pill-pulse\s*\{[^}]*box-shadow:\s*0 0 0 0 transparent;\s*\}\s*50%\s*\{[^}]*box-shadow:\s*0 0 0 4px var\(--kn-chat-status-warning-glow\);/);
+    expect(chat).not.toMatch(/@keyframes kn-status-pill-pulse\s*\{[^}]*opacity/);
     // The pill colorways resolve through the paired tokens (independent of
     // the header's theme-invariant teal); the pill edge against teal is
     // decorative — the text conveys the state.

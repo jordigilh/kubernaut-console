@@ -70,6 +70,12 @@
      the ink passes 4.5:1 inside the pill. */
   --kn-chat-status-warning-bg: #FEF3C7;
   --kn-chat-status-warning-fg: #92400E;
+  /* #293/CodeRabbit: reconnecting pills pulse a decorative glow ring
+     (kn-status-pill-pulse), NOT opacity — opacity at the 0.5 keyframe
+     composites pill text and background onto the teal header, dropping
+     mid-cycle text contrast to ~3.07:1. The glow keeps the text/surface
+     pair at full AA contrast through the whole cycle. */
+  --kn-chat-status-warning-glow: rgba(146, 64, 14, 0.25);
   /* #293: copy-popover elevation. The 15% black shadow of the old fixed
      white popover is invisible on the dark canvas; the dark block re-maps
      it so the popover keeps a visible boundary even where the themed
@@ -128,6 +134,12 @@
   --kn-chat-text-dim: #6A6E73;
   --kn-chat-status-warning-bg: #FEF3C7;
   --kn-chat-status-warning-fg: #92400E;
+  /* #293/CodeRabbit: reconnecting pills pulse a decorative glow ring
+     (kn-status-pill-pulse), NOT opacity — opacity at the 0.5 keyframe
+     composites pill text and background onto the teal header, dropping
+     mid-cycle text contrast to ~3.07:1. The glow keeps the text/surface
+     pair at full AA contrast through the whole cycle. */
+  --kn-chat-status-warning-glow: rgba(146, 64, 14, 0.25);
   --kn-chat-tooltip-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 }
 
@@ -163,6 +175,9 @@
     --kn-chat-text-dim: #8B9BB0;
     --kn-chat-status-warning-bg: #3B2F14;
     --kn-chat-status-warning-fg: #FCD34D;
+    /* #293/CodeRabbit: glow ring instead of opacity — see the :root comment;
+       mid-cycle text contrast would drop to ~3.05:1 on the dark header. */
+    --kn-chat-status-warning-glow: rgba(252, 211, 77, 0.25);
     --kn-chat-tooltip-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
   }
 }
@@ -201,6 +216,12 @@
   --kn-chat-text-dim: #6A6E73;
   --kn-chat-status-warning-bg: #FEF3C7;
   --kn-chat-status-warning-fg: #92400E;
+  /* #293/CodeRabbit: reconnecting pills pulse a decorative glow ring
+     (kn-status-pill-pulse), NOT opacity — opacity at the 0.5 keyframe
+     composites pill text and background onto the teal header, dropping
+     mid-cycle text contrast to ~3.07:1. The glow keeps the text/surface
+     pair at full AA contrast through the whole cycle. */
+  --kn-chat-status-warning-glow: rgba(146, 64, 14, 0.25);
   --kn-chat-tooltip-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 }
 
@@ -236,6 +257,8 @@
   --kn-chat-text-dim: #8B9BB0;
   --kn-chat-status-warning-bg: #3B2F14;
   --kn-chat-status-warning-fg: #FCD34D;
+  /* #293/CodeRabbit: glow ring instead of opacity — see the :root comment. */
+  --kn-chat-status-warning-glow: rgba(252, 211, 77, 0.25);
   --kn-chat-tooltip-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
 }
 
@@ -1132,6 +1155,21 @@
 @keyframes kn-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.5; }
+}
+
+/* #293/CodeRabbit: reconnecting status pills must NOT pulse opacity —
+   the 0.5 keyframe composites pill text and background onto the teal
+   header (CSS opacity composites the whole element), dropping mid-cycle
+   text contrast to ~3.07:1 light / ~3.05:1 dark, below the 4.5:1 the
+   token pairs guarantee at rest. The pill instead pulses a decorative
+   glow ring; the ink/surface pair stays fully opaque and AA through the
+   whole cycle. Only the two reconnecting banners reference this keyframe
+   (inline animation name, TSX); kn-pulse above is untouched for the
+   phase dots and typing dots, which are decorative non-text and may
+   keep their opacity pulse. */
+@keyframes kn-status-pill-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50% { box-shadow: 0 0 0 4px var(--kn-chat-status-warning-glow); }
 }
 
 /* #270: PatternFly dark-theme tokens, scoped to the dark chat.
