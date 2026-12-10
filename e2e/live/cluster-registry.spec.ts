@@ -1,0 +1,386 @@
+import { test, expect, type Page } from "@playwright/test";
+
+// issue #215 / kubernaut#2750 (DD-AF-020, BR-API-021): the Clusters screen's
+// live fleet-registry read, validated end to end against the real browser →
+// real API Frontend → real fleet-registry chain in this disposable Kind lane.
+//
+// This suite asserts the *browser-side* journey only — the upstream API-level
+// contract journey (typed envelopes, wire hygiene, persona SARs) is pinned by
+// kubernaut's own test/e2e/fleet/console_cluster_read_test.go (E2E-AF-2750),
+// and the console-side adapter/composition behavior by PR #212's unit and
+// integration suites (clusters-read.test.ts, clusters-page.test.tsx,
+// ConsoleApp.test.tsx). What only this lane can prove is the composed
+// production seam: the deployed ConsoleApp's `clustersRead` wiring through
+// the same-origin reverse proxy and the real oauth2-proxy identity reaching
+// AF's per-request SAR authorization against the deployed fleet registry.
+//
+// Control objectives carried by the assertions below (mirroring the upstream
+// contract suite's registry):
+//   FedRAMP AC-4  — the fleet-only information flow (list/detail read served
+//                   only from the fleet registry; a local deployment's typed
+//                   503 is rendered as its honest state, never widened)
+//   FedRAMP AC-6  — the deny persona (reader-user, group
+//                   console-remediation-reader, no kubernaut_list_fleet_clusters
+//                   binding) gets the server-authoritative 403 forbidden
+//                   envelope rendered as Access denied with every registry
+//                   record withheld; the console's nav/access props are
+//                   presentation-only and never the authorization boundary
+//   AU-3 / SI-10  — honest fail-closed states (404 not_found → Missing with
+//                   no fallback record; malformed never coerced)
+//   SOC2 CC7.2    — the exact registry record renders, never another
+//                   record's, and provenance (source, observed_at,
+//                   completeness) is presented verbatim from the typed
+//                   backend response, not synthesized
+//   OWASP ASVS V5 — authorization is enforced server-side per request; the
+//                   browser never receives registry content for the deny
+//                   persona, and the no-health-inference presentation cannot
+//                   leak operational claims the contract does not carry.
+//
+// Exact test conditions (live-lane conventions — see e2e/live/README.md):
+//   - Kubernaut, operator and demo-scenarios images resolve to their main
+//     HEAD at run time; the exact SHAs are recorded in the run's provenance
+//     manifest (live-e2e-provenance-<run_id> artifact). The contract under
+//     test is kubernaut PR #2753 (spec api/apifrontend/openapi/
+//     apifrontend-v1.yaml, paths /api/v1/console/clusters and
+//     /api/v1/console/clusters/{clusterID}).
+//   - The browser persona is the lane's shared Keycloak sre-user (group
+//     /sre), which the harness's BindConsoleClusterReaderRBAC
+//     (kubernaut#2782, test/infrastructure/console_cluster_rbac.go) binds to
+//     kubernaut_list_fleet_clusters, kubernaut_get_fleet_cluster and
+//     kubernaut_read_policy_context. The deny persona is the same realm's
+//     reader-user (group /console-remediation-reader), which holds only the
+//     remediation-case read grants (kubernaut#2757) — no fleet-cluster
+//     capability, so AF denies fail-closed by default.
+//   - Fleet mode (matrix.mode=fleet) sets LIVE_E2E_FLEET_CLUSTER_ID to the
+//     seeded spoke registry identity ("remote-cluster"); the registry also
+//     carries the EAIGW Backend fixtures "prod-east" and "prod-west" without
+//     an `environment` label (explicitly unassessed classification, rendered
+//     as the exact "Unknown" treatment, never coerced) and the spoke Backend
+//     itself carries the bare `environment: production` label (BR-FLEET-003)
+//     — see kubernaut test/infrastructure/fleet_e2e.go
+//     deployEnvoyAIGatewayRegistrations. Local mode (matrix.mode=local) runs
+//     no fleet registry: AF's clusterread registry is nil and every console
+//     cluster read fails closed as the typed 503 state-only unavailable
+//     envelope ("fleet topology required") — the authoritative topology
+//     signal, per AC-5.
+//   - Browser-level baseline: the 2026-12-03 joint console↔AF validation on
+//     helios08 (console main 3752c0b → real HEAD AF) rendered
+//     hub/prod-east/prod-west/remote-cluster with the unassessed treatment
+//     asserted here; this spec pins those conditions in CI. The helios08
+//     cluster itself was later torn down (kubernaut#2817 RCA evidence
+//     unaffected), so this disposable lane is the ongoing proof.
+
+/** Fleet mode marker: the spoke registry identity, set only in fleet mode. */
+const fleetClusterId = process.env.LIVE_E2E_FLEET_CLUSTER_ID ?? "";
+const fleetMode = fleetClusterId !== "";
+
+/** Live-cluster reads are one AF hop, but a freshly provisioned fleet
+ * registry may legitimately still be syncing: AF fails such reads closed as
+ * typed 503 unavailable (a distinct tested state), and the page's retry
+ * affordance is the honest way to re-read — mirroring upstream's bounded
+ * waitForConsoleClusterList poll (2 minutes) without weakening any
+ * assertion. */
+const CLUSTER_READ_TIMEOUT_MS = 180_000;
+
+/** The deny persona: reader-user holds only the remediation-case reader
+ * grants, so the fleet-registry capabilities are denied by the backend
+ * SAR (fail-closed default without the sre-group binding). */
+const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
+const denyPassword =
+  process.env.LIVE_E2E_DENY_PASSWORD ??
+  process.env.LIVE_E2E_KEYCLOAK_PASSWORD ??
+  "password";
+
+const readPanel = (page: Page) => page.locator(".kn-foundation-read");
+
+/**
+ * Waits until the clusters registry read panel settles on `expected`,
+ * using the page's own explicit retry affordance while the deployment's
+ * fleet registry may still be syncing (typed 503 unavailable). Every
+ * intermediate state is an honest typed state; the final assertion is
+ * unchanged.
+ */
+async function waitForClusterReadState(page: Page, expected: "ready" | "unavailable" | "forbidden" | "missing"): Promise<void> {
+  const deadline = Date.now() + CLUSTER_READ_TIMEOUT_MS;
+  // First settle out of the initial loading state with Playwright's own
+  // polling, then handle retryable-typed-unavailable via the real button.
+  await expect
+    .poll(
+      async () => readPanel(page).getAttribute("data-read-state"),
+      { timeout: CLUSTER_READ_TIMEOUT_MS },
+    )
+    .not.toBe("loading");
+  for (;;) {
+    const state = await readPanel(page).getAttribute("data-read-state");
+    if (state === expected) return;
+    if (state !== "unavailable" || Date.now() >= deadline) break;
+    const retry = page.getByRole("button", { name: "Retry Cluster registry read" });
+    await expect(retry).toBeVisible();
+    await retry.click();
+  }
+  await expect(readPanel(page)).toHaveAttribute("data-read-state", expected);
+}
+
+test.describe("Clusters live fleet-registry read (#215)", () => {
+  test("renders the registry list with bare-label classification, honest provenance and no health inference (authorized persona)", async ({ page }) => {
+    test.skip(!fleetMode, "the fleet registry list exists only in the fleet lane (LIVE_E2E_FLEET_CLUSTER_ID unset in local mode)");
+
+    const listReads: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/api/v1/console/clusters")) listReads.push(request.url());
+    });
+
+    await page.goto("/clusters");
+    await waitForClusterReadState(page, "ready");
+
+    // Live read, never the fixture-backed presentation: a fallback to
+    // fixture data would carry data-fixture="true" and the synthetic note.
+    await expect(page.locator('[data-fixture="true"]')).toHaveCount(0);
+    await expect(page.locator('[data-variant="live"]')).toBeVisible();
+    await expect(
+      page.getByText("Registry read — identity and classification only; operational health is not assessed."),
+    ).toBeVisible();
+
+    // Honest provenance, rendered verbatim from the typed envelope
+    // (source, observed_at RFC 3339, completeness) — never synthesized.
+    await expect(page.getByText(/^Source: fleet-cluster-registry · Observed: \d{4}-\d{2}-\d{2}T/)).toBeVisible();
+    await expect(page.getByText("Completeness: complete")).toBeVisible();
+    await expect(page.getByText("Fleet registry read", { exact: true })).toBeVisible();
+
+    // Registry identities: the seeded spoke (from the lane's setup manifest)
+    // and the two unlabeled EAIGW fixtures must project as records.
+    const spokeItem = page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` });
+    await expect(spokeItem).toBeVisible();
+    const prodEastItem = page.locator("li").filter({ hasText: "Registry ID: prod-east" });
+    await expect(prodEastItem).toBeVisible();
+    await expect(page.locator("li").filter({ hasText: "Registry ID: prod-west" })).toBeVisible();
+
+    // Classification from the bare environment label (BR-FLEET-003): the
+    // spoke Backend carries `environment: production`, rendered verbatim…
+    await expect(spokeItem.getByText("Classification: production")).toBeVisible();
+    // …and an absent label is explicitly unassessed — the exact "Unknown"
+    // treatment, never a coerced default, never blank.
+    await expect(prodEastItem.getByText("Classification: Unknown")).toBeVisible();
+
+    // No-health-inference presentation (screen-contracts.md): registry
+    // identity and classification only. The contract carries no
+    // provider/version/node/last-seen/health fields and the list must not
+    // invent any.
+    await expect(page.getByText(/Healthy|Health:|Provider:|Version:|Node count:|Last seen:/)).toHaveCount(0);
+
+    // Wire hygiene (SI-10): the list read is parameterless — exactly the
+    // contract path, never a query string.
+    expect(listReads.length).toBeGreaterThan(0);
+    for (const url of listReads) {
+      expect(url, `clusters read must carry no query parameters: ${url}`).not.toContain("?");
+    }
+    expect(
+      listReads.some((url) => url.endsWith("/api/v1/console/clusters")),
+      "the list read must target the contract list path",
+    ).toBe(true);
+  });
+
+  test("renders the exact registry record with the explicitly-unassessed operational set on fleet detail", async ({ page }) => {
+    test.skip(!fleetMode, "the fleet registry detail exists only in the fleet lane (LIVE_E2E_FLEET_CLUSTER_ID unset in local mode)");
+
+    const detailReads: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(`/api/v1/console/clusters/${encodeURIComponent(fleetClusterId)}`)) detailReads.push(request.url());
+    });
+
+    await page.goto("/clusters");
+    await waitForClusterReadState(page, "ready");
+    await page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` }).getByRole("button", { name: `Open cluster ${fleetClusterId}` }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
+    await expect(page.locator("h1", { hasText: "Cluster context" })).toBeVisible();
+    await waitForClusterReadState(page, "ready");
+
+    // The EXACT registry record — drilled-in identity, its own bare-label
+    // classification, and exactly one record's content, never another's.
+    const registryIds = page.getByText(/^Registry ID: /);
+    await expect(registryIds).toHaveCount(1);
+    await expect(registryIds).toHaveText(`Registry ID: ${fleetClusterId}`);
+    await expect(page.getByText("Classification: production", { exact: true })).toBeVisible();
+    await expect(page.getByText("Registry ID: prod-east")).toHaveCount(0);
+    await expect(page.getByText("Registry ID: prod-west")).toHaveCount(0);
+
+    // Explicitly-unassessed operational set: the contract names every absent
+    // field (provider, kubernetes_version, node_count, last_seen, health per
+    // missing_fields) and the screen presents that explicitly — no invented
+    // operational claims.
+    await expect(
+      page.getByText("Operational health, version, provider, node count and last seen: not assessed or recorded."),
+    ).toBeVisible();
+
+    // Wire hygiene: the detail read targets the nested-record path.
+    expect(detailReads.length).toBeGreaterThan(0);
+    for (const url of detailReads) {
+      expect(url, `the detail read must carry no query parameters: ${url}`).not.toContain("?");
+    }
+  });
+
+  test("renders the 404 not-found envelope as Missing and never falls back", async ({ page }) => {
+    test.skip(!fleetMode, "an unknown fleet cluster id exists only in the fleet lane (LIVE_E2E_FLEET_CLUSTER_ID unset in local mode)");
+
+    await page.goto(`/clusters/no-such-cluster-215-live`);
+    // AF's typed 404 {state: not_found} maps to the fail-closed missing
+    // state: never a fallback to the list, another record, or fixture data.
+    // (The screen's own "Cluster context" heading renders — the record
+    // content must not.)
+    await waitForClusterReadState(page, "missing");
+    await expect(page.getByText("Cluster registry read: Missing or out of scope")).toBeVisible();
+    await expect(page.getByText(/^Registry ID: /)).toHaveCount(0);
+    await expect(page.locator("h2", { hasText: "Registry context" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Open resources for / })).toHaveCount(0);
+    // Provenance renders only with data: no source line on a missing read.
+    await expect(page.getByText(/^Source: fleet-cluster-registry/)).toHaveCount(0);
+    await expect(page).toHaveURL(/\/clusters\/no-such-cluster-215-live$/);
+  });
+
+  test("renders the server-authoritative 403 as Access denied for a persona without the grant", async ({ browser }) => {
+    // reader-user (console-remediation-reader) holds only the remediation-case
+    // reader grants, so AF's per-request SAR denies kubernaut_list_fleet_clusters:
+    // the typed 403 {state: forbidden} envelope is the authority (AC-6) and the
+    // console's nav/access presentation never bypasses it. AF checks the
+    // capability before the registry, so the denial holds in both lane topologies.
+    const baseURL = process.env.LIVE_E2E_CONSOLE_URL ?? (process.env.CI ? "" : "https://kubernaut-console.local:8843");
+    const context = await browser.newContext({
+      baseURL,
+      ignoreHTTPSErrors: process.env.LIVE_E2E_IGNORE_HTTPS_ERRORS === "true" || !process.env.CI,
+    });
+    try {
+      const freshPage = await context.newPage();
+      await freshPage.goto("/clusters");
+
+      // The lane's Keycloak login form (same journey as local-auth.setup):
+      // a fresh, unauthenticated browser context must re-authenticate.
+      const loginField = freshPage.locator("#username");
+      if (await loginField.isVisible({ timeout: 10_000 }).catch(() => false)) {
+        await loginField.fill(denyUsername);
+        await freshPage.locator("#password").fill(denyPassword);
+        await freshPage.locator("#kc-login").click();
+      }
+      await expect(freshPage).toHaveURL(/\/clusters/, { timeout: 60_000 });
+
+      await expect
+        .poll(
+          async () => readPanel(freshPage).getAttribute("data-read-state"),
+          { timeout: CLUSTER_READ_TIMEOUT_MS },
+        )
+        .not.toBe("loading");
+      await expect(readPanel(freshPage)).toHaveAttribute("data-read-state", "forbidden");
+      await expect(freshPage.getByText("Cluster registry read: Access denied")).toBeVisible();
+
+      // No registry content whatsoever: the browser never receives records
+      // it is not authorized for (server-authoritative withhold on 403).
+      await expect(freshPage.getByText(/^Registry ID: /)).toHaveCount(0);
+      await expect(freshPage.getByText(/^Source: fleet-cluster-registry/)).toHaveCount(0);
+      await expect(freshPage.locator('[data-variant="live"]')).toBeVisible();
+
+      // The deny persona's identity really is the deny persona: a grant-less
+      // login that silently resolved to sre-user would render ready instead.
+      if (fleetMode) {
+        await freshPage.goto(`/clusters/${fleetClusterId}`);
+        await expect
+          .poll(
+            async () => readPanel(freshPage).getAttribute("data-read-state"),
+            { timeout: CLUSTER_READ_TIMEOUT_MS },
+          )
+          .not.toBe("loading");
+        await expect(readPanel(freshPage)).toHaveAttribute("data-read-state", "forbidden");
+        await expect(freshPage.getByText(/^Registry ID: /)).toHaveCount(0);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("renders the typed 503 fleet-only gate as Unavailable with an explicit retry affordance (local deployment)", async ({ page }) => {
+    test.skip(fleetMode, "the 503 fleet-only gate is the local deployment's honest state (LIVE_E2E_FLEET_CLUSTER_ID is set in fleet mode)");
+
+    const listReads: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/api/v1/console/clusters")) listReads.push(request.url());
+    });
+
+    await page.goto("/clusters");
+    // A local deployment runs no fleet registry: AF fails every console
+    // cluster read closed as the typed 503 state-only unavailable envelope
+    // ("fleet topology required") — the authoritative topology signal, and
+    // never fixture data (AC-5).
+    await expect
+      .poll(
+        async () => readPanel(page).getAttribute("data-read-state"),
+        { timeout: CLUSTER_READ_TIMEOUT_MS },
+      )
+      .not.toBe("loading");
+    await expect(readPanel(page)).toHaveAttribute("data-read-state", "unavailable");
+    await expect(page.getByText("Cluster registry read: Unavailable")).toBeVisible();
+    await expect(page.getByText(/^Registry ID: /)).toHaveCount(0);
+    await expect(page.locator('[data-variant="live"]')).toBeVisible();
+    await expect(page.locator('[data-fixture="true"]')).toHaveCount(0);
+
+    // The explicit retry affordance: a nano-refetch, and the failed read
+    // stays failed — still unavailable, never a silent fallback. Clicking
+    // it must issue a real second read of the same contract path.
+    expect(listReads.length).toBe(1);
+    const retry = page.getByRole("button", { name: "Retry Cluster registry read" });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect(page.locator(".kn-foundation-read")).toHaveAttribute("data-read-state", "unavailable");
+    expect(listReads.length).toBe(2);
+    for (const url of listReads) {
+      expect(url, `clusters read must carry no query parameters: ${url}`).not.toContain("?");
+    }
+  });
+
+  test("renders browser history semantics across list, detail, direct links and the filtered-resources destination", async ({ page }) => {
+    test.skip(!fleetMode, "the fleet registry history journey exists only in the fleet lane (LIVE_E2E_FLEET_CLUSTER_ID unset in local mode)");
+
+    await page.goto("/clusters");
+    await waitForClusterReadState(page, "ready");
+    await expect(page.locator("h1", { hasText: "Clusters" })).toBeVisible();
+
+    // List → detail through the in-page affordance, then Back/Forward keep
+    // the #169 History-API semantics (each route re-reads honestly).
+    await page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` }).getByRole("button", { name: `Open cluster ${fleetClusterId}` }).click();
+    await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
+    await waitForClusterReadState(page, "ready");
+    await expect(page.getByText(`Registry ID: ${fleetClusterId}`, { exact: true })).toBeVisible();
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/clusters$/);
+    await waitForClusterReadState(page, "ready");
+    await expect(page.locator("h1", { hasText: "Clusters" })).toBeVisible();
+
+    await page.goForward();
+    await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
+    await waitForClusterReadState(page, "ready");
+    await expect(page.getByText(`Registry ID: ${fleetClusterId}`, { exact: true })).toBeVisible();
+
+    // A direct deep link renders the drill-in record — never a fallback to
+    // the list or another record.
+    await page.goto("/clusters/prod-east");
+    await waitForClusterReadState(page, "ready");
+    await expect(page.locator("h1", { hasText: "Cluster context" })).toBeVisible();
+    await expect(page.getByText("Classification: Unknown", { exact: true })).toBeVisible();
+    await expect(page.getByText("Registry ID: prod-east", { exact: true })).toBeVisible();
+
+    // The detail's own back affordance navigates through the host router.
+    await page.getByRole("button", { name: "Back to clusters" }).click();
+    await expect(page).toHaveURL(/\/clusters$/);
+    await expect(page.locator("h1", { hasText: "Clusters" })).toBeVisible();
+
+    // Detail → /resources?cluster=: the honest managed-resources
+    // destination with the filter echoed; the destination screen owns its
+    // own read state and never invents one from this screen's data.
+    await page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` }).getByRole("button", { name: `Open cluster ${fleetClusterId}` }).click();
+    await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
+    await waitForClusterReadState(page, "ready");
+    await page.getByRole("button", { name: `Open resources for ${fleetClusterId}` }).click();
+    await expect(page).toHaveURL(new RegExp(`/resources\\?cluster=${fleetClusterId}$`));
+    await expect(page.getByText(`Cluster filter: ${fleetClusterId}`, { exact: true })).toBeVisible();
+    await expect(readPanel(page)).toBeVisible();
+  });
+});
