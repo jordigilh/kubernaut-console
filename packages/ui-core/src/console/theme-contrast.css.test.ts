@@ -12,6 +12,14 @@ import { resolve } from "node:path";
 const foundation = readFileSync(resolve(process.cwd(), "src/console/foundation.css"), "utf8");
 const workflows = readFileSync(resolve(process.cwd(), "src/console/workflows-page.css"), "utf8");
 const chat = readFileSync(resolve(process.cwd(), "src/styles/kubernaut-chat.css"), "utf8");
+// #293: the three chat surfaces whose colors live in TSX inline styles, out
+// of reach of the CSS cascade for literals. The pins assert the components
+// read the paired theme tokens (so both themes resolve through the cascade)
+// instead of hardcoded colors — see the #293 describe below for the
+// pyramid-tier rationale.
+const chatContainerComponent = readFileSync(resolve(process.cwd(), "src/components/ChatContainer.tsx"), "utf8");
+const thinkingPanelComponent = readFileSync(resolve(process.cwd(), "src/components/ThinkingPanel.tsx"), "utf8");
+const investigationContextComponent = readFileSync(resolve(process.cwd(), "src/components/InvestigationContext.tsx"), "utf8");
 
 describe("console shell paired-theme contrast tokens (#175)", () => {
   it("themes header links and host header-action buttons instead of UA/PatternFly defaults", () => {
@@ -117,15 +125,6 @@ describe("chat surface paired-theme tokens (#270)", () => {
     expect(chat).toMatch(/\.kn-markdown td\s*\{[^}]*color: var\(--kn-text-primary\);/);
   });
 
-  it("keeps the copy popover readable on its fixed-white inline background in both themes", () => {
-    // InvestigationContext hardcodes background:#fff inline and reads its
-    // ink from var(--kn-text-primary); without this pin the dark-theme token
-    // override would render light ink on the fixed-light popover. Scoped to
-    // the context field so a future themed tooltip is not forced to light
-    // ink on a dark surface.
-    expect(chat).toMatch(/\.kn-chat \.kn-context-field \[role="tooltip"\]\s*\{[^}]*--kn-text-primary:\s*#151515;/);
-  });
-
   it("activates PatternFly's dark token palette inside the dark chat so in-chat cards follow the shell theme", () => {
     // PF only enables its dark theme via a class on <html>, which CSS cannot
     // set; the chat re-declares PF's own dark globals scoped to the dark
@@ -137,5 +136,142 @@ describe("chat surface paired-theme tokens (#270)", () => {
     expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-t--global--background--color--primary--default:\s*var\(--pf-t--global--dark--background--color--200\);/);
     expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-t--global--text--color--regular:\s*var\(--pf-t--global--dark--text--color--100\);/);
     expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-v6-c-content--Color:\s*var\(--pf-t--global--text--color--regular\);/);
+  });
+});
+
+// #293 tokenization of the chat surfaces whose colors live in TSX inline
+// styles, out of reach of the #270 CSS-only cascade for literals. The unit
+// tier pins that the components read the paired --kn-chat-* theme tokens
+// (so both themes resolve through the cascade) and that the tokens exist in
+// every paired block with AA-meeting values; the browser tier
+// (E2E-CONSOLE-175-030) proves the token-block machinery end-to-end and
+// measures the thinking panel its seeded conversation renders. The banners
+// and the copy popover are unreachable in that gate without behavior
+// fixtures (forced connection loss, a click interaction), which is out of
+// theming-only scope — their coverage lives here. Control objectives:
+// FedRAMP AC-6/AC-12 presentation adjuncts (Section 508), SOC 2 CC6.1,
+// OWASP ASVS V14.1 — scoped engineering evidence, not a certification.
+
+describe("chat inline-style tokenization (#293)", () => {
+  it("themes the copy popover through the paired tokens instead of a fixed-white inline surface", () => {
+    // #293: InvestigationContext's popover previously hardcoded
+    // background:#fff inline, which forced the #270 CSS pin (removed below)
+    // to keep its ink readable in dark. The popover now reads the themed
+    // surface/ink/edge/elevation tokens, so the cascade themes it and the
+    // pin would fight the dark popover (dark surface, light ink).
+    expect(investigationContextComponent).not.toMatch(/background:\s*"#fff"/);
+    expect(investigationContextComponent).toMatch(/background:\s*"var\(--kn-surface\)"/);
+    expect(investigationContextComponent).toMatch(/color:\s*"var\(--kn-text-primary\)"/);
+    expect(investigationContextComponent).toMatch(/border:\s*"1px solid var\(--kn-border\)"/);
+    // Elevation must follow the theme too: the old fixed 15% black shadow is
+    // invisible on the dark canvas, and the themed --kn-border edge alone
+    // (~1.75:1 on the dark surface) would not satisfy 1.4.11's second
+    // visual indicator requirement.
+    expect(investigationContextComponent).toMatch(/boxShadow:\s*"var\(--kn-chat-tooltip-shadow\)"/);
+    // The #270 workaround pin must be gone — it would wash out the themed
+    // popover's dark-surface ink.
+    expect(chat).not.toMatch(/\.kn-chat \.kn-context-field \[role="tooltip"\]/);
+  });
+
+  it("defines paired light/dark status-banner, dim-ink and tooltip-shadow tokens in every theme block", () => {
+    // #293: the banners render on the fixed teal --kn-teal-700 header in
+    // BOTH themes, where the legacy bare #fef08a (3.89:1) and #fecaca
+    // (3.13:1) were sub-AA in both themes (WCAG 1.4.3). The pill surface
+    // carries its own bg/fg so the ink passes 4.5:1 inside the pill:
+    // warning light #92400E on #FEF3C7 = 6.37:1, dark #FCD34D on #3B2F14 =
+    // 9.09:1; danger reuses --kn-chat-danger(-bg) (light 5.91:1, dark
+    // 8.48:1). --kn-chat-text-dim: light #6A6E73 ≥4.9:1 on both light
+    // surfaces, dark #8B9BB0 5.58:1 on the dark surface; its :root default
+    // is the AA value so standalone (Storybook) ThinkingPanel renders don't
+    // fall back to the legacy 2.45:1 #A3A6A9. Regexes bounded per block so
+    // a sibling definition cannot satisfy them.
+    expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-text-dim:\s*#6A6E73/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-text-dim:\s*#6A6E73/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-text-dim:\s*#8B9BB0/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-text-dim:\s*#6A6E73/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-text-dim:\s*#8B9BB0/);
+    // Every new token is pinned in every one of the five blocks: a value
+    // typo in any single block (e.g. a light block keeping a dark ink)
+    // would otherwise pass these pins while rendering wrong inside that
+    // theme only — and these unit pins are the banners' and popover's
+    // entire coverage.
+    expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-status-warning-bg:\s*#FEF3C7/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-status-warning-bg:\s*#FEF3C7/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-bg:\s*#3B2F14/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-bg:\s*#FEF3C7/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-bg:\s*#3B2F14/);
+    expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-status-warning-fg:\s*#92400E/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-status-warning-fg:\s*#92400E/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-fg:\s*#FCD34D/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-fg:\s*#92400E/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-fg:\s*#FCD34D/);
+    expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(146, 64, 14, 0\.25\)/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(146, 64, 14, 0\.25\)/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(252, 211, 77, 0\.25\)/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(146, 64, 14, 0\.25\)/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-status-warning-glow:\s*rgba\(252, 211, 77, 0\.25\)/);
+    expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-tooltip-shadow:\s*0 4px 12px rgba\(0, 0, 0, 0\.15\)/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-tooltip-shadow:\s*0 4px 12px rgba\(0, 0, 0, 0\.15\)/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-tooltip-shadow:\s*0 4px 12px rgba\(0, 0, 0, 0\.55\)/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-tooltip-shadow:\s*0 4px 12px rgba\(0, 0, 0, 0\.15\)/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-tooltip-shadow:\s*0 4px 12px rgba\(0, 0, 0, 0\.55\)/);
+    // The danger pill reuses the #270 danger tokens, whose per-block values
+    // were never pinned (#270 pinned only the .kn-error selector). Four of
+    // the six banners depend on them, so they get the same per-block typo
+    // guard (light #B91C1C on #FEF2F2 = 5.91:1, dark #FF9A9A on #2A1518 =
+    // 8.48:1).
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-danger:\s*#B91C1C/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-danger-bg:\s*#FEF2F2/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-danger:\s*#FF9A9A/);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-danger-bg:\s*#2A1518/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-danger:\s*#B91C1C/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-danger-bg:\s*#FEF2F2/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-danger:\s*#FF9A9A/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-danger-bg:\s*#2A1518/);
+  });
+
+  it("themes the connection-loss status banners through the pill tokens with ARIA semantics and pulse preserved", () => {
+    // #293: the six status spans (statusConnection reconnecting/error/
+    // not_found; connectionStatus reconnecting/lost/interrupted) previously
+    // read bare inline #fef08a/#fecaca. They now render the pill classes
+    // whose bg/fg hit AA in both themes. role=status, the text content and
+    // the kn-pulse animation are behavioral presentation contracts of the
+    // banners and must stay exactly as they were.
+    expect(chatContainerComponent).not.toMatch(/#fef08a|#fecaca/);
+    expect((chatContainerComponent.match(/className="kn-status-pill-warning"/g) ?? []).length).toBe(2);
+    expect((chatContainerComponent.match(/className="kn-status-pill-danger"/g) ?? []).length).toBe(4);
+    expect((chatContainerComponent.match(/className="kn-status-pill-(?:warning|danger)"[^>]*role="status"/g) ?? []).length).toBe(6);
+    // #293/CodeRabbit: the reconnecting banners keep their 2s infinite pulse
+    // but on the glow-ring keyframe, NOT the opacity-based kn-pulse — the
+    // 0.5-opacity keyframe composites pill text and background onto the
+    // teal header, dropping mid-cycle text contrast to ~3.07:1 light /
+    // ~3.05:1 dark. box-shadow does not touch the ink/surface pair, so the
+    // AA ratios hold through the whole animation cycle.
+    expect((chatContainerComponent.match(/animation: "kn-status-pill-pulse 2s infinite"/g) ?? []).length).toBe(2);
+    expect(chatContainerComponent).not.toMatch(/animation: "kn-pulse/);
+    // The glow ring reads the paired per-theme token and the keyframe must
+    // never animate opacity on the pill.
+    expect(chat).toMatch(/@keyframes kn-status-pill-pulse\s*\{[^}]*box-shadow:\s*0 0 0 0 transparent;\s*\}\s*50%\s*\{[^}]*box-shadow:\s*0 0 0 4px var\(--kn-chat-status-warning-glow\);/);
+    expect(chat).not.toMatch(/@keyframes kn-status-pill-pulse\s*\{[^}]*opacity/);
+    // The pill colorways resolve through the paired tokens (independent of
+    // the header's theme-invariant teal); the pill edge against teal is
+    // decorative — the text conveys the state.
+    expect(chat).toMatch(/\.kn-status-pill-warning\s*\{[^}]*background: var\(--kn-chat-status-warning-bg\);[^}]*color: var\(--kn-chat-status-warning-fg\);/);
+    expect(chat).toMatch(/\.kn-status-pill-danger\s*\{[^}]*background: var\(--kn-chat-danger-bg\);[^}]*color: var\(--kn-chat-danger\);/);
+  });
+
+  it("themes the thinking panel's dots, elapsed time and tool-call ink through chat tokens", () => {
+    // #293: ThinkingPanel reads colors inline, so the literals must be
+    // token reads for the paired themes to reach them. The dots are
+    // decorative (no text, outside the button's accessible name) and only
+    // need 3:1 non-text in 1.4.11: --kn-chat-accent-strong is 4.52:1 on the
+    // light header surface and 8.44:1 on the dark one. The elapsed-time
+    // span renders on the thinking-header --kn-surface and the tool-call
+    // <code> on the thinking body --kn-surface-secondary;
+    // --kn-chat-text-dim passes 4.5:1 on all four surfaces across both
+    // themes.
+    expect(thinkingPanelComponent).not.toMatch(/var\(--kn-teal-600\)|var\(--kn-text-dim\)/);
+    expect((thinkingPanelComponent.match(/background: "var\(--kn-chat-accent-strong\)"/g) ?? []).length).toBe(3);
+    expect(thinkingPanelComponent).toMatch(/color: "var\(--kn-chat-text-dim\)"/);
   });
 });
