@@ -399,4 +399,133 @@ describe("useRRStatus — Integration Tests", () => {
     });
     expect(mockSubscribe).toHaveBeenCalledWith("rr-auth-fail", expect.objectContaining({ token: undefined }));
   });
+
+  // #295 (autonomous approval-pickup race): resync() is the mechanism the
+  // ChatContainer rr-watchdog uses to remove the sub-second pickup-ordering
+  // dependence between the kubernaut_remediate confirmation reply and the
+  // AwaitingApproval transition. The backend replays the current RR phase on
+  // every subscribe, so each re-subscribe re-arms the AwaitingApproval
+  // fallback chain (AC-2/AC-3 operator-decision availability; the approval
+  // card must appear whenever the backend holds a real RAR).
+
+  it("IT-CONSOLE-STATUS-024: resync() re-subscribes the same rr_id and aborts the previous subscription", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      signals.push(opts.signal);
+      await new Promise(() => {});
+    });
+
+    const { result } = renderHook(() => useRRStatus("rr-1"));
+    await act(async () => {});
+    expect(mockSubscribe).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      result.current.resync();
+    });
+
+    expect(mockSubscribe).toHaveBeenCalledTimes(2);
+    expect(mockSubscribe).toHaveBeenNthCalledWith(2, "rr-1", expect.anything());
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
+  });
+
+  it("IT-CONSOLE-STATUS-025: resync() is a no-op once the RR reached a genuine terminal phase", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Completed", {});
+      // onTerminal is implied by the terminal phase in the real client
+      // (a2a-status-client calls onTerminal); the mock stream drives it
+      // directly here.
+      opts.onTerminal?.("Completed");
+    });
+
+    const { result } = renderHook(() => useRRStatus("rr-1"));
+    await waitFor(() => expect(result.current.isTerminal).toBe(true));
+    expect(mockSubscribe).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      result.current.resync();
+    });
+
+    expect(mockSubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("IT-CONSOLE-STATUS-026: resync() is a no-op without an rr_id", () => {
+    const { result } = renderHook(() => useRRStatus(undefined));
+    act(() => {
+      result.current.resync();
+    });
+    expect(mockSubscribe).not.toHaveBeenCalled();
+  });
+
+  it("IT-CONSOLE-STATUS-027: resync() clears a never-connected not_found latch and retries the subscription", async () => {
+    let call = 0;
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      call += 1;
+      if (call === 1) {
+        // Pre-connect rr_not_found: indistinguishable from the subscribe
+        // racing the RR's own creation (the #295 visibility race).
+        opts.onNotFound?.();
+      }
+    });
+
+    const { result } = renderHook(() => useRRStatus("rr-late"));
+    await waitFor(() => {
+      expect(result.current.isTerminal).toBe(true);
+      expect(result.current.neverConnectedNotFound).toBe(true);
+    });
+    // Tier-1 semantics preserved: no phase was ever delivered, so the
+    // connection stays idle rather than claiming not_found (STATUS-015).
+    expect(result.current.statusConnection).toBe("idle");
+
+    await act(async () => {
+      result.current.resync();
+    });
+
+    await waitFor(() => {
+      expect(result.current.isTerminal).toBe(false);
+      expect(result.current.neverConnectedNotFound).toBe(false);
+    });
+    expect(mockSubscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it("IT-CONSOLE-STATUS-028: a connected not_found keeps resync() a no-op (#286 terminal semantics)", async () => {
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {});
+      opts.onNotFound?.();
+    });
+
+    const { result } = renderHook(() => useRRStatus("rr-gone-2"));
+    await waitFor(() => {
+      expect(result.current.statusConnection).toBe("not_found");
+      expect(result.current.isTerminal).toBe(true);
+      expect(result.current.neverConnectedNotFound).toBe(false);
+    });
+
+    await act(async () => {
+      result.current.resync();
+    });
+
+    expect(mockSubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("IT-CONSOLE-STATUS-029: switching rrIds clears the never-connected not_found latch", async () => {
+    let call = 0;
+    mockSubscribe.mockImplementation(async (_rrId, opts) => {
+      call += 1;
+      if (call === 1) {
+        opts.onNotFound?.();
+      }
+    });
+
+    const { result, rerender } = renderHook(({ rrId }) => useRRStatus(rrId), {
+      initialProps: { rrId: "rr-A" as string | undefined },
+    });
+    await waitFor(() => expect(result.current.neverConnectedNotFound).toBe(true));
+
+    rerender({ rrId: "rr-B" });
+    await waitFor(() => {
+      expect(result.current.neverConnectedNotFound).toBe(false);
+      expect(result.current.isTerminal).toBe(false);
+    });
+  });
 });

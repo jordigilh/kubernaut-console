@@ -11,7 +11,7 @@ import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { _resetSession } from "../lib/mcp-client";
-import { markWorkflowResolved, savePersistedPhase } from "../lib/session-state";
+import { markWorkflowResolved, savePersistedPhase, CONSOLE_PENDING_CONTEXT_KEY, CONSOLE_CONTEXT_KEY } from "../lib/session-state";
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn((_text: string) => ({
@@ -957,6 +957,544 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
     expect(readCalls.length).toBeGreaterThanOrEqual(2);
     await waitFor(() => {
       expect(screen.getByText(/No decision was recorded: the reviewed content changed/i)).toBeInTheDocument();
+    });
+  });
+
+  // #295 (e2e-live run 48421450723, attempts 2 AND 3 — a real, reproducible
+  // race, not a flake): the autonomous kubernaut_remediate chat turn ends
+  // ~300ms after the RR's AwaitingApproval transition; if the /a2a/status
+  // subscription opened from the confirmation reply's rr_id misses the
+  // transition, dies, never connects, or latches a pre-connect rr_not_found,
+  // it fails SILENTLY and the RR sits at AwaitingApproval with zero
+  // kubernaut_get_approval_request calls. The rr-watchdog (APPROVAL_RESYNC_
+  // INTERVAL_MS) resyncs the subscription while the autonomous shape still
+  // has no rendered outcome; the backend replays the current phase +
+  // approval_request_name on every subscribe, so the existing AwaitingApproval
+  // fallback chain renders the card. These ITs prove the wiring (Pyramid
+  // Invariant); the business behavior is the operator-decision availability
+  // the approval gate exists for — a held RAR MUST reach an ApprovalCard.
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-001 [console#295]: the rr-watchdog resyncs a silently-dead status subscription and the replayed AwaitingApproval fetches the RAR and renders the card", async () => {
+    // Autonomous shape: rr_update lands the live rr_id, the reply closes the
+    // stream, and NO workflow-selection decision ever appears.
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    let subscribeCalls = 0;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      subscribeCalls += 1;
+      if (subscribeCalls === 1) {
+        // The #295 incident's signature: the first (and only) subscription
+        // delivers nothing at all — a phase-less, never-connected silent
+        // stream (an error here is swallowed by useRRStatus's
+        // never-connected guard).
+        return new Promise(() => {});
+      }
+      // The watchdog's resync re-subscribed: the backend replays the RR's
+      // CURRENT phase — it is already AwaitingApproval by now.
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-recovered" });
+    });
+
+    mockCallMcpTool.mockResolvedValue({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "rar-295-recovered", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason: "Production approval required",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          },
+        }) }],
+      },
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    // Pre-tick: exactly one subscription, zero RAR fetches while the stream
+    // is silent (the run-48421450723 evidence).
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(1);
+    expect(mockCallMcpTool).not.toHaveBeenCalledWith("kubernaut_get_approval_request", expect.anything(), expect.anything());
+
+    // One watchdog interval: resync → fresh subscribe → replayed
+    // AwaitingApproval → kubernaut_get_approval_request → card.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    await waitFor(() => {
+      expect(mockCallMcpTool).toHaveBeenCalledWith(
+        "kubernaut_get_approval_request",
+        expect.objectContaining({ rar_id: "rar-295-recovered" }),
+        expect.anything(),
+      );
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+
+    // The card disarms the watchdog: further intervals must not resubscribe.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(65_000);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(2);
+    expect(
+      mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request"),
+    ).toHaveLength(1);
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-002 [console#295]: a pre-connect rr_not_found latch does not kill the autonomous path — the watchdog clears it and the retry renders the card", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    let subscribeCalls = 0;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      subscribeCalls += 1;
+      if (subscribeCalls === 1) {
+        // The subscribe raced the RR's own creation: rr_not_found before any
+        // phase. Tier-1 semantics latch isTerminal (STATUS-015/AC-6 tests
+        // stay green), but neverConnectedNotFound lets the watchdog retry.
+        opts.onNotFound?.();
+        return;
+      }
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-latched" });
+    });
+
+    mockCallMcpTool.mockResolvedValue({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "rar-295-latched", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason: "Production approval required",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          },
+        }) }],
+      },
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    await waitFor(() => {
+      expect(mockCallMcpTool).toHaveBeenCalledWith(
+        "kubernaut_get_approval_request",
+        expect.objectContaining({ rar_id: "rar-295-latched" }),
+        expect.anything(),
+      );
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-003 [console#295]: an interactive workflow-selection shape for the current RR never arms the watchdog", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      // rr_update first (live rr_id), then a decision message carrying
+      // workflow options for that same RR — the interactive form of the
+      // decision phase: a workflow-selection card, no autonomous void.
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Working..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-int-001", phase: "Investigating" },
+      });
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: {
+            role: "agent",
+            parts: [{ kind: "text", text: JSON.stringify({
+              rr_id: "rr-int-001",
+              summary: "Root cause found",
+              rca: { severity: "critical", confidence: 0.9, causal_chain: ["c1"], target: "Pod/api" },
+              options: [{ workflow_id: "wf-1", name: "Restart", description: "Restart the pod" }],
+            }) }],
+          },
+        },
+        metadata: { type: "decision", rr_id: "rr-int-001" },
+      });
+      opts.onComplete?.();
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      // A healthy interactive session: subscription live mid-investigation.
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate the api pod" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    // Long past several watchdog intervals: an options-bearing decision for
+    // this RR means the operator is interactively choosing — never resync.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(130_000);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-004 [console#295]: a transiently-failing RAR fetch unlatches and the next watchdog replay retries it to a rendered card", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    let fetchCalls = 0;
+    mockCallMcpTool.mockImplementation(async (toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          // Generic (non-permission) backend error: must clear the
+          // approvalFetchedRef latch so a replay re-fetches.
+          return { error: { code: -32000, message: "database is temporarily unavailable" } };
+        }
+        return {
+          result: {
+            content: [{ type: "text", text: JSON.stringify({
+              metadata: { name: "rar-295-retry", namespace: "kubernaut-system" },
+              spec: {
+                confidence: 0.95,
+                confidenceLevel: "High",
+                reason: "Production approval required",
+                requiredBy: new Date(Date.now() + 300_000).toISOString(),
+              },
+            }) }],
+          },
+        };
+      }
+      return { error: { code: -1, message: "unexpected tool" } };
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      // Everything subscribed while the RR is held at AwaitingApproval
+      // replays it — same values, fresh metadata identity per call.
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-retry" });
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await waitFor(() => {
+      expect(fetchCalls).toBe(1);
+    });
+    expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();
+    // CodeRabbit full review: the failed fetch's error is visible while
+    // unrecovered ...
+    await waitFor(() => {
+      expect(screen.getByText(/database is temporarily unavailable/i)).toBeInTheDocument();
+    });
+
+    // Watchdog stays armed while exactly AwaitingApproval is observed with no
+    // card; the next resync's replay re-runs the fetch effect against the
+    // cleared latch.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+
+    await waitFor(() => {
+      expect(fetchCalls).toBe(2);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+    // ... and the recovered fetch clears exactly that error.
+    await waitFor(() => {
+      expect(screen.queryByText(/database is temporarily unavailable/i)).not.toBeInTheDocument();
+    });
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-005 [console#295]: the watchdog is bounded — a permanently silent RR stops resyncing at the per-RR deadline", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    mockSubscribeStatus.mockImplementation(async () => {
+      // Returned nothing, connected to nothing, forever.
+      return new Promise(() => {});
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    // Well past the 600s deadline. Advancing in per-interval acts so each
+    // tick's resync actually flushes its re-subscribe (a single bulk advance
+    // batches the nonce updates into one effect re-run). Ticks at
+    // 30s..600s resync (20 of them); the first tick past the deadline
+    // disarms the interval — no unbounded poll.
+    for (let i = 0; i < 23; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+    }
+    expect(mockSubscribeStatus.mock.calls.length).toBe(21);
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-006 [console#295]: a persistently-missing RR keeps retrying without ever firing the terminal-reset body", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    // EVERY subscribe answers rr_not_found before any phase: the watchdog
+    // must keep retrying (latch/clear/re-latch once per tick) but the
+    // pre-connect latch must NOT run the terminal-reset body — no deferred
+    // "unknown"-phase context blocks, no conversation-context rotation —
+    // because a visibility race is not a genuine terminal (review round 1:
+    // the reset body used to re-fire per cycle, stacking one pending-context
+    // block per 30s and rotating the conversation id every time).
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onNotFound?.();
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+    }
+
+    // The watchdog retried at every tick: 1 initial subscribe + 3 resyncs.
+    expect(mockSubscribeStatus.mock.calls.length).toBe(4);
+    // And the terminal-reset body never fired through any of the latched
+    // cycles: no deferred-context entries were queued and the conversation
+    // context id (set to "ctx-1" by the chat stream event itself) was never
+    // rotated — a rotation would have replaced it with a fresh UUID.
+    expect(sessionStorage.getItem(CONSOLE_PENDING_CONTEXT_KEY)).toBeNull();
+    expect(sessionStorage.getItem(CONSOLE_CONTEXT_KEY)).toBe("ctx-1");
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-007 [console#295]: a stale rrId-less approval card from a PRIOR turn does not disarm the watchdog for the current turn's RR", async () => {
+    let sendCount = 0;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      sendCount += 1;
+      if (sendCount === 1) {
+        // Prior turn: the chat SSE stream rendered an approval card whose
+        // merge target never received an rr_update — an rrId-less approval
+        // message. Review round 2's cross-turn false-disarm corner.
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          status: {
+            state: "working",
+            message: {
+              role: "agent",
+              parts: [{ kind: "text", text: JSON.stringify({
+                name: "rar-stale-turn",
+                confidence: 0.9,
+                confidenceLevel: "High",
+                reason: "Stale prior approval",
+                requiredBy: new Date(Date.now() + 300_000).toISOString(),
+              }) }],
+            },
+          },
+          metadata: { type: "approval_request" },
+        });
+        opts.onComplete?.();
+        return;
+      }
+      // Current turn: a fresh autonomous "Fix ..." with its own live rr_id.
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t2",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-turn-2", phase: "Investigating" },
+      });
+      opts.onComplete?.();
+    });
+
+    let subscribeCalls = 0;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      subscribeCalls += 1;
+      if (subscribeCalls === 1) return new Promise(() => {});
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-turn-2" });
+    });
+
+    mockCallMcpTool.mockResolvedValue({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "rar-295-turn-2", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason: "Production approval required",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          },
+        }) }],
+      },
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "first turn" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+    // The prior turn left a rendered, rrId-less approval card behind.
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(1);
+
+    // The stale card must NOT keep the watchdog disarmed: the current
+    // turn's RR still gets its resync and the replayed AwaitingApproval
+    // fetches the CURRENT RAR.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(mockCallMcpTool).toHaveBeenCalledWith(
+        "kubernaut_get_approval_request",
+        expect.objectContaining({ rar_id: "rar-295-turn-2" }),
+        expect.anything(),
+      );
+    });
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-008 [console#295]: a chat-relayed AwaitingApproval phase echo (options-less, RCA-less decision message) does not disarm the watchdog", async () => {
+    // CodeRabbit full review: a chat status-update with rr_id + phase
+    // AwaitingApproval maps the agent message to phase "decision" for the
+    // current RR (useChat's rr_update handling) — no workflow options, no
+    // RCA, no rendered card. That message must NOT count as an interactive
+    // decision: disarming on it would silence the watchdog exactly when the
+    // status-side pickup still needs to run.
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Working..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-echo-001", phase: "AwaitingApproval", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      opts.onComplete?.();
+    });
+
+    let subscribeCalls = 0;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      subscribeCalls += 1;
+      if (subscribeCalls === 1) return new Promise(() => {});
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-echo" });
+    });
+
+    mockCallMcpTool.mockResolvedValue({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "rar-295-echo", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason: "Production approval required",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          },
+        }) }],
+      },
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+
+    // The chat phase echo landed (a decision-phase message exists for the
+    // RR) but only ONE subscription exists and no card is rendered yet.
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(1);
+
+    // The watchdog must stay armed: the resync re-subscribes, the replay
+    // delivers AwaitingApproval + approval_request_name, and the card
+    // renders — the exact incident recovery, driven by status-side pickup.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(mockCallMcpTool).toHaveBeenCalledWith(
+        "kubernaut_get_approval_request",
+        expect.objectContaining({ rar_id: "rar-295-echo" }),
+        expect.anything(),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
     });
   });
 });

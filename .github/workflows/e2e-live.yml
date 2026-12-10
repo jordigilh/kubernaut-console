@@ -1098,6 +1098,12 @@ jobs:
             echo "LIVE_E2E_STATE_FILE=${root}/fixtures.env"
             echo "LIVE_E2E_REPORT=${root}/live-e2e-kind.json"
             echo "LIVE_E2E_JSON_REPORT=${root}/live-e2e-kind.json"
+            # #295: CI keeps the periodic per-spec screenshots on (viewport-only
+            # PNGs; traces/videos stay opt-in via LIVE_E2E_RETAIN_BROWSER_ARTIFACTS
+            # since they retain request headers/cookies). The collect step copies
+            # test-results/ into the scanned diagnostics tree so a failure pins
+            # the UI state the chat was actually in.
+            echo "LIVE_E2E_PERIODIC_SCREENSHOTS=1"
             echo "LIVE_E2E_CONSOLE_URL=https://kubernaut-console.local:8843"
             echo "LIVE_E2E_API_FRONTEND_URL=https://127.0.0.1:18443"
             echo "LIVE_E2E_KEYCLOAK_URL=https://keycloak:8443/realms/kubernaut-demo"
@@ -1451,6 +1457,24 @@ jobs:
           fi
           e2e/live/scripts/collect-kind-diagnostics.sh "${args[@]}"
 
+      - name: Gather browser failure artifacts into the diagnostics tree
+        # #295: Playwright's error-context.md aria snapshots and the periodic
+        # screenshots (LIVE_E2E_PERIODIC_SCREENSHOTS=1) into the scanned
+        # diagnostics root, keeping the artifact's layout rooted where the
+        # other upload paths already point. Its own always() step — the
+        # collect-kind-diagnostics script can fail early (must-gather,
+        # kubectl) and must not take these artifacts down with it (review
+        # round 2); the credentials scan below covers the diagnostics root,
+        # and the upload is gated on that scan.
+        if: always()
+        run: |
+          # Guard both sides: an early failure can leave the env var unset
+          # (runtime-paths step never ran) or leave no browser artifacts.
+          if [[ -n "${LIVE_E2E_DIAGNOSTICS_ROOT:-}" ]] && [[ -d "test-results" ]]; then
+            mkdir -p "${LIVE_E2E_DIAGNOSTICS_ROOT}"
+            cp -a test-results "${LIVE_E2E_DIAGNOSTICS_ROOT}/browser-artifacts"
+          fi
+
       - name: Scan diagnostics and browser artifacts for credentials
         id: artifact_scan
         if: always()
@@ -1484,6 +1508,9 @@ jobs:
         if: always() && steps.artifact_scan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          # #295: the browser-artifacts/ subdirectory inside the diagnostics
+          # root carries test-results/ (error-context.md aria snapshots +
+          # periodic screenshots) — the credentials scan above covers it.
           name: live-e2e-diagnostics-${{ matrix.mode }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/kubernaut-console-live-${{ matrix.mode }}-${{ github.run_id }}/diagnostics
