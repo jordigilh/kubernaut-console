@@ -810,14 +810,20 @@ const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(n
 /**
  * #238: the live conversation identity for the workspace presentation
  * gate — the only owner surface exposed outside this module (the
- * context itself stays internal). D2 provenance: effectiveRrId is the
+ * context itself stays internal). D2 provenance: `effectiveRrId` is the
  * live-observed rrId, never a restored/RCA-derived id; undefined when
  * no owner is mounted (never qualifies a binding — fail-closed).
- * `rrIds` is the transcript's live-case LINEAGE (CodeRabbit review,
- * major): `resetContext` retains prior-case messages, so a conversation
- * that investigated A then B carries both cases in its history — the
- * workspace gate must see that set, not only the latest rrId, or a
- * single-case binding would present a mixed-case transcript.
+ * `rrIds` is the transcript's retained case LINEAGE for PRESENTATION
+ * (CodeRabbit reviews, two majors): every agent-message case
+ * association in the retained history, RESTORED included — a restored
+ * case-2 transcript presented under a case-1 binding is the same leak
+ * as a live one. (`resetContext` retains prior-case messages, and a
+ * restored conversation's rrIds are not in the live set; filtering
+ * live-only here would hide retained case content from the very gate
+ * whose job is to withhold it. Status subscriptions and operational
+ * actions keep the stricter live-only rule via `effectiveRrId`/
+ * `isLiveRrId`, unchanged.) An empty lineage means genuinely no
+ * case-scoped content: a fresh conversation or case-less Q&A.
  */
 // eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with chat-surface
 export function useChatConversationSnapshot(): ChatConversationIdentity | undefined {
@@ -825,7 +831,7 @@ export function useChatConversationSnapshot(): ChatConversationIdentity | undefi
   if (!owner) return undefined;
   const rrIds = Array.from(new Set(
     owner.messages
-      .filter((message) => message.role === "agent" && message.rrId !== undefined && owner.isLiveRrId(message.rrId))
+      .filter((message) => message.role === "agent" && message.rrId !== undefined)
       .map((message) => message.rrId as string),
   ));
   return { rrId: owner.effectiveRrId, empty: owner.messages.length === 0, rrIds };

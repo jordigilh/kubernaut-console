@@ -884,6 +884,17 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
     expect(screen.queryByText(/bound to a different case/)).not.toBeInTheDocument();
   });
 
+  it("UT-CONSOLE-238-115d: a RESTORED case-2 transcript never presents under a case-1 binding (CodeRabbit second major; restored lineage counts for presentation)", async () => {
+    // Reload-restored history: rrIds carries the retained case association
+    // even though nothing about rr-2 is live-observed. The empty-lineage
+    // rule must not classify this as "no case-scoped content".
+    const restored: Parameters<typeof surfaceValue>[1] = { rrId: undefined, empty: false, rrIds: ["rr-2"] };
+    renderWorkspace(surfaceValue("ready", restored), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByText(/bound to a different case than this workspace/)).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+
   it("UT-CONSOLE-238-116: a non-ready chat surface never presents, whatever the binding (D9 verified-chat gate)", async () => {
     renderWorkspace(surfaceValue("auth-error", undefined), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();

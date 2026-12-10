@@ -35,11 +35,14 @@ export interface ChatConversationIdentity {
   /** Whether the conversation has any messages. */
   empty: boolean;
   /**
-   * The transcript's live-case lineage (unique live-observed rrIds across
-   * the retained history). A conversation that investigated case A and then
-   * case B without a reset carries BOTH: a single-case binding must never
-   * present a mixed-case transcript (CodeRabbit review, major). Empty for a
-   * fresh conversation or case-less Q&A — no case-scoped content exists.
+   * The transcript's retained case lineage for PRESENTATION: unique agent-message
+   * case associations across the retained history, RESTORED included — a restored
+   * case-2 transcript is as much a leak risk under a case-1 binding as a live one
+   * (CodeRabbit review, second major). A conversation that investigated case A and
+   * then case B without a reset carries BOTH. Empty means genuinely no case-scoped
+   * content: a fresh conversation or case-less Q&A. Status subscriptions and
+   * operational actions use the stricter live-only rule (`rrId`/effectiveRrId),
+   * unchanged.
    */
   rrIds: readonly string[];
 }
@@ -199,15 +202,17 @@ export function bindingQualifiesRoute(binding: QualifiedConversationBinding | un
  * only when the transcript cannot leak another case under this
  * binding's chrome.
  *
- * - A conversation with NO live case yet (fresh, or a first send whose
- *   rrId has not resolved — CodeRabbit review, minor; or case-less Q&A)
- *   has no case-scoped content to leak and MAY present: it is whatever
- *   the operator starts under the qualified binding.
- * - Once a case engages, EVERY live rrId in the retained transcript must
- *   equal this binding's case — a mixed-case history (investigated A,
- *   then B, without a "New conversation" reset) never presents under
- *   either case's workspace (CodeRabbit review, major); the canonical
- *   chat history itself is never cleared by this rule.
+ * - A conversation with NO retained case association at all (fresh, or a
+ *   first send whose rrId has not resolved — CodeRabbit review, minor; or
+ *   case-less Q&A) has no case-scoped content to leak and MAY present: it
+ *   is whatever the operator starts under the qualified binding.
+ * - A conversation with ANY retained case association — live-observed or
+ *   RESTORED (CodeRabbit review, second major: a reload-restored rr-2
+ *   transcript under a rr-1 binding is the same leak) — presents only
+ *   when EVERY lineage rrId equals this binding's case; a mixed-case
+ *   history (investigated A, then B, without a "New conversation" reset)
+ *   never presents under either case's workspace, and the canonical chat
+ *   history itself is never cleared by this rule.
  * - A missing conversation identity (non-ready edges, undefined) never
  *   qualifies — fail-closed.
  */
