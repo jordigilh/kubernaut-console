@@ -487,11 +487,53 @@ test.describe("contrast and color-vision across paired themes", () => {
       const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
       expect(serious).toEqual([]);
       await page.getByRole("link", { name: "Chat", exact: true }).click();
+      // Measure the welcome state itself before the seeded conversation
+      // replaces it, so both operator-facing presentations are gated. The
+      // heading check makes the pass meaningful: without it an empty chat
+      // would satisfy the scan vacuously.
+      await expect(page.getByRole("heading", { name: "Kubernaut Agent" })).toBeVisible();
       // Un-hiding the chat restarts entrance animations (.kn-fade-in) at
       // opacity 0; measuring contrast mid-fade reports blended (washed-out)
       // colors. Wait until every fade-in descendant has settled at full
       // opacity (an absent welcome state resolves immediately) so axe
       // measures the resting presentation an operator actually reads.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() =>
+              [...document.querySelectorAll(".kn-fade-in")].filter((el) => getComputedStyle(el).opacity !== "1").length,
+            ),
+          { timeout: 3000 },
+        )
+        .toBe(0);
+      // The welcome state is measured before the seeded conversation below
+      // replaces it, so both operator-facing presentations are gated.
+      const welcomeResults = await new AxeBuilder({ page })
+        .withRules(["color-contrast"])
+        .analyze();
+      expect(welcomeResults.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+      // #270: the chat surface is theme-paired, so the dark run must measure
+      // the dark chat, not the old theme-invariant light panel. Seeding a
+      // mock conversation also surfaces what the welcome state never shows —
+      // user bubble, thinking panel, phase indicator, and the RCA/workflow
+      // cards the seeded payload renders. The message must avoid the mock's
+      // remediation triggers ("use " / "git-revert", a2a-mock.ts:87) so the
+      // investigation branch streams to its terminal cards. The plain agent
+      // bubble and CTA only render for workflow-only artifacts
+      // (AgentBubble.tsx); their token wiring is pinned at unit tier
+      // (theme-contrast.css.test.ts) rather than seeded here.
+      const composer = page.getByRole("textbox", { name: /type your message/i });
+      await composer.fill("why is the web frontend crashing?");
+      await composer.press("Enter");
+      // The mock investigation streams 13 steps at 300-600ms each (~6s), so
+      // the default 5s expect timeout would race the final artifact. The
+      // seeded payload carries both an RCA and workflow options, so the
+      // conversation's terminal presentation is the recommended workflow
+      // card (a2a-mock.ts decisionPayload) — the CTA branch only renders for
+      // workflow-only artifacts (AgentBubble.tsx).
+      await expect(page.getByTestId("workflow-card-git-revert-v2")).toBeVisible({ timeout: 20000 });
+      // The seeded messages carry their own .kn-fade-in entrance; settle
+      // again before measuring the resting conversation.
       await expect
         .poll(
           () =>
