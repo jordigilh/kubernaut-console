@@ -92,33 +92,70 @@ const denyPassword =
   "password";
 
 const readPanel = (page: Page) => page.locator(".kn-foundation-read");
+const registryRoot = (page: Page) => page.locator("[data-variant]");
+const retryButton = (page: Page) => page.getByRole("button", { name: "Retry Cluster registry read" });
 
 /**
- * Waits until the clusters registry read panel settles on `expected`,
- * using the page's own explicit retry affordance while the deployment's
- * fleet registry may still be syncing (typed 503 unavailable). Every
- * intermediate state is an honest typed state; the final assertion is
- * unchanged.
+ * Waits until the clusters registry read panel settles on `expected` —
+ * one bounded poll, never Playwright's default 5s window:
+ *
+ * - A freshly provisioned fleet registry may legitimately still be syncing:
+ *   AF fails such reads closed as the typed 503 unavailable envelope (a
+ *   distinct, tested state), and the page's explicit retry affordance is
+ *   the honest way to re-read. While `expected` is "ready", the poll
+ *   clicks the real retry button at most once per 5s interval — mirroring
+ *   upstream's bounded waitForConsoleClusterList poll
+ *   (kubernaut test/e2e/fleet/console_cluster_read_test.go, 2-minute
+ *   ceiling) — so a slow sync neither bursts AF with requests
+ *   (each read is an AU-2/AU-3 audit event) nor fails the run. The final
+ *   assertion is unchanged.
+ * - The transient `loading` state between a retry click and the refetch
+ *   outcome is an intermediate value the poll simply waits through; it
+ *   never terminates the wait.
+ * - Before App-level verification completes, ConsoleApp withholds the host
+ *   read and ClustersPage renders its fixture-backed branch — a legitimate
+ *   settled panel with data-variant="fixture" (state `ready` under fleet,
+ *   `unavailable` under local). Requiring data-variant="live" in the same
+ *   poll prevents that transient from satisfying (or shadowing) the real
+ *   read's state, so the full budget always covers the live read.
+ * - After an in-page route change (list ↔ detail), a URL assertion can
+ *   pass before React re-renders, and the panel still shows the previous
+ *   route's state (clusters-page.tsx renders `loading` only in the new
+ *   route's first commit, because the list/detail request kinds differ).
+ *   Passing the destination `screen` first gates on the registry root's
+ *   data-screen attribute, so the state poll observes the new route's own
+ *   read.
  */
-async function waitForClusterReadState(page: Page, expected: "ready" | "unavailable" | "forbidden" | "missing"): Promise<void> {
-  const deadline = Date.now() + CLUSTER_READ_TIMEOUT_MS;
-  // First settle out of the initial loading state with Playwright's own
-  // polling, then handle retryable-typed-unavailable via the real button.
+async function waitForClusterReadState(
+  page: Page,
+  expected: "ready" | "unavailable" | "forbidden" | "missing",
+  options: { screen?: "clusters.list" | "clusters.detail"; clickRetry?: boolean } = {},
+): Promise<void> {
+  const { screen, clickRetry = expected === "ready" } = options;
+  if (screen !== undefined) {
+    await expect
+      .poll(async () => registryRoot(page).getAttribute("data-screen"), { timeout: 30_000 })
+      .toBe(screen);
+  }
   await expect
     .poll(
-      async () => readPanel(page).getAttribute("data-read-state"),
-      { timeout: CLUSTER_READ_TIMEOUT_MS },
+      async () => {
+        if ((await registryRoot(page).getAttribute("data-variant")) !== "live") return "fixture-transient";
+        const state = await readPanel(page).getAttribute("data-read-state");
+        if (state === expected) return state;
+        // Bounded refetch while the deployment's registry syncs: the retry
+        // button is visible in exactly the unavailable live state, and a
+        // click mid-transition (loading) is skipped by the visibility probe.
+        if (clickRetry && state === "unavailable") {
+          if (await retryButton(page).isVisible().catch(() => false)) {
+            await retryButton(page).click().catch(() => {});
+          }
+        }
+        return state ?? "none";
+      },
+      { timeout: CLUSTER_READ_TIMEOUT_MS, intervals: [5_000] },
     )
-    .not.toBe("loading");
-  for (;;) {
-    const state = await readPanel(page).getAttribute("data-read-state");
-    if (state === expected) return;
-    if (state !== "unavailable" || Date.now() >= deadline) break;
-    const retry = page.getByRole("button", { name: "Retry Cluster registry read" });
-    await expect(retry).toBeVisible();
-    await retry.click();
-  }
-  await expect(readPanel(page)).toHaveAttribute("data-read-state", expected);
+    .toBe(expected);
 }
 
 test.describe("Clusters live fleet-registry read (#215)", () => {
@@ -194,7 +231,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
 
     await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
     await expect(page.locator("h1", { hasText: "Cluster context" })).toBeVisible();
-    await waitForClusterReadState(page, "ready");
+    await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
 
     // The EXACT registry record — drilled-in identity, its own bare-label
     // classification, and exactly one record's content, never another's.
@@ -240,8 +277,10 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
 
   test("renders the server-authoritative 403 as Access denied for a persona without the grant", async ({ browser }) => {
     // reader-user (console-remediation-reader) holds only the remediation-case
-    // reader grants, so AF's per-request SAR denies kubernaut_list_fleet_clusters:
-    // the typed 403 {state: forbidden} envelope is the authority (AC-6) and the
+    // reader grants in the fleet lane (and none at all in the local lane,
+    // where the qualification RBAC phase does not run), so in either topology
+    // AF's per-request SAR denies kubernaut_list_fleet_clusters: the typed
+    // 403 {state: forbidden} envelope is the authority (AC-6) and the
     // console's nav/access presentation never bypasses it. AF checks the
     // capability before the registry, so the denial holds in both lane topologies.
     const baseURL = process.env.LIVE_E2E_CONSOLE_URL ?? (process.env.CI ? "" : "https://kubernaut-console.local:8843");
@@ -255,21 +294,21 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
 
       // The lane's Keycloak login form (same journey as local-auth.setup):
       // a fresh, unauthenticated browser context must re-authenticate.
+      // waitFor (unlike isVisible, which ignores timeouts) makes this a real
+      // bounded wait for the redirected login page.
       const loginField = freshPage.locator("#username");
-      if (await loginField.isVisible({ timeout: 10_000 }).catch(() => false)) {
+      try {
+        await loginField.waitFor({ state: "visible", timeout: 30_000 });
         await loginField.fill(denyUsername);
         await freshPage.locator("#password").fill(denyPassword);
         await freshPage.locator("#kc-login").click();
+      } catch {
+        // Already at the console without a login form: fall through to the
+        // assertions — the forbidden read still proves the deny persona.
       }
       await expect(freshPage).toHaveURL(/\/clusters/, { timeout: 60_000 });
 
-      await expect
-        .poll(
-          async () => readPanel(freshPage).getAttribute("data-read-state"),
-          { timeout: CLUSTER_READ_TIMEOUT_MS },
-        )
-        .not.toBe("loading");
-      await expect(readPanel(freshPage)).toHaveAttribute("data-read-state", "forbidden");
+      await waitForClusterReadState(freshPage, "forbidden", { clickRetry: false });
       await expect(freshPage.getByText("Cluster registry read: Access denied")).toBeVisible();
 
       // No registry content whatsoever: the browser never receives records
@@ -282,13 +321,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       // login that silently resolved to sre-user would render ready instead.
       if (fleetMode) {
         await freshPage.goto(`/clusters/${fleetClusterId}`);
-        await expect
-          .poll(
-            async () => readPanel(freshPage).getAttribute("data-read-state"),
-            { timeout: CLUSTER_READ_TIMEOUT_MS },
-          )
-          .not.toBe("loading");
-        await expect(readPanel(freshPage)).toHaveAttribute("data-read-state", "forbidden");
+        await waitForClusterReadState(freshPage, "forbidden", { clickRetry: false });
         await expect(freshPage.getByText(/^Registry ID: /)).toHaveCount(0);
       }
     } finally {
@@ -308,28 +341,28 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // A local deployment runs no fleet registry: AF fails every console
     // cluster read closed as the typed 503 state-only unavailable envelope
     // ("fleet topology required") — the authoritative topology signal, and
-    // never fixture data (AC-5).
-    await expect
-      .poll(
-        async () => readPanel(page).getAttribute("data-read-state"),
-        { timeout: CLUSTER_READ_TIMEOUT_MS },
-      )
-      .not.toBe("loading");
-    await expect(readPanel(page)).toHaveAttribute("data-read-state", "unavailable");
+    // never fixture data (AC-5). The helper's data-variant="live" gate
+    // waits through the pre-verification fixture-backed transient, so the
+    // asserted unavailable is the live read's own state. No retry clicking
+    // here: unavailable is this test's expected terminal state and its
+    // request count is asserted below.
+    await waitForClusterReadState(page, "unavailable", { clickRetry: false });
     await expect(page.getByText("Cluster registry read: Unavailable")).toBeVisible();
     await expect(page.getByText(/^Registry ID: /)).toHaveCount(0);
     await expect(page.locator('[data-variant="live"]')).toBeVisible();
     await expect(page.locator('[data-fixture="true"]')).toHaveCount(0);
 
-    // The explicit retry affordance: a nano-refetch, and the failed read
+    // The explicit retry affordance: a nonce-refetch, and the failed read
     // stays failed — still unavailable, never a silent fallback. Clicking
     // it must issue a real second read of the same contract path.
     expect(listReads.length).toBe(1);
-    const retry = page.getByRole("button", { name: "Retry Cluster registry read" });
+    const retry = retryButton(page);
     await expect(retry).toBeVisible();
     await retry.click();
     await expect(page.locator(".kn-foundation-read")).toHaveAttribute("data-read-state", "unavailable");
-    expect(listReads.length).toBe(2);
+    await expect
+      .poll(async () => listReads.length, { timeout: 5_000 })
+      .toBe(2);
     for (const url of listReads) {
       expect(url, `clusters read must carry no query parameters: ${url}`).not.toContain("?");
     }
@@ -343,26 +376,28 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     await expect(page.locator("h1", { hasText: "Clusters" })).toBeVisible();
 
     // List → detail through the in-page affordance, then Back/Forward keep
-    // the #169 History-API semantics (each route re-reads honestly).
+    // the #169 History-API semantics (each route re-reads honestly). The
+    // screen gate in each wait pins the new route's own read, not a stale
+    // pre-transition panel.
     await page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` }).getByRole("button", { name: `Open cluster ${fleetClusterId}` }).click();
     await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
-    await waitForClusterReadState(page, "ready");
+    await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
     await expect(page.getByText(`Registry ID: ${fleetClusterId}`, { exact: true })).toBeVisible();
 
     await page.goBack();
     await expect(page).toHaveURL(/\/clusters$/);
-    await waitForClusterReadState(page, "ready");
+    await waitForClusterReadState(page, "ready", { screen: "clusters.list" });
     await expect(page.locator("h1", { hasText: "Clusters" })).toBeVisible();
 
     await page.goForward();
     await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
-    await waitForClusterReadState(page, "ready");
+    await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
     await expect(page.getByText(`Registry ID: ${fleetClusterId}`, { exact: true })).toBeVisible();
 
     // A direct deep link renders the drill-in record — never a fallback to
     // the list or another record.
     await page.goto("/clusters/prod-east");
-    await waitForClusterReadState(page, "ready");
+    await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
     await expect(page.locator("h1", { hasText: "Cluster context" })).toBeVisible();
     await expect(page.getByText("Classification: Unknown", { exact: true })).toBeVisible();
     await expect(page.getByText("Registry ID: prod-east", { exact: true })).toBeVisible();
@@ -370,6 +405,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // The detail's own back affordance navigates through the host router.
     await page.getByRole("button", { name: "Back to clusters" }).click();
     await expect(page).toHaveURL(/\/clusters$/);
+    await waitForClusterReadState(page, "ready", { screen: "clusters.list" });
     await expect(page.locator("h1", { hasText: "Clusters" })).toBeVisible();
 
     // Detail → /resources?cluster=: the honest managed-resources
@@ -377,7 +413,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // own read state and never invents one from this screen's data.
     await page.locator("li").filter({ hasText: `Registry ID: ${fleetClusterId}` }).getByRole("button", { name: `Open cluster ${fleetClusterId}` }).click();
     await expect(page).toHaveURL(new RegExp(`/clusters/${fleetClusterId}$`));
-    await waitForClusterReadState(page, "ready");
+    await waitForClusterReadState(page, "ready", { screen: "clusters.detail" });
     await page.getByRole("button", { name: `Open resources for ${fleetClusterId}` }).click();
     await expect(page).toHaveURL(new RegExp(`/resources\\?cluster=${fleetClusterId}$`));
     await expect(page.getByText(`Cluster filter: ${fleetClusterId}`, { exact: true })).toBeVisible();
