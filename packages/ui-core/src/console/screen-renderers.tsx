@@ -21,6 +21,7 @@ import { WorkflowsPage } from "./workflows-page";
 import { ClustersPage } from "./clusters-page";
 import { InvestigationsPage } from "./investigations-page";
 import type { InvestigationsReadService } from "./investigations-page";
+import type { WorkspaceConversationHost } from "../components/chat-surface";
 import type { ClustersReadOutcome, FleetClustersRequest } from "./clusters-read";
 import { ResourcesPage } from "./resources-page";
 import type { ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
@@ -104,6 +105,8 @@ export interface ConsoleScreenContext {
     read: InvestigationsReadService;
     /** Host SPA navigation (useConsoleRoute.navigate). */
     onNavigate?: (path: string) => void;
+    /** #238: host-owned qualified per-case conversation binding contract; absent ⇒ the honest note. */
+    conversation?: WorkspaceConversationHost;
   };
   /** #171 Overview host services. The screen mounts with the context and
    * composes the existing qualified reads: the recorded-work tile consumes
@@ -161,8 +164,10 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // #236: the workspace screen mounts only with the host-supplied
   // relationship read; without it the honest not-live-ready fallback
   // renders (the #171 fixture-fallback amendment covers list/case only).
+  // #238: the qualified conversation binding threads through the same
+  // investigations context; it gates the conversation region only.
   "investigations.workspace": (route, context) => context?.investigations?.read
-    ? <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context.investigations.read} />
+    ? <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context.investigations.read} conversation={context.investigations.conversation} />
     : undefined,
   // #171 Overview: the composition design — the recorded-work tile consumes
   // the same host investigations service (kubernaut#2763) the

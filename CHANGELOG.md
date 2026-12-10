@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Workspace conversation surface (#238, gated early landing):** the
+  `investigations.workspace` route can now present the interactive
+  conversation through the existing chat's shared owner/presenter — no
+  second chat. The chat's owner mounts above the console children (F7:
+  only the presenter is route-scoped); the presenter moves between the
+  `/chat` slot and the workspace conversation region through one
+  render-only swap that never sends, cancels, reconnects or disposes
+  operational work, and drafts survive the move within the page
+  lifetime. Presentation is gated on the host's **qualified per-case
+  scope binding** (the new `workspaceConversation` host seam, #168/#184):
+  absent binding, mismatched rrId, a non-ready chat surface or a live
+  conversation bound to another case all fail closed to the honest
+  #236 note or a distinct honest line. Today's host supplies no binding —
+  every deployment keeps rendering the honest not-live-ready note until
+  the qualified host contract (#184) supplies one: opening the gate in
+  the deployed console additionally requires wiring the binding input in
+  the standalone host (`App.tsx`) and a release; hosts already supplying
+  `workspaceConversation` need no console-side change. The `/chat` slot keeps the
+  chat's own D9 phase surfaces in every non-ready phase; the App-level
+  verification gate and N05 landing semantics are preserved; sign-out
+  and principal fences route through the chat's existing pipeline.
 - **Console Overview landing route (N05, route switch):** `/` is now the
   post-login landing route and mounts the operational Overview composed in
   #171; the chat has its own destination at `/chat`, still reachable in one

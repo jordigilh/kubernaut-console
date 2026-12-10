@@ -25,6 +25,33 @@ connected to the owner or host. Local production-path integration and browser
 evidence now exist; identity, deployed logout/source-change, transport-auth,
 semantic-projection and broader acceptance gates remain open.
 
+### #238 — workspace conversation surface (gated early landing)
+
+The one-canonical-full-workspace row moved from intent to wiring: the
+investigations.workspace route can now present the interactive
+conversation through the *existing* chat's shared owner/presenter — a
+presenter swap, never a second chat. The owner (`KubernautChat`'s
+`ScopedChatOwnerProvider`/`PageLifetimeChatOwnerProvider`) now sits above
+the console children; only the `ChatPresenter` is route-scoped and moves
+between the `/chat` slot and the workspace conversation region through
+one fail-closed gate: the host's qualified per-case scope binding
+(`workspaceConversation`, the G5 host contract owned by #168/#184).
+The gate is fail-closed in every direction — absent binding, mismatched
+rrId, unpopulated scope fields, a non-ready chat surface, or a live
+conversation bound to another case all render the honest #236 note or a
+distinct honest line; the only anomaly direction between the slot's
+read-free superset predicate and the workspace's full predicate is ZERO
+presenters, never two. Because no qualified host contract exists at
+runtime today, every deployment renders the honest not-live-ready note —
+that IS the truthful G1–G5 state, not a regression; opening the gate for
+the deployed console additionally requires the standalone host to wire
+its binding input and a release (the console-side `workspaceConversation`
+contract is unchanged — "no console reissue" applies only to hosts that
+already supply the seam's input). The G1–G5, SAFE-01 and
+INV/OWN gates otherwise REMAIN OPEN: per-investigation scoping of the
+conversation itself, reload/restart/cross-tab/no-replay qualification
+(#184) and the dock-layout decision are all unchanged.
+
 ### Page-memory owner and production-path evidence
 
 `PageLifetimeChatOwnerProvider` is an internal entry point used by

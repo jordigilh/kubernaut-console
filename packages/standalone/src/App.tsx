@@ -150,34 +150,43 @@ function App() {
     return <div role="alert">Unable to clear session storage. <button onClick={() => { storageReady = clearUnboundState(); setReady(storageReady); }}>Retry</button></div>;
   }
 
-  // Console #169/N05: the accepted shared shell owns production routing; the
-  // chat stays mounted at /chat through the host-owned slot with its existing
-  // auth, transport and session behavior unchanged (no iframe, no second
-  // transport). A view change is not cancellation, so the chat is hidden
-  // rather than unmounted on other routes.
-  const chat = chatMounted ? (
+  // #238: the console composes inside the chat's owner only after App-level
+  // verification succeeds (#163). Before that flip App renders ConsoleApp
+  // standalone — no chat node, no chat surface — so the existing N05/session
+  // guard shows the sign-in path on "/" and "/chat" and an unverified session
+  // never sees the Overview. After the flip, KubernautChat's shared owner
+  // (one McpClient, one stream, one draft) sits above the console children
+  // (F7: only the presenter is route-scoped); the remount matches the
+  // existing session-key remount discipline — the unverified instance holds
+  // no live state.
+  const consoleNode = (
     <ErrorBoundary>
-      <KubernautChat authProvider={sharedAuthProvider} config={config} />
+      <ConsoleApp
+        auditAdapter={auditAdapter}
+        clustersRead={clustersRead}
+        workflowsRead={workflowsRead}
+        resourcesRead={resourcesRead}
+        policyScopeRead={policyScopeRead}
+        policyContextRead={policyContextRead}
+        readAccessContext={readAccessContext}
+        investigationsRead={investigationsRead}
+        approvals={{
+          snapshot,
+          retry: () => session.retry(),
+          retryFence: () => session.retryFence(),
+        }}
+      />
     </ErrorBoundary>
-  ) : null;
+  );
+  if (!chatMounted) return consoleNode;
 
+  // #238: re-attempt the owner/provider subtree after a crash on a session
+  // change so degraded children never keep a stale approvals snapshot.
+  const lifecycleResetKey = snapshot.phase === "active" ? `active:${snapshot.generation}` : "unverified";
   return (
-    <ConsoleApp
-      chat={chat}
-      auditAdapter={auditAdapter}
-      clustersRead={clustersRead}
-      workflowsRead={workflowsRead}
-      resourcesRead={resourcesRead}
-      policyScopeRead={policyScopeRead}
-      policyContextRead={policyContextRead}
-      readAccessContext={readAccessContext}
-      investigationsRead={investigationsRead}
-      approvals={{
-        snapshot,
-        retry: () => session.retry(),
-        retryFence: () => session.retryFence(),
-      }}
-    />
+    <KubernautChat authProvider={sharedAuthProvider} config={config} lifecycleResetKey={lifecycleResetKey}>
+      {consoleNode}
+    </KubernautChat>
   );
 }
 
