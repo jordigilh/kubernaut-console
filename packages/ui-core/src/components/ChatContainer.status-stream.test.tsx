@@ -1223,6 +1223,11 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       expect(fetchCalls).toBe(1);
     });
     expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();
+    // CodeRabbit full review: the failed fetch's error is visible while
+    // unrecovered ...
+    await waitFor(() => {
+      expect(screen.getByText(/database is temporarily unavailable/i)).toBeInTheDocument();
+    });
 
     // Watchdog stays armed while exactly AwaitingApproval is observed with no
     // card; the next resync's replay re-runs the fetch effect against the
@@ -1236,6 +1241,10 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
     });
     await waitFor(() => {
       expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+    // ... and the recovered fetch clears exactly that error.
+    await waitFor(() => {
+      expect(screen.queryByText(/database is temporarily unavailable/i)).not.toBeInTheDocument();
     });
   });
 
@@ -1413,6 +1422,79 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
         expect.objectContaining({ rar_id: "rar-295-turn-2" }),
         expect.anything(),
       );
+    });
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-008 [console#295]: a chat-relayed AwaitingApproval phase echo (options-less, RCA-less decision message) does not disarm the watchdog", async () => {
+    // CodeRabbit full review: a chat status-update with rr_id + phase
+    // AwaitingApproval maps the agent message to phase "decision" for the
+    // current RR (useChat's rr_update handling) — no workflow options, no
+    // RCA, no rendered card. That message must NOT count as an interactive
+    // decision: disarming on it would silence the watchdog exactly when the
+    // status-side pickup still needs to run.
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Working..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-echo-001", phase: "AwaitingApproval", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      opts.onComplete?.();
+    });
+
+    let subscribeCalls = 0;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      subscribeCalls += 1;
+      if (subscribeCalls === 1) return new Promise(() => {});
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-echo" });
+    });
+
+    mockCallMcpTool.mockResolvedValue({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "rar-295-echo", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason: "Production approval required",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          },
+        }) }],
+      },
+    });
+
+    render(<ChatContainer />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+
+    // The chat phase echo landed (a decision-phase message exists for the
+    // RR) but only ONE subscription exists and no card is rendered yet.
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(1);
+
+    // The watchdog must stay armed: the resync re-subscribes, the replay
+    // delivers AwaitingApproval + approval_request_name, and the card
+    // renders — the exact incident recovery, driven by status-side pickup.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(mockCallMcpTool).toHaveBeenCalledWith(
+        "kubernaut_get_approval_request",
+        expect.objectContaining({ rar_id: "rar-295-echo" }),
+        expect.anything(),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
     });
   });
 });

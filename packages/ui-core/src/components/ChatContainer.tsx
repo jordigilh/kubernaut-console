@@ -148,23 +148,29 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     || (isTerminal && (statusPhase === undefined || statusConnection === "not_found"));
   const workflowActionTaken = workflowResolved || (hasWorkflowOptions && backendActedPastDecision);
   // #295: the rr-watchdog's interactive-shape gate. The autonomous
-  // kubernaut_remediate path has NO workflow options — selection happens
-  // without a pause — while every interactive mode parks on a
-  // workflow-selection decision message. Scope that shape to the CURRENT RR
-  // so a hybrid conversation (one interactive remediation done, then an
+  // kubernaut_remediate path produces no decision message at all —
+  // selection happens without a pause — while every interactive mode
+  // parks on a real decision. Scope that shape to the CURRENT RR so a
+  // hybrid conversation (one interactive remediation done, then an
   // autonomous "Fix ...") still arms the watchdog for the new RR; fail
   // closed (disarm) when an options-bearing decision message exists but
   // carries no rr_id to scope it by (legacy shapes).
-  const currentRrHasWorkflowOptions =
+  // #295 (CodeRabbit full review): disarm only on decisions that carry
+  // CONTENT — workflow options or an RCA. A workflow-selection decision has
+  // options; an escape-hatch/no-matching-workflows decision carries the
+  // investigation RCA/summary — both mean a human is reading a real
+  // decision and the watchdog has nothing left to pick up. A bare phase
+  // ECHO (a chat status-update with phase AwaitingApproval merely maps the
+  // agent message to phase "decision" via useChat's rr_update handling)
+  // has neither — and using it to disarm would silence the watchdog
+  // precisely when the approval still needs picking up. The autonomous
+  // kubernaut_remediate path produces no decision message at all, so it
+  // stays fully armed either way.
+  const currentRrDecisionHasContent =
     lastDecisionMessage?.rrId === effectiveRrId &&
-    (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0;
-  // #295 (review round): disarm on ANY decision message for the current RR,
-  // options-less included — an escape-hatch/no-matching-workflows decision
-  // ends in a terminal RR, and this watchdog has nothing left to pick up
-  // while the operator reads it. The autonomous kubernaut_remediate path
-  // never produces a decision message, so it stays fully armed.
-  const interactiveShapeBlocksWatchdog = currentRrHasWorkflowOptions
-    || (lastDecisionMessage !== undefined && lastDecisionMessage.rrId === effectiveRrId)
+    (lastDecisionMessage?.rca !== undefined ||
+      (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0);
+  const interactiveShapeBlocksWatchdog = currentRrDecisionHasContent
     || (hasWorkflowOptions && lastDecisionMessage !== undefined && lastDecisionMessage.rrId === undefined);
   // #295: an approval card already rendered for this RR (either path — SSE
   // approval_request event or the status-replay fetch below). An rrId-less
@@ -313,6 +319,10 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
 
   const [approvalDenied, setApprovalDenied] = useState(false);
   const approvalFetchedRef = useRef<string | null>(null);
+  // #295 (CodeRabbit full review): the error message the last failed
+  // kubernaut_get_approval_request set, so a recovered retry clears exactly
+  // that message (see the fetch effect's success path).
+  const lastRarFetchErrorRef = useRef<string | null>(null);
   // kubernaut#2760 (DD-AF-018): the review_token returned by
   // kubernaut_get_approval_request when the card was rendered. Every
   // kubernaut_approve decision must name the reviewed instance and
@@ -327,6 +337,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       // The unsent draft intentionally survives a successful reset — pinned
       // by IT-CONSOLE-170-004 (the retry flow depends on it).
       approvalFetchedRef.current = null;
+      lastRarFetchErrorRef.current = null;
       approvalReviewTokensRef.current = {};
       setApprovalDenied(false);
       setCancellingInvestigation(false);
@@ -374,6 +385,10 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
           // #295: a transient backend/validation error must not latch the
           // fetch — clear so the next replayed AwaitingApproval retries it.
           approvalFetchedRef.current = null;
+          // CodeRabbit full review: remember the message so a RECOVERED
+          // fetch can clear exactly this error (a functional update keeps
+          // any newer operation's error intact).
+          lastRarFetchErrorRef.current = res.error.message;
           setError(res.error.message);
         }
         return;
@@ -382,6 +397,14 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       const approvalData = toApprovalRequest(parsed, rarName);
       if (approvalData.reviewToken) {
         approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+      }
+      // CodeRabbit full review: a recovered fetch clears exactly the error
+      // its own previous failed attempt set — a functional update preserves
+      // any newer operation's different error.
+      const recoveredError = lastRarFetchErrorRef.current;
+      if (recoveredError !== null) {
+        lastRarFetchErrorRef.current = null;
+        setError((prev) => (prev === recoveredError ? null : prev));
       }
       setMessages((prev) => {
         // #115: converge onto the same message the chat SSE artifact stream
