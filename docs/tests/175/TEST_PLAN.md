@@ -46,7 +46,14 @@ Matrix dimensions and the surfaces they qualify:
    RCA/workflow cards are measured, not just the welcome state. The plain
    agent bubble and CTA render only for workflow-only artifacts, so their
    token wiring is additionally pinned at unit tier
-   (`theme-contrast.css.test.ts`).
+   (`theme-contrast.css.test.ts`). Since #293 the three chat surfaces
+   whose colors lived in TSX inline styles (connection-loss status
+   banners, thinking-panel dots/timestamps, copy popover) are tokenized on
+   the same paired blocks; 030 measures the thinking panel its seeded
+   conversation renders, while the banners and popover are unreachable by
+   030 without behavior fixtures (forced connection loss, a click) — out
+   of theming-only scope — so their wiring is pinned at unit tier there
+   too.
    Forced-colors (Windows High Contrast) emulation keeps
    primary content and controls rendered with a visible, non-blank computed
    style (031); status/meaning is never conveyed by color alone

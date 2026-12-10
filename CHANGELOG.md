@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Workspace conversation surface (#238, gated early landing):** the
+  `investigations.workspace` route can now present the interactive
+  conversation through the existing chat's shared owner/presenter — no
+  second chat. The chat's owner mounts above the console children (F7:
+  only the presenter is route-scoped); the presenter moves between the
+  `/chat` slot and the workspace conversation region through one
+  render-only swap that never sends, cancels, reconnects or disposes
+  operational work, and drafts survive the move within the page
+  lifetime. Presentation is gated on the host's **qualified per-case
+  scope binding** (the new `workspaceConversation` host seam, #168/#184):
+  absent binding, mismatched rrId, a non-ready chat surface or a live
+  conversation bound to another case all fail closed to the honest
+  #236 note or a distinct honest line. Today's host supplies no binding —
+  every deployment keeps rendering the honest not-live-ready note until
+  the qualified host contract (#184) supplies one: opening the gate in
+  the deployed console additionally requires wiring the binding input in
+  the standalone host (`App.tsx`) and a release; hosts already supplying
+  `workspaceConversation` need no console-side change. The `/chat` slot keeps the
+  chat's own D9 phase surfaces in every non-ready phase; the App-level
+  verification gate and N05 landing semantics are preserved; sign-out
+  and principal fences route through the chat's existing pipeline.
 - **Console Overview landing route (N05, route switch):** `/` is now the
   post-login landing route and mounts the operational Overview composed in
   #171; the chat has its own destination at `/chat`, still reachable in one
@@ -54,6 +75,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   175-030` now seeds a mock conversation so bubbles, thinking panel and
   cards are contrast-measured in both themes, closing the #175 scope limit
   recorded in `docs/tests/175/TEST_PLAN.md`.
+- **Chat inline-style tokenization (#293):** the three chat surfaces whose
+  colors lived in TSX inline styles — out of reach of #270's CSS-only
+  cascade for literals — now read paired `--kn-chat-*` theme tokens, so
+  they follow the shell's light/dark theme like the rest of the chat. The
+  connection-loss status banners render on the theme-invariant teal header
+  where their old bare colors were sub-AA in *both* themes
+  (`#fef08a` 3.89:1, `#fecaca` 3.13:1 on `#00838F`); they render as small
+  status pills whose warning/danger ink meets WCAG 1.4.3 AA in both themes
+  (6.37/5.91:1 light, 9.09/8.48:1 dark). `role="status"` is unchanged and
+  the reconnecting banners still pulse every 2s — but on a new decorative
+  glow-ring keyframe (`kn-status-pill-pulse`, paired
+  `--kn-chat-status-warning-glow` token) instead of the opacity-based
+  `kn-pulse`: CSS opacity at its 0.5 keyframe composites pill text and
+  background onto the teal header, dropping mid-cycle contrast to
+  ~3.07:1, so the AA values now hold through the entire animation cycle
+  (CodeRabbit review finding). ThinkingPanel's typing dots, elapsed time and
+  tool-call code read `--kn-chat-accent-strong`/`--kn-chat-text-dim`
+  (dot ink ≥4.5:1 non-text target, dim ink ≥4.9:1 on every surface,
+  including standalone Storybook renders that previously fell back to the
+  legacy 2.45:1 dim value). The investigation-context copy popover reads
+  the themed surface/ink/edge tokens plus a new paired
+  `--kn-chat-tooltip-shadow` (the old fixed 15% shadow is invisible on the
+  dark canvas), letting #270's `--kn-text-primary` CSS pin be removed.
+  Banners and popover are unreachable by the E2E-CONSOLE-175-030 gate
+  without behavior fixtures, so their token wiring is pinned at unit tier
+  (`theme-contrast.css.test.ts`); the gate keeps proving the token
+  machinery and the thinking panel rendered in both themes. Control
+  objectives: FedRAMP AC-6/AC-12 presentation adjuncts (Section 508),
+  SOC 2 CC6.1, OWASP ASVS V14.1 — scoped engineering evidence, not a
+  certification.
 - **Breaking (console reads, #263 / DD-AF-022 v2 / kubernaut#2796):** local-mode
   managed-resources and policy-scope reads no longer send `cluster_id=local` —
   the parameter is omitted entirely (the hub cluster has no name). `cluster_id`

@@ -16,6 +16,7 @@ import { useEffect, useRef, useState, Fragment } from "react";
 import {
   ConsoleShell,
   ConsoleRouteNotFound,
+  ErrorBoundary,
   NotLiveReadyScreen,
   consoleScreenRenderers,
   formatConsoleRoute,
@@ -26,6 +27,8 @@ import {
   plainClick,
   ApprovalsPage,
   ApprovalReviewPage,
+  slotSuppressesPresenter,
+  useChatSurface,
   type ApprovalsSessionSnapshot,
   type AuditLifecycleAdapter,
   type ChatSlot,
@@ -42,6 +45,7 @@ import {
   type ResourcesRequest,
   type Topology,
   type WorkflowsReadAdapter,
+  type WorkspaceConversationHost,
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
 import type { InvestigationsReadService } from "@kubernaut/ui-core";
@@ -83,8 +87,10 @@ export function ConsoleApp({
   readAccessContext,
   approvals,
   investigationsRead,
+  workspaceConversation,
 }: {
-  chat: ChatSlot;
+  /** Host-supplied chat node (plain slot form); absent in children-composition hosts (#238). */
+  chat?: ChatSlot;
   access?: readonly NavigationId[];
   topology?: Topology;
   /** Host-supplied live kubernaut#2749 audit lifecycle read; absent ⇒ not-live-ready. */
@@ -107,6 +113,8 @@ export function ConsoleApp({
   approvals?: ApprovalsSessionProps;
   /** Host-supplied live investigation reads (#171); absent ⇒ the synthetic-labeled fallback. */
   investigationsRead?: InvestigationsReadService;
+  /** #238: host-owned qualified per-case conversation binding contract; absent ⇒ honest note. */
+  workspaceConversation?: WorkspaceConversationHost;
 }) {
   const { route, location, navigate } = useConsoleRoute();
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -125,12 +133,6 @@ export function ConsoleApp({
   }, [currentPath]);
 
   const isChat = route?.screenId === "chat";
-  // N05: "/" is the Overview landing. Before App-level verification the chat
-  // slot is empty, and the landing route must not render the Overview (an
-  // unverified session trusts no read): the visitor gets the session surface
-  // with its sign-in path — the same surface the chat's own /chat destination
-  // shows while unverified.
-  const isLanding = route?.screenId === "overview";
   const section = route ? sectionForScreen(route.screenId) : undefined;
   // #249 (resolving the CodeRabbit major from #246): the cross-screen
   // session fence is two layers, applied uniformly. Layer 1: every live
@@ -164,6 +166,48 @@ export function ConsoleApp({
   const authVerified = snapshot === undefined
     || snapshot.phase === "active"
     || (snapshot.phase === "fenced" && !snapshot.causes.has("auth"));
+
+  // N05: "/" is the Overview landing. Before App-level verification the chat
+  // slot is empty, and the landing route must not render the Overview (an
+  // unverified session trusts no read): the visitor gets the session surface
+  // with its sign-in path — the same surface the chat's own /chat destination
+  // shows while unverified.
+  const isLanding = route?.screenId === "overview";
+
+  // #238: the conversation slot — the plain chat-node form first (today's
+  // behavior for stub-slot hosts), then the surface-context form for
+  // children-composition hosts. Non-ready phases render the chat's own
+  // extracted D9 phase surfaces; exactly one presenter may ever be
+  // mounted, because the slot's read-free superset can only suppress
+  // more than the workspace (zero presenters on an anomaly, never two).
+  const chatSurface = useChatSurface();
+  // #249 layer 2: an unverified session withdraws the workspace
+  // conversation binding like every other host-injected live source. The
+  // binding is ALSO withdrawn whenever a plain chat node owns the slot
+  // (review MINOR-1): a host passing both a node AND children composition
+  // must never get a second presenter in the workspace region — the region
+  // fails closed and the node stays the single conversation surface.
+  const liveWorkspaceConversation = chat == null && authVerified ? workspaceConversation : undefined;
+  const workspaceRrId = route !== null && route.screenId === "investigations.workspace" ? route.params.rrId : undefined;
+  const workspaceBinding = workspaceRrId !== undefined && liveWorkspaceConversation
+    ? liveWorkspaceConversation.resolveBinding(workspaceRrId)
+    : undefined;
+  const slotSuppressed = chat == null && chatSurface !== null
+    ? slotSuppressesPresenter({ rrId: workspaceRrId, surface: chatSurface, binding: workspaceBinding })
+    : false;
+  const slotContent = chat != null
+    ? chat
+    : chatSurface !== null && !slotSuppressed
+      ? (chatSurface.phase === "ready" && chatSurface.Presenter
+        ? <chatSurface.Presenter />
+        : <chatSurface.Surface phase={chatSurface.phase} error={chatSurface.error} onRetry={chatSurface.retry} />)
+      : null;
+  // Content presence — the session-surface branch applies only when the
+  // slot has nothing at all to render: no chat node (or null) AND no host
+  // chat surface whatsoever. In children composition every phase supplies
+  // a surface (presenter or D9 phase surface), so /chat exclusivity (D14)
+  // and the verified N05 landing survive both slot forms.
+  const slotHasContent = chat != null || chatSurface !== null;
   // The focused route container is labelled by the screen it renders, so a
   // route change announces the destination rather than a generic label.
   const routeLabel = route === null
@@ -216,13 +260,16 @@ export function ConsoleApp({
         aria-label={routeLabel}
         className="kn-console-route"
       >
-        {/* The chat stays mounted; hiding a view is not cancellation (O02). */}
+        {/* The chat stays mounted; hiding a view is not cancellation (O02).
+            #238: only the presenter is route-scoped — it moves between this
+            slot and the workspace conversation region; the shared owner above
+            is never disposed and the move is render-only. */}
         <div className="kn-console-chat" hidden={isChat ? undefined : true}>
-          {chat}
+          <ErrorBoundary>{slotContent}</ErrorBoundary>
         </div>
         {route === null ? (
           <ConsoleRouteNotFound />
-        ) : (isChat || isLanding) && !chat ? (
+        ) : (isChat || isLanding) && !slotHasContent ? (
           // #163/N05: the chat mounts only after App-level verification; a
           // signed-out visitor on the landing route or the chat's own /chat
           // destination still gets the session surface with its sign-in path
@@ -261,7 +308,7 @@ export function ConsoleApp({
                   readPlatformSettings: authVerified ? readPlatformSettings : undefined,
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
-                investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate } : undefined,
+                investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate, conversation: liveWorkspaceConversation } : undefined,
                 // #171 Overview (composition design): the recorded-work tile
                 // consumes the same host investigations service the
                 // /investigations screens use — including its service-level

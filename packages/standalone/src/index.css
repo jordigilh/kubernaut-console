@@ -12,3 +12,11 @@
 .kn-console-chat { display: flex; height: calc(100vh - 4.75rem); align-items: center; justify-content: center; }
 .kn-console-chat > * { height: 100%; width: 100%; max-width: 820px; max-height: 750px; }
 .kn-console-chat[hidden] { display: none; }
+
+/* #238: the workspace conversation region — the presenter's height context
+ * inside the workspace view (the slot's max-height sizing carries here).
+ * The presenter keeps its embedded identity header by accepted decision
+ * (A24/B12, gated landing): the presenter's own <h1> is the conversation's
+ * title nested under the screen's heading, not a second page heading. */
+.kn-inv-workspace-conversation { display: flex; justify-content: center; margin-top: 1rem; }
+.kn-inv-workspace-conversation > .kn-chat { height: 70vh; width: 100%; max-width: 820px; }
