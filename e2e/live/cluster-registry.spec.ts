@@ -353,7 +353,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // waits through the pre-verification fixture-backed transient, so the
     // asserted unavailable is the live read's own state. No retry clicking
     // here: unavailable is this test's expected terminal state and its
-    // request count is asserted below.
+    // retry-refetch is asserted below.
     await waitForClusterReadState(page, "unavailable", { clickRetry: false });
     await expect(page.getByText("Cluster registry read: Unavailable")).toBeVisible();
     await expect(page.getByText(/^Registry ID: /)).toHaveCount(0);
@@ -362,15 +362,19 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
 
     // The explicit retry affordance: a nonce-refetch, and the failed read
     // stays failed — still unavailable, never a silent fallback. Clicking
-    // it must issue a real second read of the same contract path.
-    expect(listReads.length).toBe(1);
+    // it must issue a real re-read of the same contract path. The count is
+    // snapshot-relative, not absolute: the App-level verification
+    // lifecycle legitimately remounts live screens when the session key
+    // settles (unverified → active generation), so the first settled
+    // unavailable can already carry several honest reads.
+    const readsBeforeRetry = listReads.length;
     const retry = retryButton(page);
     await expect(retry).toBeVisible();
     await retry.click();
     await expect(page.locator(".kn-foundation-read")).toHaveAttribute("data-read-state", "unavailable");
     await expect
       .poll(async () => listReads.length, { timeout: 5_000 })
-      .toBe(2);
+      .toBeGreaterThan(readsBeforeRetry);
     for (const url of listReads) {
       expect(url, `clusters read must carry no query parameters: ${url}`).not.toContain("?");
     }
