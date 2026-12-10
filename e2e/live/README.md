@@ -144,3 +144,4 @@ realm. Override the preserved-harness values when its cluster differs. This harn
 | `full-remediation-lifecycle.spec.ts` | Investigation through real Job execution and verification |
 | `autonomous-fix.spec.ts` | Autonomous `kubernaut_remediate` through execution and verification |
 | `full-remediation-default-regression.spec.ts` | Plain-investigate workflow auto-discovery |
+| `cluster-registry.spec.ts` | #215: Clusters fleet-registry live read — list/detail identity, bare-label classification, server-authoritative 403, 404 no-fallback, local 503 gate, history semantics |

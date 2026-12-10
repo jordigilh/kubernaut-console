@@ -1,4 +1,10 @@
 {
   "schemaVersion": 1,
-  "allowed": []
+  "allowed": [
+    "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders the registry list with bare-label classification, honest provenance and no health inference (authorized persona)",
+    "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders the exact registry record with the explicitly-unassessed operational set on fleet detail",
+    "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders the 404 not-found envelope as Missing and never falls back",
+    "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders the typed 503 fleet-only gate as Unavailable with an explicit retry affordance (local deployment)",
+    "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders browser history semantics across list, detail, direct links and the filtered-resources destination"
+  ]
 }
