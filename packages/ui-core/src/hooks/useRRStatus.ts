@@ -21,6 +21,33 @@ export interface UseRRStatusResult {
    * callers gating decision controls need this observed-progression signal.
    */
   sawExecutionPhase: boolean;
+  /**
+   * #295: true when the backend answered every subscribe attempt for this RR
+   * with rr_not_found BEFORE any phase was ever delivered. This is
+   * indistinguishable from an RR-visibility race (the status subscription can
+   * legitimately race the RR's own creation/registration), so unlike a
+   * connected not_found it does NOT permanently settle the hook: the owner's
+   * rr-watchdog keeps calling resync() to retry it, bounded by its own
+   * deadline. Tier-1 semantics are unchanged — isTerminal/isTerminal state is
+   * exactly as before; this flag merely lets the watchdog re-arm against the
+   * latch.
+   */
+  neverConnectedNotFound: boolean;
+  /**
+   * #295: abort the current status subscription (if any) and open a fresh
+   * one. The autonomous kubernaut_remediate path can race the backend's
+   * AwaitingApproval transition by ~300ms (the confirmation reply closing the
+   * chat stream is the earliest moment the browser knows the rr_id), and a
+   * subscription that died or never connected fails SILENTLY (handleError
+   * only records state once a phase was delivered). The backend replays the
+   * RR's current phase + approval_request_name on EVERY subscribe, so each
+   * resync re-delivers everything the AwaitingApproval fallback chain needs
+   * (kubernaut pkg/apifrontend/handler/status_handler.go writeStatusUpdate on
+   * handleSubscribe). No-op when there is no rrId, in USE_MOCK builds, or
+   * when the RR is genuinely terminal — except a never-connected not_found
+   * latch, which resync clears so the retry can proceed.
+   */
+  resync: () => void;
 }
 
 const EXECUTION_PHASES: Set<RRPhase> = new Set(["AwaitingApproval", "Executing", "Verifying"]);
@@ -37,6 +64,17 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
   // PR #286: RR A's AwaitingApproval disabled RR B's fresh decision card,
   // and WorkflowCards latches `executed` from actionTaken on mount).
   const [executionObserved, setExecutionObserved] = useState<{ rrId?: string; value: boolean }>({ value: false });
+  // #295: bumping this nonce tears down and re-opens the status subscription
+  // (the effect cleanup aborts the controller; the re-run re-subscribes).
+  const [resyncNonce, setResyncNonce] = useState(0);
+  // #295: mirror of neverConnectedNotFoundRef for render — the hook must not
+  // read refs during render (react-hooks/refs), and consumers need the
+  // latch to re-render the owner's watchdog gate. Kept in lockstep with the
+  // ref in each writer/clearer below.
+  const [neverConnectedNotFound, setNeverConnectedNotFound] = useState(false);
+  // #295: every subscribe attempt answered rr_not_found before any phase was
+  // delivered — see UseRRStatusResult.neverConnectedNotFound.
+  const neverConnectedNotFoundRef = useRef(false);
   const rrIdRef = useRef<string | undefined>(undefined);
   useEffect(() => { rrIdRef.current = rrId; }, [rrId]);
   const sawExecutionPhase = executionObserved.value && executionObserved.rrId === rrId;
@@ -44,6 +82,24 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
   const prevRrIdRef = useRef<string | undefined>(undefined);
   const terminalRef = useRef(false);
   const everConnectedRef = useRef(false);
+  // #295: resync is ref-only + setState, so a stable identity never
+  // tangentially re-triggers the subscribe effect or owner effects.
+  const resync = useCallback(() => {
+    if (!rrIdRef.current || USE_MOCK) return;
+    if (terminalRef.current && !neverConnectedNotFoundRef.current) return;
+    if (neverConnectedNotFoundRef.current) {
+      // Clear the pre-connect not_found latch (refs synchronously — the
+      // subscribe effect's terminalRef guard runs before the state flush —
+      // plus the state so owner consumers of isTerminal re-converge). A
+      // STILL-missing RR just re-latches on the next not_found; retries are
+      // bounded by the owner's watchdog deadline.
+      neverConnectedNotFoundRef.current = false;
+      setNeverConnectedNotFound(false);
+      terminalRef.current = false;
+      setIsTerminal(false);
+    }
+    setResyncNonce((nonce) => nonce + 1);
+  }, []);
   const configCtx = useContext(ConfigContext);
   const authCtx = useContext(AuthContext);
   const lifecycle = authCtx?.lifecycle;
@@ -82,6 +138,13 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
     if (!(lifecycle?.isCurrent() ?? true)) return;
     if (everConnectedRef.current) {
       setStatusConnection("not_found");
+    } else {
+      // #295: not a single phase was ever delivered — this is
+      // indistinguishable from the subscribe racing the RR's own creation.
+      // Record it for the owner's watchdog (resync clears it); the terminal
+      // treatment below is unchanged (#286 / Tier-1 semantics).
+      neverConnectedNotFoundRef.current = true;
+      setNeverConnectedNotFound(true);
     }
     setIsTerminal(true);
     terminalRef.current = true;
@@ -109,6 +172,8 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
       setExecutionObserved({ value: false });
       terminalRef.current = false;
       everConnectedRef.current = false;
+      neverConnectedNotFoundRef.current = false;
+      setNeverConnectedNotFound(false);
     }
     prevRrIdRef.current = rrId;
 
@@ -153,9 +218,9 @@ export function useRRStatus(rrId: string | undefined): UseRRStatusResult {
     return () => {
       controller.abort();
     };
-  }, [rrId, handlePhaseChange, handleError, handleTerminal, handleNotFound, handleReconnecting, configCtx, authCtx, lifecycle]);
+  }, [rrId, resyncNonce, handlePhaseChange, handleError, handleTerminal, handleNotFound, handleReconnecting, configCtx, authCtx, lifecycle]);
 
-  return { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase };
+  return { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase, neverConnectedNotFound, resync };
 }
 
 async function mockStatusStream(

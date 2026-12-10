@@ -55,6 +55,25 @@ interface ChatOwnerHistory {
 
 const RESTORED_READ_ONLY_ERROR = "This conversation was restored from this browser and is read-only. Send a message to reconnect first.";
 
+// #295 (autonomous approval-pickup race, e2e-live run 48421450723): the
+// autonomous kubernaut_remediate chat turn ends ~300ms after the RR's
+// AwaitingApproval transition — the confirmation reply that carries the rr_id
+// is the earliest moment the browser can open its /a2a/status subscription,
+// so pickup correctness must not depend on sub-second ordering. If that
+// subscription misses the transition, dies, or never connects, it fails
+// SILENTLY (useRRStatus's handleError only records state once a phase was
+// delivered) and the RR sat at AwaitingApproval for the full 420s with zero
+// kubernaut_get_approval_request calls. The backend replays the RR's current
+// phase + approval_request_name on EVERY subscribe, so a bounded periodic
+// resync converts any missed/died/never-connected subscription into a
+// self-healing one. 30s matches the backend's own approval-notification
+// re-delivery cadence; the watchdog only runs while a live rr_id exists, no
+// approval/decision has rendered for it yet, and only until the first
+// healthy observation or the per-RR deadline below.
+export const APPROVAL_RESYNC_INTERVAL_MS = 30_000;
+/** Per-RR bound for the resync watchdog: stops even if nothing ever lands. */
+export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
+
 function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? "");
   const getDraft = useCallback(() => draftRef.current, []);
@@ -69,7 +88,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   // D10: only rrIds observed on the live stream may drive status, approval
   // fetch and the session-reset effect; restored rrIds are presentation-only.
   const effectiveRrId = investigationEngaged && isLiveRrId(rrId) ? rrId : undefined;
-  const { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase } = useRRStatus(effectiveRrId);
+  const { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase, neverConnectedNotFound, resync } = useRRStatus(effectiveRrId);
   const lastAgentPhase = messages.findLast(m => m.role === "agent" && m.phase)?.phase;
   const chatPhase = currentPhase ?? lastAgentPhase;
   const statusMapped = statusPhase ? PHASE_MAP[statusPhase] : undefined;
@@ -128,6 +147,45 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     // server-side error.
     || (isTerminal && (statusPhase === undefined || statusConnection === "not_found"));
   const workflowActionTaken = workflowResolved || (hasWorkflowOptions && backendActedPastDecision);
+  // #295: the rr-watchdog's interactive-shape gate. The autonomous
+  // kubernaut_remediate path has NO workflow options — selection happens
+  // without a pause — while every interactive mode parks on a
+  // workflow-selection decision message. Scope that shape to the CURRENT RR
+  // so a hybrid conversation (one interactive remediation done, then an
+  // autonomous "Fix ...") still arms the watchdog for the new RR; fail
+  // closed (disarm) when an options-bearing decision message exists but
+  // carries no rr_id to scope it by (legacy shapes).
+  const currentRrHasWorkflowOptions =
+    lastDecisionMessage?.rrId === effectiveRrId &&
+    (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0;
+  // #295 (review round): disarm on ANY decision message for the current RR,
+  // options-less included — an escape-hatch/no-matching-workflows decision
+  // ends in a terminal RR, and this watchdog has nothing left to pick up
+  // while the operator reads it. The autonomous kubernaut_remediate path
+  // never produces a decision message, so it stays fully armed.
+  const interactiveShapeBlocksWatchdog = currentRrHasWorkflowOptions
+    || (lastDecisionMessage !== undefined && lastDecisionMessage.rrId === effectiveRrId)
+    || (hasWorkflowOptions && lastDecisionMessage !== undefined && lastDecisionMessage.rrId === undefined);
+  // #295: an approval card already rendered for this RR (either path — SSE
+  // approval_request event or the status-replay fetch below). An rrId-less
+  // message carrying an approvalRequest also counts — the SSE merge target
+  // only lacks rrId when no rr_update/artifact event hit it — but only when
+  // it belongs to the CURRENT turn (at/after the last user message), so a
+  // stale rrId-less card from a prior live turn cannot false-disarm this
+  // turn's watchdog (review round 2: the fetch-path convergence cannot
+  // rescue a disarm, since it needs the very AwaitingApproval replay the
+  // disarm prevents).
+  const hasRenderedApproval = useMemo(() => {
+    if (effectiveRrId === undefined) return false;
+    let lastUserIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "user") { lastUserIdx = i; break; }
+    }
+    return messages.some((m, i) =>
+      m.role === "agent" && m.approvalRequest !== undefined &&
+      (m.rrId === effectiveRrId || (m.rrId === undefined && i >= lastUserIdx)),
+    );
+  }, [messages, effectiveRrId]);
   const alertName = messages.findLast(m => m.role === "agent" && m.alertName)?.alertName
     ?? lastRca?.signalName
     ?? (statusMetadata?.alert_name as string | undefined)
@@ -294,15 +352,28 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     const conversationGeneration = getConversationGeneration();
 
     callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions).then((res) => {
-      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      // #295: a stale result means the backend incarnation changed mid-read —
+      // the RR/RAR survive the restart and this conversation is still live,
+      // so unlock the latch: the next replayed AwaitingApproval (watchdog
+      // resync or a later transition) retries the fetch.
+      if (isStaleMcpResult(res)) {
+        approvalFetchedRef.current = null;
+        return;
+      }
+      if (!(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
       if (res.error) {
         // #57: a permission gap and a backend bad-request/validation error both
         // arrive as the same generic isError shape — branch on AF's stable
         // "permission denied" prefix so a backend bug doesn't get mistaken for
         // (and reported as) an access-control problem.
         if (isPermissionDeniedError(res.error)) {
+          // Deterministic in-session (RBAC): latch and show the denied card;
+          // approvalDenied also disarms the #295 watchdog.
           setApprovalDenied(true);
         } else {
+          // #295: a transient backend/validation error must not latch the
+          // fetch — clear so the next replayed AwaitingApproval retries it.
+          approvalFetchedRef.current = null;
           setError(res.error.message);
         }
         return;
@@ -381,7 +452,15 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
     const rrIdChanged = prevEffectiveRrIdRef.current !== effectiveRrId;
     prevEffectiveRrIdRef.current = effectiveRrId;
     if (rrIdChanged) return;
-    if (isTerminal && effectiveRrId && !sessionResetRef.current.has(effectiveRrId)) {
+    // #295: a pre-connect rr_not_found (neverConnectedNotFound) is a
+    // visibility race, not a genuine terminal — it must never consume the
+    // one-shot reset, queue an "unknown"-phase deferred context, or rotate
+    // the conversation context; the rr-watchdog retries it, and every retry
+    // that re-latches would otherwise repeat the whole reset body (context
+    // churn + stacked deferred-context blocks in the next sent message).
+    // A genuine terminal never has the latch set (a phase was delivered
+    // first), so its reset is unaffected.
+    if (isTerminal && !neverConnectedNotFound && effectiveRrId && !sessionResetRef.current.has(effectiveRrId)) {
       sessionResetRef.current.add(effectiveRrId);
       const meta = statusMetadata ?? {};
       addPendingContext(buildDeferredContext(effectiveRrId, statusPhase ?? "unknown", {
@@ -391,7 +470,85 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       }));
       resetContext();
     }
-  }, [isTerminal, effectiveRrId, statusPhase, statusMetadata, addPendingContext, resetContext]);
+  }, [isTerminal, effectiveRrId, statusPhase, statusMetadata, addPendingContext, resetContext, neverConnectedNotFound]);
+
+  // #295 rr-watchdog (see APPROVAL_RESYNC_INTERVAL_MS's comment): while an
+  // autonomous-path rr_id is live, the chat stream has closed, and nothing
+  // (no approval card, no denied card, no workflow-selection decision for
+  // this RR) has yet come of it, periodically resync the status
+  // subscription. Each resync replays the backend's current RR phase + (at
+  // AwaitingApproval) approval_request_name, so the existing fetch effect
+  // above renders the card — the whole point is to remove the sub-second
+  // pickup-ordering dependence of the confirmation-reply → /a2a/status →
+  // AwaitingApproval-fallback chain.
+  // Arms through a pre-connect not_found latch too ((!isTerminal ||
+  // neverConnectedNotFound) — an RR-visibility race must not permanently
+  // kill the autonomous path) and stays armed while exactly AwaitingApproval
+  // is observed with no card yet (covers a transiently-failed RAR fetch
+  // after its #295 latch-clear). Everything else disarms it: a rendered
+  // card, a permission-denied card, an interactive or escape-hatch decision
+  // message for this RR, an execution/verifying phase, or a genuine
+  // terminal RR. The terminal-reset effect above is gated OFF the
+  // never-connected latch (it is not a genuine terminal, so it never
+  // consumes the one-shot reset, queues a deferred context, or rotates the
+  // conversation id); the tick's sessionResetRef.delete below is legacy
+  // belt-and-suspenders for that same entry.
+  const watchdogStartedAtRef = useRef<{ rrId?: string; startedAt: number }>({ startedAt: 0 });
+  const prevWatchdogRrIdRef = useRef<string | undefined>(effectiveRrId);
+  // #295: read-only mirror for the tick's diagnostic log — keeps
+  // statusConnection OUT of the interval effect deps (a reconnect flip
+  // around each resync must not tear down and restart the countdown).
+  const statusConnectionRef = useRef(statusConnection);
+  useEffect(() => {
+    statusConnectionRef.current = statusConnection;
+  }, [statusConnection]);
+  useEffect(() => {
+    // #295: per-RR reset — approvalDenied from a previous RR's fetch must
+    // not disarm this RR's watchdog, and the deadline window restarts.
+    if (prevWatchdogRrIdRef.current !== effectiveRrId) {
+      prevWatchdogRrIdRef.current = effectiveRrId;
+      setApprovalDenied(false);
+      if (watchdogStartedAtRef.current.rrId !== effectiveRrId) {
+        watchdogStartedAtRef.current = { rrId: effectiveRrId, startedAt: Date.now() };
+      }
+    }
+  }, [effectiveRrId]);
+  const watchdogArmed =
+    Boolean(effectiveRrId)
+    && !isStreaming
+    && !interactiveShapeBlocksWatchdog
+    && !hasRenderedApproval
+    && !approvalDenied
+    && (!isTerminal || neverConnectedNotFound)
+    && (!sawExecutionPhase || statusPhase === "AwaitingApproval");
+  useEffect(() => {
+    if (!watchdogArmed) return;
+    const rrId = effectiveRrId!;
+    console.info("[rr-watchdog] armed", { rrId, statusPhase, statusConnection: statusConnectionRef.current, neverConnectedNotFound });
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - watchdogStartedAtRef.current.startedAt;
+      if (watchdogStartedAtRef.current.rrId !== rrId || elapsed > APPROVAL_PICKUP_WATCHDOG_MS) {
+        console.info("[rr-watchdog] stopping", { rrId, elapsedMs: elapsed });
+        clearInterval(interval);
+        return;
+      }
+      if (neverConnectedNotFound) {
+        // Belt-and-suspenders for the one-shot reset entry: the reset
+        // effect is itself gated off the never-connected latch, so it
+        // cannot add the entry; this covers any restored-rrId seed corner
+        // that pre-populated sessionResetRef with the current rrId.
+        sessionResetRef.current.delete(rrId);
+      }
+      console.info("[rr-watchdog] resync tick", { rrId, statusPhase, statusConnection: statusConnectionRef.current, neverConnectedNotFound, elapsedMs: elapsed });
+      resync();
+    }, APPROVAL_RESYNC_INTERVAL_MS);
+    return () => clearInterval(interval);
+    // Deliberately lean deps: message identity never enters DIRECTLY — only
+    // through the derived booleans (hasRenderedApproval /
+    // interactiveShapeBlocksWatchdog) whose flips legitimately re-arm — and
+    // statusConnection is read through a ref (a reconnect flip around each
+    // resync must not reset the 30s countdown).
+  }, [watchdogArmed, effectiveRrId, isStreaming, sawExecutionPhase, statusPhase, isTerminal, neverConnectedNotFound, approvalDenied, interactiveShapeBlocksWatchdog, hasRenderedApproval, resync]);
 
   const submitInput = (text: string) => {
     if (!canSendMessage()) {
