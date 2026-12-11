@@ -855,6 +855,32 @@ spec:
       await expect(readPanel(page).getByText(/^Source: Kubernaut workflow catalog read · Observed: \d{4}-\d{2}-\d{2}T/)).toBeVisible();
       await expect(page.getByText(/^Loaded page completeness: /)).toHaveCount(0);
 
+      // Complete-catalog ground truth (CodeRabbit round 5): the catalog's
+      // only source is the cluster-wide RemediationWorkflow CRs
+      // (workflowread.KubernetesSource.ListWorkflows is hub-side,
+      // all-namespaces), so enumerating them with kubectl on the hub
+      // kubeconfig yields exactly the population the walk must reproduce —
+      // an enumeration path independent of the AF read API under test, and
+      // now the "expected set for the seeded fixtures" the review required.
+      // The captures bracket the walk: a record registered between the first
+      // capture and the final walked page lands in the after-capture and
+      // cannot false-fail the phantom direction; a record absent from BOTH
+      // captures still fails it.
+      const captureCatalogKeys = (): Set<string> => {
+        const raw = execKube(["get", "remediationworkflows", "-A", "-o", "json"]);
+        const { items } = JSON.parse(raw) as { items?: Array<{ spec?: { version?: string }; status?: { workflowId?: string } }> };
+        const keys = new Set<string>();
+        for (const item of items ?? []) {
+          if (item.status?.workflowId && item.spec?.version) keys.add(`${item.status.workflowId}@${item.spec.version}`);
+        }
+        return keys;
+      };
+      const expectedBefore = captureCatalogKeys();
+      expect(expectedBefore.size).toBeGreaterThan(PROBE_COUNT);
+      for (const identity of probeIdentityKeys) {
+        expect(expectedBefore.has(identity), `a staged probe's registration is missing from the catalog ground truth: ${identity}`).toBe(true);
+      }
+
       // The continuation walk, from the same browser identity (same-origin,
       // oauth2-proxy session): replicate the page's default read explicitly
       // (limit=100), then follow nextCursor until exhausted. Every id appears
@@ -917,6 +943,25 @@ spec:
       expect(probeIdentityKeys.size).toBe(PROBE_COUNT);
       for (const identity of probeIdentityKeys) {
         expect(unionIds.has(identity), `the paging continuation dropped staged probe ${identity}`).toBe(true);
+      }
+      // The complete-catalog proof (CodeRabbit round 5): set equality against
+      // the etcd-enumerated expected population, seeded fixtures included.
+      // Drop direction: every key registered before the walk appears in the
+      // union (a dropped seeded fixture fails by name). Phantom direction:
+      // every walked key is a registered CR in the capture sandwich — a
+      // fabricated record absent from both captures fails, while a record
+      // legitimately registered mid-walk lands in expectedAfter and cannot
+      // false-fail. This proves set equality as of the capture instants;
+      // identity keys themselves cannot mutate in place (any content edit —
+      // version included — re-hashes to a new workflowId at admission), so
+      // keys only appear or disappear.
+      const expectedAfter = captureCatalogKeys();
+      for (const identity of expectedBefore) {
+        expect(unionIds.has(identity), `the paging continuation dropped the seeded record ${identity}`).toBe(true);
+      }
+      const allowedKeys = new Set([...expectedBefore, ...expectedAfter]);
+      for (const identity of unionIds) {
+        expect(allowedKeys.has(identity), `the walk returned an unregistered record ${identity}`).toBe(true);
       }
 
       // The UI's rendered default page is exactly the first wire page — the
