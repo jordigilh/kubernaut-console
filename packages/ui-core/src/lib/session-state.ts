@@ -8,7 +8,7 @@ export type ChatStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
  * `sessionStorage` keys (`kubernaut-console-messages`,
  * `kubernaut-console-context`, `kubernaut-pending-context`,
  * `kubernaut-console-phase`, `kubernaut-console-workflow-resolved`) were
- * deleted with the depreciated standalone chat path and have no reader or
+ * deleted with the deprecated standalone chat path and have no reader or
  * writer left in the codebase.
  */
 const PHASE_SLOT = "phase";

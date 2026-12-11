@@ -53,7 +53,7 @@ function renderChat() {
   );
 }
 
-  describe("Chat presentation — Banner Status Stream Separation", () => {
+describe("Chat presentation — Banner Status Stream Separation", () => {
   beforeEach(() => {
     sessionStorage.clear();
     _resetSession();

@@ -18,8 +18,8 @@ import { isInvestigationSummary, type InvestigationSummary } from "../lib/schema
 const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
 
 /**
- * #294 (ADR-011): the owner's session seam is in-memory (`PageChatSession`);
- * these slot names key that per-owner Map, never `sessionStorage`. The legacy
+ * #294 (ADR-011): this slot name keys the owner's in-memory
+ * `PageChatSession` Map, never `sessionStorage`. The legacy
  * tab-global keys (`kubernaut-console-*`/`kubernaut-pending-context`) were
  * retired with the no-argument `useChat` path and must not reappear.
  */

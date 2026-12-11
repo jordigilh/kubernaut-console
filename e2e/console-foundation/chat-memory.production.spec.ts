@@ -6,6 +6,8 @@ const LEGACY_KEYS: Record<string, string> = {
   "kubernaut-console-messages": LEGACY_MESSAGES,
   "kubernaut-console-context": "legacy-context",
   "kubernaut-pending-context": JSON.stringify(["legacy pending"]),
+  "kubernaut-console-phase": "complete",
+  "kubernaut-console-workflow-resolved": JSON.stringify(["legacy-rr"]),
   // #294 (ADR-011): the startup clear of these retired keys (Console
   // #168/#170) was removed with the legacy chat path. The remaining
   // invariant is fail-closed isolation: the production page-memory owner
