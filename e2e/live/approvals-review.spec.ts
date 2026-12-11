@@ -1,0 +1,538 @@
+import { test, expect, type Browser, type Page, type Response } from "@playwright/test";
+import {
+  openConsole,
+  sendChatMessage,
+  waitForInvestigationSummaryOrFailure,
+  clickExecuteWorkflow,
+  assertApprovalGateReachable,
+  statefulsetPvcFailureInvestigateMessage,
+  statefulsetPvcFailureTarget,
+  STATEFULSET_PVC_WORKFLOW,
+  fixtureNamespace,
+  parseMcpResponseBody,
+  assertStatefulSetPvcFailureWasRemediated,
+  getRemediationRequestForTarget,
+  getRemediationApprovalRequestState,
+  remediationApprovalRequestName,
+  REAL_VERIFICATION_TIMEOUT_MS,
+  startPeriodicScreenshots,
+} from "./helpers";
+
+// issue #225 (v1.6) / #163's deliberately-deferred acceptance criterion: the
+// independent RAR approval review as a REAL authenticated browser journey on
+// the #184 live lane, against the real name-based contract — not the mocked
+// e2e/approvals.spec.ts wire stubs, which pin the contract shape but cannot
+// establish live integration.
+//
+// What only this lane can prove: the composed production seam — the deployed
+// console's approvals session (packages/ui-core/src/lib/approvals-session.ts)
+// speaking real MCP tool calls through the oauth2-proxy identity to the real
+// API Frontend's per-request SAR authorization, against a real
+// RemediationOrchestrator-created RAR, with the decision actually gating real
+// execution. The console-side adapter/composition behavior is pinned by the
+// approval-live.ts / ApprovalReviewPage unit and integration suites, and the
+// mocked browser journey by e2e/approvals.spec.ts; neither covers the live
+// seam.
+//
+// The journey (#163 AC, the parts fixture tests cannot establish):
+//   1. The originating operator (the lane's sre-user) drives a real
+//      investigation to a real RAR through the chat and leaves it pending —
+//      their approval gate proves RO created the request; they never decide.
+//   2. An INDEPENDENT second operator (approver-user, Keycloak group
+//      /remediation-approver) — a different identity with no session in the
+//      originating chat — discovers the RAR by its server-scoped
+//      deterministic name through the inbox's live list read
+//      (kubernaut_list_approval_requests), reviews it
+//      (kubernaut_get_approval_request {name, include_parent_evidence}) and
+//      decides it (kubernaut_approve {rar_name, decision, reason,
+//      review_token}), with the reviewed-content binding (#2760) forwarded
+//      verbatim on the wire and the server-recorded attribution rendered from
+//      the authoritative reread.
+//   3. At least one session boundary (logout + reauthentication of the
+//      reviewer) fences prior-session review state: no draft, receipt or
+//      late read crosses the boundary, and the reviewer change is visible to
+//      the originating operator as the server's record — never a decision
+//      form they could re-decide from.
+//
+// Control objectives carried by the assertions:
+//   FedRAMP AC-3 (approval separation of duty) — the decision is recorded
+//       against a second, independent human identity; the originator's
+//       post-decision view renders the server record with no re-decision
+//       surface, and the write carried the reviewed-content binding of the
+//       exact content the reviewer saw (#2760)
+//   FedRAMP AC-6 — the reviewer persona holds only the approval-gate grants
+//       (kubernaut_approve / kubernaut_list_approval_requests /
+//       kubernaut_get_approval_request, bound by setup-demo-infra's
+//       BindAFPersonaRBAC from kubernaut's LoadPersonaTools contract); AF's
+//       per-request SAR stays the authority and the console's presentation
+//       never widens it
+//   FedRAMP AU-3 — attribution is the server's record (RAR status.decidedBy,
+//       rendered via the authoritative reread), never a browser-synthesized
+//       actor; the backend RAR CRD is the ground truth the wire assertions
+//       are cross-checked against
+//   SOC2 CC6.6 / OWASP ASVS V3.3 — the logout → IdP → reauthentication
+//       boundary fences prior-session drafts and receipts: the fresh session
+//       re-reads the authoritative request and renders only post-boundary
+//       state
+//
+// Exact test conditions (live-lane conventions — see e2e/live/README.md):
+//   - Kubernaut, operator and demo-scenarios images resolve to their main
+//     HEAD at run time; the exact SHAs are recorded in the run's provenance
+//     manifest (live-e2e-provenance-<run_id> artifact). The contract under
+//     test is the name-based RAR review: kubernaut_list_approval_requests /
+//     kubernaut_get_approval_request {name, include_parent_evidence} /
+//     kubernaut_approve {rar_name, review_token} (kubernaut #2564/#2565/#2760;
+//     approach pinned wire-shape in e2e/approvals.spec.ts).
+//   - Personas: the originator is the lane's shared Keycloak sre-user
+//     (group /sre, LIVE_E2E_KEYCLOAK_USERNAME at job level — never skipped in
+//     CI); the independent reviewer is the same realm's approver-user (group
+//     /remediation-approver, holding the approval-gate capability set via
+//     BindAFPersonaRBAC's kubernaut-tool-remediation-approver ClusterRole —
+//     see kubernaut test/infrastructure/apifrontend_e2e.go LoadPersonaTools).
+//     approver-user deliberately holds NO investigative capability: the
+//     review is reachable without the originating chat session by contract.
+//   - The RAR is created deterministically: StatefulSet is a sensitive
+//     resource under the canonical approval policy, so kubernaut_select_workflow
+//     on the statefulset-pvc-failure fixture always reaches AwaitingApproval
+//     (the same recipe approval-gate.spec.ts's approve path uses), and
+//     RemediationOrchestrator names the RAR `rar-{RR name}` (creator/approval.go).
+//   - Backend timeout budget: RO's ADR-040 default approval timeout is 15
+//     minutes; the reviewer journey must complete inside it in real-LLM runs
+//     (the mock-llm CI default leaves large headroom).
+//
+// Local/preserved-harness note: both tests are gated on the Keycloak
+// provisioned lane exactly like cluster-registry.spec.ts's deny-persona test
+// — the preserved Dex harness stages no approver-user identity, and a skip
+// there is not laundered into CI silence (the skip-allowlist gate only runs
+// on the disposable lane's report, where these tests never skip).
+
+const consoleURL = process.env.LIVE_E2E_CONSOLE_URL ?? (process.env.CI ? "" : "https://kubernaut-console.local:8843");
+const consoleOrigin = consoleURL ? new URL(consoleURL).origin : "";
+
+/** The independent reviewer persona: the demo realm's approver-user. */
+const approverUsername = process.env.LIVE_E2E_APPROVER_USERNAME ?? "approver-user";
+const approverPassword = process.env.LIVE_E2E_APPROVER_PASSWORD ?? "password";
+
+/** Bounded budget for a live approvals MCP read (list or review) to settle. */
+const APPROVALS_READ_TIMEOUT_MS = 180_000;
+
+/**
+ * The review page's own decision section — the chat pane stays mounted-hidden
+ * on every route (and the ORIGINATING operator's chat sits at its own
+ * approval gate, whose "Approve" button still matches a document-wide role
+ * query), so decision-form assertions are scoped to
+ * section[aria-labelledby="review-decide-heading"] and never span content the
+ * reviews screen does not own.
+ */
+const decideSection = (page: Page) => page.locator("section[aria-labelledby='review-decide-heading']");
+
+/** The decided-state attribution block the page renders after a decision. */
+const decisionResult = (page: Page) => page.locator(".kn-approval-decision-result");
+
+/** Open a fresh, unauthenticated browser context for the second operator. */
+async function newReviewerContext(browser: Browser) {
+  return await browser.newContext({
+    baseURL: consoleURL || undefined,
+    ignoreHTTPSErrors: process.env.LIVE_E2E_IGNORE_HTTPS_ERRORS === "true" || !process.env.CI,
+  });
+}
+
+/**
+ * The lane's Keycloak login form, same journey as local-auth.setup: a fresh
+ * context navigating to a guarded console URL is redirected to the IdP; fill
+ * the named credentials and return to the console. Returns whether a login
+ * form was actually filled — callers that must PROVE a fresh IdP login (the
+ * session-boundary journey) assert on the returned value, so a silently
+ * reused SSO session can never make the reauthentication leg pass vacuously.
+ */
+async function loginAtIdp(page: Page, username: string, password: string): Promise<boolean> {
+  const loginField = page.locator("#username");
+  let filledForm = false;
+  try {
+    await loginField.waitFor({ state: "visible", timeout: 30_000 });
+    await loginField.fill(username);
+    await page.locator("#password").fill(password);
+    await page.locator("#kc-login").click();
+    filledForm = true;
+  } catch {
+    // No login form: already at the console — fall through to the caller's
+    // URL/state assertions. The caller decides whether that is acceptable
+    // (a REUSED session is exactly what the boundary test must reject).
+  }
+  if (consoleOrigin) {
+    await page.waitForURL((url) => url.origin === consoleOrigin, { timeout: 60_000 });
+  }
+  return filledForm;
+}
+
+interface McpToolCall {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+/** The tools/call request on a /mcp response, or null for non-tool frames. */
+async function mcpToolCall(response: Response): Promise<McpToolCall | null> {
+  if (!response.url().endsWith("/mcp")) return null;
+  const raw = response.request().postData();
+  if (!raw) return null;
+  let body: { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } };
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (body.method !== "tools/call" || !body.params?.name) return null;
+  return { tool: body.params.name, args: body.params.arguments ?? {} };
+}
+
+/** The tool payload inside an MCP result frame (SSE-unwrapped), or null. */
+async function mcpToolPayload(response: Response): Promise<Record<string, unknown> | null> {
+  let body: Awaited<ReturnType<typeof parseMcpResponseBody>>;
+  try {
+    body = await parseMcpResponseBody(await response.text());
+  } catch {
+    return null;
+  }
+  if (body.error) return null;
+  const content = (body.result as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content;
+  const text = content?.find((item) => item.type === "text")?.text;
+  if (!text) return null;
+  try {
+    const payload = JSON.parse(text);
+    return typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+interface ReviewRead {
+  args: McpToolCall["args"];
+  payload: Record<string, unknown>;
+}
+
+/**
+ * Records the reviewer context's kubernaut_get_approval_request reads
+ * (request args + response payload) so wire assertions can run against every
+ * observed read — the pre-decision read and the post-decision authoritative
+ * reread — without consuming single-use waitForResponse handles (the
+ * mocked-lane's #297 finding: one Response cannot be awaited twice).
+ */
+function recordReviewReads(page: Page): ReviewRead[] {
+  const reads: ReviewRead[] = [];
+  page.on("response", (response) => {
+    void (async () => {
+      const call = await mcpToolCall(response);
+      if (!call || call.tool !== "kubernaut_get_approval_request") return;
+      const payload = await mcpToolPayload(response);
+      if (!payload) return;
+      reads.push({ args: call.args, payload });
+    })();
+  });
+  return reads;
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** getRemediationApprovalRequestState, or null while the RAR is not yet created. */
+function rarStateOrNull(rarName: string) {
+  try {
+    return getRemediationApprovalRequestState(rarName);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Drives the ORIGINATING operator's chat to a real, pending RAR on a fresh
+ * per-run StatefulSet/PVC fixture namespace, returns the server-side RAR
+ * name (`rar-{RR name}`, creator/approval.go) and asserts the backend record
+ * exists and is pending. The originator never decides — the whole point of
+ * the journey is that the decision belongs to someone else.
+ */
+async function originatePendingRar(page: Page, namespace: string): Promise<{ rrName: string; rarName: string }> {
+  const target = statefulsetPvcFailureTarget(namespace);
+  await openConsole(page);
+  await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(target));
+  await waitForInvestigationSummaryOrFailure(page);
+  await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
+  await expect(
+    await assertApprovalGateReachable(page),
+    "StatefulSet is a sensitive resource under the canonical policy and must reach AwaitingApproval; an auto-approved run is a policy or fixture regression.",
+  ).toBe(true);
+
+  // RO creates the RAR asynchronously after select_workflow; the backend CRD
+  // is the proof the chat gate alone cannot give.
+  await expect
+    .poll(() => getRemediationRequestForTarget(namespace)?.name ?? "", { timeout: REAL_VERIFICATION_TIMEOUT_MS, intervals: [2_000] })
+    .not.toBe("");
+  const rrName = getRemediationRequestForTarget(namespace)?.name ?? "";
+  expect(rrName, `no RemediationRequest found for the ${namespace} StatefulSet target`).not.toBe("");
+  const rarName = remediationApprovalRequestName(rrName);
+  await expect
+    // The CRD's status.decision is EMPTY while pending (upstream's enum is
+    // "" | Approved | Rejected | Expired | Cancelled — crd_tools.go maps ""
+    // to the "Pending" display value only in the tool DTO, never in the
+    // stored status), so the pending-state ground truth here is "".
+    .poll(() => rarStateOrNull(rarName)?.decision ?? "missing", { timeout: 60_000, intervals: [2_000] })
+    .toBe("");
+  return { rrName, rarName };
+}
+
+test.describe("Independent RAR approval review — live browser journey (#225)", () => {
+  let stopScreenshots: () => void = () => {};
+  test.beforeEach(async ({ page }, testInfo) => {
+    test.skip(
+      !process.env.LIVE_E2E_KEYCLOAK_USERNAME,
+      "the independent reviewer persona requires the Keycloak-provisioned disposable lane (the preserved Dex harness and the v15 OpenShift lane stage no approver-user identity)",
+    );
+    stopScreenshots = startPeriodicScreenshots(
+      page,
+      `approvals-review-${testInfo.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`,
+    );
+  });
+  test.afterEach(() => {
+    stopScreenshots();
+  });
+
+  test("approve path: an independent second operator discovers, reviews and decides the RAR the originator left pending", async ({ page, browser }) => {
+    // ── Phase A: the originating operator (sre-user) leaves a real RAR pending.
+    const namespace = fixtureNamespace("console-e2e-approvals-review");
+    const { rarName } = await originatePendingRar(page, namespace);
+
+    // ── Phase B: the independent reviewer (approver-user) decides it.
+    const reviewerContext = await newReviewerContext(browser);
+    try {
+      const reviewer = await reviewerContext.newPage();
+      const reviewReads = recordReviewReads(reviewer);
+
+      await reviewer.goto("/approvals");
+      await expect(
+        await loginAtIdp(reviewer, approverUsername, approverPassword),
+        "a fresh unauthenticated context must be sent through the IdP login form",
+      ).toBe(true);
+      await expect(reviewer).toHaveURL(/\/approvals/, { timeout: 60_000 });
+
+      // The live inbox: the name-based list read, never the fixture branch.
+      await expect(reviewer.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+      await expect(reviewer.locator(".kn-approval-badge[data-live='true']")).toBeVisible();
+      await expect(reviewer.getByText("Fixture data")).toHaveCount(0);
+
+      // Discovery is by the server-scoped deterministic name the list read
+      // returned — the reviewer never saw the originating chat.
+      const row = reviewer.locator("tr").filter({ hasText: rarName });
+      await expect(row.first()).toBeVisible({ timeout: APPROVALS_READ_TIMEOUT_MS });
+
+      await reviewer.getByRole("button", { name: `Review ${rarName}` }).click();
+      await expect(reviewer).toHaveURL(new RegExp(`/approvals/review/${rarName}$`));
+      await expect(reviewer.getByRole("heading", { name: "Review and decide" })).toBeVisible();
+
+      // The exact recorded workflow identity (the frozen workflow snapshot,
+      // never the compact recommendation) renders.
+      await expect(reviewer.getByText(STATEFULSET_PVC_WORKFLOW).first()).toBeVisible();
+
+      // Wire: the review read is the name-based contract, with the bounded
+      // parent-evidence request, and returned the reviewed-content binding.
+      await expect
+        .poll(() => reviewReads.length, { timeout: APPROVALS_READ_TIMEOUT_MS })
+        .toBeGreaterThan(0);
+      const reviewRead = reviewReads.find((read) => asString(read.args.name) === rarName);
+      expect(reviewRead, `no live review read observed for ${rarName}`).toBeDefined();
+      expect(reviewRead!.args).toMatchObject({ name: rarName, include_parent_evidence: true });
+      const reviewToken = asString(reviewRead!.payload.review_token);
+      // #2760's contract is presence + verbatim forwarding: the token is
+      // opaque to the browser by design, so pin only that the live read
+      // returned one (the approve-write assertion below pins the exact
+      // forwarded value).
+      expect(reviewToken, "the live review read must return the reviewed-content binding (#2760)").not.toBe("");
+      expect(asString(reviewRead!.payload.decision)).toBe("Pending");
+
+      // The server-resolved parent projection renders as bounded evidence.
+      await expect(reviewer.getByTestId("approval-parent-evidence").first()).toBeVisible({ timeout: APPROVALS_READ_TIMEOUT_MS });
+
+      // No browser-facing RAR UID anywhere: identity is the name.
+      await expect(reviewer.getByText("RAR UID")).toHaveCount(0);
+
+      // Decide: reason, live confirmation copy, then the conditional write.
+      const decisionReason = "Independent second-operator review: the recorded workflow and evidence justify approval.";
+      await reviewer.getByLabel("Decision reason").fill(decisionReason);
+      const approveRequests: Record<string, unknown>[] = [];
+      reviewer.on("request", (request) => {
+        const data = request.postData();
+        if (request.url().endsWith("/mcp") && data?.includes("kubernaut_approve")) {
+          try {
+            const body = JSON.parse(data) as { params?: { name?: string; arguments?: Record<string, unknown> } };
+            if (body.params?.name === "kubernaut_approve") approveRequests.push(body.params.arguments ?? {});
+          } catch {
+            // A non-JSON frame is not a tool call; ignore.
+          }
+        }
+      });
+      await reviewer.getByRole("button", { name: "Approve", exact: true }).click();
+
+      const dialog = reviewer.getByRole("dialog");
+      await expect(dialog).toContainText("before this decision is recorded");
+      await expect(dialog).toContainText("This submits the recorded decision");
+      await expect(dialog).toContainText(approverUsername);
+      await reviewer.getByRole("button", { name: "Confirm Approved" }).click();
+
+      // Wire: exactly one write, binding the reviewed content verbatim — the
+      // decision names the reviewed instance (rar_name) and carries the
+      // server-issued review_token of the read the reviewer actually saw;
+      // no automatic replay is ever sent.
+      await expect
+        .poll(() => approveRequests.length, { timeout: APPROVALS_READ_TIMEOUT_MS })
+        .toBe(1);
+      expect(approveRequests[0]).toMatchObject({ rar_name: rarName, decision: "Approved", reason: decisionReason, review_token: reviewToken });
+
+      // Acceptance is the authoritative reread, not the write's ack: a
+      // post-decision read records the server attribution. (AU-3)
+      await expect
+        .poll(
+          () => reviewReads.some((read) => asString(read.payload.decision) === "Approved"),
+          { timeout: APPROVALS_READ_TIMEOUT_MS, intervals: [2_000] },
+        )
+        .toBe(true);
+      const decidedRead = reviewReads.find((read) => asString(read.payload.decision) === "Approved")!;
+      const decidedBy = asString(decidedRead.payload.decided_by);
+      expect(decidedBy, "the authoritative reread must record who decided").not.toBe("");
+      // The wire attribution is upstream's identity derivation (never this
+      // console's principal key — approval-live.ts's own contract note), but
+      // every username-shaped derivation for this persona (local-part or
+      // email) contains "approver-user", so this stays strict deliberately:
+      // a derivation that does not identify the reviewer is a real
+      // integration failure to surface loudly, not noise.
+      expect(decidedBy).toContain(approverUsername);
+
+      // The decided review renders the server record — attribution comes from
+      // the read, never a browser-synthesized actor.
+      await expect(decisionResult(reviewer)).toContainText(/Approved by .*approver-user/);
+
+      // The reader-facing URL stays the deep link; heading shows the decided view.
+      await expect(reviewer).toHaveURL(new RegExp(`/approvals/review/${rarName}$`));
+      await expect(reviewer.getByRole("heading", { name: "Review remediation" })).toBeVisible();
+    } finally {
+      await reviewerContext.close();
+    }
+
+    // ── Backend ground truth: the reviewer's decision gates real execution.
+    // Not just the UI: the RR the originator created completes the real
+    // workflow against the real cluster, exactly as approval-gate.spec.ts's
+    // approve path proves for the chat-side decision.
+    await expect
+      .poll(() => getRemediationRequestForTarget(namespace), {
+        timeout: REAL_VERIFICATION_TIMEOUT_MS,
+        intervals: [5_000],
+        message: "the independently-approved RR should reach Completed/Remediated in the backend",
+      })
+      .toMatchObject({ phase: "Completed", outcome: "Remediated" });
+    assertStatefulSetPvcFailureWasRemediated(namespace);
+
+    // The RAR CRD itself records the second operator's decision.
+    const rar = getRemediationApprovalRequestState(rarName);
+    expect(rar.decision).toBe("Approved");
+    expect(rar.decidedBy).toContain(approverUsername);
+    expect(rar.decidedAt).not.toBe("");
+    expect(rar.expired).toBe(false);
+    expect(rar.remediationRequest).not.toBe("");
+
+    // ── Reviewer change, visible in the ORIGINATOR's session: the originator
+    // (still the sre-user session that created the RAR) sees the server's
+    // record — the attribution of the other operator — and no surface to
+    // re-decide an already-decided request. (AC-3)
+    await page.goto(`/approvals/review/${rarName}`);
+    await expect(page.getByRole("heading", { name: "Review remediation" })).toBeVisible();
+    await expect(decisionResult(page)).toContainText(/Approved by .*approver-user/);
+    // Scoped to the review's own decision section: the originator's hidden
+    // chat still sits at its own approval gate, so a document-wide negation
+    // would span content this screen does not own.
+    await expect(decideSection(page).getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+    await expect(decideSection(page).getByRole("button", { name: "Reject", exact: true })).toHaveCount(0);
+  });
+
+  test("session boundary: reviewer logout and reauthentication fence prior-session review state", async ({ page, browser }) => {
+    // A second, independently created pending RAR: this journey leaves the
+    // request undecided, so the fresh session must find it still pending.
+    const namespace = fixtureNamespace("console-e2e-approvals-review-2");
+    const { rarName } = await originatePendingRar(page, namespace);
+    const deepLink = `/approvals/review/${rarName}`;
+    const draftReason = "Boundary draft that must not survive the re-verified session.";
+
+    const reviewerContext = await newReviewerContext(browser);
+    try {
+      const reviewer = await reviewerContext.newPage();
+
+      // Reviewer session #1: open the deep link directly (URL navigation is
+      // route-authoritative; the inbox is not required to reach a review).
+      await reviewer.goto(deepLink);
+      await expect(
+        await loginAtIdp(reviewer, approverUsername, approverPassword),
+        "a fresh unauthenticated context must be sent through the IdP login form",
+      ).toBe(true);
+      await expect(reviewer).toHaveURL(new RegExp(`/approvals/review/${rarName}$`), { timeout: 60_000 });
+      await expect(reviewer.getByRole("heading", { name: "Review and decide" })).toBeVisible();
+      await expect(decideSection(reviewer).getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+
+      // An in-session draft exists (in-memory by design — #163's memory-only
+      // ownership).
+      await reviewer.getByLabel("Decision reason").fill(draftReason);
+
+      // A reload is already a session boundary for drafts: the memory-only
+      // draft cannot reappear, and the request re-reads honestly.
+      await reviewer.reload();
+      await expect(reviewer.getByRole("heading", { name: "Review and decide" })).toBeVisible();
+      await expect(reviewer.getByLabel("Decision reason")).toHaveValue("");
+      await expect(reviewer.getByText(draftReason)).toHaveCount(0);
+
+      // The true session boundary: sign out through the IdP (full provider
+      // logout with id_token_hint — the demo's configured
+      // ConsoleProviderLogoutURL), then reauthenticate as the same reviewer.
+      // A fresh IdP login is required before any prior-session state could
+      // ever be reachable again. (CC6.6 / ASVS V3.3)
+      const profile = reviewer.locator(".kn-header-avatar");
+      await expect(profile).toBeVisible();
+      await profile.click();
+      await expect(reviewer).toHaveURL(/\/protocol\/openid-connect\/auth/, { timeout: 60_000 });
+      // The IdP must demand credentials again (logout.spec.ts's own proof:
+      // the provider logout with id_token_hint ends the Keycloak session too,
+      // and the console app is gone). Without this, a surviving SSO session
+      // would make the "reauthentication" leg below pass vacuously.
+      await expect(reviewer.locator("#username")).toBeVisible({ timeout: 30_000 });
+      await expect(reviewer.locator(".kn-approval-decision-form")).toHaveCount(0);
+      await expect(reviewer.locator(".kn-chat")).toHaveCount(0);
+
+      // Reauthenticate: the post-boundary console session is a fresh
+      // generation — the reviewer re-establishes identity through the very
+      // login form asserted above, then re-reads the authoritative request
+      // at the preserved deep link.
+      await expect(
+        await loginAtIdp(reviewer, approverUsername, approverPassword),
+        "the post-logout reauthentication must go through the IdP login form",
+      ).toBe(true);
+      await reviewer.goto(deepLink);
+      await expect(reviewer).toHaveURL(new RegExp(`/approvals/review/${rarName}$`));
+      await expect(reviewer.getByRole("heading", { name: "Review and decide" })).toBeVisible();
+
+      // No prior-session review state crosses the fence: the draft is gone,
+      // the request re-read from the fresh session is still pending, and the
+      // decision form is reachable again exactly because the fresh read is
+      // eligible — nothing was replayed or restored from session #1.
+      await expect(reviewer.getByLabel("Decision reason")).toHaveValue("");
+      await expect(reviewer.getByText(draftReason)).toHaveCount(0);
+      await expect(decideSection(reviewer).getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+      await expect(decisionResult(reviewer)).toHaveCount(0);
+
+      // The backend agrees: nobody decided — no write ever crossed the
+      // boundary, and the request is still pending within its deadline (the
+      // stored status.decision is "" while pending; "Pending" is only the
+      // tool DTO's display value).
+      const rar = getRemediationApprovalRequestState(rarName);
+      expect(rar.decision).toBe("");
+      expect(rar.decidedBy).toBe("");
+      expect(rar.expired).toBe(false);
+    } finally {
+      await reviewerContext.close();
+    }
+  });
+});

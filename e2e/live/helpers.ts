@@ -959,3 +959,60 @@ export function assertStatefulSetPvcFailureWasRemediated(namespace: string): voi
   const podPhase = execTargetKube(["get", "pod", "kv-store-2", "-n", namespace, "-o", "jsonpath={.status.phase}"]).trim();
   if (podPhase !== "Running") throw new Error(`Pod kv-store-2 in ${namespace} is ${podPhase || "missing"}; expected Running.`);
 }
+
+/**
+ * Ground truth for the independent RAR review journey (#225): the server-side
+ * RemediationApprovalRequest record itself, read from the platform namespace.
+ *
+ * RemediationOrchestrator's ApprovalCreator names the RAR deterministically
+ * `rar-{RemediationRequest name}` (pkg/remediationorchestrator/creator/
+ * approval.go), and the status carries the decision attribution
+ * (status.decision / status.decidedBy / status.decidedAt) that the console's
+ * approve path renders as the server record — never a browser-synthesized
+ * actor. The browser-level wire assertions prove what the console sent and
+ * rendered; this read proves what the backend actually recorded.
+ */
+export interface RemediationApprovalRequestState {
+  name: string;
+  remediationRequest: string;
+  decision: string;
+  decidedBy: string;
+  decidedAt: string;
+  requiredBy: string;
+  expired: boolean;
+}
+
+export function getRemediationApprovalRequestState(rarName: string): RemediationApprovalRequestState {
+  const raw = execKube(["get", "remediationapprovalrequest", rarName, "-n", PLATFORM_NS, "-o", "json"]);
+  const rar = JSON.parse(raw) as {
+    spec?: {
+      remediationRequestRef?: { name?: string };
+      requiredBy?: string;
+    };
+    status?: {
+      decision?: string;
+      decidedBy?: string;
+      decidedAt?: string;
+      expired?: boolean;
+    };
+  };
+  return {
+    name: rarName,
+    remediationRequest: rar.spec?.remediationRequestRef?.name ?? "",
+    decision: rar.status?.decision ?? "",
+    decidedBy: rar.status?.decidedBy ?? "",
+    decidedAt: rar.status?.decidedAt ?? "",
+    requiredBy: rar.spec?.requiredBy ?? "",
+    expired: rar.status?.expired ?? false,
+  };
+}
+
+/**
+ * `rar-{RemediationRequest name}` — the deterministic, browser-facing RAR
+ * identity of the name-based contract (#163): the review journey addresses
+ * the request by this server-scoped name, never a UID or a browser-chosen
+ * namespace.
+ */
+export function remediationApprovalRequestName(remediationRequestName: string): string {
+  return `rar-${remediationRequestName}`;
+}
