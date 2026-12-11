@@ -667,3 +667,156 @@ describe("subscribeRRStatus", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 });
+
+// #199: residual stream-lifecycle arms. Each case is a session-fence or
+// backend-contract behavior, not a counter move: a replaced host session
+// never surfaces successor-phase data (AC-12), the incarnation contract gate
+// rejects unattributed streams, and malformed frames degrade without
+// inventing payloads.
+describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("UT-CONSOLE-STATUS-044: a stale session never dispatches the subscribe POST", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", metadata: {} } })]),
+    );
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, isCurrent: () => false });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-045: a session that goes stale while headers arrive surfaces no phase data", async () => {
+    let stale = false;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      // The host replaces the provider between the POST resolving and the
+      // client inspecting the response.
+      stale = true;
+      return createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", metadata: {} } })]);
+    });
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+    const onReconnecting = vi.fn();
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, onReconnecting, maxRetries: 0, isCurrent: () => !stale });
+
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onReconnecting).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("UT-CONSOLE-STATUS-046: the incarnation contract gate fences unattributed streams without an error", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", metadata: {} } })]),
+    );
+    const onBackendIncarnation = vi.fn();
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+
+    await subscribeRRStatus("rr-1", {
+      onPhaseChange,
+      onError,
+      requireBackendIncarnation: true,
+      onBackendIncarnation,
+      maxRetries: 3,
+    });
+
+    expect(onBackendIncarnation).toHaveBeenCalledWith(null);
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-047: a validated incarnation observation flows to the lifecycle before any phase", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(
+              sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", metadata: {} } }),
+            ));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream", "x-kubernaut-backend-incarnation": "af-abc123" } },
+      ),
+    );
+    const order: string[] = [];
+    const onBackendIncarnation = vi.fn(() => order.push("incarnation"));
+    const onPhaseChange = vi.fn(() => order.push("phase"));
+
+    await subscribeRRStatus("rr-1", {
+      onPhaseChange,
+      onError: vi.fn(),
+      requireBackendIncarnation: true,
+      onBackendIncarnation,
+    });
+
+    expect(onBackendIncarnation).toHaveBeenCalledWith("af-abc123");
+    expect(onPhaseChange).toHaveBeenCalledWith("Executing", {});
+    expect(order).toEqual(["incarnation", "phase"]);
+  });
+
+  it("UT-CONSOLE-STATUS-048: a frame without params is ignored and a phase without metadata defaults to an empty record", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        // No params: the frame is skipped, never crash-mapped into a phase.
+        sseFrame({ jsonrpc: "2.0", method: "status/update" }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying" } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ]),
+    );
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError });
+
+    expect(onPhaseChange).toHaveBeenCalledTimes(1);
+    expect(onPhaseChange).toHaveBeenCalledWith("Verifying", {});
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-049: a required incarnation contract reports the loss when the transport fails before a response", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("fetch failed"));
+    const onBackendIncarnation = vi.fn();
+    const onError = vi.fn();
+
+    await subscribeRRStatus("rr-1", {
+      onPhaseChange: vi.fn(),
+      onError,
+      requireBackendIncarnation: true,
+      onBackendIncarnation,
+      maxRetries: 0,
+    });
+
+    expect(onBackendIncarnation).toHaveBeenCalledWith(null);
+    expect(onError).toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-050: a non-auth HTTP failure on an incarnation-gated stream reports the incarnation loss", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Bad Request", { status: 400 }));
+    const onBackendIncarnation = vi.fn();
+    const onError = vi.fn();
+
+    await subscribeRRStatus("rr-1", {
+      onPhaseChange: vi.fn(),
+      onError,
+      requireBackendIncarnation: true,
+      onBackendIncarnation,
+    });
+
+    expect(onBackendIncarnation).toHaveBeenCalledWith(null);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
+  });
+});

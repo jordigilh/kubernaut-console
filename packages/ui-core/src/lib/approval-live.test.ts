@@ -116,6 +116,26 @@ describe("approval-live list mapping", () => {
     expect(state.data[0].id).toBe("rar-a");
     expect(state.message).toBe('1 request was excluded because the decision value "DeprecatedValue" is unrecognized.');
   });
+
+  // #199: the plural prose arm — two unrecognized rows read as "requests
+  // were", with the last-seen value named. The operator sees the exact
+  // shape of the unrecognized evidence (AU-6), never a generic error.
+  it("names multiple unrecognized decision rows in the plural", async () => {
+    const call = vi.fn(async () => toolResult({
+      approval_requests: [
+        { name: "rar-x", decision: "DeprecatedValue", remediation_request: "rr-x" },
+        { name: "rar-y", decision: "AlsoDeprecated", remediation_request: "rr-y" },
+      ],
+      count: 2,
+    })) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.list();
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    expect(state.data).toHaveLength(0);
+    expect(state.message).toBe('2 requests were excluded because the decision value "AlsoDeprecated" is unrecognized.');
+  });
 });
 
 describe("approval-live read mapping", () => {
@@ -768,6 +788,23 @@ describe("approval-live readRarEvidence state mapping (frozen kubernaut#2761 sta
     expect(state.data.events).toHaveLength(2);
     expect(state.message).toContain("2 evidence events were excluded");
     expect(state.missingFields).toContain("rarEvidence.events (2 malformed events were excluded)");
+  });
+
+  // #199: the singular prose arm — one malformed row must read as one
+  // excluded event, never pluralized boilerplate. Reviewer-facing honesty
+  // text mirrors exactly what the server sent (AU-6).
+  it("names a single malformed evidence row in the singular", async () => {
+    const call = vi.fn(async () => toolResult(rarEvidenceDto({
+      events: [rarEventDto({ id: "evt-1" }), "garbage"],
+    }))) as unknown as ApprovalLiveCall & { mock: { calls: unknown[][] } };
+    const adapter = createApprovalLiveAdapter({ call });
+
+    const state = await adapter.readRarEvidence!("rar-rr-1");
+    expect(state.status).toBe("partial");
+    if (state.status !== "partial") return;
+    expect(state.data.events).toHaveLength(1);
+    expect(state.message).toBe("1 evidence event was excluded because the row did not match the recorded shape.");
+    expect(state.missingFields).toContain("rarEvidence.events (1 malformed event was excluded)");
   });
 });
 
