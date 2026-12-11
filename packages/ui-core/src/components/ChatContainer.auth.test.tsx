@@ -68,7 +68,7 @@ describe("Chat presentation authentication control", () => {
       const click = new MouseEvent("click", { bubbles: true, cancelable: true });
       fireEvent(link, click);
       expect(click.defaultPrevented).toBe(true);
-      expect(screen.getByText(/unable to clear console session storage/i)).toBeInTheDocument();
+      expect(screen.getByText(/unable to clear conversation history from this browser/i)).toBeInTheDocument();
     } finally {
       remove.mockRestore();
     }

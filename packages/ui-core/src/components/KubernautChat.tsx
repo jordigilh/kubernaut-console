@@ -189,7 +189,9 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       historyKeysDerivationRef.current = null;
     } catch {
       cleanupPendingRef.current = true;
-      setAuthError("Unable to clear console session storage. Reload to retry.");
+      // #294: the catch guards the #167 scoped-history sweep/fence writes
+      // (the legacy console-session-storage clear retired with the legacy path).
+      setAuthError("Unable to clear conversation history from this browser. Reload to retry.");
       setPhase("auth-error");
       return;
     }
@@ -312,8 +314,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
             })
             .catch(() => { /* best-effort; TTL sweep covers */ });
         }
-        // #167 (D9 retry): repeat a failed identity-loss sweep after the
-        // retry gate cleared the console session state.
+        // #167 (D9 retry): repeat a failed identity-loss sweep on retry.
         const retrySweep = pendingHistorySweepRetryRef.current;
         pendingHistorySweepRetryRef.current = undefined;
         if (retrySweep) {
@@ -336,7 +337,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
         // This effect is the boundary that can prove storage cleanup failed;
         // render the retry gate before any successor chat can mount.
         // eslint-disable-next-line react-hooks/set-state-in-effect
-        setAuthError("Unable to clear console session storage. Reload to retry.");
+        setAuthError("Unable to clear conversation history from this browser. Reload to retry.");
         setPhase("auth-error");
         return;
       }
@@ -554,7 +555,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   // verified source matches this provider/backend): a provider or
   // backendUrl swap mid-session leaves `phase === "ready"` transiently,
   // and exposing the Presenter there would let a slot present against a
-  // not-yet-bound owner ("ChatPresenter requires ChatOwnerProvider"
+  // not-yet-bound owner ("ChatPresenter requires a chat owner provider"
   // against the slot boundary). In that transient the surface reports the
   // loading phase — the same honest surface the children-less path shows
   // (CodeRabbit review, minor).

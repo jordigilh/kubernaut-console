@@ -234,10 +234,14 @@ function loadPendingContext(storage: ChatStorage): string[] {
 }
 
 function savePendingContext(entries: string[], storage: ChatStorage) {
-  if (entries.length === 0) {
-    storage.removeItem(PENDING_CONTEXT_SLOT);
-  } else {
-    storage.setItem(PENDING_CONTEXT_SLOT, JSON.stringify(entries));
+  try {
+    if (entries.length === 0) {
+      storage.removeItem(PENDING_CONTEXT_SLOT);
+    } else {
+      storage.setItem(PENDING_CONTEXT_SLOT, JSON.stringify(entries));
+    }
+  } catch {
+    // Seam storage unavailable — matches the session-state.ts helpers' contract.
   }
 }
 

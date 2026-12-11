@@ -927,7 +927,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       try {
         if (clearConversation() !== false) setError(null);
       } catch {
-        setError("Unable to clear console session storage. Retry clearing history.");
+        // #294: the only throwable here is the #167 scoped-history sweep;
+        // the legacy console-session-storage clear retired with the legacy path.
+        setError("Unable to clear conversation history from this browser. Retry clearing history.");
       }
     } else {
       setClearConfirmOpen(true);
@@ -939,7 +941,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     try {
       if (clearConversation() !== false) setError(null);
     } catch {
-      setError("Unable to clear console session storage. Retry clearing history.");
+      setError("Unable to clear conversation history from this browser. Retry clearing history.");
     }
   }, [clearConversation, setError]);
 
@@ -958,7 +960,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       notifyAuthLifecycleChanged("signout-started");
     } catch {
       event.preventDefault();
-      setError("Unable to clear console session storage. Retry sign out.");
+      setError("Unable to clear conversation history from this browser. Retry sign out.");
     }
   }, [cancelStream, clearConversation, setError, history]);
 
