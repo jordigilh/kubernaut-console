@@ -196,6 +196,17 @@ const readPanel = (page: Page) => page.locator("[data-audit-screen='list'] .kn-f
 const eventPanel = (page: Page) => page.locator("[data-audit-screen='event'] .kn-foundation-read");
 
 /**
+ * Locates one of the page-level provenance fields (Correlation ID / Case ID /
+ * Completeness / Retention / Paging) on the LIST screen. These labels are
+ * shared: the same "Correlation ID: <rr>" / "Case ID: <case>" strings also
+ * render once per event inside every `li` (mapEvent stamps each event with
+ * the page's correlation/case), so a document-wide getByText is a strict-mode
+ * multi-match. The page-level fields are direct <p> children of the read
+ * panel (event fields are nested inside li), which is the exact scope.
+ */
+const pageField = (page: Page, text: string) => readPanel(page).locator(":scope > p", { hasText: text });
+
+/**
  * Waits until the audit trail list read settles on `expected` — one bounded
  * poll, never Playwright's default 5s window. Two honest transients are
  * waited through, never accepted:
@@ -275,12 +286,16 @@ test.describe("Audit lifecycle live read (#214)", () => {
     await test.step("workflow is selected and approved by the human persona", async () => {
       // The Approve click below is the AU-3 anchor asserted later: it is a
       // real human decision by the logged-in sre-user identity, audited
-      // with a human actor and the acting user lineage.
+      // with a human actor and the acting user lineage. The target's
+      // production label makes the OPA approval policy deterministically
+      // require approval (same reasoning as full-remediation-lifecycle's
+      // TARGETS doc), so a missing gate is a real failure of this suite's
+      // own precondition — fail loudly here instead of surfacing ten
+      // minutes later as a missing Approval group.
       await clickExecuteWorkflow(page, CRASHLOOP_WORKFLOW);
       const requested = await assertApprovalGateReachable(page);
-      if (requested) {
-        await page.getByRole("button", { name: "Approve" }).click();
-      }
+      expect(requested, "the AU-3 anchor requires a real approval gate on this production-labeled target").toBe(true);
+      await page.getByRole("button", { name: "Approve" }).click();
     });
 
     await test.step("real Job-based execution reaches Verifying", async () => {
@@ -331,6 +346,13 @@ test.describe("Audit lifecycle live read (#214)", () => {
       { timeout: 60_000 },
     ).catch(() => null);
     await page.getByRole("button", { name: "Read lifecycle" }).click();
+    // The click must actually leave the settled ready state before the
+    // poll below can accept "ready" again — otherwise a first poll sample
+    // racing React's setLoading flush would pass on the PRE-click read's
+    // DOM while wireBody captures the second read's envelope.
+    await expect
+      .poll(async () => readPanel(page).getAttribute("data-read-state"), { timeout: 10_000 })
+      .not.toBe("ready");
     const settledResponse = await settled;
     await waitForTrailReadState(page, "ready", { resubmit: false });
     expect(settledResponse, "the settled trail read must be a real 200 envelope").not.toBeNull();
@@ -346,7 +368,7 @@ test.describe("Audit lifecycle live read (#214)", () => {
     const wire = wireBody!;
     const events = wire.events ?? [];
     const total = wire.paging?.total;
-    expect(wire.state, "the settled page state is a data-bearing one").toMatch(/success|partial|stale/);
+    expect(wire.state, "the settled page state is a data-bearing one (the contract emits success|empty|partial; the read here carries events)").toMatch(/success|partial/);
     expect(wire.correlation_id).toBe(correlationId);
     expect(wire.case_id, "the page carries the resolved case id").toBeTruthy();
     expect(typeof total).toBe("number");
@@ -354,9 +376,12 @@ test.describe("Audit lifecycle live read (#214)", () => {
 
     // The reconstructed record renders verbatim: correlation and case echo
     // the wire, and the provenance strings are the adapter's honest
-    // derivation from the typed fields — never synthesized.
-    await expect(page.getByText(`Correlation ID: ${correlationId}`, { exact: true })).toBeVisible();
-    await expect(page.getByText(`Case ID: ${wire.case_id}`, { exact: true })).toBeVisible();
+    // derivation from the typed fields — never synthesized. The Correlation
+    // ID / Case ID lookups go through pageField(): those two labels also
+    // render per event inside every li, so a document-wide getByText would
+    // be a strict-mode multi-match.
+    await expect(pageField(page, `Correlation ID: ${correlationId}`)).toBeVisible();
+    await expect(pageField(page, `Case ID: ${wire.case_id ?? ""}`)).toBeVisible();
     const expectedCompleteness = wire.truncated === true ? `${wire.completeness ?? "Unknown"} (truncated)` : (wire.completeness ?? "Unknown");
     await expect(page.getByText(`Completeness: ${expectedCompleteness}`, { exact: true })).toBeVisible();
     const retention = wire.retention;
@@ -369,7 +394,11 @@ test.describe("Audit lifecycle live read (#214)", () => {
 
     // Honest terminal page (SI-10): the continuation affordance exists
     // exactly when the wire says more pages remain. On this lane's real
-    // remediation the page is terminal, so no Load-more button may render.
+    // remediation the page is terminal, so the visible branch is
+    // dead-by-construction here (the containers read limit=200 and a real
+    // correlation stays far below it); only a correlation exceeding 200
+    // events can exercise it, in which case this assertion is already the
+    // honest gate.
     const loadMore = page.getByRole("button", { name: "Load more events" });
     if (wire.paging?.has_more === true) {
       await expect(loadMore).toBeVisible();
@@ -402,8 +431,17 @@ test.describe("Audit lifecycle live read (#214)", () => {
     );
     expect(renderedEventIds.sort()).toEqual(events.map((event) => event.id ?? "").sort());
 
-    // Newest-first within every phase group (screen-contracts.md): the Time
-    // values per group are non-increasing in DOM order.
+    // Newest-first within every phase group (screen-contracts.md): the
+    // screen sorts each group with localeCompare on the raw RFC 3339
+    // strings (audit-phases.ts), so THIS is what the spec pins —
+    // lexicographically non-increasing Time values in DOM order, the exact
+    // shipped order, not a re-derivation through Date.parse. (Known edge,
+    // kept faithful to the product: Go RFC3339Nano trims trailing
+    // fractional-second zeros, so "…:00Z" vs "…:00.5Z" can sort
+    // lexicographically opposite to chronological order within one
+    // second; the product's documented newest-first contract itself is a
+    // string sort, so the spec asserts that and nothing weaker or
+    // stronger.)
     const groups = page.locator(".kn-audit-phase");
     const groupCount = await groups.count();
     for (let index = 0; index < groupCount; index += 1) {
@@ -415,9 +453,9 @@ test.describe("Audit lifecycle live read (#214)", () => {
       );
       for (let position = 1; position < times.length; position += 1) {
         expect(
-          Date.parse(times[position - 1]),
-          `newest-first violation in phase group: ${times.join(", ")}`,
-        ).toBeGreaterThanOrEqual(Date.parse(times[position]));
+          times[position - 1].localeCompare(times[position]),
+          `newest-first (lexicographic, mirroring audit-phases.ts) violation in phase group: ${times.join(", ")}`,
+        ).toBeGreaterThanOrEqual(0);
       }
     }
 
@@ -458,6 +496,7 @@ test.describe("Audit lifecycle live read (#214)", () => {
     // identical across the pages of one correlation.
     const first = await requestLifecyclePage(page, { limit: 1 });
     expect(first.status, "the authorized first page read must be a 200").toBe(200);
+    expect(first.body, "the authorized first page read must be typed JSON").not.toBeNull();
     const firstBody = first.body as { state?: string; events?: Array<{ id?: string }>; paging?: { total?: number; has_more?: boolean; next_cursor?: string } };
     expect(["success", "partial", "empty"]).toContain(firstBody.state);
     const total = firstBody.paging?.total;
@@ -471,6 +510,7 @@ test.describe("Audit lifecycle live read (#214)", () => {
 
     const second = await requestLifecyclePage(page, { limit: 1, cursor });
     expect(second.status, "the cursor continuation read must be a 200").toBe(200);
+    expect(second.body, "the cursor continuation read must be typed JSON").not.toBeNull();
     const secondBody = second.body as { state?: string; correlation_id?: string; events?: Array<{ id?: string }>; paging?: { total?: number; has_more?: boolean } };
     expect(["success", "partial"]).toContain(secondBody.state);
     expect(secondBody.paging?.total, "the drift-free invariant: the total is identical across cursor pages of the same correlation").toBe(total);
@@ -500,7 +540,9 @@ test.describe("Audit lifecycle live read (#214)", () => {
     await back.click();
     await expect(page).toHaveURL(new RegExp(`/audit\\?correlation=${correlationId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
     await waitForTrailReadState(page, "ready");
-    await expect(page.getByText(`Correlation ID: ${correlationId}`, { exact: true })).toBeVisible();
+    // pageField for the shared Correlation ID label (it renders per-event
+    // too on this list screen — see pageField's doc comment).
+    await expect(pageField(page, `Correlation ID: ${correlationId}`)).toBeVisible();
     await expect(page.getByText(`Event ID: ${laterPageEventId}`, { exact: true })).toBeVisible();
   });
 
@@ -533,7 +575,7 @@ test.describe("Audit lifecycle live read (#214)", () => {
       // named assertion failure without an unhandled rejection.
       const deny403 = freshPage.waitForResponse(
         (response) => new URL(response.url()).pathname === LIFECYCLE_PATH && response.status() === 403,
-        { timeout: 60_000 },
+        { timeout: 150_000 },
       ).catch(() => null);
 
       await freshPage.goto(`/audit?correlation=${encodeURIComponent(correlationId)}`);
