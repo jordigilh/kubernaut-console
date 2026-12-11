@@ -1,0 +1,495 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { renderHook, act } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
+import { AuthContext, type AuthContextValue, type AuthLifecycle, type KubernautAuthProvider } from "../providers/auth";
+import { ConfigContext } from "../providers/config";
+import { useChatWithSession } from "./useChat";
+import { createPageChatSession } from "../lib/page-chat-session";
+import { streamA2A } from "../lib/a2a-client";
+
+// #199: the residual branch permutations of the live-stream event arms. Each
+// test names a business behavior — honest degradation of missing evidence
+// fields, fail-closed handling of malformed decision-critical payloads,
+// session-fenced stream updates (FedRAMP AC-12), and phase-rank preservation
+// across terminal combinations (SA-11 evidence, ASVS V1.7 UT tier). These
+// complement useChat.test.ts; nothing here exists only to move a counter.
+
+function useTestChat() {
+  const [session] = useState(() => createPageChatSession());
+  return useChatWithSession(session);
+}
+
+type Emit = (opts: {
+  onEvent: (evt: unknown) => void;
+  onComplete?: () => void;
+  onAuthenticationRequired?: () => void;
+  onBackendIncarnation?: (incarnation: string | null) => void;
+}) => void | Promise<void>;
+
+vi.mock("../lib/a2a-client", () => ({
+  buildStreamRequest: vi.fn(() => ({ jsonrpc: "2.0", method: "message/stream", params: { message: { parts: [{ kind: "text", text: "test" }] } } })),
+  streamA2A: vi.fn(async (_req: unknown, opts: { onComplete?: () => void }) => {
+    opts.onComplete?.();
+  }),
+}));
+
+vi.mock("../lib/a2a-mock", () => ({
+  mockStreamA2A: vi.fn(async () => {}),
+}));
+
+function mockStream(emit: Emit) {
+  vi.mocked(streamA2A).mockImplementationOnce(
+    async (_req: unknown, opts: Record<string, unknown> & { onComplete?: () => void }) => {
+      await emit({
+        onEvent: (evt) => (opts.onEvent as (e: unknown) => void)(evt),
+        onComplete: () => opts.onComplete?.(),
+        onAuthenticationRequired: () => (opts.onAuthenticationRequired as (() => void) | undefined)?.(),
+        onBackendIncarnation: (inc) => (opts.onBackendIncarnation as ((i: string | null) => void) | undefined)?.(inc),
+      });
+    },
+  );
+}
+
+const statusEvent = (metadata: Record<string, unknown>, messageText?: string) => ({
+  kind: "status-update",
+  taskId: "t1",
+  contextId: "ctx",
+  status: { state: "working", ...(messageText !== undefined ? { message: { parts: [{ kind: "text", text: messageText }] } } : {}) },
+  metadata,
+});
+
+const progressArtifact = (data: Record<string, unknown>, metadata: Record<string, unknown>, textPart?: string) => ({
+  kind: "artifact-update",
+  taskId: "t1",
+  contextId: "ctx-1",
+  artifact: {
+    artifactId: "progress-x",
+    parts: [
+      { kind: "data", data, mediaType: "application/json" },
+      ...(textPart !== undefined ? [{ kind: "text", text: textPart }] : []),
+    ],
+    metadata,
+  },
+  lastChunk: true,
+  append: false,
+});
+
+const lastAgent = (result: { current: ReturnType<typeof useTestChat> }) =>
+  result.current.messages.filter((m) => m.role === "agent").at(-1);
+
+describe("useChat stream-event residual arms (#199)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("UT-CONSOLE-199-001: a Failed execution artifact maps the message and hook to the failed phase and records rr/cluster", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "execution_progress", schema_version: "1.0", rr_name: "rr-fail", cluster_id: "cluster-7", current_phase: "Failed" },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.currentPhase).toBe("failed");
+    const agent = lastAgent(result);
+    expect(agent?.phase).toBe("failed");
+    expect(agent?.rrId).toBe("rr-fail");
+    expect(agent?.clusterId).toBe("cluster-7");
+  });
+
+  it("UT-CONSOLE-199-002: a Completed execution artifact that is not Verifying maps to the complete phase", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "execution_progress", schema_version: "1.0", current_phase: "Completed", started_at: "not-a-date" },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.currentPhase).toBe("complete");
+    // started_at is only honored while Verifying; a terminal run never gets
+    // a fabricated verification start.
+    expect(lastAgent(result)?.verifyingStartedAt).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-199-003: an Executing artifact maps to remediation and ignores a started_at timestamp", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "execution_progress", schema_version: "1.0", current_phase: "Executing", started_at: "2026-10-31T14:00:00Z" },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.currentPhase).toBe("remediation");
+    expect(lastAgent(result)?.phase).toBe("remediation");
+    expect(lastAgent(result)?.verifyingStartedAt).toBeUndefined();
+  });
+
+  it.each([
+    ["a valid started_at timestamp", "2026-10-31T14:00:00Z", new Date("2026-10-31T14:00:00Z").getTime()],
+    ["an unparseable started_at value", "yesterday-ish", undefined],
+  ] as const)(
+    "UT-CONSOLE-199-004: a Verifying artifact records %s only when parseable",
+    async (_label, startedAt, expected) => {
+      mockStream(({ onEvent, onComplete }) => {
+        onEvent(progressArtifact(
+          { type: "execution_progress", schema_version: "1.0", current_phase: "Verifying", started_at: startedAt as string },
+          { type: "execution_progress" },
+          "",
+        ));
+        onComplete();
+      });
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      expect(result.current.currentPhase).toBe("verifying");
+      expect(lastAgent(result)?.verifyingStartedAt).toBe(expected);
+    },
+  );
+
+  it("UT-CONSOLE-199-005: a Verifying keepalive carries the stabilization window and verification start", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "keepalive", rr_id: "rr-verify", phase: "Verifying",
+        stabilization_window: "90s", started_at: "2026-10-31T14:00:00Z",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.currentPhase).toBe("verifying");
+    const agent = lastAgent(result);
+    expect(agent?.stabilizationWindow).toBe(90);
+    expect(agent?.verifyingStartedAt).toBe(new Date("2026-10-31T14:00:00Z").getTime());
+    expect(agent?.rrId).toBe("rr-verify");
+  });
+
+  it("UT-CONSOLE-199-006: an Executing keepalive ignores an unparseable stabilization window", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "keepalive", rr_id: "rr-exec", phase: "Executing", stabilization_window: "soon-ish",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.currentPhase).toBe("remediation");
+    expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-199-007: a decision payload with sparse RCA evidence degrades honestly instead of inventing fields", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision", cluster_id: "cluster-9" },
+        JSON.stringify({ rca: { severity: "high", confidence: 0.72, target: "", causal_chain: [] } }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.currentPhase).toBe("decision");
+    const agent = lastAgent(result);
+    expect(agent?.clusterId).toBe("cluster-9");
+    // Missing counters keep the metrics pending; no fabricated summary,
+    // signal, namespace, resource or token values appear.
+    expect(agent?.rca?.metricsPending).toBe(true);
+    expect(agent?.rca?.tokenMetricsAvailable).toBe(false);
+    expect(agent?.rca?.summary).toBe("");
+    expect(agent?.rca?.signalName).toBeUndefined();
+    expect(agent?.rca?.rrId).toBeUndefined();
+    expect(agent?.namespace).toBeUndefined();
+    expect(agent?.resource).toBeUndefined();
+    expect(agent?.rrId).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-199-008: decision workflow options accept the workflowId alias and default an absent recommendation to false", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          summary: "s",
+          options: [{ workflowId: "wf-alias-01", name: "Alias workflow", description: "d", risk: "low", ruled_out_reason: "superseded" }],
+        }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const option = lastAgent(result)?.workflowOptions?.[0];
+    expect(option).toMatchObject({
+      workflowId: "wf-alias-01",
+      name: "Alias workflow",
+      recommended: false,
+      ruledOutReason: "superseded",
+    });
+  });
+
+  it("UT-CONSOLE-199-009: an output payload reads the stabilization window from the body when the envelope omits it", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "output" },
+        JSON.stringify({ steps: [{ name: "scale" }], completed: true, stabilization_window: "5m" }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.phase).toBe("complete");
+    expect(agent?.stabilizationWindow).toBe(300);
+  });
+
+  it("UT-CONSOLE-199-010: an incomplete output payload with a zero window keeps the run remediation with no window", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "output" },
+        JSON.stringify({ steps: [{ name: "scale" }], completed: false, stabilization_window: "0s" }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.phase).toBe("remediation");
+    expect(agent?.stabilizationWindow).toBeUndefined();
+  });
+
+  it.each([
+    ["Progress: Completed", "complete"],
+    ["Progress: Verifying", "verifying"],
+    ["Progress: Failed", "failed"],
+    ["Progress: Analyzing", "remediation"],
+  ] as const)(
+    "UT-CONSOLE-199-011: plain working text %s maps the message phase honestly",
+    async (text, expected) => {
+      mockStream(({ onEvent, onComplete }) => {
+        onEvent(statusEvent({ type: "status" }, text));
+        onComplete();
+      });
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      // The plain-text phase mapping drives the message bubble only; the
+      // hook-level banner phase is owned by the structured event paths.
+      expect(lastAgent(result)?.phase).toBe(expected);
+    },
+  );
+
+  it("UT-CONSOLE-199-012: a working status with no message body updates nothing", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({ type: "status" }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.text).toBe("");
+    expect(agent?.phase).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-199-013: a valid approval resolution updates the agent message", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "approval_request_resolved" },
+        JSON.stringify({ name: "rar-01", decision: "Approved", decidedBy: "operator-b" }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(lastAgent(result)?.approvalResolution).toMatchObject({
+      name: "rar-01",
+      decision: "Approved",
+      decidedBy: "operator-b",
+    });
+  });
+
+  it("UT-CONSOLE-199-014: a JSON-valid but non-record approval resolution is surfaced as an error, never rendered", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({ type: "approval_request_resolved" }, "42"));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBe("Received a malformed approval resolution from the server.");
+    expect(lastAgent(result)?.approvalResolution).toBeUndefined();
+    expect(consoleError).toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-199-015: an investigation-summary artifact honors rr_id evidence and keeps counters pending for early RCA schemas", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "investigation_summary",
+          rca: { severity: "high", confidence: 0.9, target: "deployment/checkout", causal_chain: [] },
+          options: [{ workflow_id: "wf-990", name: "Rollback", description: "d", risk: "low", ruled_out_reason: "kept as fallback" }],
+        },
+        { type: "investigation_summary", schema: "early_rca", rr_id: "rr-early" },
+        "recorded summary text",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    // The metadata rr_id binds the decision evidence to its RAR (useChat
+    // maps event.artifact.metadata.rr_id onto the message, useChat.ts:523).
+    expect(agent?.rrId).toBe("rr-early");
+    // The artifact text is the summary fallback when the payload omits one.
+    expect(agent?.rca?.summary).toBe("recorded summary text");
+    // early_rca schema: counters are expected to still be in flight.
+    expect(agent?.rca?.metricsPending).toBe(true);
+    const option = agent?.workflowOptions?.[0];
+    expect(option).toMatchObject({ workflowId: "wf-990", recommended: false, ruledOutReason: "kept as fallback" });
+  });
+
+  describe("session-fenced stream arms (AC-12)", () => {
+    const lifecycleFor = (isCurrent: () => boolean) => {
+      const invalidate = vi.fn();
+      const observeBackendIncarnation = vi.fn();
+      const lifecycle: AuthLifecycle = { generation: 2, isCurrent, invalidate, observeBackendIncarnation };
+      return { lifecycle, invalidate, observeBackendIncarnation };
+    };
+    const provider: KubernautAuthProvider = {
+      getToken: async () => "tok-123",
+      getUser: async () => ({ name: "op", email: "op@example", initials: "OP", principalKey: "op" }),
+    };
+
+    const renderWithAuth = (authValue: AuthContextValue) => {
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <AuthContext.Provider value={authValue}>
+          <ConfigContext.Provider value={{ backendUrl: "https://backend.example" }}>
+            {children}
+          </ConfigContext.Provider>
+        </AuthContext.Provider>
+      );
+      return renderHook(() => useTestChat(), { wrapper });
+    };
+
+    it("UT-CONSOLE-199-016: a stale auth session fences sendMessage before any transport call", async () => {
+      const { lifecycle } = lifecycleFor(() => false);
+      const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
+
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      expect(result.current.messages).toHaveLength(0);
+      expect(streamA2A).not.toHaveBeenCalled();
+    });
+
+    it("UT-CONSOLE-199-017: stream events arriving after the session is fenced are dropped, not merged into the successor conversation", async () => {
+      let stale = false;
+      const lifecycle: AuthLifecycle = { generation: 2, isCurrent: () => !stale, invalidate: vi.fn(), observeBackendIncarnation: vi.fn() };
+      const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
+
+      mockStream(({ onEvent, onComplete }) => {
+        // The host replaces the provider mid-stream: everything the backend
+        // still emits belongs to the dead session.
+        stale = true;
+        onEvent(progressArtifact(
+          { type: "execution_progress", schema_version: "1.0", current_phase: "Verifying" },
+          { type: "execution_progress" },
+          "",
+        ));
+        onEvent(progressArtifact({ type: "text" }, {}, "late text"));
+        onComplete();
+      });
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      const agent = lastAgent(result);
+      // The placeholder agent message stays untouched: phase unset and no
+      // late artifact text leaks across the session fence.
+      expect(agent?.phase).toBeUndefined();
+      expect(agent?.text).toBe("");
+      // The hook-level banner phase is fenced at handleEvent's top guard
+      // (useChat.ts:478) — a stale session must not advance it either.
+      expect(result.current.currentPhase).toBeUndefined();
+    });
+
+    it("UT-CONSOLE-199-018: the resolved auth token is passed to the stream and incarnation observations reach the lifecycle", async () => {
+      const { lifecycle, observeBackendIncarnation } = lifecycleFor(() => true);
+      const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
+
+      let observedToken: string | undefined | "unset" = "unset";
+      let observedOnBackendIncarnation: ((inc: string | null) => void) | undefined;
+      vi.mocked(streamA2A).mockImplementationOnce(async (_req: unknown, opts: Record<string, unknown> & { onComplete?: () => void }) => {
+        observedToken = opts.token as string | undefined;
+        observedOnBackendIncarnation = opts.onBackendIncarnation as ((inc: string | null) => void) | undefined;
+        (opts.onBackendIncarnation as ((i: string | null) => void) | undefined)?.("inc-88");
+        opts.onComplete?.();
+      });
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      expect(observedToken).toBe("tok-123");
+      expect(observedOnBackendIncarnation).toBeTypeOf("function");
+      expect(observeBackendIncarnation).toHaveBeenCalledWith("inc-88");
+    });
+
+    it("UT-CONSOLE-199-019: an authentication-required stream fences the page lifecycle for re-login", async () => {
+      const { lifecycle, invalidate } = lifecycleFor(() => true);
+      const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
+
+      mockStream(({ onAuthenticationRequired, onComplete }) => {
+        onAuthenticationRequired();
+        onComplete();
+      });
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      expect(invalidate).toHaveBeenCalledWith("authentication-required");
+    });
+  });
+
+  it("UT-CONSOLE-199-020: an invalid chat-history integration seam throws instead of silently persisting nothing", () => {
+    const session = createPageChatSession();
+    expect(() => renderHook(() => useChatWithSession(session, {} as never))).toThrow(
+      "Invalid chat history integration",
+    );
+  });
+
+  it("UT-CONSOLE-199-021: a failed snapshot deletion does not report a successful conversation reset", () => {
+    // A storage layer that denies the removal must not let "New conversation"
+    // answer success — the persisted snapshot would resurrect on reload (#167).
+    const store = {
+      load: () => null,
+      save: () => true,
+      clearConversationSnapshot: vi.fn(() => false),
+      close: () => {},
+      reopen: () => {},
+      isClosed: () => false,
+    };
+    const history = { store, restored: null, getDraft: () => "" };
+
+    const { result } = renderHook(() => {
+      const [session] = useState(() => createPageChatSession());
+      return useChatWithSession(session, history);
+    });
+
+    expect(result.current.clearHistory()).toBe(false);
+    expect(store.clearConversationSnapshot).toHaveBeenCalled();
+  });
+});
