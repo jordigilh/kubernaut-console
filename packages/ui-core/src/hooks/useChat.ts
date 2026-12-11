@@ -220,9 +220,9 @@ function loadContextId(storage: ChatStorage): string | undefined {
 }
 
 function loadPendingContext(storage: ChatStorage): string[] {
-  const raw = storage.getItem(PENDING_CONTEXT_SLOT);
-  if (!raw) return [];
   try {
+    const raw = storage.getItem(PENDING_CONTEXT_SLOT);
+    if (!raw) return [];
     // The pending-context entries flow into request payloads: validate the
     // string-array shape before use.
     const parsed = JSON.parse(raw) as unknown;

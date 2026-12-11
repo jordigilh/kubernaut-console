@@ -9,10 +9,8 @@
 
 const SHOW_RAW_THINKING_KEY = "kubernaut-console-show-raw-thinking";
 
-// #53: default ON. Anthropic's extended-thinking text is exploratory model
-// deliberation, not a polished statement -- some users will want it hidden,
-// but a silent/blank panel during a multi-minute investigation is worse UX
-// than showing it, so raw thinking stays visible until a user opts out.
+// Raw thinking defaults OFF in the owner-local state (the page owner starts
+// collapsed-safe: streaming deliberation is opt-in via the header toggle).
 export const DEFAULT_SHOW_RAW_THINKING = false;
 
 export function getShowRawThinking(): boolean {
