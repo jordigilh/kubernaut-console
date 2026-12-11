@@ -144,7 +144,17 @@ function execKube(args: string[], options: { input?: string } = {}): string {
   return execFileSync(
     tool,
     ["--request-timeout", "30s", ...(kubeconfig ? ["--kubeconfig", kubeconfig] : []), ...args],
-    { encoding: "utf-8", timeout: KUBE_PROCESS_TIMEOUT_MS, killSignal: "SIGKILL", ...(options.input !== undefined ? { input: options.input } : {}) },
+    {
+      encoding: "utf-8",
+      timeout: KUBE_PROCESS_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+      // Full-collection listings (-o json over every RemediationWorkflow CR,
+      // managedFields included) are multiples of the 1 MB child-process
+      // default — a healthy cluster must not fail the capture on
+      // ERR_CHILD_PROCESS_STDIO_MAXBUFFER.
+      maxBuffer: 16 * 1024 * 1024,
+      ...(options.input !== undefined ? { input: options.input } : {}),
+    },
   );
 }
 
@@ -867,7 +877,10 @@ spec:
       // cannot false-fail the phantom direction; a record absent from BOTH
       // captures still fails it.
       const captureCatalogKeys = (): Set<string> => {
-        const raw = execKube(["get", "remediationworkflows", "-A", "-o", "json"]);
+        // --show-managed-fields=false: the ground truth needs only the
+        // identity fields; skipping the per-manager applied-config blobs
+        // keeps the listing far inside the child-process buffer budget.
+        const raw = execKube(["get", "remediationworkflows", "-A", "-o", "json", "--show-managed-fields=false"]);
         const { items } = JSON.parse(raw) as { items?: Array<{ spec?: { version?: string }; status?: { workflowId?: string } }> };
         const keys = new Set<string>();
         for (const item of items ?? []) {
