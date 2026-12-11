@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,23 +18,33 @@ const state: {
   snapshot: unknown;
   sessionUser: { displayName: string | null; principalKey: string; authSession: string | null } | null;
   consoleProps: ConsoleAppProps | undefined;
+  notify: () => void;
 } = {
   snapshot: undefined,
   sessionUser: null,
   consoleProps: undefined,
+  notify: () => {},
 };
 
-const { MockApprovalsSessionManager, mockConsoleApp } = vi.hoisted(() => {
+const { MockApprovalsSessionManager, mockConsoleApp, notifyListeners } = vi.hoisted(() => {
   // The hoisted mock manager replays the controlled snapshot/session-user
-  // state; the real derivation logic under test is App's useMemo body and
-  // the real qualifiedWorkspaceConversationHost.
+  // state with a REAL subscription (so transitions on a mounted App
+  // re-render through useSyncExternalStore exactly as the real manager's
+  // listeners do); the real derivation logic under test is App's useMemo
+  // body and the real qualifiedWorkspaceConversationHost.
+  const listeners = new Set<() => void>();
   class MockApprovalsSessionManager {
     start(): void {}
-    dispose(): void {}
+    dispose(): void {
+      listeners.clear();
+    }
     retry(): void {}
     retryFence(): void {}
-    subscribe(): () => void {
-      return () => {};
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     }
     getSnapshot() {
       return state.snapshot;
@@ -43,8 +53,16 @@ const { MockApprovalsSessionManager, mockConsoleApp } = vi.hoisted(() => {
       return state.sessionUser;
     }
   }
-  return { MockApprovalsSessionManager, mockConsoleApp: vi.fn((_props: unknown) => <div data-testid="console" />) };
+  return {
+    MockApprovalsSessionManager,
+    mockConsoleApp: vi.fn((_props: unknown) => <div data-testid="console" />),
+    notifyListeners: () => {
+      for (const listener of [...listeners]) listener();
+    },
+  };
 });
+
+state.notify = notifyListeners;
 
 vi.mock("@kubernaut/ui-core", () => ({
   KubernautChat: ({ children }: { children?: ReactNode }) => <>{children}</>,
@@ -146,5 +164,44 @@ describe("App workspaceConversation wiring (#238 residual)", () => {
     state.sessionUser = null;
     const props = await renderApp();
     expect(props.workspaceConversation).toBeUndefined();
+  });
+
+  it("IT-CONSOLE-238-084: transitions on the MOUNTED App withdraw and re-derive the binding (AC-12 fencing + rotation)", async () => {
+    // The security-relevant memo behavior: a phase or session transition
+    // must withdraw or re-derive the binding on the SAME mount — a fenced
+    // session can never keep the active session's binding supplied, and a
+    // rotated session id must replace the binding's scope (the memo's
+    // [snapshot, session] deps are what make the commit message's
+    // defense-in-depth claim true).
+    state.snapshot = activeSnapshot;
+    state.sessionUser = sessionUser();
+    const { unmount } = render(<App />);
+    expect(state.consoleProps!.workspaceConversation).toBeDefined();
+    const before = state.consoleProps!.workspaceConversation!.resolveBinding("rr-1") as {
+      scope: { session: string };
+    };
+    expect(before.scope.session).toBe("sid-1");
+
+    // Fence (e.g. sign-out started): the store notification re-renders the
+    // mounted App and the binding is withdrawn with the snapshot.
+    state.snapshot = fencedSnapshot;
+    act(() => {
+      state.notify();
+    });
+    expect(state.consoleProps!.workspaceConversation).toBeUndefined();
+
+    // Re-verification with a ROTATED server session: the re-derived binding
+    // carries the new session id, never the superseded one.
+    state.snapshot = { ...activeSnapshot, generation: "g-2" };
+    state.sessionUser = sessionUser({ authSession: "sid-2" });
+    act(() => {
+      state.notify();
+    });
+    expect(state.consoleProps!.workspaceConversation).toBeDefined();
+    const rotated = state.consoleProps!.workspaceConversation!.resolveBinding("rr-1") as {
+      scope: { session: string };
+    };
+    expect(rotated.scope.session).toBe("sid-2");
+    unmount();
   });
 });
