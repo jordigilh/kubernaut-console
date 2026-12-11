@@ -279,7 +279,9 @@ separate decision; ADR-011's retiring rows are not reintroduced.
 ### #294 Legacy chat path removal (ADR-011 completion)
 
 The deprecated standalone interactive chat path is deleted (mechanical
-per ADR-011, on the opened #238 gate): the public `ChatContainer`
+per ADR-011, on the #238 gate opened by the project-owner ruling — the
+shared owner/presenter code landed; the standalone host's wiring of the
+`workspaceConversation` seam remains open per §#238): the public `ChatContainer`
 standalone entry and its legacy `ChatOwnerProvider` (no-session,
 tab-global `sessionStorage` persistence), the public no-argument
 `useChat` with `loadMessages`/`saveMessages`, the five tab-global keys
