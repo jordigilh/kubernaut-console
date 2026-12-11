@@ -61,7 +61,7 @@ docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
 cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
 sels = cfg["scenario_selectors"]
-assert len(sels) == 15, f"expected 15 selectors, got {len(sels)}"
+assert len(sels) == 16, f"expected 16 selectors, got {len(sels)}"
 
 by = {s["name"]: s for s in sels}
 assert len(by) == len(sels), "duplicate selector names"
@@ -96,6 +96,25 @@ assert pd["options"][0]["name"] == "fix-statefulset-pvc-v1"
 assert pd["options"][0]["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 assert pd["options"][0]["recommended"] is True
 assert sorted(pd["rca"]) == ["causal_chain", "confidence", "llm_turns", "severity", "target", "tool_calls_count"]
+
+# #214: the audit-lifecycle fixture's selector — same deterministic
+# StatefulSet PVC chain as the approval fixture (the audit spec's seeding
+# remediation depends on it), keyworded to its own suffixed namespace.
+aud = by["console_e2e_audit_lifecycle"]
+assert aud["keywords"] == ["console-e2e-audit-lifecycle-r999"], aud["keywords"]
+assert aud["caller"] == "af"
+assert [aud["tool_call"]["name"],
+        aud["next_tool_call"]["name"],
+        aud["next_tool_call"]["next_tool_call"]["name"]] == [
+    "kubernaut_investigate", "kubernaut_discover_workflows", "kubernaut_present_decision"]
+assert aud["tool_call"]["arguments"]["interaction_mode"] == "full_remediation"
+assert aud["tool_call"]["arguments"]["cluster_id"] == "remote-cluster", (
+    "the audit seeding investigation is fleet-attributed like every other interactive selector"
+)
+assert aud["root_cause"] and aud["severity"] and aud["contributing_factors"] and aud["workflow_id"]
+aud_opts = aud["next_tool_call"]["next_tool_call"]["arguments"]["options"]
+assert aud_opts[0]["name"] == "fix-statefulset-pvc-v1", aud_opts
+assert aud_opts[0]["recommended"] is True
 
 # Kubernetes service-link env injection must not become the listen port.
 d = docs[1]["spec"]["template"]["spec"]["containers"][0]
@@ -146,11 +165,12 @@ assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
 assert sorted(cfg["scenarios"]) == [
     "console_e2e_approval", "console_e2e_approval_decline",
-    "console_e2e_full_remediation", "console_e2e_lifecycle",
-    "console_e2e_signal_crashloop", "console_e2e_signal_memory",
-    "console_e2e_signal_statefulset", "crashloop", "oomkilled",
+    "console_e2e_audit_lifecycle", "console_e2e_full_remediation",
+    "console_e2e_lifecycle", "console_e2e_signal_crashloop",
+    "console_e2e_signal_memory", "console_e2e_signal_statefulset",
+    "crashloop", "oomkilled",
 ], "scenario overrides"
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_full_remediation", "console_e2e_lifecycle"):
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "signal selectors need the confidence override (respondWithSubmitToolCall rebuilds from typed fields)"
 print("fleet manifest OK")
 PY
