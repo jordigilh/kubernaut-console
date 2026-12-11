@@ -27,7 +27,8 @@
     "build": "vite build",
     "test": "vitest run --coverage",
     "test:watch": "vitest",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "gen:oas": "openapi-typescript oas/apifrontend-v1.yaml -o src/console/api/apifrontend-v1.gen.d.ts"
   },
   "dependencies": {
     "@patternfly/chatbot": "^6.9.0",
@@ -35,6 +36,7 @@
     "@patternfly/react-icons": "^6.7.0",
     "@patternfly/react-styles": "^6.7.0",
     "monaco-editor": "^0.58.0",
+    "openapi-fetch": "^0.17.0",
     "react-markdown": "^10.1.0",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1"
@@ -49,6 +51,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.16.0",
     "jsdom": "^31.0.1",
+    "openapi-typescript": "^7.13.0",
     "typescript": "~6.0.2",
     "vite": "^8.4.1",
     "vite-plugin-dts": "^5.1.2",

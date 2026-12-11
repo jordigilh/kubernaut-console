@@ -21,8 +21,14 @@
 import type { FetchFn } from "../providers/config";
 import type { ScopeCluster, ScopeFixtureData } from "./scope-fixtures";
 import type { ReadStatus } from "./foundation";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
 
 export const CLUSTERS_LIST_PATH = "/api/v1/console/clusters";
+
+// Generated path literals (DD-API-001): both must exist verbatim in the
+// pinned OAS contract; a renamed upstream route fails the build here.
+const LIST_PATH: ConsoleGetPath = CLUSTERS_LIST_PATH;
+const CLUSTERS_DETAIL_PATH: ConsoleGetPath = "/api/v1/console/clusters/{clusterID}";
 
 export type FleetClustersRequest = { kind: "list" } | { kind: "detail"; clusterId: string };
 
@@ -119,9 +125,6 @@ export async function readFleetClusters(
   request: FleetClustersRequest,
   options: { fetchFn?: FetchFn; timeoutMs?: number } = {},
 ): Promise<ClustersReadOutcome> {
-  const path = request.kind === "list"
-    ? CLUSTERS_LIST_PATH
-    : `${CLUSTERS_LIST_PATH}/${encodeURIComponent(request.clusterId)}`;
   const controller = new AbortController();
   const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_CLUSTERS_TIMEOUT_MS);
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -134,41 +137,45 @@ export async function readFleetClusters(
       reject(timeoutError);
     }, timeoutMs);
   });
+  // Generated client (DD-API-001) over the pinned spec: the list and detail
+  // routes are generated literals with a typed path parameter (the detail
+  // clusterId is encoded by the client's path serializer); the whole call is
+  // raced against the deadline and the 200 body is validated strictly below.
+  const client = createConsoleApiClient({ fetchImpl: options.fetchFn });
   try {
-    let response: Response;
+    let read: { response: Response; errorBody: unknown };
     try {
-      response = await Promise.race([
-        (options.fetchFn ?? fetch)(path, {
-          method: "GET",
-          headers: { Accept: "application/json" },
-          credentials: "same-origin",
-          cache: "no-store",
-          signal: controller.signal,
-        }),
+      read = await Promise.race([
+        request.kind === "list"
+          ? consoleApiGet(client, LIST_PATH, {
+              headers: { Accept: "application/json" },
+              credentials: "same-origin",
+              cache: "no-store",
+              signal: controller.signal,
+            })
+          : consoleApiGet(client, CLUSTERS_DETAIL_PATH, {
+              params: { path: { clusterID: request.clusterId } },
+              headers: { Accept: "application/json" },
+              credentials: "same-origin",
+              cache: "no-store",
+              signal: controller.signal,
+            }),
         deadline,
       ]);
     } catch {
       return outcome("unavailable", timedOut ? "Fleet registry read timed out." : "Fleet registry read failed.");
     }
-    const readErrorBody = async (): Promise<unknown> => {
-      try {
-        return await Promise.race([response.json(), deadline]);
-      } catch {
-        return undefined;
-      }
-    };
+    const { response, errorBody } = read;
 
     if (response.status === 401) {
       return outcome("forbidden", "Authentication required.");
     }
     if (response.status === 403) {
-      const body = await readErrorBody();
-      return outcome("forbidden", errorState(body).message ?? "Access denied.");
+      return outcome("forbidden", errorState(errorBody).message ?? "Access denied.");
     }
     if (response.status === 404) {
       if (request.kind === "detail") {
-        const body = await readErrorBody();
-        return outcome("missing", errorState(body).message ?? "Cluster not found or out of scope.");
+        return outcome("missing", errorState(errorBody).message ?? "Cluster not found or out of scope.");
       }
       return outcome("unavailable", "The console fleet-registry read is not available.");
     }
@@ -177,8 +184,7 @@ export async function readFleetClusters(
       return outcome("unavailable", "The fleet-registry read rejected the request.");
     }
     if (response.status === 503) {
-      const body = await readErrorBody();
-      return outcome("unavailable", errorState(body).message ?? "Fleet registry unavailable.");
+      return outcome("unavailable", errorState(errorBody).message ?? "Fleet registry unavailable.");
     }
     if (response.status !== 200) {
       return outcome("unavailable", `Fleet registry read returned HTTP ${response.status}.`);

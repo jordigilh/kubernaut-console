@@ -12,6 +12,11 @@
 // as unavailable rather than "correlation not found".
 
 import type { AuditEventRecord, AuditListRead } from "./audit-screen";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+
+// Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
+// contract (oas/apifrontend-v1.yaml).
+const AUDIT_LIFECYCLE_PATH: ConsoleGetPath = "/api/v1/console/audit/lifecycle";
 
 export interface AuditLifecycleAdapter {
   /** Read one bounded page of the lifecycle for an exact correlation ID. */
@@ -168,25 +173,25 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
 }
 
 /** Distinguish the contract's state-only 404 envelope from an undeployed endpoint. */
-async function mapNotFound(response: Response): Promise<AuditLifecyclePageRead> {
-  try {
-    const body = (await response.json()) as ApiAuditLifecyclePage;
-    // Frozen contract: the shared ConsoleStateEnvelope carries state
-    // "not_found" — any other 404 body means the endpoint is not this read.
-    if (string(body.state) === "not_found") return { status: "missing", message: "No lifecycle resolves for this correlation ID in scope." };
-  } catch {
-    /* not JSON — fall through */
+function mapNotFound(body: unknown): AuditLifecyclePageRead {
+  // Frozen contract: the shared ConsoleStateEnvelope carries state
+  // "not_found" — any other 404 body means the endpoint is not this read.
+  if (string((body as ApiAuditLifecyclePage | undefined)?.state) === "not_found") {
+    return { status: "missing", message: "No lifecycle resolves for this correlation ID in scope." };
   }
   return unavailable("The audit lifecycle read is not available in this deployment.");
 }
 
 export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "" }: AuditLifecycleAdapterOptions = {}): AuditLifecycleAdapter {
+  const client = createConsoleApiClient({ fetchImpl, baseUrl });
   return {
     async read(correlationId, options = {}) {
-      const query = new URLSearchParams({ correlation_id: correlationId });
+      // Generated, schema-typed query surface (SI-10): present keys keep the
+      // contract's canonical correlation_id, limit, cursor ordering; the
+      // client omits nothing and never sends an empty value.
       const limit = options?.limit !== undefined && Number.isInteger(options.limit) && options.limit >= 1 && options.limit <= 200 ? options.limit : 50;
-      query.set("limit", String(limit));
-      if (options?.cursor) query.set("cursor", options.cursor);
+      const query: Record<string, string | number> = { correlation_id: correlationId, limit };
+      if (options?.cursor) query.cursor = options.cursor;
       const headers: Record<string, string> = { Accept: "application/json" };
       // Token acquisition sits inside the fail-closed boundary: a rejecting
       // provider never escapes read() as an unhandled rejection.
@@ -199,23 +204,24 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
         }
       }
       if (token) headers.Authorization = `Bearer ${token}`;
-      let response: Response;
+      let read: { response: Response; errorBody: unknown };
       try {
-        response = await fetchImpl(`${baseUrl}/api/v1/console/audit/lifecycle?${query.toString()}`, { headers, credentials: "same-origin", signal: options?.signal });
+        read = await consoleApiGet(client, AUDIT_LIFECYCLE_PATH, {
+          params: { query },
+          headers,
+          credentials: "same-origin",
+          signal: options?.signal,
+        });
       } catch {
         return unavailable("The audit lifecycle read could not be reached.");
       }
-      if (response.status === 404) return mapNotFound(response);
+      const { response, errorBody } = read;
+      if (response.status === 404) return mapNotFound(errorBody);
       if (response.status === 403) return { status: "forbidden", message: "The wired capability source does not include audit read access." };
       if (response.status === 401) return { status: "forbidden", message: "Authentication is required for the audit lifecycle read." };
       if (response.status === 400) {
-        let detail: string | undefined;
-        try {
-          const problem = (await response.json()) as { detail?: unknown; title?: unknown };
-          detail = string(problem.detail) ?? string(problem.title);
-        } catch {
-          /* not JSON */
-        }
+        const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
+        const detail = string(problem?.detail) ?? string(problem?.title);
         return unavailable(detail ? `The audit lifecycle read rejected the request: ${detail}` : "The audit lifecycle read rejected the request.");
       }
       if (response.status === 503 || !response.ok) return unavailable(`The audit lifecycle read is unavailable (HTTP ${response.status}).`);

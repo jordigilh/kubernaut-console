@@ -17,8 +17,14 @@
 import type { FetchFn } from "../providers/config";
 import { AuthenticationUnavailableError } from "../providers/auth";
 import type { ReadStatus } from "./foundation";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
 
 export const POLICY_CONTEXT_PATH = "/api/v1/console/policies/context";
+
+// Compile-time pin: the exported path literal must exist verbatim in the
+// generated OAS contract (oas/apifrontend-v1.yaml); a renamed upstream route
+// fails the build here, not at runtime.
+const PATH: ConsoleGetPath = POLICY_CONTEXT_PATH;
 
 /** Server-emitted projection states (OpenAPI ConsoleReadState). */
 type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
@@ -282,12 +288,16 @@ export async function readPolicyContext(
       reject(timeoutError);
     }, timeoutMs);
   });
+  // Generated client (DD-API-001): the request goes through openapi-fetch
+  // over the pinned spec. The whole call — transport plus any client-side
+  // error-body read — is raced against the deadline, and a 200 body is read
+  // and validated strictly below; the client never consumes it.
+  const client = createConsoleApiClient({ fetchImpl: options.fetchFn });
   try {
-    let response: Response;
+    let read: { response: Response; errorBody: unknown };
     try {
-      response = await Promise.race([
-        (options.fetchFn ?? fetch)(POLICY_CONTEXT_PATH, {
-          method: "GET",
+      read = await Promise.race([
+        consoleApiGet(client, PATH, {
           headers: { Accept: "application/json" },
           credentials: "same-origin",
           cache: "no-store",
@@ -298,23 +308,17 @@ export async function readPolicyContext(
     } catch {
       return outcome("unavailable", timedOut ? "Policy-context read timed out." : "Policy-context read failed.");
     }
-    const readErrorBody = async (): Promise<unknown> => {
-      try {
-        return await Promise.race([response.json(), deadline]);
-      } catch {
-        return undefined;
-      }
-    };
+    const { response, errorBody } = read;
+    const errorStateFrom = (): { state?: string; message?: string } => errorState(errorBody);
 
     if (response.status === 401) {
       return outcome("forbidden", "Authentication required.");
     }
     if (response.status === 403) {
-      const body = await readErrorBody();
-      // A body read that crosses the deadline reports the honest timeout,
-      // not a generic denial message.
+      // An error body read that crosses the deadline reports the honest
+      // timeout, not a generic denial message.
       if (timedOut) return outcome("unavailable", "Policy-context read timed out.");
-      return outcome("forbidden", errorState(body).message ?? "Access denied.");
+      return outcome("forbidden", errorStateFrom().message ?? "Access denied.");
     }
     if (response.status === 400) {
       // The adapter sends no query parameters; a 400 means the request left
@@ -322,9 +326,8 @@ export async function readPolicyContext(
       return outcome("unavailable", "The policy-context read rejected the request.");
     }
     if (response.status === 503) {
-      const body = await readErrorBody();
       if (timedOut) return outcome("unavailable", "Policy-context read timed out.");
-      return outcome("unavailable", errorState(body).message ?? "Policy-context read unavailable.");
+      return outcome("unavailable", errorStateFrom().message ?? "Policy-context read unavailable.");
     }
     if (response.status !== 200) {
       return outcome("unavailable", `Policy-context read returned HTTP ${response.status}.`);

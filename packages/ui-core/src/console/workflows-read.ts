@@ -11,6 +11,8 @@
 // adds the host auth seam (Bearer token or oauth2-proxy header omission)
 // and one deadline across token acquisition and the read.
 
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+
 export interface WorkflowActionType {
   name: string;
   description?: string;
@@ -158,11 +160,13 @@ const WORKFLOWS_TIMEOUT_ERROR = new Error(WORKFLOWS_TIMEOUT_MESSAGE);
 /**
  * One GET with a per-read deadline. The timedOut flag distinguishes a
  * deadline abort (honest timeout message) from any other throw (network
- * failure), mirroring the #112 clusters read discipline.
+ * failure), mirroring the #112 clusters read discipline. The send closure is
+ * the generated-client transport (DD-API-001): it owns the URL (a generated
+ * path literal from the pinned OAS) and returns the raw Response without
+ * consuming the body.
  */
 async function fetchJson(
-  fetchImpl: typeof fetch,
-  url: string,
+  send: (options: { headers: Record<string, string>; credentials: RequestCredentials; signal: AbortSignal }) => Promise<Response>,
   headers: Record<string, string> | undefined,
   timeoutMs: number | undefined,
 ): Promise<{ ok: true; body: unknown } | { ok: false; status: number; timedOut?: boolean; invalidBody?: boolean }> {
@@ -179,15 +183,15 @@ async function fetchJson(
   });
   try {
     let response: Response;
-    const init: RequestInit = {
+    try {
       // The fixed contract headers win over any injected header: the auth
       // seam can add Authorization but never replace Accept/credentials.
-      headers: { ...headers, Accept: "application/json" },
-      credentials: "same-origin",
-      signal: controller.signal,
-    };
-    try {
-      response = await (deadline ? Promise.race([fetchImpl(url, init), deadline]) : fetchImpl(url, init));
+      const options = {
+        headers: { ...headers, Accept: "application/json" },
+        credentials: "same-origin" as RequestCredentials,
+        signal: controller.signal,
+      };
+      response = await (deadline ? Promise.race([send(options), deadline]) : send(options));
     } catch {
       return { ok: false, status: 0, timedOut };
     }
@@ -206,6 +210,28 @@ async function fetchJson(
   }
 }
 
+/** Canonical generated route literals (DD-API-001, pinned OAS contract). */
+const WORKFLOWS_LIST_PATH: ConsoleGetPath = "/api/v1/console/workflows";
+const WORKFLOWS_DETAIL_PATH: ConsoleGetPath = "/api/v1/console/workflows/{workflowId}";
+const WORKFLOWS_CANONICAL_BASE = "/api/v1/console/workflows";
+
+/**
+ * Resolve the origin prefix for the generated client from the adapter's
+ * baseUrl option. The historical option carried the full list URL (the
+ * canonical path, or a proxy-prefixed variant of it); the generated client
+ * needs the origin part, since the route lives in the generated path
+ * literal. A baseUrl exactly equal to (or ending with) the canonical path
+ * contributes its prefix; a non-canonical base is treated as an origin
+ * prefix followed by the canonical route (the only form that can route
+ * detail reads at all — the old verbatim semantics could not express a
+ * detail URL for such bases).
+ */
+function workflowsOriginPrefix(baseUrl: string): string {
+  if (baseUrl === WORKFLOWS_CANONICAL_BASE) return "";
+  if (baseUrl.endsWith(WORKFLOWS_CANONICAL_BASE)) return baseUrl.slice(0, baseUrl.length - WORKFLOWS_CANONICAL_BASE.length);
+  return baseUrl.replace(/\/+$/, "");
+}
+
 /**
  * The raw same-origin HTTP adapter for the #2751 contract. Host-facing
  * escape hatch (#252): a host that wants the HTTP read without
@@ -217,6 +243,11 @@ export function createHttpWorkflowsReadAdapter(options?: HttpWorkflowsReadAdapte
   const baseUrl = options?.baseUrl ?? "/api/v1/console/workflows";
   const headers = options?.headers;
   const timeoutMs = options?.timeoutMs;
+  // Generated client (DD-API-001) over the pinned spec: list and detail are
+  // generated literals (the detail id is encoded by the client's path
+  // serializer). The client never consumes a 200 body — fetchJson keeps its
+  // own raced, invalid-body-sensitive read.
+  const client = createConsoleApiClient({ fetchImpl, baseUrl: workflowsOriginPrefix(baseUrl) });
   /** A deadline abort is an honest timeout; a non-JSON 200 is an invalid response; anything else keeps the typed error mapping. */
   const failed = (result: { ok: false; status: number; timedOut?: boolean; invalidBody?: boolean }, kind: "list" | "detail") => {
     if (result.timedOut) return { status: "unavailable" as const, message: WORKFLOWS_TIMEOUT_MESSAGE };
@@ -225,7 +256,11 @@ export function createHttpWorkflowsReadAdapter(options?: HttpWorkflowsReadAdapte
   };
   return {
     async list() {
-      const result = await fetchJson(fetchImpl, baseUrl, headers, timeoutMs);
+      const result = await fetchJson(
+        (options2) => consoleApiGet(client, WORKFLOWS_LIST_PATH, options2).then((read) => read.response),
+        headers,
+        timeoutMs,
+      );
       if (!result.ok) return failed(result, "list");
       const envelope = result.body as ListEnvelope;
       if (typeof envelope !== "object" || envelope === null || !Array.isArray(envelope.items)) {
@@ -263,8 +298,15 @@ export function createHttpWorkflowsReadAdapter(options?: HttpWorkflowsReadAdapte
       return { status: partial ? "partial" : "ready", provenance: provenance(envelope), records };
     },
     async get(workflowId) {
-      const url = `${baseUrl}/${encodeURIComponent(workflowId)}`;
-      const result = await fetchJson(fetchImpl, url, headers, timeoutMs);
+      const result = await fetchJson(
+        (options2) =>
+          consoleApiGet(client, WORKFLOWS_DETAIL_PATH, {
+            ...options2,
+            params: { path: { workflowId } },
+          }).then((read) => read.response),
+        headers,
+        timeoutMs,
+      );
       if (!result.ok) return failed(result, "detail");
       const envelope = result.body as DetailEnvelope;
       const record = sanitizeRecord(envelope?.workflow);
