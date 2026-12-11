@@ -208,6 +208,31 @@ subjects:
   return manifest;
 }
 
+/** Probes one capability SAR with explicit resource attributes — not
+ * `kubectl auth can-i`, whose `use tools/<name>` form cannot name the
+ * synthetic resource's API group and would submit an empty-group review
+ * that never matches the operator's kubernaut.ai rule (CodeRabbit round 4).
+ * SubjectAccessReview with explicit user + groups mirrors upstream's
+ * client-go SAR discipline; returns status.allowed. */
+function probeCapabilityAllowed(capability: string): boolean {
+  const review = `---
+apiVersion: authorization.k8s.io/v1
+kind: SubjectAccessReview
+spec:
+  user: ${sarProbeUser}
+  groups:
+    - ${readerGroup}
+  resourceAttributes:
+    group: kubernaut.ai
+    resource: tools
+    verb: use
+    name: ${capability}
+`;
+  const raw = execKube(["create", "-f", "-", "-o", "json"], { input: review });
+  const { status } = JSON.parse(raw) as { status?: { allowed?: boolean } };
+  return status?.allowed === true;
+}
+
 /** Bounded poll until both capability SARs allow for the demo user —
  * upstream's own waitForConsoleClusterReaderRBAC discipline (60s ceiling):
  * a binding that never takes effect fails here with the probe output, not
@@ -216,15 +241,11 @@ async function waitForWorkflowReaderRBAC(): Promise<void> {
   await expect
     .poll(
       async () => {
-        const allowed: string[] = [];
+        let allowed = 0;
         for (const capability of WORKFLOW_READ_CAPABILITIES) {
-          const out = execKube([
-            "auth", "can-i", "use", `tools/${capability}`,
-            "--as", sarProbeUser, "--as-group", readerGroup,
-          ]);
-          if (out.trim() === "yes") allowed.push(capability);
+          if (probeCapabilityAllowed(capability)) allowed += 1;
         }
-        return allowed.length;
+        return allowed;
       },
       { timeout: 60_000, intervals: [2_000] },
     )
@@ -562,9 +583,16 @@ test.describe("Workflows live catalog read (#217)", () => {
     );
 
     const baseURL = process.env.LIVE_E2E_CONSOLE_URL ?? (process.env.CI ? "" : "https://kubernaut-console.local:8843");
+    // Empty storageState override (CodeRabbit round 4): a manual
+    // browser.newContext() inherits use.storageState — the logged-in sre
+    // session (verified empirically against playwright 1.65 in this repo) —
+    // and oauth2-proxy would then never present the Keycloak login form, so
+    // the deny persona would silently resolve to the authorized identity
+    // instead of reader-user.
     const context = await browser.newContext({
       baseURL,
       ignoreHTTPSErrors: process.env.LIVE_E2E_IGNORE_HTTPS_ERRORS === "true" || !process.env.CI,
+      storageState: { cookies: [], origins: [] },
     });
     try {
       const freshPage = await context.newPage();
@@ -582,8 +610,11 @@ test.describe("Workflows live catalog read (#217)", () => {
 
       await freshPage.goto("/workflows");
 
-      // The lane's Keycloak login form (same journey as local-auth.setup): a
-      // fresh, unauthenticated context must re-authenticate.
+      // The lane's Keycloak login form (same journey as local-auth.setup): an
+      // empty-session context must re-authenticate as the deny persona.
+      // The catch stays only as a bounded-wait safety net (a stalled login
+      // render), not a legitimate already-authenticated path — with the
+      // empty storageState override there is no inherited session.
       const loginField = freshPage.locator("#username");
       try {
         await loginField.waitFor({ state: "visible", timeout: 30_000 });
@@ -591,8 +622,8 @@ test.describe("Workflows live catalog read (#217)", () => {
         await freshPage.locator("#password").fill(denyPassword);
         await freshPage.locator("#kc-login").click();
       } catch {
-        // Already at the console without a login form: fall through — the
-        // forbidden read still proves the deny persona.
+        // The form did not render in time — fall through; the forbidden wait
+        // below then fails loudly rather than proving the deny persona.
       }
       await expect(freshPage).toHaveURL(/\/workflows/, { timeout: 60_000 });
 
@@ -650,14 +681,16 @@ test.describe("Workflows live catalog read (#217)", () => {
     const token = execKube(["-n", "kubernaut-system", "create", "token", "default"]).trim();
     expect(token.length).toBeGreaterThan(0);
 
-    // A dedicated, unauthenticated request context: the config's shared
-    // request fixture inherits use.storageState (the Keycloak session), and
-    // the probes must carry no session identity — only the SA bearer token
-    // or nothing at all. The kind lane's self-signed AF certificate is
-    // tolerated by the same ignoreHTTPSErrors flag the pages use.
+    // A dedicated request context without storageState: browser.newContext()
+    // otherwise inherits use.storageState (the Keycloak session), and the
+    // probes must carry no session identity — only the SA bearer token or
+    // nothing at all (CodeRabbit round 4). The kind lane's self-signed AF
+    // certificate is tolerated by the same ignoreHTTPSErrors flag the pages
+    // use.
     const url = `${process.env.LIVE_E2E_API_FRONTEND_URL!.replace(/\/+$/, "")}/api/v1/console/workflows`;
     const probeContext = await browser.newContext({
       ignoreHTTPSErrors: process.env.LIVE_E2E_IGNORE_HTTPS_ERRORS === "true" || !process.env.CI,
+      storageState: { cookies: [], origins: [] },
     });
     try {
       const [noAuthResponse, saResponse] = await Promise.all([
@@ -708,6 +741,7 @@ test.describe("Workflows live catalog read (#217)", () => {
 
     const PROBE_LABEL = "kubernaut.ai/live-e2e-paging-probe";
     const PROBE_COUNT = 100;
+    const PROBE_VERSION = "1.217.0";
 
     /** A CRD-valid spec — an exact copy of the seeded crashloop-rollback-v1
      * manifest (description block, actionType, labels, execution and
@@ -727,7 +761,7 @@ metadata:
     app.kubernetes.io/part-of: kubernaut-e2e
     ${PROBE_LABEL}: "217"
 spec:
-  version: "1.217.0"
+  version: "${PROBE_VERSION}"
   description:
     what: "Synthetic live-lane paging probe workflow (kubernaut-console#217): staged only to push the seeded catalog past the console catalog read's default page so limit/cursor paging is exercised against the real AF. Never selected for execution by any scenario."
     whenToUse: "Never: this is a live-lane staging probe, not a remediation workflow."
@@ -759,12 +793,20 @@ spec:
 `;
     }
 
+    /** The probes' registered id@version identities, collected during the
+     * registration poll so the continuation walk can prove none of them is
+     * dropped: every expected key must appear in the walked union
+     * (CodeRabbit round 4 — a union of unique ids alone cannot detect a
+     * silently skipped record). */
+    const probeIdentityKeys = new Set<string>();
+
     test.beforeAll(async () => {
       const manifest = Array.from({ length: PROBE_COUNT }, (_, index) => probeManifest(index + 1)).join("");
       execKube(["apply", "-f", "-"], { input: manifest });
       // Bounded registration wait (mirrors kind-seed-prerequisites): AF
       // projects a record only once the admission webhook has written
-      // status.workflowId, so poll until every probe is registered.
+      // status.workflowId, so poll until every probe is registered —
+      // capturing each registered identity for the no-drop proof below.
       await expect
         .poll(
           async () => {
@@ -773,7 +815,11 @@ spec:
               "-l", `${PROBE_LABEL}=217`, "-o", "json",
             ]);
             const { items } = JSON.parse(raw) as { items?: Array<{ status?: { workflowId?: string } }> };
-            return (items ?? []).filter((item) => item.status?.workflowId).length;
+            probeIdentityKeys.clear();
+            for (const item of items ?? []) {
+              if (item.status?.workflowId) probeIdentityKeys.add(`${item.status.workflowId}@${PROBE_VERSION}`);
+            }
+            return probeIdentityKeys.size;
           },
           { timeout: 120_000, intervals: [5_000] },
         )
@@ -865,6 +911,13 @@ spec:
       expect(new Set(union).size).toBe(union.length);
       const unionIds = new Set(union);
       expect(unionIds.size).toBeGreaterThan(PROBE_COUNT);
+      // The no-drop proof (CodeRabbit round 4): every probe identity the
+      // beforeAll registration poll observed on the CRs must appear in the
+      // walked union — a dropped record fails, not just a short count.
+      expect(probeIdentityKeys.size).toBe(PROBE_COUNT);
+      for (const identity of probeIdentityKeys) {
+        expect(unionIds.has(identity), `the paging continuation dropped staged probe ${identity}`).toBe(true);
+      }
 
       // The UI's rendered default page is exactly the first wire page — the
       // browser presentation never fabricated or reordered records.
@@ -890,7 +943,7 @@ spec:
       await livePage(page).getByRole("link", { name: /Open workflow / }).click();
       await waitForWorkflowsReadState(page, "ready", { screen: "detail" });
       await expect(readPanel(page).getByText(`Name: ${probeName}`, { exact: true })).toBeVisible();
-      await expect(readPanel(page).getByText("Workflow version: 1.217.0", { exact: true })).toBeVisible();
+      await expect(readPanel(page).getByText(`Workflow version: ${PROBE_VERSION}`, { exact: true })).toBeVisible();
     });
   });
 });
