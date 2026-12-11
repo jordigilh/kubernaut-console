@@ -309,6 +309,15 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     const context = await browser.newContext({
       baseURL,
       ignoreHTTPSErrors: process.env.LIVE_E2E_IGNORE_HTTPS_ERRORS === "true" || !process.env.CI,
+      // CRITICAL (first live-lane run, fleet+local run 48674311700): in this
+      // Playwright version browser.newContext() INHERITS the config's
+      // use.storageState — without an explicit empty override the "fresh"
+      // context carried the sre-user session cookie, the goto returned 200
+      // without any Keycloak login (zero console requests in the deny
+      // window of the sanitized proxy log), and the read rode the sre
+      // identity: fleet rendered ready, local unavailable-after-authorize.
+      // The empty state forces the unauthenticated Keycloak round trip.
+      storageState: { cookies: [], origins: [] },
     });
     try {
       const freshPage = await context.newPage();
@@ -329,20 +338,25 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       await freshPage.goto("/clusters");
 
       // The lane's Keycloak login form (same journey as local-auth.setup):
-      // a fresh, unauthenticated browser context must re-authenticate.
-      // waitFor (unlike isVisible, which ignores timeouts) makes this a real
-      // bounded wait for the redirected login page.
+      // with the empty storage state the context is genuinely
+      // unauthenticated, so the form MUST appear. waitFor (unlike isVisible,
+      // which ignores timeouts) makes this a real bounded wait.
       const loginField = freshPage.locator("#username");
-      try {
-        await loginField.waitFor({ state: "visible", timeout: 30_000 });
-        await loginField.fill(denyUsername);
-        await freshPage.locator("#password").fill(denyPassword);
-        await freshPage.locator("#kc-login").click();
-      } catch {
-        // Already at the console without a login form: fall through to the
-        // assertions — the forbidden read still proves the deny persona.
-      }
+      await loginField.waitFor({ state: "visible", timeout: 30_000 });
+      await loginField.fill(denyUsername);
+      await freshPage.locator("#password").fill(denyPassword);
+      await freshPage.locator("#kc-login").click();
       await expect(freshPage).toHaveURL(/\/clusters/, { timeout: 60_000 });
+
+      // The identity proof (the inheritance bug's lesson): a context that
+      // silently carried another session's cookies would read as that user.
+      // logout.spec's header-title treatment asserts the login really is
+      // the deny persona, independent of the read's outcome.
+      await expect(freshPage.locator(".kn-header-avatar")).toHaveAttribute(
+        "title",
+        new RegExp(denyUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+        { timeout: 30_000 },
+      );
 
       await waitForClusterReadState(freshPage, "forbidden", { clickRetry: false });
       await expect(freshPage.getByText("Cluster registry read: Access denied")).toBeVisible();
