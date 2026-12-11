@@ -27,9 +27,8 @@
 1. `e2e/live/scripts/fixtures.list` — add `console-e2e-audit-lifecycle|crashloop`.
 2. `e2e/live/audit-lifecycle.spec.ts` — new (tests below).
 3. `docs/tests/214/IMPLEMENTATION_PLAN.md` — this plan.
-4. CHANGELOG entry at PR time (house style).
 
-No changes to `e2e-live.yml`, `skip-allowlist.json`, helpers, or any shared spec.
+No changes to `e2e-live.yml`, `skip-allowlist.json`, helpers, or any shared spec. No CHANGELOG entry: the #215 precedent (#299) added none for a test-only live-lane spec.
 
 ## 3. Control-objective mapping (drives the assertions)
 
