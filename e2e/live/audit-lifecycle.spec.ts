@@ -360,13 +360,12 @@ test.describe("Audit lifecycle live read (#214)", () => {
       { timeout: 150_000 },
     ).catch(() => null);
     await page.getByRole("button", { name: "Read lifecycle" }).click();
-    // The click must actually leave the settled ready state before the
-    // poll below can accept "ready" again — otherwise a first poll sample
-    // racing React's setLoading flush would pass on the PRE-click read's
-    // DOM while wireBody captures the second read's envelope.
-    await expect
-      .poll(async () => readPanel(page).getAttribute("data-read-state"), { timeout: 10_000 })
-      .not.toBe("ready");
+    // Wait for THIS click's response before trusting the panel again —
+    // not for a sampled transient loading state (a fast response can clear
+    // it between poll samples, audit-live.tsx has no minimum loading
+    // duration). The resubmitted read supersedes any earlier one (the
+    // revision guard), so once its envelope has arrived, the next settled
+    // ready render is this read's own — wire and DOM cannot drift.
     const settledResponse = await settled;
     await waitForTrailReadState(page, "ready", { resubmit: false });
     expect(settledResponse, "the settled trail read must be a real 200 envelope").not.toBeNull();

@@ -90,7 +90,8 @@ done
 # analysisJSON emits confidence 0 and the AA marks "Low confidence
 # workflow, requires human review".
 for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
-  console_e2e_approval console_e2e_approval_decline console_e2e_full_remediation console_e2e_lifecycle; do
+  console_e2e_approval console_e2e_approval_decline console_e2e_full_remediation console_e2e_lifecycle \
+  console_e2e_audit_lifecycle; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -319,6 +320,15 @@ YAML
 selectors_yaml="scenario_selectors:"
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval \
   "$(fixture_ns console-e2e-approval)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+# #214: the audit-lifecycle spec drives its own full remediation on the
+# dedicated statefulset-pvc fixture to seed a real correlation ID — the same
+# 3-deep interactive chain and deterministic fix-statefulset-pvc-v1 decision
+# as the approval fixture (CodeRabbit: without this selector the namespace
+# falls to the default registry, which has no StatefulSet PVC scenario).
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_audit_lifecycle \
+  "$(fixture_ns console-e2e-audit-lifecycle)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_decline \
