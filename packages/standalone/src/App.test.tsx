@@ -1,7 +1,6 @@
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearConsoleSessionState } from "../../ui-core/src/lib/session-state";
 
 type KubernautChatProps = {
   authProvider: object;
@@ -47,7 +46,6 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
 vi.mock("@kubernaut/ui-core", () => ({
   KubernautChat: mockKubernautChat,
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
-  clearConsoleSessionState,
   ApprovalsSessionManager: MockApprovalsSessionManager,
   createSingleFlightAuthProvider: (provider: unknown) => provider,
   // #114: the App-level audit adapter is a pass-through no-op for these
@@ -172,7 +170,11 @@ describe("App auth-provider selection", () => {
     expect(provider).not.toBeInstanceOf(LiveE2EAuthProvider);
   });
 
-  it("IT-CONSOLE-168-003: discards unbound reload state before chat mounts without logging out", async () => {
+  it("IT-CONSOLE-168-003: residual legacy reload state never binds to the mounting chat (#294)", async () => {
+    // #294 (ADR-011): the once-per-document startup clear retired with the
+    // legacy path — the retired keys have no reader or writer, so the chat
+    // simply mounts with a fresh page-memory conversation and the residual
+    // data stays untouched (fail-closed isolation by absence).
     sessionStorage.setItem("kubernaut-console-messages", "private old messages");
     sessionStorage.setItem("kubernaut-console-context", "old-context");
     sessionStorage.setItem("kubernaut-pending-context", "old-draft");
@@ -180,10 +182,10 @@ describe("App auth-provider selection", () => {
     document.cookie = "unrelated_login_marker=preserved; path=/";
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     mockKubernautChat.mockImplementation(() => {
-      expect(sessionStorage.getItem("kubernaut-console-messages")).toBeNull();
-      expect(sessionStorage.getItem("kubernaut-console-context")).not.toBe("old-context");
-      expect(sessionStorage.getItem("kubernaut-pending-context")).toBeNull();
-      expect(sessionStorage.getItem("kubernaut-console-phase")).toBeNull();
+      expect(sessionStorage.getItem("kubernaut-console-messages")).toBe("private old messages");
+      expect(sessionStorage.getItem("kubernaut-console-context")).toBe("old-context");
+      expect(sessionStorage.getItem("kubernaut-pending-context")).toBe("old-draft");
+      expect(sessionStorage.getItem("kubernaut-console-phase")).toBe("decision");
       return null;
     });
     await renderAppWithToken("");
@@ -193,20 +195,19 @@ describe("App auth-provider selection", () => {
     mockKubernautChat.mockImplementation(() => null);
   });
 
-  it("IT-CONSOLE-168-004: blocks chat on storage failure and allows local retry without logout", async () => {
+  it("IT-CONSOLE-168-004: storage denial no longer blocks the console mount (#294)", async () => {
+    // The legacy startup sweep made an unavailable sessionStorage a hard
+    // mount blocker; with the sweep removed (#294), denied browser storage
+    // cannot block the production path — the page-memory owner keeps
+    // working (mirrors E2E-CONSOLE-170-002).
     sessionStorage.setItem("kubernaut-console-messages", "private previous session");
     const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => { throw new Error("storage unavailable"); });
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
-      vi.resetModules();
-      const { default: App } = await import("./App.tsx");
-      render(<App />);
-      expect(screen.getByRole("alert")).toHaveTextContent(/storage/i);
-      expect(mockKubernautChat).not.toHaveBeenCalled();
-      remove.mockRestore();
-      fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+      await renderAppWithToken("");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(mockKubernautChat).toHaveBeenCalled();
-      expect(sessionStorage.getItem("kubernaut-console-messages")).toBeNull();
+      expect(sessionStorage.getItem("kubernaut-console-messages")).toBe("private previous session");
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       remove.mockRestore();

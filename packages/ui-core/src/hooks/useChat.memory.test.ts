@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
-import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
-import { useChat, useChatWithSession } from "./useChat";
+import { createPageChatSession, CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-session";
+import { useChatWithSession } from "./useChat";
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
@@ -43,7 +43,7 @@ it("UT-CONSOLE-170-007: the hook consumes only the owner's deferred context and 
   expect(buildStreamRequest).toHaveBeenLastCalledWith("second follow-up", ID_B);
   act(() => { expect(result.current.clearHistory()).toBe(true); });
   expect(result.current.messages).toEqual([]);
-  expect(session.storage.getItem("kubernaut-console-context")).toBe(ID_C);
+  expect(session.storage.getItem(CONVERSATION_ID_SLOT)).toBe(ID_C);
   expect(sessionStorage.getItem("kubernaut-console-context")).toBe("legacy-context");
   expect(sessionStorage.getItem("kubernaut-pending-context")).toBe(JSON.stringify(["legacy pending"]));
   expect(sessionStorage.getItem("kubernaut-console-messages")).toContain("legacy");
@@ -74,7 +74,7 @@ it("UT-CONSOLE-170-008: missing and failed reset contexts block sends and ignore
   expect(result.current.canSendMessage()).toBe(false);
   act(() => { expect(result.current.clearHistory()).toBe(true); });
   expect(result.current.canSendMessage()).toBe(true);
-  expect(session.storage.getItem("kubernaut-console-context")).toBe(ID_B);
+  expect(session.storage.getItem(CONVERSATION_ID_SLOT)).toBe(ID_B);
 });
 
 it("UT-CONSOLE-170-011: clearHistory fences late stream callbacks from the prior conversation", async () => {
@@ -84,7 +84,7 @@ it("UT-CONSOLE-170-011: clearHistory fences late stream callbacks from the prior
     return new Promise<void>(() => {});
   });
 
-  const { result } = renderHook(() => useChat());
+  const { result } = renderHook(() => useChatWithSession(createPageChatSession()));
   await act(async () => {
     void result.current.sendMessage("old investigation");
     await Promise.resolve();
@@ -118,23 +118,28 @@ it("UT-CONSOLE-170-011: clearHistory fences late stream callbacks from the prior
   expect(result.current.connectionStatus).toBe("idle");
 });
 
-it("UT-CONSOLE-170-009: standalone keeps its bounded fallback when transcript storage is full", () => {
-  const messages = Array.from({ length: 12 }, (_, index) => ({
+it("UT-CONSOLE-170-009: a large transcript never spills into browser storage", () => {
+  // #294 (ADR-011): the legacy transcript-persistence fallback (trim to the
+  // last ten messages on quota failure) retired with the tab-global
+  // messages key. The remaining invariant: a long conversation stays wholly
+  // in the owner's page-memory session — never in sessionStorage.
+  const ids = Array.from({ length: 12 }, (_, index) => ({
     id: `legacy-${index}`, role: "agent", text: `message ${index}`, timestamp: index,
     isStreaming: true, thinking: [{ id: `thinking-${index}`, type: "status", text: "fixture" }],
   }));
-  sessionStorage.setItem("kubernaut-console-messages", JSON.stringify(messages));
   const original = Storage.prototype.setItem;
-  let messageWrites = 0;
+  const writes: Array<[string, string]> = [];
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
-    if (key === "kubernaut-console-messages" && messageWrites++ === 0) throw new DOMException("full", "QuotaExceededError");
+    writes.push([key, value]);
     original.call(this, key, value);
   });
-  renderHook(() => useChat());
-  const saved = JSON.parse(sessionStorage.getItem("kubernaut-console-messages")!);
-  expect(saved).toHaveLength(10);
-  expect(saved[0].id).toBe("legacy-2");
-  expect(saved.every((message: { isStreaming: boolean; thinking?: unknown }) => !message.isStreaming && !message.thinking)).toBe(true);
+  const session = createPageChatSession();
+  const { result } = renderHook(() => useChatWithSession(session));
+  act(() => { result.current.setMessages(ids); });
+  act(() => { result.current.clearHistory(); });
+  expect(result.current.messages).toEqual([]);
+  expect(writes).toEqual([]);
+  expect(sessionStorage.getItem("kubernaut-console-messages")).toBeNull();
 });
 
 it("UT-CONSOLE-170-010: an invalid page session cannot fall back to browser storage", () => {

@@ -123,8 +123,8 @@ make deploy
 ```
 packages/
 ├── ui-core/             # Shared UI library (@kubernaut/ui-core)
-│   ├── src/components/  # React components (ChatContainer, AgentBubble, etc.)
-│   ├── src/hooks/       # useChat, useRRStatus, useUser
+│   ├── src/components/  # React components (ChatPresenter, AgentBubble, etc.)
+│   ├── src/hooks/       # useChatWithSession (owner seam), useRRStatus, useUser
 │   ├── src/lib/         # A2A/MCP clients, SSE reader, session state
 │   └── src/providers/   # Auth and config context providers
 └── standalone/          # Standalone Vite application (nginx + oauth2-proxy)

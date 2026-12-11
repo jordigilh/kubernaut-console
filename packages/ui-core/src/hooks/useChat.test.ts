@@ -1,8 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { useChat } from "./useChat";
+import { useState } from "react";
+import { useChatWithSession } from "./useChat";
 import type { RCAData, WorkflowOption } from "./useChat";
+import { createPageChatSession } from "../lib/page-chat-session";
 import { streamA2A } from "../lib/a2a-client";
+
+// #294 (ADR-011): the legacy no-argument useChat() (tab-global
+// sessionStorage persistence) was removed. Unit tests mount the hook on the
+// production page-memory session seam instead — same owner machinery, no
+// browser storage. One session is kept per mounted hook (useState), matching
+// the production owner's per-provider session identity.
+function useTestChat() {
+  const [session] = useState(() => createPageChatSession());
+  return useChatWithSession(session);
+}
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn(() => ({ jsonrpc: "2.0", method: "message/stream", params: { message: { parts: [{ kind: "text", text: "test" }] } } })),
@@ -44,7 +56,7 @@ describe("useChat", () => {
       });
       options.onComplete();
     });
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     act(() => result.current.setMessages([{ id: "older", role: "agent", text: "older", timestamp: 1 }]));
     await act(async () => { await result.current.sendMessage("verify"); });
     const agents = result.current.messages.filter((message) => message.role === "agent");
@@ -76,7 +88,7 @@ describe("useChat", () => {
       });
       options.onComplete();
     });
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("verify"); });
     const lastAgent = result.current.messages.filter((m) => m.role === "agent").at(-1);
     expect(lastAgent?.verificationSteps).toHaveLength(1);
@@ -101,7 +113,7 @@ describe("useChat", () => {
       }
       options.onComplete();
     });
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("verify"); });
     // The last mapped phase wins; both terminal variants land on "complete".
     expect(result.current.currentPhase).toBe("complete");
@@ -112,7 +124,7 @@ describe("useChat", () => {
   describe("SC-5: Rate limiting protects against input flooding", () => {
     it("UT-CONSOLE-CHAT-001: rejects rapid-fire messages within 500ms cooldown", async () => {
       vi.useRealTimers();
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
 
       await act(async () => {
         await result.current.sendMessage("first");
@@ -129,7 +141,7 @@ describe("useChat", () => {
 
     it("UT-CONSOLE-CHAT-002: allows messages after cooldown expires", async () => {
       vi.useRealTimers();
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
 
       await act(async () => {
         await result.current.sendMessage("first");
@@ -148,10 +160,10 @@ describe("useChat", () => {
   });
 
   // AU-10: Non-repudiation — conversation context preserved for audit trail
-  describe("AU-10: Session persistence preserves conversation for audit reconstruction", () => {
-    it("UT-CONSOLE-CHAT-003: saves messages to sessionStorage after stream completes", async () => {
+  describe("AU-10: Conversation state and session isolation", () => {
+    it("UT-CONSOLE-CHAT-003: streamed messages stay in owner memory and never touch the retired tab-global keys", async () => {
       vi.useRealTimers();
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
 
       await act(async () => {
         await result.current.sendMessage("hello");
@@ -161,33 +173,38 @@ describe("useChat", () => {
         expect(result.current.isStreaming).toBe(false);
       });
 
-      const stored = sessionStorage.getItem("kubernaut-console-messages");
-      expect(stored).not.toBeNull();
-      const parsed = JSON.parse(stored!);
-      expect(parsed.length).toBeGreaterThan(0);
-      expect(parsed[0].text).toBe("hello");
-      expect(parsed[0].role).toBe("user");
+      expect(result.current.messages.length).toBeGreaterThan(0);
+      expect(result.current.messages[0].text).toBe("hello");
+      expect(result.current.messages[0].role).toBe("user");
+      // #294 (ADR-011): the retired tab-global sessionStorage keys have no
+      // reader or writer — unbound conversation content must not leak into
+      // browser storage (fail-closed session isolation).
+      for (const key of ["kubernaut-console-messages", "kubernaut-console-context", "kubernaut-pending-context", "kubernaut-console-phase", "kubernaut-console-workflow-resolved"]) {
+        expect(sessionStorage.getItem(key)).toBeNull();
+      }
     });
 
-    it("UT-CONSOLE-CHAT-004: restores conversation context on page reload", async () => {
+    it("UT-CONSOLE-CHAT-004: content left by the retired legacy path is never bound to a fresh owner", async () => {
       vi.useRealTimers();
-      const existingMessages = [
+      // Residual data written by an old deployment of the legacy path must
+      // not surface in (or bind to) a newly mounted owner.
+      sessionStorage.setItem("kubernaut-console-messages", JSON.stringify([
         { id: "msg-1", role: "user", text: "restored message", timestamp: Date.now() },
-      ];
-      sessionStorage.setItem("kubernaut-console-messages", JSON.stringify(existingMessages));
+      ]));
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
 
-      expect(result.current.messages).toHaveLength(1);
-      expect(result.current.messages[0].text).toBe("restored message");
+      expect(result.current.messages).toHaveLength(0);
+      expect(result.current.error).toBeNull();
+      expect(result.current.canSendMessage()).toBe(true);
     });
 
     it("UT-CONSOLE-CHAT-005: clearHistory removes conversation history and rebinds to a fresh A2A session", async () => {
       vi.useRealTimers();
-      sessionStorage.setItem("kubernaut-console-messages", JSON.stringify([{ id: "1", role: "user", text: "x", timestamp: 1 }]));
-      sessionStorage.setItem("kubernaut-console-context", "ctx-123");
+      const { result } = renderHook(() => useTestChat());
 
-      const { result } = renderHook(() => useChat());
+      const previousContext = result.current.getConversationId();
+      expect(previousContext).toBeTruthy();
 
       act(() => {
         result.current.clearHistory();
@@ -195,30 +212,33 @@ describe("useChat", () => {
 
       expect(result.current.messages).toHaveLength(0);
       // "New conversation" must guarantee a genuinely new backend session
-      // (see clearHistory's doc comment) -- so the context key is replaced
-      // with a fresh UUID, not merely removed, closing a gap where AF's
-      // SessionInterceptor could otherwise silently reattach the "new"
-      // conversation to a still-active prior session server-side.
-      const newContext = sessionStorage.getItem("kubernaut-console-context");
-      expect(newContext).not.toBeNull();
-      expect(newContext).not.toBe("ctx-123");
+      // (see clearHistory's doc comment) -- so the in-memory session
+      // context is replaced with a fresh UUID, not merely dropped, closing
+      // a gap where AF's SessionInterceptor could otherwise silently
+      // reattach the "new" conversation to a still-active prior session
+      // server-side.
+      const newContext = result.current.getConversationId();
+      expect(newContext).toBeTruthy();
+      expect(newContext).not.toBe(previousContext);
       expect(newContext).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     });
 
-    it("UT-CONSOLE-168-047: clearHistory preserves the old view when storage cleanup fails", () => {
+    it("UT-CONSOLE-168-047: a failed context rotation reports the failure instead of a silent reset", () => {
       vi.useRealTimers();
-      sessionStorage.setItem("kubernaut-console-messages", JSON.stringify([{ id: "1", role: "user", text: "private", timestamp: 1 }]));
-      sessionStorage.setItem("kubernaut-console-context", "ctx-private");
-      const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => { throw new Error("denied"); });
+      // A context generator that yields an invalid id (mirrors the
+      // browser-level crypto.randomUUID failure exercised by
+      // E2E-CONSOLE-170-003): the failed reset must not leave the owner
+      // with a usable prior context.
+      const session = createPageChatSession(() => "");
+      const { result } = renderHook(() => useChatWithSession(session));
 
-      try {
-        const { result } = renderHook(() => useChat());
-        expect(() => result.current.clearHistory()).toThrow();
-        expect(result.current.messages[0].text).toBe("private");
-        expect(sessionStorage.getItem("kubernaut-console-context")).toBe("ctx-private");
-      } finally {
-        remove.mockRestore();
-      }
+      let outcome: boolean | undefined;
+      act(() => { outcome = result.current.clearHistory(); });
+
+      expect(outcome).toBe(false);
+      expect(result.current.getConversationId()).toBeUndefined();
+      expect(result.current.canSendMessage()).toBe(false);
+      expect(result.current.error).toBe("Unable to create a fresh conversation context. Try New conversation again.");
     });
   });
 
@@ -271,7 +291,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -329,7 +349,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("investigate"); });
 
       await waitFor(() => {
@@ -390,7 +410,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -439,7 +459,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -467,7 +487,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -499,7 +519,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -527,7 +547,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
 
       await act(async () => { await result.current.sendMessage("investigate pod crash"); });
 
@@ -559,7 +579,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -608,7 +628,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -650,7 +670,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -703,7 +723,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -752,7 +772,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -791,7 +811,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -827,7 +847,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("investigate"); });
 
       await waitFor(() => {
@@ -888,7 +908,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -931,7 +951,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -958,7 +978,7 @@ describe("useChat", () => {
         opts.onError(new Error("Backend unavailable"));
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -977,7 +997,7 @@ describe("useChat", () => {
         opts.onReconnecting?.(2);
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -995,7 +1015,7 @@ describe("useChat", () => {
         opts.onConnectionLost?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1020,7 +1040,7 @@ describe("useChat", () => {
         opts.onConnectionLost?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1048,7 +1068,7 @@ describe("useChat", () => {
         opts.onReconnecting?.(1);
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1066,7 +1086,7 @@ describe("useChat", () => {
         opts.onStreamInterrupted?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1093,7 +1113,7 @@ describe("useChat", () => {
         opts.onError(new Error(raw));
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => expect(result.current.error).toBe(expected));
@@ -1113,7 +1133,7 @@ describe("useChat", () => {
         return new Promise(() => {});
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       act(() => { result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1163,7 +1183,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1200,7 +1220,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1234,7 +1254,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1268,7 +1288,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1299,7 +1319,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1330,7 +1350,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1403,7 +1423,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("investigate"); });
 
       await waitFor(() => {
@@ -1466,7 +1486,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("investigate"); });
 
       await waitFor(() => {
@@ -1514,7 +1534,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("investigate"); });
       await waitFor(() => expect(result.current.isStreaming).toBe(false));
 
@@ -1544,7 +1564,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("hello"); });
 
       await waitFor(() => {
@@ -1595,7 +1615,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1637,7 +1657,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1721,7 +1741,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1775,7 +1795,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1819,7 +1839,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1860,7 +1880,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1892,7 +1912,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1934,7 +1954,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -1984,7 +2004,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2035,7 +2055,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2083,7 +2103,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2133,7 +2153,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2180,7 +2200,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2231,7 +2251,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2271,7 +2291,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2319,7 +2339,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2388,7 +2408,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2480,7 +2500,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2512,7 +2532,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2542,7 +2562,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2572,7 +2592,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2605,7 +2625,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2633,7 +2653,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2661,7 +2681,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2701,7 +2721,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2752,7 +2772,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2797,7 +2817,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("investigate"); });
 
       await waitFor(() => {
@@ -2828,7 +2848,7 @@ describe("useChat", () => {
         });
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       act(() => { result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2861,7 +2881,7 @@ describe("useChat", () => {
         });
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       act(() => { result.current.sendMessage("first"); });
 
       await new Promise(r => setTimeout(r, 600));
@@ -2884,7 +2904,7 @@ describe("useChat", () => {
         opts.onError?.(new Error("Failed to fetch"));
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2901,7 +2921,7 @@ describe("useChat", () => {
         opts.onError?.(new Error("HTTP 502: Bad Gateway"));
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -2931,7 +2951,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { result.current.sendMessage("test"); });
 
       const agentMsg = result.current.messages.find(m => m.role === "agent");
@@ -2958,7 +2978,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { result.current.sendMessage("test"); });
 
       const agentMsg = result.current.messages.find(m => m.role === "agent");
@@ -3002,7 +3022,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { result.current.sendMessage("test"); });
 
       const agentMsg = result.current.messages.find(m => m.role === "agent");
@@ -3037,7 +3057,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { result.current.sendMessage("test"); });
 
       const agentMsg = result.current.messages.find(m => m.role === "agent");
@@ -3065,7 +3085,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { result.current.sendMessage("test"); });
 
       const agentMsg = result.current.messages.find(m => m.role === "agent");
@@ -3074,7 +3094,7 @@ describe("useChat", () => {
       expect(agentMsg!.alignmentVerdict).toBeUndefined();
     });
 
-    it("UT-CONSOLE-SIGNAL-006: alignmentVerdict survives sessionStorage round-trip", async () => {
+    it("UT-CONSOLE-SIGNAL-006: alignmentVerdict is preserved on the message and never serialized to the retired tab-global keys", async () => {
       vi.useRealTimers();
       const { streamA2A } = await import("../lib/a2a-client");
       vi.mocked(streamA2A).mockImplementation(async (_req: unknown, opts: {
@@ -3106,7 +3126,7 @@ describe("useChat", () => {
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -3114,12 +3134,13 @@ describe("useChat", () => {
       });
 
       const stored = sessionStorage.getItem("kubernaut-console-messages");
-      expect(stored).not.toBeNull();
-      const parsed = JSON.parse(stored!);
-      const agentMsg = parsed.find((m: { role: string }) => m.role === "agent");
-      expect(agentMsg.alignmentVerdict).toBeDefined();
-      expect(agentMsg.alignmentVerdict.result).toBe("suspicious");
-      expect(agentMsg.alignmentVerdict.findings).toHaveLength(1);
+      // #294 (ADR-011): the retired key has no writer; the verdict lives on
+      // the in-owner message only.
+      expect(stored).toBeNull();
+      const agentMsg = result.current.messages.find((m) => m.role === "agent");
+      expect(agentMsg!.alignmentVerdict).toBeDefined();
+      expect(agentMsg!.alignmentVerdict!.result).toBe("suspicious");
+      expect(agentMsg!.alignmentVerdict!.findings).toHaveLength(1);
     });
   });
 });

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, vi } from "vitest";
-import { ChatContainer } from "./ChatContainer";
+import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 
@@ -24,21 +24,51 @@ const authValue: AuthContextValue = {
   error: null,
 };
 
+// #294 (ADR-011): the standalone ChatContainer entry point was removed;
+// the tests mount the production page-memory owner/presenter pair.
+function ChatPageLifetimeFixture() {
+  return (
+    <PageLifetimeChatOwnerProvider>
+      <ChatPresenter />
+    </PageLifetimeChatOwnerProvider>
+  );
+}
+
 beforeAll(() => {
   Element.prototype.scrollTo = vi.fn();
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-describe("ChatContainer authentication control", () => {
-  it("IT-CONSOLE-168-005: storage cleanup failure prevents sign-out navigation and is visible", () => {
-    const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => { throw new Error("denied"); });
+describe("Chat presentation authentication control", () => {
+  it("IT-CONSOLE-168-005: storage cleanup failure prevents sign-out navigation and is visible", async () => {
+    // The production sign-out cleanup is the #167 scoped-history sweep:
+    // if browser storage denies the deletion, the sweep throws and the
+    // sign-out must be blocked and visible rather than navigate away with
+    // private conversation history left behind.
+    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-1" };
+    render(
+      <AuthContext.Provider value={authValue}>
+        <ScopedChatOwnerProvider scope={scope}>
+          <ChatPresenter />
+        </ScopedChatOwnerProvider>
+      </AuthContext.Provider>,
+    );
+    // The scoped owner mounts asynchronously (history-key derivation); wait
+    // for the presenter before forcing the storage denial.
+    await screen.findByRole("link", { name: /sign out as/i });
+    // Give the sign-out sweep something to remove: without a matching
+    // history key the mode-"all" sweep would not touch storage and the
+    // denial path would not be exercised.
+    localStorage.setItem("kubernaut-console-history-v1:fixture/unused", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [] }));
+    // The test setup replaces window.localStorage with a MemoryStorage
+    // instance, so the spy must target that object, not Storage.prototype.
+    const remove = vi.spyOn(localStorage, "removeItem").mockImplementation(() => { throw new Error("denied"); });
     try {
-      render(<AuthContext.Provider value={authValue}><ChatContainer /></AuthContext.Provider>);
       const link = screen.getByRole("link", { name: /sign out as/i });
       const click = new MouseEvent("click", { bubbles: true, cancelable: true });
       fireEvent(link, click);
       expect(click.defaultPrevented).toBe(true);
-      expect(screen.getByText(/unable to clear console session storage/i)).toBeInTheDocument();
+      expect(screen.getByText(/unable to clear conversation history from this browser/i)).toBeInTheDocument();
     } finally {
       remove.mockRestore();
     }
@@ -46,7 +76,7 @@ describe("ChatContainer authentication control", () => {
   it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
     render(
       <AuthContext.Provider value={authValue}>
-        <ChatContainer />
+        <ChatPageLifetimeFixture />
       </AuthContext.Provider>,
     );
 
@@ -70,7 +100,7 @@ describe("ChatContainer authentication control", () => {
     render(
       <ConfigContext.Provider value={{ backendUrl: "https://kubernaut.example.com", fetchFn, requireBackendIncarnation: true }}>
         <AuthContext.Provider value={fencedValue}>
-          <ChatContainer />
+          <ChatPageLifetimeFixture />
         </AuthContext.Provider>
       </ConfigContext.Provider>,
     );

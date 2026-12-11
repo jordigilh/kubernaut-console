@@ -1,19 +1,29 @@
 /**
- * ChatContainer Integration Tests
+ * Chat Integration Tests
  *
- * These tests exercise the full production dispatch path: ChatContainer -> useChat -> streamA2A ->
+ * These tests exercise the full production dispatch path: owner/presenter -> useChat -> streamA2A ->
  * AgentBubble -> {ThinkingPanel, RCACard, AgentCTA, WorkflowCards}.
  *
  * They prove wiring completeness per the Pyramid Invariant (IT proves wiring).
+ *
+ * #294 (ADR-011): the suite mounts the production page-memory owner/presenter
+ * pair (the retired standalone ChatContainer entry persisted to tab-global
+ * sessionStorage instead).
  */
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
-import { ChatContainer } from "./ChatContainer";
+import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import type { StatusSubscribeOptions } from "../lib/a2a-status-client";
 import { _resetSession } from "../lib/mcp-client";
 import { ConfigContext } from "../providers/config";
 import { setShowRawThinking } from "../lib/preferences";
+
+const ChatSurfaceFixture = () => (
+  <PageLifetimeChatOwnerProvider>
+    <ChatPresenter />
+  </PageLifetimeChatOwnerProvider>
+);
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn((_text: string) => ({
@@ -34,7 +44,7 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-describe("ChatContainer Integration", () => {
+describe("Chat Integration", () => {
   beforeEach(() => {
     sessionStorage.clear();
     _resetSession();
@@ -156,8 +166,12 @@ describe("ChatContainer Integration", () => {
    */
   it("IT-CONSOLE-RCA-127-001: renders final cumulative metrics through production dispatch path", async () => {
     setupFullJourneyStream();
-    setShowRawThinking(true);
-    render(<ChatContainer />);
+    // #294: the page owner's raw-thinking preference defaults off and is
+    // switched on via its env-gated header toggle, not the module seam.
+    vi.stubEnv("VITE_SHOW_RAW_THINKING_TOGGLE", "true");
+    try {
+      render(<ChatSurfaceFixture />);
+      fireEvent.click(screen.getByRole("button", { name: "Show raw thinking" }));
 
     // Send investigation message (AU-10: audit event generation)
     const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -226,6 +240,9 @@ describe("ChatContainer Integration", () => {
     await waitFor(() => {
       expect(screen.queryByText(/Executing in \d+s/)).not.toBeInTheDocument();
     });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("IT-CONSOLE-RCA-SCROLL-001: anchors the viewport at a newly presented RCA while workflow discovery is pending", async () => {
@@ -241,7 +258,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
     fireEvent.change(input, { target: { value: "Investigate this alert" } });
@@ -290,7 +307,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const main = screen.getByRole("log");
     Object.defineProperty(main, "scrollHeight", { configurable: true, value: 1000 });
     Object.defineProperty(main, "clientHeight", { configurable: true, value: 500 });
@@ -353,7 +370,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Investigate this alert" } });
@@ -409,28 +426,36 @@ describe("ChatContainer Integration", () => {
       onComplete?.();
     });
 
-    setShowRawThinking(true);
-    render(<ChatContainer />);
+    // #170/#294: the page-memory owner keeps raw thinking off by default and
+    // switches it on via its header toggle (env-gated), not the module-seam
+    // preference the retired legacy owner read.
+    vi.stubEnv("VITE_SHOW_RAW_THINKING_TOGGLE", "true");
+    try {
+      render(<ChatSurfaceFixture />);
+      fireEvent.click(screen.getByRole("button", { name: "Show raw thinking" }));
 
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "Why did the pod restart?" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+      const input = screen.getByRole("textbox", { name: /type your message/i });
+      await act(async () => {
+        fireEvent.change(input, { target: { value: "Why did the pod restart?" } });
+        fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+        vi.advanceTimersByTime(100);
+      });
 
-    await waitFor(() => {
-      expect(screen.getByText("Checking pod status...")).toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(screen.getByText("Checking pod status...")).toBeInTheDocument();
+      });
 
-    // Genuine captured reasoning reaches the DOM visually distinguished from narration
-    const reasoningText = screen.getByText("Memory usage climbed steadily before the OOMKill, consistent with a slow leak.");
-    expect(screen.getByText("Reasoning")).toBeInTheDocument();
-    expect(reasoningText.closest(".kn-reasoning-content")).not.toBeNull();
+      // Genuine captured reasoning reaches the DOM visually distinguished from narration
+      const reasoningText = screen.getByText("Memory usage climbed steadily before the OOMKill, consistent with a slow leak.");
+      expect(screen.getByText("Reasoning")).toBeInTheDocument();
+      expect(reasoningText.closest(".kn-reasoning-content")).not.toBeNull();
 
-    // Plain narration is NOT wrapped in the reasoning_content styling class
-    const narrationText = screen.getByText("Checking pod status...");
-    expect(narrationText.closest(".kn-reasoning-content")).toBeNull();
+      // Plain narration is NOT wrapped in the reasoning_content styling class
+      const narrationText = screen.getByText("Checking pod status...");
+      expect(narrationText.closest(".kn-reasoning-content")).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   /**
@@ -462,20 +487,25 @@ describe("ChatContainer Integration", () => {
       onComplete?.();
     });
 
-    setShowRawThinking(true);
-    render(<ChatContainer />);
+    vi.stubEnv("VITE_SHOW_RAW_THINKING_TOGGLE", "true");
+    try {
+      render(<ChatSurfaceFixture />);
+      fireEvent.click(screen.getByRole("button", { name: "Show raw thinking" }));
 
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "Why did the pod restart?" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+      const input = screen.getByRole("textbox", { name: /type your message/i });
+      await act(async () => {
+        fireEvent.change(input, { target: { value: "Why did the pod restart?" } });
+        fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+        vi.advanceTimersByTime(100);
+      });
 
-    await waitFor(() => {
-      const thinkingBody = screen.getByTestId("thinking-body");
-      expect(thinkingBody).toHaveTextContent("Reasoning hidden by provider");
-    });
+      await waitFor(() => {
+        const thinkingBody = screen.getByTestId("thinking-body");
+        expect(thinkingBody).toHaveTextContent("Reasoning hidden by provider");
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   /**
@@ -490,7 +520,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     // Send a remediation trigger message
     const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -592,7 +622,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
@@ -623,7 +653,7 @@ describe("ChatContainer Integration", () => {
       opts.onError?.(new Error("SSE connection reset"));
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
@@ -651,7 +681,7 @@ describe("ChatContainer Integration", () => {
       opts.onReconnecting?.(1);
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
@@ -681,7 +711,7 @@ describe("ChatContainer Integration", () => {
       });
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
@@ -718,7 +748,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
@@ -743,10 +773,13 @@ describe("ChatContainer Integration", () => {
   });
 
   /**
-   * B4: Persistence IT
-   * FedRAMP Control: AU-10 (Audit Reduction - session continuity)
+   * B4: Page-memory owner IT (#294: the legacy sessionStorage transcript
+   * persistence retired with the standalone chat path; ADR-011).
+   * FedRAMP Control: AU-10 / session isolation — an owner swap must not
+   * surface the previous conversation, and no transcript may spill into
+   * browser storage.
    */
-  it("restores messages from sessionStorage on re-mount", async () => {
+  it("a re-mounted page owner starts a fresh conversation and never persists to browser storage", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -761,7 +794,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    const { unmount } = render(<ChatContainer />);
+    const { unmount } = render(<ChatSurfaceFixture />);
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
@@ -776,15 +809,19 @@ describe("ChatContainer Integration", () => {
       expect(screen.getByText("Agent reply persisted")).toBeInTheDocument();
     });
 
-    // Unmount and re-mount
+    // Unmount and re-mount: the page-memory owner starts fresh (#170), and
+    // nothing leaked into the retired tab-global keys.
     unmount();
-    render(<ChatContainer />);
+    mockStreamA2A.mockImplementation(async () => {});
+    render(<ChatSurfaceFixture />);
 
-    // AU-10: Messages restored from sessionStorage
     await waitFor(() => {
-      expect(screen.getByText("Persistent message")).toBeInTheDocument();
-      expect(screen.getByText("Agent reply persisted")).toBeInTheDocument();
+      expect(screen.queryByText("Persistent message")).not.toBeInTheDocument();
+      expect(screen.queryByText("Agent reply persisted")).not.toBeInTheDocument();
     });
+    for (const key of ["kubernaut-console-messages", "kubernaut-console-context", "kubernaut-pending-context", "kubernaut-console-phase", "kubernaut-console-workflow-resolved"]) {
+      expect(sessionStorage.getItem(key)).toBeNull();
+    }
   });
 
   // AC-6/IR-4: Approval card wiring — user approve calls MCP and shows local confirmation
@@ -831,7 +868,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate alert" } });
@@ -909,7 +946,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -967,7 +1004,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -997,7 +1034,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1018,7 +1055,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     const banner = screen.getByTestId("investigation-context");
     expect(banner).toBeInTheDocument();
@@ -1057,7 +1094,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "execute remediation" } });
@@ -1075,7 +1112,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Hello" } });
@@ -1113,7 +1150,7 @@ describe("ChatContainer Integration", () => {
       opts.onConnectionLost?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Investigate" } });
@@ -1127,18 +1164,47 @@ describe("ChatContainer Integration", () => {
   /**
    * FedRAMP AC-12/SC-7 and OWASP ASVS V3.3: signing out must terminate the
    * browser-side conversation boundary, not just navigate to OAuth2 Proxy.
+   * #294 (ADR-011): the conversation lives on the page-memory session seam;
+   * the retired tab-global keys must be untouched by the whole flow.
    */
   it("IT-CONSOLE-AUTH-001 [FedRAMP AC-12, SC-7; OWASP ASVS V3.3]: sign out clears the transcript and shows the Welcome state", async () => {
-    sessionStorage.setItem("kubernaut-console-messages", JSON.stringify([
-      { id: "old-message", role: "user", text: "private incident details", timestamp: 1 },
-    ]));
-    sessionStorage.setItem("kubernaut-pending-context", JSON.stringify(["old investigation"]));
-    sessionStorage.setItem("kubernaut-console-context", "old-context");
-    sessionStorage.setItem("kubernaut-console-phase", "complete");
-    sessionStorage.setItem("kubernaut-console-workflow-resolved", JSON.stringify(["rr-old"]));
+    const seeded: Record<string, string> = {
+      "kubernaut-console-messages": JSON.stringify([
+        { id: "old-message", role: "user", text: "private incident details", timestamp: 1 },
+      ]),
+      "kubernaut-pending-context": JSON.stringify(["old investigation"]),
+      "kubernaut-console-context": "old-context",
+      "kubernaut-console-phase": "complete",
+      "kubernaut-console-workflow-resolved": JSON.stringify(["rr-old"]),
+    };
+    for (const [key, value] of Object.entries(seeded)) sessionStorage.setItem(key, value);
 
-    render(<ChatContainer />);
-    expect(screen.getByText("private incident details")).toBeInTheDocument();
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-live",
+        artifact: { artifactId: "a1", parts: [{ kind: "text", text: "Private live reply" }] },
+        append: true,
+      });
+      opts.onComplete?.();
+    });
+
+    render(<ChatSurfaceFixture />);
+    expect(screen.queryByText("private incident details")).not.toBeInTheDocument();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Private live message" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Private live message")).toBeInTheDocument();
+      expect(screen.getByText("Private live reply")).toBeInTheDocument();
+    });
 
     const signOut = screen.getByRole("link", { name: /sign out/i });
     signOut.addEventListener("click", (event) => event.preventDefault(), { once: true });
@@ -1147,26 +1213,22 @@ describe("ChatContainer Integration", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByText("private incident details")).not.toBeInTheDocument();
+      expect(screen.queryByText("Private live message")).not.toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "Kubernaut Agent" })).toBeInTheDocument();
     });
 
-    const persistedMessages = sessionStorage.getItem("kubernaut-console-messages");
-    if (persistedMessages === null) {
-      expect(persistedMessages).toBeNull();
-    } else {
-      expect(JSON.parse(persistedMessages)).toEqual([]);
+    // The retired tab-global keys kept their residual values: no reader or
+    // writer remains (#294), so sign-out's clear neither depends on nor
+    // touches them.
+    for (const [key, value] of Object.entries(seeded)) {
+      expect(sessionStorage.getItem(key)).toBe(value);
     }
-    expect(sessionStorage.getItem("kubernaut-pending-context")).toBeNull();
-    expect(sessionStorage.getItem("kubernaut-console-phase")).toBeNull();
-    expect(sessionStorage.getItem("kubernaut-console-workflow-resolved")).toBeNull();
-    expect(sessionStorage.getItem("kubernaut-console-context")).not.toBe("old-context");
   });
 
   it("IT-CONSOLE-UX-003: MessageBar is rendered", () => {
     mockStreamA2A.mockImplementation(async () => {});
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const inputForm = document.querySelector(".kn-input-form");
     expect(inputForm).toBeInTheDocument();
     const textInput = screen.getByRole("textbox", { name: /type your message/i });
@@ -1217,7 +1279,7 @@ describe("ChatContainer Integration", () => {
       })
     ));
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1299,7 +1361,7 @@ describe("ChatContainer Integration", () => {
       })
     ));
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1371,7 +1433,7 @@ describe("ChatContainer Integration", () => {
       }), { status: 200, headers: { "Content-Type": "application/json" } })
     ));
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1446,7 +1508,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1539,7 +1601,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Investigate this alert" } });
@@ -1600,7 +1662,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1652,7 +1714,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1704,7 +1766,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1760,7 +1822,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1814,7 +1876,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1868,7 +1930,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1920,7 +1982,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -1969,7 +2031,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -2023,7 +2085,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -2090,7 +2152,7 @@ describe("ChatContainer Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -2167,7 +2229,7 @@ describe("ChatContainer Integration", () => {
       onComplete?.();
     });
 
-    const { container } = render(<ChatContainer />);
+    const { container } = render(<ChatSurfaceFixture />);
     const input = container.querySelector("textarea")!;
 
     // Send first message -> triggers failed investigation
@@ -2265,22 +2327,25 @@ describe("ChatContainer Integration", () => {
   // button around -- see KubernautConfig.enableRawThinking's doc comment.
   describe("enableRawThinking config flag", () => {
     it("IT-CONSOLE-RAWTHINK-001: hides the raw-thinking toggle from the primary header", () => {
-      render(<ChatContainer />);
+      render(<ChatSurfaceFixture />);
       expect(screen.queryByRole("button", { name: /hide raw thinking|show raw thinking/i })).not.toBeInTheDocument();
     });
 
     it("IT-CONSOLE-RAWTHINK-002: hides the toggle entirely when the host sets enableRawThinking=false", () => {
       render(
         <ConfigContext.Provider value={{ backendUrl: "", enableRawThinking: false }}>
-          <ChatContainer />
+          <ChatSurfaceFixture />
         </ConfigContext.Provider>,
       );
       expect(screen.queryByRole("button", { name: /hide raw thinking|show raw thinking/i })).not.toBeInTheDocument();
     });
 
-    it("IT-CONSOLE-RAWTHINK-003: enableRawThinking=false overrides an existing 'show' localStorage preference, not just the button's own default", async () => {
+    it("IT-CONSOLE-RAWTHINK-003: enableRawThinking=false keeps reasoning hidden and the module preference seam never re-enables it", async () => {
+      // #294: the retired legacy owner read the module-seam preference;
+      // the page owner's preference is owner-local state, and a host config
+      // of enableRawThinking=false keeps captured reasoning hidden no
+      // matter what the legacy seam still holds.
       setShowRawThinking(true);
-
       mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
         onEvent?: (event: unknown) => void;
         onComplete?: () => void;
@@ -2297,7 +2362,7 @@ describe("ChatContainer Integration", () => {
 
       render(
         <ConfigContext.Provider value={{ backendUrl: "", enableRawThinking: false }}>
-          <ChatContainer />
+          <ChatSurfaceFixture />
         </ConfigContext.Provider>,
       );
       const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -2331,7 +2396,7 @@ describe("ChatContainer Integration", () => {
     );
 
     setupFullJourneyStream();
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
@@ -2407,7 +2472,7 @@ describe("ChatContainer Integration", () => {
     });
 
     setupFullJourneyStream();
-    render(<ChatContainer />);
+    render(<ChatSurfaceFixture />);
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {

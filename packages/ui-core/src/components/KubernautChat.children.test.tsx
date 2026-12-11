@@ -256,7 +256,7 @@ describe("KubernautChat #238 children composition — remaining phases and crash
 
     // A library host swaps the provider while phase is transiently "ready":
     // the surface must not offer a Presenter against a not-yet-bound owner
-    // ("ChatPresenter requires ChatOwnerProvider" against the slot
+    // ("ChatPresenter requires a chat owner provider" against the slot
     // boundary). The reported phase is the loading surface.
     rerender(
       <KubernautChat authProvider={second} config={makeMockConfig()}>

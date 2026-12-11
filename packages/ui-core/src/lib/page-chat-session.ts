@@ -1,6 +1,14 @@
-import { CONSOLE_CONTEXT_KEY, type ChatStorage } from "./session-state";
+import type { ChatStorage } from "./session-state";
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Slot name for the conversation/context id inside the session seam's
+ * in-memory Map. #294 (ADR-011): this is deliberately NOT the retired
+ * tab-global `kubernaut-console-context` sessionStorage key name — the page
+ * session never touches browser storage.
+ */
+export const CONVERSATION_ID_SLOT = "conversation-id";
 
 /** A page-local storage seam, not an authenticated identity or lifecycle boundary. */
 export function createPageChatSession(
@@ -18,12 +26,12 @@ export function createPageChatSession(
 
   const rotateContext = (): string | undefined => {
     // Invalidate first: a failed reset must never reuse the old context.
-    values.delete(CONSOLE_CONTEXT_KEY);
+    values.delete(CONVERSATION_ID_SLOT);
     try {
       const context = generateContext();
       if (typeof context !== "string" || !UUID_V4.test(context) || usedContexts.has(context)) return undefined;
       usedContexts.add(context);
-      values.set(CONSOLE_CONTEXT_KEY, context);
+      values.set(CONVERSATION_ID_SLOT, context);
       return context;
     } catch {
       return undefined;
@@ -42,7 +50,7 @@ export function createPageChatSession(
   const seeded = seed?.conversationId;
   if (typeof seeded === "string" && UUID_V4.test(seeded) && !usedContexts.has(seeded)) {
     usedContexts.add(seeded);
-    values.set(CONSOLE_CONTEXT_KEY, seeded);
+    values.set(CONVERSATION_ID_SLOT, seeded);
   } else {
     rotateContext();
   }
