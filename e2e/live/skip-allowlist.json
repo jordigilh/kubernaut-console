@@ -5,6 +5,9 @@
     "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders the exact registry record with the explicitly-unassessed operational set on fleet detail",
     "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders the 404 not-found envelope as Missing and never falls back",
     "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders the typed 503 fleet-only gate as Unavailable with an explicit retry affordance (local deployment)",
-    "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders browser history semantics across list, detail, direct links and the filtered-resources destination"
+    "chromium:cluster-registry.spec.ts › Clusters live fleet-registry read (#215) › renders browser history semantics across list, detail, direct links and the filtered-resources destination",
+    "chromium:workflow-catalog.spec.ts › Workflows live catalog read (#217) › renders the server-authoritative 403 forbidden envelope as Access denied for a persona without the grant (AC-6)",
+    "chromium:workflow-catalog.spec.ts › Workflows live catalog read (#217) › rejects service-account identities on the human-console surface (server-authoritative, AC-6)",
+    "chromium:workflow-catalog.spec.ts › Workflows live catalog read (#217) › default-page truncation, nextCursor continuation (limit/cursor) › renders the truncated default read as the honest Partial state and walks the nextCursor continuation without dropping records"
   ]
 }
