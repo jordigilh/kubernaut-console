@@ -354,7 +354,10 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       // the deny persona, independent of the read's outcome.
       await expect(freshPage.locator(".kn-header-avatar")).toHaveAttribute(
         "title",
-        new RegExp(denyUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+        // Anchored substring: the title is formatUserIdentity(name, email),
+        // i.e. "reader-user (reader-user@kubernaut.ai)" or a bare username —
+        // never another identity merely containing these characters.
+        new RegExp(`^${denyUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: |$)`),
         { timeout: 30_000 },
       );
 
