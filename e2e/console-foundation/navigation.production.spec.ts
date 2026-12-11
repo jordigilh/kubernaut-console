@@ -83,6 +83,15 @@ function safeJson(data: string): unknown {
  * what proves a journey issued no implicit action. Only the session
  * initialization handshake and the declared list-tool call are allowed, and
  * only while the approvals route is on screen.
+ *
+ * Scope note, deliberately fail-closed: a client reply to a server-initiated
+ * request (e.g. `ping`, `roots/list` — the scoped client supports replying,
+ * scoped-mcp-client.review.test.ts) would be rejected here as undeclared.
+ * That is impossible in this lane today: its /mcp endpoint proxies to a dead
+ * upstream (the vite dev proxy has no MCP server), so no session ever
+ * reaches the server-request stage. If this spec is ever reused against a
+ * live or richly-stubbed /mcp seam, extend the allowlist consciously with
+ * the reply frames that server actually issues — never loosen it silently.
  */
 function isDeclaredApprovalsRead(path: string, pagePath: string, frame: unknown): boolean {
   if (!path.startsWith("/mcp") || pagePath !== "/approvals") return false;
@@ -162,12 +171,13 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
   });
 
   test("a grown (96px) draft at 320 keeps every focused link visible above the fixed composer and below the sticky header", async ({ page }) => {
+    const viewportHeight = 844;
     // NAV-03's exact geometry clause: "Full focused links remain visible
     // above fixed composer/below sticky header, including 96px draft at
     // 320". The draft is grown for real (textarea auto-grow), the traversal
     // is keyboard-only, and every focused stop must fit between the sticky
     // shell header and the grown composer (AC-12).
-    await page.setViewportSize({ width: 320, height: 844 });
+    await page.setViewportSize({ width: 320, height: viewportHeight });
     await page.goto("/chat");
     const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
@@ -200,14 +210,16 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
       });
       if (stop === null) { wrapped = true; break; } // tab order wrapped
       const composerTop = (await composer.boundingBox())!.y;
+      // Every stop, composer row included, stays below the sticky header —
+      // the composer being the floor never exempts it from the ceiling.
+      expect(stop.top, "tab stop " + i).toBeGreaterThanOrEqual(header!.y + header!.height - 1);
       if (stop.top >= composerTop - 2) {
         // The composer's own row (send controls sit beside the textarea):
         // it must stay inside the viewport — it is the band's floor, and the
         // clause above-the-composer does not apply to the composer itself.
-        expect(stop.bottom, "tab stop " + i).toBeLessThanOrEqual(844.5);
+        expect(stop.bottom, "tab stop " + i).toBeLessThanOrEqual(viewportHeight + 0.5);
         continue;
       }
-      expect(stop.top, "tab stop " + i).toBeGreaterThanOrEqual(header!.y + header!.height - 1);
       expect(stop.bottom, "tab stop " + i).toBeLessThanOrEqual(composerTop + 1);
     }
     expect(wrapped).toBe(true);
