@@ -377,7 +377,6 @@ describe("approval fixture adapter residual arms (#199)", () => {
     const recorded = defaultList.data.find((item) => item.id === "rar-demo-02");
     expect(overridden).toEqual(recorded);
     expect(overridden?.status).toBe("pending");
-    expect(overridden?.reviewer).toBe(recorded?.reviewer);
   });
 
   it.each(["partial", "stale"] as const)(
@@ -398,7 +397,10 @@ describe("approval fixture adapter residual arms (#199)", () => {
       if (list.status !== "ready") return;
       const item = list.data.find((entry) => entry.id === "rar-demo-02");
       expect(item?.status).toBe("rejected");
-      expect(item?.reviewer).toBeUndefined();
+      // The adapter clears the list reviewer for reviewable rows
+      // (createApprovalFixtureAdapter.list); the property is runtime-
+      // observable though absent from the ApprovalListItem type.
+      expect((item as { reviewer?: unknown }).reviewer).toBeUndefined();
     },
   );
 
@@ -417,7 +419,7 @@ describe("approval fixture adapter residual arms (#199)", () => {
   });
 
   it("returns a configured list state verbatim so the demo host can detach the list transport", async () => {
-    const configured = { status: "unavailable", message: "The fixture list is unavailable." };
+    const configured = { status: "unavailable", message: "The fixture list is unavailable." } as const;
     const adapter = createApprovalFixtureAdapter({ listState: configured });
 
     await expect(adapter.list()).resolves.toEqual(configured);
