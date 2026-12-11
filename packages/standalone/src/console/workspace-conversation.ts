@@ -27,24 +27,25 @@ function populated(value: string | null | undefined): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-/** The same opaque-origin honesty rule applied to the test seam's value. */
-const readOriginOf = (origin: string): string => (
-  typeof origin === "string" && origin !== "null" ? origin : ""
-);
-
 /** The deployment source the identity/session were verified against. */
 const readOrigin = (): string => {
   const origin = typeof window !== "undefined" && window.location ? window.location.origin : "";
-  // Same-origin deployment (the standalone reverse-proxy seam): the origin
-  // identities the console deployment that verified the principal and
-  // serves the case reads. Non-browser sandboxes have no origin, and a
-  // sandboxed iframe's opaque origin is the literal string "null" — a
-  // label that names no deployment, so it fails closed via the
-  // populated-source rule below rather than qualifying as provenance
-  // (the oauth2-proxy verification cannot complete there anyway;
-  // review loop 2 NIT).
-  return typeof origin === "string" && origin !== "null" ? origin : "";
+  return readOriginOf(typeof origin === "string" ? origin : "");
 };
+
+/**
+ * The one implementation of the origin honesty rule (review loop 3 NIT: the
+ * browser read and the test seam must not drift): the same-origin deployment
+ * the standalone reverse-proxy seam serves. Non-browser sandboxes have no
+ * origin, and a sandboxed iframe's opaque origin is the literal string
+ * "null" — a label that names no deployment, so it fails closed via the
+ * populated-source rule rather than qualifying as provenance (the
+ * oauth2-proxy verification cannot complete there anyway; review loop 2
+ * NIT). Whitespace-only values similarly fail populated() below.
+ */
+const readOriginOf = (origin: string): string => (
+  origin !== "null" ? origin : ""
+);
 
 export interface QualifiedWorkspaceConversationState {
   /** Trusted principal key (iss+sub) from the verified session user. */
