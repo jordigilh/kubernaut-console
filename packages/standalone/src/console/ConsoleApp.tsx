@@ -132,10 +132,12 @@ export function ConsoleApp({
   // synchronously-rendered screen, fighting the browser's native scroll
   // restoration, which is the sole owner of the return position (#169 AC
   // "scroll"; the push-direction reveal is owned by navigate() scrolling to
-  // top). The chat route is the documented exception: its arrival geometry —
-  // the composer revealed on entry (NAV-03 sticky/composer clause, proven by
-  // E2E-CONSOLE-175-011) — relies on the native reveal of the tall route
-  // container, and that behavior is unchanged from the pre-#169-slice shell.
+  // top). The chat route is the documented exception, kept deliberately and
+  // NOT merely preserved from the pre-slice shell: its arrival geometry —
+  // the composer revealed on route entry under 200%-zoom emulation — is
+  // pinned by E2E-CONSOLE-175-011, which fails with preventScroll: true on
+  // this route (verified in the #169 slice): the native reveal of the tall
+  // route container is what brings the composer into the viewport.
   useEffect(() => {
     if (previousPath.current !== null && previousPath.current !== currentPath) {
       routeContent.current?.focus({ preventScroll: !isChat });

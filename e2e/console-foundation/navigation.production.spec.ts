@@ -65,6 +65,33 @@ const tallRecords = Array.from({ length: 8 }, (_, index) =>
   }),
 );
 
+/** Parses a JSON-RPC frame; unparsable payloads stay raw so they fail the MCP allowlist below. */
+function safeJson(data: string): unknown {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return data;
+  }
+}
+
+/**
+ * NAV-05 allowlist for the approvals inbox's MCP seam: the /mcp path is
+ * shared by the declared RAR list read (`tools/call` →
+ * `kubernaut_list_approval_requests`, approval-live.ts) and by the
+ * operational tools (kubernaut_approve / kubernaut_cancel /
+ * kubernaut_complete_no_action), so the JSON-RPC frame — not the path — is
+ * what proves a journey issued no implicit action. Only the session
+ * initialization handshake and the declared list-tool call are allowed, and
+ * only while the approvals route is on screen.
+ */
+function isDeclaredApprovalsRead(path: string, pagePath: string, frame: unknown): boolean {
+  if (!path.startsWith("/mcp") || pagePath !== "/approvals") return false;
+  if (frame === undefined || typeof frame !== "object" || frame === null) return false;
+  const message = frame as { method?: unknown; params?: { name?: unknown } };
+  if (message.method === "initialize" || message.method === "notifications/initialized") return true;
+  return message.method === "tools/call" && message.params?.name === "kubernaut_list_approval_requests";
+}
+
 async function stubCatalog(page: Page, items: Record<string, unknown>[]) {
   // Catch-all first: a regression that issues an unrouted /api read fails
   // loudly instead of reaching a real service (same discipline as the other
@@ -133,6 +160,58 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
     await expect(route).toBeFocused();
     await expect(page.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
   });
+
+  test("a grown (96px) draft at 320 keeps every focused link visible above the fixed composer and below the sticky header", async ({ page }) => {
+    // NAV-03's exact geometry clause: "Full focused links remain visible
+    // above fixed composer/below sticky header, including 96px draft at
+    // 320". The draft is grown for real (textarea auto-grow), the traversal
+    // is keyboard-only, and every focused stop must fit between the sticky
+    // shell header and the grown composer (AC-12).
+    await page.setViewportSize({ width: 320, height: 844 });
+    await page.goto("/chat");
+    const composer = page.getByRole("textbox", { name: /type your message/i });
+    await expect(composer).toBeVisible();
+    await composer.fill(
+      Array.from({ length: 8 }, (_, index) => `line ${index + 1}: a deliberately grown qualification draft`).join("\n"),
+    );
+    await expect
+      .poll(async () => (await composer.boundingBox())!.height, { timeout: 5_000 })
+      .toBeGreaterThanOrEqual(96);
+    const header = await page.locator("header.kn-foundation-header").boundingBox();
+    expect(header).toBeTruthy();
+
+    // Derived-bound sweep over the full tab order (same discipline as the
+    // a11y lane): the order wraps past the composer, and every stop must
+    // stay inside the reading band — below the sticky header, above the
+    // grown composer, inside the viewport.
+    const tabbableCount = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
+        .filter((el) => el.offsetParent !== null).length,
+    );
+    expect(tabbableCount).toBeGreaterThan(0);
+    let wrapped = false;
+    for (let i = 0; i < tabbableCount + 5 && !wrapped; i += 1) {
+      await page.keyboard.press("Tab");
+      const stop = await page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null;
+        if (!el || el === document.body) return null;
+        const rect = el.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom };
+      });
+      if (stop === null) { wrapped = true; break; } // tab order wrapped
+      const composerTop = (await composer.boundingBox())!.y;
+      if (stop.top >= composerTop - 2) {
+        // The composer's own row (send controls sit beside the textarea):
+        // it must stay inside the viewport — it is the band's floor, and the
+        // clause above-the-composer does not apply to the composer itself.
+        expect(stop.bottom, "tab stop " + i).toBeLessThanOrEqual(844.5);
+        continue;
+      }
+      expect(stop.top, "tab stop " + i).toBeGreaterThanOrEqual(header!.y + header!.height - 1);
+      expect(stop.bottom, "tab stop " + i).toBeLessThanOrEqual(composerTop + 1);
+    }
+    expect(wrapped).toBe(true);
+  });
 });
 
 test.describe("NAV-05: navigating and opening an existing record invokes no operational action", () => {
@@ -144,15 +223,24 @@ test.describe("NAV-05: navigating and opening an existing record invokes no oper
     // catalog → the approvals inbox → back to the catalog. Every issued
     // request must be one of the visited screens' declared reads: the
     // workflows catalog/detail REST reads, or the approvals inbox's declared
-    // RAR list read through the scoped MCP seam (/mcp) — which is a read,
-    // not an action, and only permissible while the approvals route is on
-    // screen (ASVS V4.1/V4.5: no undeclared surface touched).
-    const requests: Array<{ path: string; pagePath: string }> = [];
+    // RAR list read through the scoped MCP seam — which travels to /mcp as
+    // JSON-RPC `tools/call` with the tool name `kubernaut_list_approval_requests`
+    // (approval-live.ts); the operational tools (`kubernaut_approve`,
+    // `kubernaut_cancel`, `kubernaut_complete_no_action`) use the same path
+    // and method, so the path alone proves nothing — the FRAME is asserted,
+    // and only while the approvals route is on screen (ASVS V4.1/V4.5: no
+    // undeclared surface touched, no undeclared operation invoked).
+    const requests: Array<{ path: string; pagePath: string; mcpFrame?: unknown }> = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (url.origin !== new URL(test.info().project.use.baseURL!).origin) return;
       if (/^\/(api|a2a|mcp)(\/|$)/.test(url.pathname)) {
-        requests.push({ path: `${url.pathname}${url.search}`, pagePath: new URL(page.url()).pathname });
+        const body = url.pathname === "/mcp" ? request.postData() : null;
+        requests.push({
+          path: `${url.pathname}${url.search}`,
+          pagePath: new URL(page.url()).pathname,
+          mcpFrame: body === null || body === "" ? undefined : safeJson(body),
+        });
       }
     });
     await stubCatalog(page, tallRecords);
@@ -169,17 +257,17 @@ test.describe("NAV-05: navigating and opening an existing record invokes no oper
     await page.getByRole("link", { name: "Workflows" }).first().click();
     await expect(page.getByText(`Loaded workflow versions: ${tallRecords.length}`)).toBeVisible();
 
-    // The mounted-hidden chat stayed attached through the whole journey —
+    // A live presenter is mounted and hidden through the whole journey —
     // one shell, no second presenter or transport (O01/O02).
-    await expect(page.locator(".kn-console-chat[hidden]")).toBeAttached();
+    await expect(page.locator(".kn-console-chat[hidden] textarea")).toBeAttached();
 
     expect(requests.length).toBeGreaterThan(0);
-    for (const { path, pagePath } of requests) {
+    for (const { path, pagePath, mcpFrame } of requests) {
       const declaredWorkflowRead = path === WORKFLOWS_API || path.startsWith(`${WORKFLOWS_API}/`);
-      const declaredApprovalsRead = path.startsWith("/mcp") && pagePath === "/approvals";
+      const declaredApprovalsRead = isDeclaredApprovalsRead(path, pagePath, mcpFrame);
       expect(
         declaredWorkflowRead || declaredApprovalsRead,
-        `undeclared request ${path} at ${pagePath}`,
+        `undeclared request ${path} (frame: ${JSON.stringify(mcpFrame)}) at ${pagePath}`,
       ).toBe(true);
     }
   });

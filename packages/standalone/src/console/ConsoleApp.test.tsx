@@ -139,8 +139,9 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     // tall screen and fight the browser's own scroll restoration, which alone
     // owns the return position. The push-direction reveal is owned by
     // navigate() scrolling to top, asserted in use-console-route.test.tsx.
-    // The chat route keeps the pre-existing native reveal: its arrival
-    // geometry (composer revealed on entry, E2E-CONSOLE-175-011) relies on it.
+    // The chat route keeps the native reveal — proven, not assumed: the
+    // composer-revealed arrival geometry under 200%-zoom emulation
+    // (E2E-CONSOLE-175-011) fails with preventScroll: true on that route.
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     try {
       renderApp();
@@ -152,7 +153,8 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
         screen.getByRole("link", { name: "Chat" }).click();
       });
       await waitFor(() => expect(screen.getByTestId(CHAT_LABEL)).toBeVisible());
-      expect(focus).toHaveBeenCalledWith({ preventScroll: false });    } finally {
+      expect(focus).toHaveBeenCalledWith({ preventScroll: false });
+    } finally {
       focus.mockRestore();
     }
   });
