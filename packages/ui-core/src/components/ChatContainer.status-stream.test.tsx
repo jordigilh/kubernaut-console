@@ -1,17 +1,21 @@
 /**
- * ChatContainer Status Stream Integration Tests
+ * Chat Status Stream Integration Tests
  *
  * Proves the banner is driven by the status stream (useRRStatus), NOT the chat
  * stream. Validates the dual-channel architecture separation.
+ *
+ * #294 (ADR-011): tests mount the production page-memory owner/presenter
+ * pair; the standalone ChatContainer entry and its tab-global sessionStorage
+ * persistence were removed.
  */
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
-import { ChatContainer } from "./ChatContainer";
+import { buildStreamRequest } from "../lib/a2a-client";
+import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { parseApprovalToolResult } from "../lib/approval-request-dto";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { _resetSession } from "../lib/mcp-client";
-import { markWorkflowResolved, savePersistedPhase, CONSOLE_PENDING_CONTEXT_KEY, CONSOLE_CONTEXT_KEY } from "../lib/session-state";
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn((_text: string) => ({
@@ -41,7 +45,15 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-describe("ChatContainer — Banner Status Stream Separation", () => {
+function renderChat() {
+  return render(
+    <PageLifetimeChatOwnerProvider>
+      <ChatPresenter />
+    </PageLifetimeChatOwnerProvider>,
+  );
+}
+
+  describe("Chat presentation — Banner Status Stream Separation", () => {
   beforeEach(() => {
     sessionStorage.clear();
     _resetSession();
@@ -67,6 +79,27 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
     onComplete?.();
   }
 
+  /**
+   * Live-event replacement (#294) for the legacy pre-seeded
+   * `kubernaut-console-phase=remediation` fixture: the chat stream reports
+   * execution progress, which maps the conversation to the remediation
+   * phase in owner memory.
+   */
+  function emitExecutionProgressFromChatStream(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
+    const { onEvent } = opts;
+    onEvent?.({
+      kind: "artifact-update",
+      taskId: "t1",
+      contextId: "ctx-1",
+      lastChunk: true,
+      artifact: {
+        artifactId: "a-exec",
+        parts: [{ kind: "data", data: { current_phase: "Executing", rr_name: "rr-test-001" } }],
+        metadata: { type: "execution_progress" },
+      },
+    });
+  }
+
   it("IT-CONSOLE-BANNER-001: banner phase is driven by status stream, not chat stream phase", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
@@ -79,7 +112,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Verifying", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "test" } });
@@ -104,7 +137,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Investigating", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate the workload" } });
@@ -136,7 +169,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Investigating", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate the workload" } });
@@ -176,7 +209,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Investigating", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate the old workload" } });
@@ -242,7 +275,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Investigating", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate the old workload" } });
@@ -263,7 +296,6 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
 
     expect(screen.queryByText("Investigation dismissed. No remediation action taken.")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("Send a message...")).toBeInTheDocument();
-    expect(sessionStorage.getItem("kubernaut-console-workflow-resolved")).toBeNull();
   });
 
   it("IT-CONSOLE-BANNER-002: chat stream 'Reconnecting...' does NOT affect banner phase display", async () => {
@@ -280,7 +312,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Verifying", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "test" } });
@@ -304,7 +336,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
 
     mockSubscribeStatus.mockImplementation(async () => {});
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "test" } });
@@ -336,7 +368,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Executing", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "test" } });
@@ -351,21 +383,19 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
   });
 
   it("IT-CONSOLE-BANNER-005: stale Investigating status does not regress banner after workflow execution", async () => {
-    savePersistedPhase("remediation");
-    markWorkflowResolved("rr-test-001");
-
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
     }) => {
       emitRRFromChatStream(opts);
+      emitExecutionProgressFromChatStream(opts);
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Investigating", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate crashloop" } });
@@ -392,7 +422,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Verifying", { ea_phase: "Stabilizing" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "test" } });
@@ -420,7 +450,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-test-001" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "test" } });
@@ -435,14 +465,15 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
   });
 
   it("IT-CONSOLE-BANNER-008: AwaitingApproval after workflow selection still shows decision phase [#23]", async () => {
-    savePersistedPhase("remediation");
-    markWorkflowResolved("rr-test-001");
-
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
     }) => {
       emitRRFromChatStream(opts);
+      // The conversation already progressed past the decision (workflow
+      // selection executes); AwaitingApproval must still surface the
+      // decision phase (ratchet bypass).
+      emitExecutionProgressFromChatStream(opts);
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
@@ -450,7 +481,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-test-002" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate crashloop" } });
@@ -492,7 +523,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-test-scroll" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
     scrollToMock.mockClear();
@@ -537,7 +568,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-test-denied" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
     await act(async () => {
@@ -568,7 +599,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-test-bad" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
     await act(async () => {
@@ -638,7 +669,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-test-dup" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
     await act(async () => {
@@ -698,7 +729,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-test-race" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
     await act(async () => {
@@ -778,7 +809,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-stale" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate" } });
@@ -856,7 +887,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
     });
-    render(<ChatContainer />);
+    renderChat();
     return screen.getByRole("textbox", { name: /type your message/i });
   }
 
@@ -1013,7 +1044,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       },
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
@@ -1089,7 +1120,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       },
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
@@ -1155,7 +1186,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("Investigating", {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate the api pod" } });
@@ -1211,7 +1242,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-retry" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
@@ -1261,7 +1292,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       return new Promise(() => {});
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
@@ -1301,13 +1332,16 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       opts.onNotFound?.();
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       vi.advanceTimersByTime(100);
     });
+    const initialContext = vi.mocked(buildStreamRequest).mock.calls.at(-1)?.[1] as string | undefined;
+    expect(initialContext).toBeTruthy();
+    vi.mocked(buildStreamRequest).mockClear();
 
     for (let i = 0; i < 3; i++) {
       await act(async () => {
@@ -1318,11 +1352,21 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
     // The watchdog retried at every tick: 1 initial subscribe + 3 resyncs.
     expect(mockSubscribeStatus.mock.calls.length).toBe(4);
     // And the terminal-reset body never fired through any of the latched
-    // cycles: no deferred-context entries were queued and the conversation
-    // context id (set to "ctx-1" by the chat stream event itself) was never
-    // rotated — a rotation would have replaced it with a fresh UUID.
-    expect(sessionStorage.getItem(CONSOLE_PENDING_CONTEXT_KEY)).toBeNull();
-    expect(sessionStorage.getItem(CONSOLE_CONTEXT_KEY)).toBe("ctx-1");
+    // cycles: a follow-up send carries no deferred-context prefix and the
+    // conversation context id was never rotated — a rotation would have
+    // replaced it with a fresh UUID (#294: the context lives on the
+    // in-memory session seam, not the retired sessionStorage keys).
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "follow-up question" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(vi.mocked(buildStreamRequest)).toHaveBeenCalled());
+    const [followupText, followupContext] = vi.mocked(buildStreamRequest).mock.calls[0] as unknown as [string, string | undefined];
+    expect(followupText).toBe("follow-up question");
+    expect(followupText).not.toContain("<previous_investigation>");
+    expect(followupText).not.toContain("unknown");
+    expect(followupContext).toBe(initialContext);
   });
 
   it("IT-CONSOLE-APPROVAL-PICKUP-007 [console#295]: a stale rrId-less approval card from a PRIOR turn does not disarm the watchdog for the current turn's RR", async () => {
@@ -1390,7 +1434,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       },
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "first turn" } });
@@ -1467,7 +1511,7 @@ describe("ChatContainer — Banner Status Stream Separation", () => {
       },
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });

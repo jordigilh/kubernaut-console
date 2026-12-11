@@ -45,26 +45,27 @@ export const REAL_VERIFICATION_TIMEOUT_MS = 240_000;
 export const REAL_AUTONOMOUS_DECISION_TIMEOUT_MS = Math.max(300_000, REAL_INVESTIGATION_TIMEOUT_MS + 120_000);
 
 /**
- * Seeds a fresh, unique `contextId` into sessionStorage before any page
- * script runs (via `addInitScript`, guaranteed to execute ahead of the
- * app's own JS), then navigates.
+ * Opens the production console chat page.
  *
- * Why: a brand-new Playwright test's *first* message naturally has no
- * locally-stored contextId — the console's own `resetContext()` product fix
- * (kubernaut-console#43) only covers the "New conversation" button, not this
- * case. AF's `SessionInterceptor` (BR-SESS-020) reattaches any message with
- * an empty contextId to that identity's already-active session if one
- * exists within its rolling idle window — confirmed via `kubectl logs
- * deploy/apifrontend` reusing the *same* session_id across unrelated tests
- * spanning 13+ minutes and multiple targets once that session degraded into
- * a stuck text-only-reply loop. Without this, every test after the first
- * inherits whatever broken state the shared identity's session is already
- * in, independent of the per-target isolation `oomkillTarget` provides.
+ * Session isolation history (live-lane context): each brand-new Playwright
+ * test's *first* message once relied on a seeded `contextId` because AF's
+ * `SessionInterceptor` (BR-SESS-020) reattaches any message with an empty
+ * contextId to that identity's already-active session — confirmed live
+ * (same session_id reused across unrelated tests spanning 13+ minutes).
+ * The production chat owner has carried its own fresh per-mount
+ * conversation-context id since #170 (page-lifetime in-memory session), so
+ * the legacy sessionStorage seeding was inert and was removed in #294
+ * (ADR-011): each page load starts a fresh backend session independent of
+ * any browser storage, and per-target isolation remains `oomkillTarget`'s
+ * job.
  */
 export async function openConsole(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    sessionStorage.setItem("kubernaut-console-context", crypto.randomUUID());
-  });
+  // #294 (ADR-011): the production chat owner (KubernautChat →
+  // PageLifetime/Scoped owner) allocates its own fresh conversation-context
+  // id in its in-memory page session at mount, so no sessionStorage seeding
+  // is needed or used — the legacy `kubernaut-console-context` key has no
+  // reader or writer anymore. Each page load therefore starts with fresh
+  // backend-session isolation independent of any browser storage.
   await page.goto("/chat");
   await page.waitForLoadState("networkidle");
   await expect(page.locator(".kn-chat")).toBeVisible();

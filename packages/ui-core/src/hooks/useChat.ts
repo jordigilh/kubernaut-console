@@ -5,21 +5,27 @@ import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import {
-  clearConsoleSessionState,
-  CONSOLE_CONTEXT_KEY,
-  CONSOLE_MESSAGES_KEY,
-  CONSOLE_PENDING_CONTEXT_KEY,
   loadPersistedPhase,
   savePersistedPhase,
   type ChatStorage,
 } from "../lib/session-state";
-import type { PageChatSession } from "../lib/page-chat-session";
+import { CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-session";
 import type { ChatHistoryStore, RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
 
 const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
+
+/**
+ * #294 (ADR-011): the owner's session seam is in-memory (`PageChatSession`);
+ * these slot names key that per-owner Map, never `sessionStorage`. The legacy
+ * tab-global keys (`kubernaut-console-*`/`kubernaut-pending-context`) were
+ * retired with the no-argument `useChat` path and must not reappear.
+ */
+const PENDING_CONTEXT_SLOT = "pending-context";
+/** Test/owner seam surface for the pending-context slot name (see above). */
+export { PENDING_CONTEXT_SLOT };
 
 /**
  * Build a Kind/Name resource display string, guarding against double-prefixing.
@@ -209,64 +215,16 @@ export interface ChatMessage {
 
 export type ConnectionStatus = "idle" | "connected" | "reconnecting" | "lost" | "interrupted";
 
-function loadMessages(storage?: ChatStorage): ChatMessage[] {
-  try {
-    const raw = (storage ?? sessionStorage).getItem(CONSOLE_MESSAGES_KEY);
-    if (!raw) return [];
-    // sessionStorage is browser-tamperable: validate the parsed shape
-    // before rendering persisted history (React escapes text, but a
-    // tampered structure must not reach chat state at all).
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (m): m is ChatMessage =>
-        typeof m === "object" && m !== null && typeof (m as ChatMessage).id === "string",
-    );
-  } catch {
-    return [];
-  }
+function loadContextId(storage: ChatStorage): string | undefined {
+  return storage.getItem(CONVERSATION_ID_SLOT) || undefined;
 }
 
-function saveMessages(messages: ChatMessage[], storage?: ChatStorage) {
+function loadPendingContext(storage: ChatStorage): string[] {
+  const raw = storage.getItem(PENDING_CONTEXT_SLOT);
+  if (!raw) return [];
   try {
-    const toSave = messages.map((m) => ({
-      ...m,
-      isStreaming: false,
-      thinking: m.thinking?.slice(-20),
-    }));
-    (storage ?? sessionStorage).setItem(CONSOLE_MESSAGES_KEY, JSON.stringify(toSave));
-  } catch {
-    try {
-      const trimmed = messages.slice(-10).map((m) => ({
-        ...m,
-        isStreaming: false,
-        thinking: undefined,
-      }));
-      (storage ?? sessionStorage).setItem(CONSOLE_MESSAGES_KEY, JSON.stringify(trimmed));
-    } catch {
-      // Storage completely unavailable
-    }
-  }
-}
-
-function loadContextId(storage?: ChatStorage): string | undefined {
-  return (storage ?? sessionStorage).getItem(CONSOLE_CONTEXT_KEY) || undefined;
-}
-
-function saveContextId(id: string, storage?: ChatStorage) {
-  try {
-    (storage ?? sessionStorage).setItem(CONSOLE_CONTEXT_KEY, id);
-  } catch {
-    // Storage unavailable
-  }
-}
-
-function loadPendingContext(storage?: ChatStorage): string[] {
-  try {
-    const raw = (storage ?? sessionStorage).getItem(CONSOLE_PENDING_CONTEXT_KEY);
-    if (!raw) return [];
-    // sessionStorage is browser-tamperable: pending-context entries flow
-    // into request payloads, so validate the string-array shape.
+    // The pending-context entries flow into request payloads: validate the
+    // string-array shape before use.
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((entry): entry is string => typeof entry === "string");
@@ -275,15 +233,11 @@ function loadPendingContext(storage?: ChatStorage): string[] {
   }
 }
 
-function savePendingContext(entries: string[], storage?: ChatStorage) {
-  try {
-    if (entries.length === 0) {
-      (storage ?? sessionStorage).removeItem(CONSOLE_PENDING_CONTEXT_KEY);
-    } else {
-      (storage ?? sessionStorage).setItem(CONSOLE_PENDING_CONTEXT_KEY, JSON.stringify(entries));
-    }
-  } catch {
-    // Storage unavailable
+function savePendingContext(entries: string[], storage: ChatStorage) {
+  if (entries.length === 0) {
+    storage.removeItem(PENDING_CONTEXT_SLOT);
+  } else {
+    storage.setItem(PENDING_CONTEXT_SLOT, JSON.stringify(entries));
   }
 }
 
@@ -320,17 +274,15 @@ function parseDuration(value: string | number): number {
 
 export const FRESH_CONTEXT_ERROR = "Unable to create a fresh conversation context. Try New conversation again.";
 
-export function useChat() {
-  return useChatWithSession();
-}
-
 /**
- * Internal seam: callers of the public no-argument hook keep legacy behavior.
- * `history` wires the #167 browser-owned scoped store: hydration happens at
- * the state initializers (no post-mount flash), the guarded persist effect
- * runs on message/phase change, `clearHistory` deletes the snapshot, and
- * rrIds observed on the live stream are recorded for D10 provenance
- * (restored rrIds never drive status/approval/reset effects).
+ * Internal seam: the chat owner always runs on a page session (#294 removed
+ * the legacy no-session `useChat` that persisted to tab-global
+ * `sessionStorage` keys). `history` wires the #167 browser-owned scoped
+ * store: hydration happens at the state initializers (no post-mount flash),
+ * the guarded persist effect runs on message/phase change, `clearHistory`
+ * deletes the snapshot, and rrIds observed on the live stream are recorded
+ * for D10 provenance (restored rrIds never drive status/approval/reset
+ * effects).
  */
 export interface ChatHistoryIntegration {
   store: ChatHistoryStore;
@@ -339,26 +291,26 @@ export interface ChatHistoryIntegration {
   getDraft(): string;
 }
 
-export function useChatWithSession(session?: PageChatSession, history?: ChatHistoryIntegration) {
+export function useChatWithSession(session: PageChatSession, history?: ChatHistoryIntegration) {
   const authCtx = useContext(AuthContext);
   const configCtx = useContext(ConfigContext);
-  if (session !== undefined && (!session || !session.storage ||
+  if (!session || !session.storage ||
     typeof session.storage.getItem !== "function" || typeof session.storage.setItem !== "function" ||
     typeof session.storage.removeItem !== "function" || typeof session.rotateContext !== "function" ||
-    typeof session.clearConversation !== "function")) {
+    typeof session.clearConversation !== "function") {
     throw new Error("Invalid page chat session");
   }
   if (history !== undefined && (!history || !history.store || typeof history.getDraft !== "function")) {
     throw new Error("Invalid chat history integration");
   }
-  const storage = session?.storage;
+  const storage = session.storage;
   const restored = history?.restored ?? null;
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? loadMessages(storage));
+  const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? []);
   const [isStreaming, setIsStreaming] = useState(false);
   const initialContext = loadContextId(storage);
   const contextIdRef = useRef<string | undefined>(initialContext);
-  const [error, setError] = useState<string | null>(() => session && !initialContext ? FRESH_CONTEXT_ERROR : null);
+  const [error, setError] = useState<string | null>(initialContext ? null : FRESH_CONTEXT_ERROR);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("idle");
 
   const abortRef = useRef<AbortController | null>(null);
@@ -418,14 +370,13 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
 
   useEffect(() => {
     if (!isStreaming) {
-      saveMessages(messages, storage);
       // #167 (SC-28 minimization): an empty conversation with no draft is
       // not persisted — nothing to restore.
       if (history && contextIdRef.current && (messages.length > 0 || history.getDraft() !== "")) {
         history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase });
       }
     }
-  }, [messages, isStreaming, storage, history, currentPhase]);
+  }, [messages, isStreaming, history, currentPhase]);
 
   useEffect(() => {
     savePersistedPhase(currentPhase, storage);
@@ -438,14 +389,8 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
   }, []);
 
   const resetContext = useCallback(() => {
-    if (session) {
-      contextIdRef.current = session.rotateContext();
-      if (!contextIdRef.current) setError(FRESH_CONTEXT_ERROR);
-      return;
-    }
-    const freshId = crypto.randomUUID();
-    contextIdRef.current = freshId;
-    saveContextId(freshId);
+    contextIdRef.current = session.rotateContext();
+    if (!contextIdRef.current) setError(FRESH_CONTEXT_ERROR);
   }, [session]);
 
   const addPendingContext = useCallback((text: string) => {
@@ -453,7 +398,7 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
     savePendingContext(pendingContextRef.current, storage);
   }, [storage]);
 
-  const canSendMessage = useCallback(() => !session || Boolean(contextIdRef.current), [session]);
+  const canSendMessage = useCallback(() => Boolean(contextIdRef.current), []);
 
   const nextId = () => (idNamespaceSaturatedRef.current ? `msg-${crypto.randomUUID()}` : `msg-${++messageIdRef.current}`);
 
@@ -527,10 +472,6 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
 
     const handleEvent = (event: A2AEvent) => {
       if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-      if (!session && !contextIdRef.current && event.contextId) {
-        contextIdRef.current = event.contextId;
-        saveContextId(event.contextId, storage);
-      }
 
       if (event.kind === "artifact-update") {
         const dataPart = event.artifact.parts.find(
@@ -1177,7 +1118,7 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
       },
       signal: controller.signal,
     });
-  }, [authCtx, configCtx, session, storage, history, canSendMessage, isConversationCurrent, recordLiveRrId]);
+  }, [authCtx, configCtx, storage, canSendMessage, isConversationCurrent, recordLiveRrId]);
 
   const cancelStream = useCallback(() => {
     abortRef.current?.abort();
@@ -1194,13 +1135,14 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
 
   // "New conversation" must guarantee a genuinely new backend session, not
   // just a visually-empty local one. Leaving contextIdRef merely undefined
-  // (the old behavior) sends the next message with an empty contextId, which
+  // would send the next message with an empty contextId, which
   // AF's SessionInterceptor (BR-SESS-020) silently reattaches to whatever
   // session is still "active" for this user identity (rolling ~10min idle
   // window / 2h max TTL) -- so a user could click "New conversation" and
-  // unknowingly resume an old investigation's backend context. resetContext()
-  // clearConsoleSessionState() also rotates the context ID, so an explicit
-  // reset cannot be silently reattached to the prior user session.
+  // unknowingly resume an old investigation's backend context. The session
+  // seam's clearConversation() (which rotates the context ID via
+  // rotateContext()) is therefore mandatory: an explicit reset cannot be
+  // silently reattached to the prior user session.
   const clearHistory = useCallback(() => {
     conversationGenerationRef.current += 1;
     abortRef.current?.abort();
@@ -1213,20 +1155,18 @@ export function useChatWithSession(session?: PageChatSession, history?: ChatHist
     setInvestigationStartTime(undefined);
     activeRrIdRef.current = undefined;
     pendingContextRef.current = [];
+    savePendingContext([], storage);
     // #167: "New conversation" abandons the persisted snapshot too. A
     // failed deletion must not report a successful reset — the snapshot
     // would resurrect on reload.
     if (history && history.store.clearConversationSnapshot() === false) return false;
-    if (session) {
-      contextIdRef.current = session.clearConversation();
-      if (!contextIdRef.current) {
-        setError(FRESH_CONTEXT_ERROR);
-        return false;
-      }
-      return true;
+    contextIdRef.current = session.clearConversation();
+    if (!contextIdRef.current) {
+      setError(FRESH_CONTEXT_ERROR);
+      return false;
     }
-    contextIdRef.current = clearConsoleSessionState();
-  }, [session, history]);
+    return true;
+  }, [session, history, storage]);
 
   return {
     messages,

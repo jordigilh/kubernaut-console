@@ -18,7 +18,9 @@ export type { KubernautConfig, FetchFn } from "./providers/config";
 export { BackendContractUnavailableError, CONSOLE_CONTRACT_PATH, isValidBackendIncarnation, readBackendIncarnation } from "./lib/backend-contract";
 
 // Components (for advanced composition)
-export { ChatContainer } from "./components/ChatContainer";
+// #294 (ADR-011): the public `ChatContainer` standalone entry point was
+// removed with the deprecated standalone chat path; the conversation surface
+// is the shared owner/presenter pair mounted by KubernautChat.
 // #238: the conversation-surface seam (context, phases, gate contract, predicates, boundary, bridge).
 export {
   ChatSurface,
@@ -130,9 +132,10 @@ export { ThinkingPanel } from "./components/ThinkingPanel";
 export { WelcomeState } from "./components/WelcomeState";
 
 // Hooks
-export { useChat } from "./hooks/useChat";
+// #294 (ADR-011): the public no-argument `useChat` hook (legacy tab-global
+// sessionStorage persistence) was removed with the deprecated standalone
+// chat path; the conversation runs on the owner seam inside KubernautChat.
 export { useUser } from "./hooks/useUser";
-export { clearConsoleSessionState } from "./lib/session-state";
 export { ApprovalsPage } from "./pages/ApprovalsPage";
 export { ApprovalReviewPage } from "./pages/ApprovalReviewPage";
 export { ApprovalConfidencePanel } from "./components/ApprovalConfidencePanel";

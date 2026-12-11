@@ -5,7 +5,6 @@ import { ConfigContext, type KubernautConfig } from "../providers/config";
 import { checkConsoleAccess } from "../lib/access-check";
 import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
-import { clearConsoleSessionState } from "../lib/session-state";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider, type ChatOwnerScopeProp } from "./ChatContainer";
 import { ChatOwnerBoundary, ChatOwnerSurfaceBridge, ChatSurface, ChatSurfaceContext, type ChatSurfacePhase, type ChatSurfaceValue } from "./chat-surface";
 import { addChatHistoryFence, deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
@@ -97,8 +96,8 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     setVerifiedSource(null);
 
     // #167 (D9): register the pending history sweep BEFORE attempting the
-    // session-storage clear — if clearConsoleSessionState() throws, the
-    // retry gate must still repeat the sweep once storage recovers.
+    // storage operations — if a sweep throws, the retry gate must still
+    // repeat it once storage recovers.
     const ownSnapshotKey = activeHistoryKeysRef.current?.snapshot;
     // Capture the outgoing scope's pending derivation before any ref clear:
     // the deferred removal below may need it after this lifecycle ends.
@@ -133,8 +132,11 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     }
 
     try {
-      clearConsoleSessionState();
       cleanupPendingRef.current = false;
+      // #294 (ADR-011): the legacy tab-global sessionStorage sweep
+      // (clearConsoleSessionState) was removed with the deprecated
+      // standalone chat path; the #167 history sweeps below are the
+      // production conversation-state cleanup.
       // #167 (D9): identity-loss-only sweep. Transient/retryable failures
       // (authentication-unavailable, backend-incarnation-*) never destroy
       // history — auth loading during reload is not explicit logout.
@@ -284,7 +286,9 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       setUser(null);
       setVerifiedSource(null);
       try {
-        clearConsoleSessionState();
+        // #294 (ADR-011): the legacy tab-global sessionStorage keys and their
+        // clearConsoleSessionState() sweep were removed with the deprecated
+        // standalone chat path — no reader or writer of those keys remains.
         // #167 (D9): source-change sweep — restricted to the outgoing
         // {source, principal} partitions; idempotent under this effect's
         // StrictMode/authRetry re-runs (pendingSweepRef is consumed once).

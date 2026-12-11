@@ -1,8 +1,18 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { ChatContainer } from "./ChatContainer";
+import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 
-const meta: Meta<typeof ChatContainer> = {
-  component: ChatContainer,
+// #294 (ADR-011): the stories present the production page-lifetime
+// owner/presenter pair, not the retired standalone ChatContainer entry.
+function ChatOwnerFixture() {
+  return (
+    <PageLifetimeChatOwnerProvider>
+      <ChatPresenter />
+    </PageLifetimeChatOwnerProvider>
+  );
+}
+
+const meta: Meta<typeof ChatOwnerFixture> = {
+  component: ChatOwnerFixture,
   parameters: { layout: "fullscreen" },
   decorators: [
     (Story) => (
@@ -30,7 +40,7 @@ const meta: Meta<typeof ChatContainer> = {
 };
 export default meta;
 
-type Story = StoryObj<typeof ChatContainer>;
+type Story = StoryObj<typeof ChatOwnerFixture>;
 
 export const Empty: Story = {};
 
@@ -46,29 +56,5 @@ export const WithError: Story = {
       }
       return new Response("Internal Server Error", { status: 500 });
     };
-  },
-};
-
-export const CancellableInvestigation: Story = {
-  beforeEach: async () => {
-    sessionStorage.setItem("kubernaut-console-messages", JSON.stringify([
-      {
-        id: "user-1",
-        role: "user",
-        text: "Investigate the crashing worker",
-        timestamp: Date.now() - 5000,
-      },
-      {
-        id: "agent-1",
-        role: "agent",
-        text: "",
-        timestamp: Date.now(),
-        rrId: "rr-demo-cancellable",
-        phase: "investigation",
-        isStreaming: true,
-        thinking: [{ id: "thinking-1", type: "tool_call", text: "Investigating worker status..." }],
-      },
-    ]));
-    sessionStorage.setItem("kubernaut-console-phase", "investigation");
   },
 };

@@ -141,6 +141,8 @@ describe("KubernautChat", () => {
   });
 
   it("UT-CONSOLE-KC-004: auth context surfaces error when getUser rejects", async () => {
+    // #294 (ADR-011): residual legacy keys have no reader or writer; they
+    // stay as-is while the auth failure surfaces.
     sessionStorage.setItem("kubernaut-console-messages", JSON.stringify([
       { id: "old-message", role: "user", text: "private incident details", timestamp: 1 },
     ]));
@@ -162,19 +164,24 @@ describe("KubernautChat", () => {
     });
     expect(screen.getByText("Authentication Error")).toBeInTheDocument();
     expect(screen.getByText("token expired")).toBeInTheDocument();
-    expect(sessionStorage.getItem("kubernaut-console-messages")).toBeNull();
-    expect(sessionStorage.getItem("kubernaut-console-context")).not.toBe("old-context");
+    expect(sessionStorage.getItem("kubernaut-console-messages")).toContain("private incident details");
+    expect(sessionStorage.getItem("kubernaut-console-context")).toBe("old-context");
   });
 
-  it("IT-CONSOLE-168-016: fences and clears storage before required-auth navigation", async () => {
-    sessionStorage.setItem("kubernaut-console-messages", "private incident details");
+  it("IT-CONSOLE-168-016: fences and sweeps conversation history before required-auth navigation", async () => {
+    // #294: the tab-global key sweep retired with the legacy path; the
+    // pre-navigation fence now clears the #167 scoped conversation
+    // history (identity-loss sweep), while the retired keys are untouched.
+    sessionStorage.setItem("kubernaut-console-messages", "residual legacy data");
+    localStorage.setItem("kubernaut-console-history-v1:fixture/scope", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ id: "m", role: "user", text: "private", timestamp: 1 }], phase: "complete", draft: "" }));
     const redirect = vi.fn();
     const realWindow = window;
     vi.stubGlobal("window", new Proxy(realWindow, {
       get(target, property) {
         if (property === "location") {
           return { set href(value: string) {
-            expect(sessionStorage.getItem("kubernaut-console-messages")).toBeNull();
+            expect(localStorage.getItem("kubernaut-console-history-v1:fixture/scope")).toBeNull();
+            expect(sessionStorage.getItem("kubernaut-console-messages")).toBe("residual legacy data");
             redirect(value);
           } };
         }
@@ -233,7 +240,8 @@ describe("KubernautChat", () => {
 
   it("IT-CONSOLE-168-035: changed host identity from a cross-tab notification fences, clears, and redirects", async () => {
     vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
-    sessionStorage.setItem("kubernaut-console-messages", "private successor data");
+    sessionStorage.setItem("kubernaut-console-messages", "residual successor data");
+    localStorage.setItem("kubernaut-console-history-v1:fixture/scope", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ id: "m", role: "user", text: "private", timestamp: 1 }], phase: "complete", draft: "" }));
     const redirect = vi.fn();
     const realWindow = window;
     vi.stubGlobal("window", new Proxy(realWindow, {
@@ -255,7 +263,11 @@ describe("KubernautChat", () => {
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed", sid: "untrusted" });
 
     await waitFor(() => expect(redirect).toHaveBeenCalledWith("/oauth2/sign_in"));
-    expect(sessionStorage.getItem("kubernaut-console-messages")).toBeNull();
+    // #294: the scope-local conversation history is swept before the
+    // redirect; the retired tab-global keys are left untouched (no reader
+    // or writer remains).
+    expect(localStorage.getItem("kubernaut-console-history-v1:fixture/scope")).toBeNull();
+    expect(sessionStorage.getItem("kubernaut-console-messages")).toBe("residual successor data");
   });
 
   it("IT-CONSOLE-168-036: delayed cross-tab revalidation cannot clear a successor lifecycle", async () => {
@@ -319,7 +331,7 @@ describe("KubernautChat", () => {
     expect(screen.getByRole("status")).toBeInTheDocument();
   });
 
-  it("IT-CONSOLE-168-014: clears old source storage before mounting a successor", async () => {
+  it("IT-CONSOLE-168-014: a successor source mounts without inheriting the previous conversation", async () => {
     const oldProvider = makeMockAuthProvider();
     const nextProvider = makeMockAuthProvider({
       getUser: vi.fn().mockResolvedValue({ name: "Successor", email: "successor@example.com", initials: "SU", principalKey: "test:successor" }),
@@ -327,13 +339,17 @@ describe("KubernautChat", () => {
     const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} />);
     await screen.findByTestId("chat-container");
 
+    // #294 (ADR-011): the successor's conversation state lives on its own
+    // page-memory session — the residual legacy keys are never read (the
+    // old owner's legacy sweep retired with the legacy path).
     sessionStorage.setItem("kubernaut-console-messages", "old source messages");
     sessionStorage.setItem("kubernaut-console-context", "old source context");
     view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} />);
 
     await waitFor(() => expect(screen.getByTestId("ctx-user")).toHaveTextContent("Successor"));
-    expect(sessionStorage.getItem("kubernaut-console-messages")).toBeNull();
-    expect(sessionStorage.getItem("kubernaut-console-context")).not.toBe("old source context");
+    expect(screen.queryByText("old source messages")).not.toBeInTheDocument();
+    expect(sessionStorage.getItem("kubernaut-console-messages")).toBe("old source messages");
+    expect(sessionStorage.getItem("kubernaut-console-context")).toBe("old source context");
   });
 
   it("IT-CONSOLE-168-015: a changed backend incarnation fences and revalidates without redirecting", async () => {

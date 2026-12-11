@@ -5,7 +5,7 @@ import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type
 import { isReviewBindingDenial } from "../lib/approval-live";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
-import { DEFAULT_SHOW_RAW_THINKING, getShowRawThinking, setShowRawThinking } from "../lib/preferences";
+import { DEFAULT_SHOW_RAW_THINKING } from "../lib/preferences";
 import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
 import {
   addChatHistoryFence,
@@ -74,7 +74,7 @@ export const APPROVAL_RESYNC_INTERVAL_MS = 30_000;
 /** Per-RR bound for the resync watchdog: stops even if nothing ever lands. */
 export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
 
-function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
+function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? "");
   const getDraft = useCallback(() => draftRef.current, []);
   const integration = useMemo(
@@ -93,7 +93,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   const chatPhase = currentPhase ?? lastAgentPhase;
   const statusMapped = statusPhase ? PHASE_MAP[statusPhase] : undefined;
   const rawBannerPhase = maxChatPhase(statusMapped, chatPhase) ?? chatPhase;
-  const workflowResolved = isWorkflowResolved(rrId, session?.storage);
+  const workflowResolved = isWorkflowResolved(rrId, session.storage);
   const bannerPhase = !investigationEngaged
     ? undefined
     : ((!statusPhase && !workflowResolved && rawBannerPhase === "decision") ? "investigation" : rawBannerPhase);
@@ -297,14 +297,13 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
   // comment). Only an explicit `false` turns the feature off.
   const rawThinkingEnabled = configCtx?.enableRawThinking !== false;
   const showRawThinkingToggle = import.meta.env.VITE_SHOW_RAW_THINKING_TOGGLE === "true";
-  const [showRawThinkingPref, setShowRawThinkingState] = useState(() => session ? DEFAULT_SHOW_RAW_THINKING : getShowRawThinking());
+  // #294 (ADR-011): every owner runs on a page session (#170), so the
+  // preference is per-owner page state — the module-seam getShowRawThinking
+  // path only ever served the retired legacy owner.
+  const [showRawThinkingPref, setShowRawThinkingState] = useState(DEFAULT_SHOW_RAW_THINKING);
   const showRawThinking = rawThinkingEnabled && showRawThinkingPref;
   const handleToggleRawThinking = () => {
-    setShowRawThinkingState((prev) => {
-      const next = !prev;
-      if (!session) setShowRawThinking(next);
-      return next;
-    });
+    setShowRawThinkingState((prev) => !prev);
   };
 
   const handleScroll = () => {
@@ -734,7 +733,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         setWorkflowResetToken((token) => token + 1);
         return;
       }
-      markWorkflowResolved(rrId, session?.storage);
+      markWorkflowResolved(rrId, session.storage);
       setCurrentPhase((prev) => maxChatPhase(prev, "remediation") ?? "remediation");
       const resBody = res.result as { phase?: string } | undefined;
       if (resBody?.phase && PHASE_MAP[resBody.phase]) {
@@ -878,7 +877,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
         setError(res.error.message);
         return;
       }
-      markWorkflowResolved(rrId, session?.storage);
+      markWorkflowResolved(rrId, session.storage);
       setMessages((prev) => [...prev, {
         id: `msg-${Date.now()}`,
         role: "agent" as const,
@@ -913,7 +912,7 @@ function useChatOwner(session?: PageChatSession, history?: ChatOwnerHistory) {
       setError(res.error.message);
       return;
     }
-    markWorkflowResolved(rrId, session?.storage);
+    markWorkflowResolved(rrId, session.storage);
     setMessages((prev) => [...prev, {
       id: `msg-${Date.now()}`,
       role: "agent" as const,
@@ -1017,13 +1016,13 @@ export function useChatConversationSnapshot(): ChatConversationIdentity | undefi
   return { rrId: owner.effectiveRrId, empty: owner.messages.length === 0, rrIds };
 }
 
-/** Internal single-chat lifecycle boundary; not a scoped multi-user owner or live integration. */
-export function ChatOwnerProvider({ children }: { children: ReactNode }) {
-  const owner = useChatOwner();
-  return <ChatOwnerContext.Provider value={owner}>{children}</ChatOwnerContext.Provider>;
-}
-
-/** Page-memory owner used by KubernautChat; the host owns auth lifecycle fencing. */
+/**
+ * Page-memory owner used by KubernautChat; the host owns auth lifecycle fencing.
+ * #294 (ADR-011): the legacy no-session `ChatOwnerProvider` and the public
+ * `ChatContainer` standalone entry were retired with the tab-global
+ * sessionStorage persistence; this and the scoped owner below are the only
+ * conversation owners.
+ */
 export function PageLifetimeChatOwnerProvider({ children }: { children: ReactNode }) {
   const [session] = useState(() => createPageChatSession());
   const owner = useChatOwner(session);
@@ -1134,7 +1133,7 @@ function ScopedChatOwner({ history, children }: { history: ChatOwnerHistory | un
 /** Presentation may unmount while its owning provider remains mounted. */
 export function ChatPresenter() {
   const owner = useContext(ChatOwnerContext);
-  if (!owner) throw new Error("ChatPresenter requires ChatOwnerProvider");
+  if (!owner) throw new Error("ChatPresenter requires a chat owner provider");
   const {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
     currentPhase, investigationEngaged, rrId, effectiveRrId, statusConnection, statusMetadata,
@@ -1449,7 +1448,3 @@ export function ChatPresenter() {
   );
 }
 
-/** Preserve the existing one-owner/one-presenter public component behavior. */
-export function ChatContainer() {
-  return <ChatOwnerProvider><ChatPresenter /></ChatOwnerProvider>;
-}

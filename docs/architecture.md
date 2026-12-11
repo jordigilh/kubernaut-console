@@ -106,10 +106,10 @@ The application uses React hooks for state management — no external state libr
 
 ```mermaid
 graph TD
-    CC["ChatContainer (orchestrator)"]
-    CC --> UC["useChat() → messages[], sendMessage(), isStreaming"]
-    CC --> UU["useUser() → user identity from headers"]
-    CC --> LS["local state → clearConfirmOpen, error"]
+    KC["KubernautChat (host lifecycle + owner)"]
+    KC --> UC["useChatWithSession() → messages[], sendMessage(), isStreaming"]
+    KC --> UU["useUser() → user identity from headers"]
+    KC --> LS["local state → clearConfirmOpen, error"]
 ```
 
 ### Component Hierarchy
@@ -117,10 +117,10 @@ graph TD
 ```mermaid
 graph TD
     App --> EB["ErrorBoundary"]
-    EB --> CC["ChatContainer"]
-    CC --> IC["InvestigationContext<br/>(banner: RR ID, alert, phase)"]
-    CC --> WS["WelcomeState<br/>(suggestion chips)"]
-    CC --> ML["MessageList"]
+    EB --> KC["KubernautChat"]
+    KC --> IC["InvestigationContext<br/>(banner: RR ID, alert, phase)"]
+    KC --> WS["WelcomeState<br/>(suggestion chips)"]
+    KC --> ML["MessageList"]
     ML --> UB["UserBubble"]
     ML --> AB["AgentBubble"]
     AB --> TP["ThinkingPanel"]
@@ -130,8 +130,8 @@ graph TD
     AB --> VT["VerificationTimer"]
     AB --> MC["MarkdownContent"]
     AB --> SC["StreamingCursor"]
-    CC --> Modal
-    CC --> InputForm
+    KC --> Modal
+    KC --> InputForm
 ```
 
 ### Message Lifecycle

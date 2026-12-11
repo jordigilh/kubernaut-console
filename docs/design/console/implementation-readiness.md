@@ -276,6 +276,28 @@ contract itself is unchanged by qualification. The #236 tests and their
 honest states are unchanged. The dock remains a
 separate decision; ADR-011's retiring rows are not reintroduced.
 
+### #294 Legacy chat path removal (ADR-011 completion)
+
+The deprecated standalone interactive chat path is deleted (mechanical
+per ADR-011, on the opened #238 gate): the public `ChatContainer`
+standalone entry and its legacy `ChatOwnerProvider` (no-session,
+tab-global `sessionStorage` persistence), the public no-argument
+`useChat` with `loadMessages`/`saveMessages`, the five tab-global keys
+(`kubernaut-console-messages`, `kubernaut-console-context`,
+`kubernaut-pending-context`, `kubernaut-console-phase`,
+`kubernaut-console-workflow-resolved`) and the startup
+`clearConsoleSessionState` sweep in `App.tsx`/`KubernautChat` are gone;
+no reader or writer of those keys remains, and residual data in them is
+never bound to a fresh owner (fail-closed isolation, asserted at
+unit and mocked-e2e level). This is a breaking change for external
+consumers of `@kubernaut/ui-core` (announced in the CHANGELOG; no
+in-repo consumers remained). The production
+`KubernautChat` → `PageLifetime`/`ScopedChatOwnerProvider` →
+`ChatPresenter` pipeline, the #167 scoped history store and the
+conversation-surface seam are unchanged; per-owner phase/workflow
+latches move to in-memory session-seam slots in `lib/session-state.ts`
+with identical behavior. The parity inventory records F1 retired.
+
 Parameter editing/#2570/V8 remain deferred. A core parameter override and interactive driver-bound selection are not interchangeable with independent RAR approval. No parameter editor, new transcript store, replay/resume API, platform write, role/credential management or operational probe is authorized by this documentation.
 
 Select an explicitly authorized implementation slice, register its actual requirement/test mappings and resolve applicable contracts before wiring live actions. Source-only frontend components/tests may use clearly separated typed fixtures while upstream contracts are unresolved, but must not be presented as live-ready. Real-device/virtual-keyboard/AT, alternate-browser, cross-user and deployed acceptance need their own evidence.

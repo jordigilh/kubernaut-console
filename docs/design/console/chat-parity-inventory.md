@@ -31,7 +31,8 @@ this inventory is the unblocked preparation.
    preserve. Per
    [ADR-011](../../adr/011-legacy-chat-path-deprecation.md), the legacy path
    (`ChatContainer`'s public legacy owner, the no-argument `useChat`, and
-   the tab-global `sessionStorage` keys) retires with the #238 migration.
+   the tab-global `sessionStorage` keys) retired with the #238 migration
+    (deleted in #294).
 4. **One canonical conversation.** The
    [Stage 4 matrix](investigation-stage-4-matrix.md) and the `#236` route
    both record: no second chat is created; the workspace conversation
@@ -203,7 +204,7 @@ every other route; the shell header keeps a "Chat" return link).
 
 | # | Item | Legacy source | New-surface status | #238 requirement |
 | --- | --- | --- | --- | --- |
-| F1 | Tab-global `sessionStorage` transcript/context/pending-context/phase/workflow keys | `lib/session-state.ts`; `hooks/useChat.ts` (`loadMessages`/`saveMessages`) | **RETIRING** — ADR-011: keys retire, are not migrated; #170 startup clearing remains until removal | Do not reproduce; the workspace conversation must not read/write them. |
+| F1 | Tab-global `sessionStorage` transcript/context/pending-context/phase/workflow keys | `lib/session-state.ts`; `hooks/useChat.ts` (`loadMessages`/`saveMessages`) | **RETIRED** (#294, per ADR-011): the keys, their readers/writers (`loadMessages`/`saveMessages`, the no-argument `useChat`, the legacy `ChatOwnerProvider`/`ChatContainer` entry points) and the `clearConsoleSessionState` startup sweep were deleted; residual data in the retired keys is never read (fail-closed isolation by absence, asserted by `UT-294`-era tests and the `E2E-CONSOLE-170` lane) | Do not reproduce; the workspace conversation must not read/write them. |
 | F2 | Browser-owned conversation state: #167 scoped, reload-safe owner (key derivation, sweeps, tombstones, fences, validated snapshot, draft restore) with page-memory fallback | `ChatContainer.tsx` (`ScopedChatOwnerProvider`, `ChatOwnerHistory`); `lib/chat-history-store.ts`; `KubernautChat.tsx` (scope wiring) | **GAP** for the workspace surface — the scoped owner exists but is mounted at `/`, not per-investigation in the workspace; G5 host contract (#168/#184) open | #238's scoped owner must reuse this store contract, scoped to the investigation; the owner is shared, not duplicated. |
 | F3 | Draft persistence: 250ms debounce, `pagehide`/`visibilitychange` flush, minimization guard (empty tab never overwrites another tab's history), latest-callback rule | `ChatContainer.tsx` (`persistSnapshot`, `setInput`, flush effect) | **GAP** (with F2) | Preserve. |
 | F4 | Save-path hardening: streaming flag stripped on save, thinking trimmed to last 20 entries, fallback to last 10 messages on storage failure, validated load (shape-checked, tamper-guard) | `hooks/useChat.ts` (`saveMessages`/`loadMessages`) | **GAP** (with F2) | Preserve in the snapshot format. |

@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { useChat } from "./useChat";
+import { useChatWithSession } from "./useChat";
+import { createPageChatSession } from "../lib/page-chat-session";
+
+// #294 (ADR-011): the legacy no-argument useChat() was removed; integration
+// tests run the hook on the production page-memory session seam.
+function useTestChat() {
+  return useChatWithSession(createPageChatSession());
+}
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn((_text: string, contextId?: string) => ({
@@ -117,7 +124,7 @@ describe("IT: Structured artifact flow (SSE -> DataPart -> ChatMessage state)", 
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("pods crashing in demo-webui"); });
 
     await waitFor(() => {
@@ -190,7 +197,7 @@ describe("IT: Structured artifact flow (SSE -> DataPart -> ChatMessage state)", 
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("hello"); });
 
     await waitFor(() => {
@@ -235,7 +242,7 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("check alerts"); });
 
     await waitFor(() => {
@@ -270,7 +277,7 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("ping"); });
 
     await waitFor(() => {
@@ -319,7 +326,7 @@ describe("IT: Status event metadata extracts RR context for early banner populat
         opts.onComplete?.();
       });
 
-      const { result } = renderHook(() => useChat());
+      const { result } = renderHook(() => useTestChat());
       await act(async () => { await result.current.sendMessage("test"); });
 
       await waitFor(() => {
@@ -347,7 +354,7 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("test"); });
 
     await waitFor(() => {
@@ -374,7 +381,7 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("test"); });
 
     await waitFor(() => {
@@ -401,7 +408,7 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("test"); });
 
     await waitFor(() => {
@@ -458,7 +465,7 @@ describe("IT: Stream interrupt and cancel recovery", () => {
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
 
     act(() => { result.current.sendMessage("first message"); });
 
@@ -526,7 +533,7 @@ describe("IT: Stream interrupt and cancel recovery", () => {
       opts.onComplete?.();
     });
 
-    const { result } = renderHook(() => useChat());
+    const { result } = renderHook(() => useTestChat());
 
     act(() => { result.current.sendMessage("start investigation"); });
 

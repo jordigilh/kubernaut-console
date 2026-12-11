@@ -2,7 +2,18 @@ import { expect, test } from "@playwright/test";
 
 const LEGACY_MESSAGES = JSON.stringify([{ id: "legacy", role: "user", text: "legacy transcript", timestamp: 1 }]);
 
-test("E2E-CONSOLE-170-PROD-001: standalone mounts page-memory chat without transcript persistence", async ({ page }) => {
+const LEGACY_KEYS: Record<string, string> = {
+  "kubernaut-console-messages": LEGACY_MESSAGES,
+  "kubernaut-console-context": "legacy-context",
+  "kubernaut-pending-context": JSON.stringify(["legacy pending"]),
+  // #294 (ADR-011): the startup clear of these retired keys (Console
+  // #168/#170) was removed with the legacy chat path. The remaining
+  // invariant is fail-closed isolation: the production page-memory owner
+  // neither reads nor writes them, and the residual legacy content must
+  // never surface in the conversation.
+};
+
+test("E2E-CONSOLE-170-PROD-001: standalone mounts page-memory chat without transcript persistence or legacy adoption", async ({ page }) => {
   const origin = `http://127.0.0.1:${Number(process.env.CONSOLE_PRODUCTION_PORT || 43873)}`;
   const unexpected: string[] = [];
 
@@ -14,26 +25,30 @@ test("E2E-CONSOLE-170-PROD-001: standalone mounts page-memory chat without trans
     return route.abort();
   });
 
-  await page.addInitScript(({ messages }) => {
-    sessionStorage.setItem("kubernaut-console-messages", messages);
-    sessionStorage.setItem("kubernaut-console-context", "legacy-context");
-    sessionStorage.setItem("kubernaut-pending-context", JSON.stringify(["legacy pending"]));
-  }, { messages: LEGACY_MESSAGES });
+  await page.addInitScript(({ keys }) => {
+    for (const [key, value] of Object.entries(keys)) sessionStorage.setItem(key, value);
+  }, { keys: LEGACY_KEYS });
 
   await page.goto("/chat");
   const input = page.getByRole("textbox", { name: /type your message/i });
   await expect(input).toBeVisible();
   await expect(page.getByText("legacy transcript", { exact: true })).not.toBeVisible();
-  expect(await page.evaluate(() => sessionStorage.getItem("kubernaut-console-messages"))).toBeNull();
+  await expect(page.evaluate((key) => sessionStorage.getItem(key), "kubernaut-console-messages")).resolves.toBe(LEGACY_MESSAGES);
 
   await input.fill("production owner prompt");
   await input.press("Enter");
   await expect(page.getByText("production owner prompt", { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => sessionStorage.getItem("kubernaut-console-messages"))).toBeNull();
+  await expect(page.evaluate((key) => sessionStorage.getItem(key), "kubernaut-console-messages")).resolves.toBe(LEGACY_MESSAGES);
 
   await page.reload();
   await expect(input).toBeVisible();
   await expect(page.getByText("production owner prompt", { exact: true })).not.toBeVisible();
-  expect(await page.evaluate(() => sessionStorage.getItem("kubernaut-console-messages"))).toBeNull();
+  await expect(page.getByText("legacy transcript", { exact: true })).not.toBeVisible();
+  // No reader or writer: every retired key keeps its residual value across
+  // loads, sends and reloads.
+  const stored = await page.evaluate((keys) => Object.fromEntries(
+    Object.keys(keys).map((key) => [key, sessionStorage.getItem(key)]),
+  ), LEGACY_KEYS);
+  expect(stored).toEqual(LEGACY_KEYS);
   expect(unexpected).toEqual([]);
 });
