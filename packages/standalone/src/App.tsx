@@ -1,13 +1,14 @@
-import { KubernautChat, ErrorBoundary, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, AuthContext, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
 } from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { createAccessContextReader } from "./console/access-context";
+import { qualifiedWorkspaceConversationHost } from "./console/workspace-conversation";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps } from "react";
 
 // #294 (ADR-011): the once-per-document startup clear of the legacy
 // tab-global sessionStorage chat keys (Console #168/#170) was removed with
@@ -101,6 +102,57 @@ declare global {
   }
 }
 
+// #238 (residual, §#238 rev 3): the standalone host's qualified per-case
+// conversation binding, derived from the LIVE CHAT OWNER's verified
+// identity/session — not from the approvals session. This is the
+// CodeRabbit review fix (PR #308): the approvals session can re-verify
+// onto a new server session (its own transport auth-loss fence followed
+// by Re-verify) while the chat owner — which owns its own revalidation
+// pipeline — still presents the OLD session's conversation; an
+// approvals-derived binding scope would then mislabel the presented
+// conversation with the NEW session. Deriving from the chat's verified
+// user makes the binding session ≡ the mounted owner's session
+// (ScopedChatOwnerProvider's key) BY CONSTRUCTION — no divergence window
+// for a mismatched binding can exist, which is stronger than checking
+// approvals-vs-chat equality and withholding on mismatch.
+//
+// Qualified ONLY when the chat's verified user carries a real server
+// session (real oauth2-proxy deployments always do; the mock-user,
+// local-dev and live-e2e identities do not, so those lanes keep the
+// honest not-live note — never a fabricated session value). When the
+// chat invalidates (sign-out, principal/session replacement), this
+// subtree re-renders without an owner-bound user and the binding
+// withdraws — the same lifecycle the presented conversation follows.
+//
+// The approvals session's role is ConsoleApp's existing #249 layer-2
+// gate: like every other host-injected live read (auditAdapter,
+// investigationsRead, …), the binding is supplied unconditionally here
+// and withdrawn by ConsoleApp whenever the approvals session is
+// unverified (an auth-caused fence) — incarnation-only fences keep
+// reads supplied per the documented policy. A principal divergence
+// (approvals re-verified as P2 while the chat still presents P1) is
+// accepted and mirrors the /chat slot's own pre-existing behavior (#163:
+// the chat owns document-level auth handling; a console-side veto would
+// withhold a truthfully-labeled conversation and reintroduce
+// approvals-derived scope).
+//
+// Raw useContext, never useAuth: before App-level verification mounts
+// the chat, this component renders with NO AuthContext provider at all
+// (useAuth throws on that); the null default fails closed to no binding.
+function ChatSessionBoundConsole(props: Omit<ComponentProps<typeof ConsoleApp>, "workspaceConversation">) {
+  const auth = useContext(AuthContext);
+  const principalKey = auth?.user?.principalKey ?? null;
+  const authSession = auth?.user?.authSession ?? null;
+  // Memoized on the identity-relevant scalars only — the context value's
+  // object identity churns per KubernautChat render (revalidate setUser),
+  // and a same-session re-verification must not churn the host contract.
+  const workspaceConversation = useMemo(
+    () => qualifiedWorkspaceConversationHost({ principalKey, authSession }),
+    [principalKey, authSession],
+  );
+  return <ConsoleApp {...props} workspaceConversation={workspaceConversation} />;
+}
+
 function App() {
   const config = useMemo(
     () => ({
@@ -151,7 +203,7 @@ function App() {
   // no live state.
   const consoleNode = (
     <ErrorBoundary>
-      <ConsoleApp
+      <ChatSessionBoundConsole
         auditAdapter={auditAdapter}
         clustersRead={clustersRead}
         workflowsRead={workflowsRead}

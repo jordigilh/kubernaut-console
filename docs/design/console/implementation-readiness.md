@@ -241,7 +241,7 @@ fixture-fallback amendment (rev 2) covers the list and case routes only and
 is not extended here. No new upstream surface is required or faked; the
 conversation-surface gap remains tracked in the stage-4 matrix gates.
 
-### #238 Workspace conversation surface: scoped amendment (rev 1 — gated early landing)
+### #238 Workspace conversation surface: scoped amendment (rev 3 — gated early landing; standalone host wiring, live-owner derivation)
 
 The conversation surface of `investigations.workspace` lands **behind a
 runtime gate** (owner direction, this issue's open scope decision): the
@@ -263,17 +263,54 @@ lifetime). No second chat instance can exist: mounting is
 predicate can only suppress more, so the only divergence direction on
 an anomaly is zero presenters. The verified chat surface keeps its own
 D9 phase surfaces in the slot; sign-out and principal change fence
-through the chat's existing invalidation pipeline. Today's host
-(#168/#184 not yet qualified) supplies no binding, so every deployment
-renders the honest not-live-ready note — the truthful state; the
-qualified host contract opens the gate through the host seam — but the
-**standalone host does not wire the seam yet**: flipping the gate for the
-deployed console still requires the host-side binding input in `App.tsx`
-(deriving the binding from the qualified identity/session state) plus a
-console release. "No console reissue" applies only to hosts that already
-supply the binding through `workspaceConversation`; the console-side
-contract itself is unchanged by qualification. The #236 tests and their
-honest states are unchanged. The dock remains a
+through the chat's existing invalidation pipeline. The gate is ruled
+OPEN (owner decision record on #294: issues/294#issuecomment-7623032648,
+owner-confirmed 7623538810) on the landed shared-owner architecture and
+the #168/#184 binding authority — and the **standalone host wires the
+seam** (rev 3, the CodeRabbit-reviewed refinement of PR #308's rev 2):
+the console composes inside the chat owner, and `App.tsx`'s
+`ChatSessionBoundConsole` wrapper derives the binding from the **live
+chat owner's verified identity/session** — the `AuthContext` user
+inside `KubernautChat` children, the same principal/session pair that
+keys the scoped owner — through the fail-closed
+`qualifiedWorkspaceConversationHost` factory
+(`console/workspace-conversation.ts`). Deriving from the entity that
+PRESENTS the conversation makes the binding session ≡ the mounted
+owner's session by construction, eliminating the divergence class the
+review found (an approvals-only re-verification can rotate the
+approvals session's sid while the chat owner still presents the prior
+session's conversation; an approvals-derived scope would mislabel it —
+rev 2's derivation was replaced for exactly this reason, and the
+PR-only `getSessionUser()` access is gone). Qualification is honest,
+never fabricated (G1): a binding is supplied only when the chat's
+verified user carries a real server session id; the
+mock-user, local-dev and live-e2e identities (no server session) keep
+the honest not-live note — which keeps the production-entrypoint e2e
+lane's honest-note assertions truthful. Per-case authorization is
+asserted by nothing here: the case comes from the route, is echoed
+verbatim (never a cross-case binding), and the workspace's own #236
+verified-relationship read gates presentation; the `driver` scope token
+names the per-case workspace relationship (provenance label, not a
+driver lease claim; O02). Lifecycle: the binding follows the chat
+owner's own — sign-out and principal/session replacement withdraw it in
+the same re-render that re-keys the owner (rotation) or degrades the
+surface (invalidation); the approvals session's role is
+ConsoleApp's existing #249 layer-2 gate, applied like every other
+host-injected live read: an AUTH-caused approvals fence withdraws the
+binding in ConsoleApp (workspace fails closed to the honest note while
+the chat owner remains mounted), and an incarnation-only fence keeps it
+supplied per the documented reads-continue policy. A principal
+divergence (approvals re-verified as P2 while the chat owner still
+presents P1's conversation) is accepted and mirrors the /chat slot's
+own pre-existing behavior (#163: the chat owns document-level auth
+handling; its next invalidation withdraws both) — a console-side veto
+would withhold a truthfully-labeled conversation and reintroduce
+approvals-derived scope. Flipping the deployed gate now requires only
+a console release; deployed/cross-user/real-oauth2 acceptance evidence
+remains its own lane per the stage-4 evidence boundary. "No console
+reissue" applies to hosts that already supply the binding; the
+console-side seam contract is unchanged. The #236 tests and their honest
+states are unchanged. The dock remains a
 separate decision; ADR-011's retiring rows are not reintroduced.
 
 ### #294 Legacy chat path removal (ADR-011 completion)
@@ -284,7 +321,8 @@ decision record: https://github.com/jordigilh/kubernaut-console/issues/294#issue
 owner-confirmed 2026-12-11: https://github.com/jordigilh/kubernaut-console/issues/294#issuecomment-7623538810;
 the
 shared owner/presenter code landed; the standalone host's wiring of the
-`workspaceConversation` seam remains open per §#238): the public `ChatContainer`
+`workspaceConversation` seam was open per §#238 at deletion time — it
+lands under §#238 rev 3): the public `ChatContainer`
 standalone entry and its legacy `ChatOwnerProvider` (no-session,
 tab-global `sessionStorage` persistence), the public no-argument
 `useChat` with `loadMessages`/`saveMessages`, the five tab-global keys
