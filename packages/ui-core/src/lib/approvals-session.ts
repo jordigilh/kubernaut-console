@@ -183,23 +183,6 @@ export class ApprovalsSessionManager {
     return this.snapshot;
   }
 
-  /**
-   * #238: the verified identity/session state behind the snapshot — the
-   * App-level qualified-scope source for the standalone host's
-   * `workspaceConversation` binding. Coupling invariant (verified against
-   * every `this.user` write): the user is set only on the successful
-   * verification that leads to an "active" publication, and is cleared only
-   * on a disposed-restart whose first publication is "verifying" — so a
-   * non-null result read while the snapshot is "active" is exactly the
-   * verified user of that active session (fence paths keep the user but are
-   * never "active"). `authSession` is null for providers that assert no
-   * server session (mock/local-dev/live-e2e); a qualified binding must fail
-   * closed there, never fabricate a session value.
-   */
-  getSessionUser(): ApprovalsSessionUser | null {
-    return this.user;
-  }
-
   start(): void {
     if (this.unsubscribeNotifications || this.disposed) {
       if (this.disposed) {

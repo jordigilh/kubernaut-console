@@ -35,12 +35,6 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
     getSnapshot() {
       return snapshot;
     }
-    // #238: the verified session user behind the (fixed) active snapshot —
-    // no server session, so the workspace-conversation binding fails closed
-    // in every pre-existing test exactly as it did before this seam existed.
-    getSessionUser() {
-      return { displayName: "Dev User", principalKey: "mock:dev-user", authSession: null };
-    }
   }
   return {
     mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
@@ -49,7 +43,15 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
   };
 });
 
-vi.mock("@kubernaut/ui-core", () => ({
+vi.mock("@kubernaut/ui-core", async () => {
+  // #238 rev 3: App derives the workspaceConversation binding from the
+  // chat's AuthContext inside KubernautChat children; the mock supplies
+  // the context object itself (default null — no provider in these
+  // chat-gate tests, so the binding fails closed to none, exactly as
+  // before the seam existed).
+  const { createContext } = await import("react");
+  return {
+  AuthContext: createContext(null),
   KubernautChat: mockKubernautChat,
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
   ApprovalsSessionManager: MockApprovalsSessionManager,
@@ -135,7 +137,8 @@ vi.mock("@kubernaut/ui-core", () => ({
     location: { pathname: "/chat", search: "" },
     navigate: () => {},
   }),
-}));
+  };
+});
 
 async function renderAppWithToken(token: string) {
   vi.resetModules();
