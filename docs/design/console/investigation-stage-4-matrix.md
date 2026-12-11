@@ -10,16 +10,21 @@ parked pending upstream qualification; the Stage 4 work does not resolve its
 UID/content-binding contract conflict. Local labels below are handoff labels,
 not registered business requirements or passing tests.
 
-The existing `ChatContainer` now composes an internal `ChatOwnerProvider` and
-`ChatPresenter`, retaining the existing standalone entry point. In a controlled
+The existing `ChatContainer` module now hosts the shared owner machinery and
+`ChatPresenter`; the legacy standalone entry point (the no-session
+`ChatOwnerProvider` composition, public `ChatContainer`), the public
+no-argument `useChat` and the tab-global `sessionStorage` persistence were
+removed in #294 per ADR-011. In a controlled
 component test, keeping the provider mounted while hiding the presenter retains
 the draft and accepts a synthetic stream and status update without an additional
 send, status subscription, cancellation or MCP call. Disposing the provider
 aborts its subscriptions. This is a single-owner structural seam, not scoped
 identity, multi-investigation isolation, live concurrency, or recovery evidence.
-`KubernautChat` now mounts `PageLifetimeChatOwnerProvider` and `ChatPresenter`
-after its auth/access gate. The existing public `ChatContainer` retains its
-legacy owner/storage behavior, while the mounted page-memory path uses the
+`KubernautChat` mounts a conversation owner and `ChatPresenter` after its
+auth/access gate: `ScopedChatOwnerProvider` for a verified identity with an
+authSession (the #167 qualified scope), falling back to
+`PageLifetimeChatOwnerProvider` when no scope is available; the mounted
+page-memory path uses the
 merged #168 lifecycle-aware `McpClient`. The separate scoped MCP seam is not
 connected to the owner or host. Local production-path integration and browser
 evidence now exist; identity, deployed logout/source-change, transport-auth,
@@ -56,12 +61,14 @@ conversation itself, reload/restart/cross-tab/no-replay qualification
 
 `PageLifetimeChatOwnerProvider` is an internal entry point used by
 `KubernautChat`. It creates one `page-chat-session.ts` memory store per mounted
-provider; the existing `ChatOwnerProvider`, `ChatContainer` and public
-no-argument `useChat` retain legacy persistence. The new owner neither reads,
-writes nor deletes the tab-global transcript, context, pending-context, phase or
-workflow-resolution keys. Its raw-thinking preference is owner-memory-only.
-The standalone `App` still clears unbound legacy state at document startup per
-#168; it does not migrate that state into the page-memory store.
+provider; the legacy `ChatOwnerProvider`, `ChatContainer` and public
+no-argument `useChat` were removed in #294 (ADR-011) together with the
+tab-global transcript, context, pending-context, phase and workflow-resolution
+keys — no reader or writer of those keys remains, and residual data in them is
+never bound to a fresh owner. Its raw-thinking preference is owner-memory-only.
+The standalone `App`'s startup clear of unbound legacy state was removed with
+the keys (#294): the #168 principal-binding hazard it guarded against existed
+only while writers remained.
 
 New and reset page-memory conversations use a fresh non-empty local A2A context.
 If generation fails, repeats or returns a malformed value, sending is blocked,
@@ -235,12 +242,12 @@ gate. Auth/further CR changes and #2570/parameter editing/V8 remain held.
 
 | Boundary | Source at Console baseline | Consequence for Stage 4 |
 | --- | --- | --- |
-| Entry and exports | `packages/standalone/src/App.tsx` mounts `KubernautChat`; `packages/ui-core/src/index.ts` exports `KubernautChat`, `ChatContainer`, `useChat`, providers and types. The newer page-memory and scoped-MCP foundations remain internal and are not public package exports; `useRRStatus` is also internal. | Preserve existing consumers and standalone mounting. Screen IDs in `console/registry.ts` are purposes, not routes or authorization. |
+| Entry and exports | `packages/standalone/src/App.tsx` mounts `KubernautChat`; `packages/ui-core/src/index.ts` exports `KubernautChat` and the console surface, plus component and type exports. The page-memory and scoped owners are internal and are not public package exports; `useRRStatus` is also internal; the public `ChatContainer`/no-argument `useChat` exports were removed in #294 (ADR-011). Screen IDs in `console/registry.ts` are purposes, not routes or authorization. | Preserve existing consumers and standalone mounting; no legacy chat entry points remain. |
 | Authentication | `components/KubernautChat.tsx` obtains a user and, outside mock mode, requires a successful coarse access check before mounting the chat owner/presenter. `providers/auth.ts` user fields are name/email/initials. | A successful check is not case, workspace, per-tool or cross-user authorization. Display identity is not a trusted owner key. Source inspection does not qualify logout safety. |
 | Owner and presenter | `components/ChatContainer.tsx` places the existing `useChatWithSession`, `useRRStatus`, draft and action handlers in a single owner above `ChatPresenter`. `KubernautChat` mounts `PageLifetimeChatOwnerProvider` above that presenter after its auth/access gate. `useRRStatus.ts` starts a status subscription in an effect and aborts it on cleanup. | The page-memory owner is mounted in the local production path, but it is not a scoped multi-investigation owner or deployed lifecycle qualification. Do not create a second chat. |
 | Stream and status | `lib/a2a-client.ts` retries eligible failures but reports a disconnected live stream as interrupted rather than automatically repeating it. `lib/a2a-status-client.ts` separately subscribes/retries RR status. `useRRStatus` exposes idle/connected/reconnecting/error/not-found and terminal state. | RR lifecycle, response stream and status observation are distinct; a status reconnect is not permission to replay a prompt or claim a driver. Initial failures have their own current hook behavior and require parity review. |
 | MCP and actions | `lib/mcp-client.ts` has module-level initialization/session state and can reinitialize and repeat a tool call for specific errors. `ChatContainer.tsx` calls `kubernaut_cancel` separately from response Stop and also contains existing workflow and approval handlers. | Preserve current consumer behavior while qualifying source/auth-scoped MCP state and ambiguous dispatch. The planned new conversation projection must keep RAR discovery/decisions outside chat; merely hiding existing controls is not semantic redaction. No action wiring is authorized here. |
-| Browser state | The legacy `useChat` path loads JSON messages from a tab-global session key; its save path clears `isStreaming`, limits thinking on normal save and falls back to the last ten messages on storage failure. `lib/session-state.ts` manages global phase/context/workflow keys and rotates context on cleanup. The mounted `KubernautChat` path supplies an in-memory store instead. | Legacy `ChatContainer` behavior is unchanged; the page-memory path is locally mounted and reload-discarding, not a validated reload snapshot or deployed logout fence. Stored text is not a live stream/driver; a fresh context alone does not prove isolation. |
+| Browser state | The legacy tab-global session keys and their load/save plumbing were removed in #294 (ADR-011); `lib/session-state.ts` now latches per-owner phase/workflow state on the in-memory session seam. The mounted `KubernautChat` path owns conversation state on the page-memory session (#170) and the #167 scoped store. | The page-memory path is reload-discarding by design, not a validated reload snapshot or deployed logout fence. Stored text is not a live stream/driver; a fresh context alone does not prove isolation. |
 | Field shapes | `useChat.ts` `ChatMessage` contains RR, Alert-like scope, RCA, workflow and verification data; `RCAData` has separate optional scope and metrics, while `WorkflowOption` has no version field. | Do not join Alert and RCA scope, infer an absent version, conflate missing metrics with zero or expose raw thinking. These types are not an approved recorded-case projection. |
 
 ## Fixture implementation and live seam

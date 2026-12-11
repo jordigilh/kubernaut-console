@@ -1,52 +1,66 @@
 /**
- * ChatContainer Session Awareness Integration Tests (ADR-008)
+ * Chat Session Awareness (ADR-008) — production owner wiring.
  *
- * Validates the full terminal→context-save→reset→next-message-prepend flow
- * and browser refresh recovery from sessionStorage.
+ * #294 (ADR-011): the standalone ChatContainer entry and its tab-global
+ * sessionStorage persistence were removed. The deferred-context lifecycle is
+ * asserted through the production page-memory owner/presenter pair, at the
+ * business level (what the operator's next request carries), and residual
+ * data in the retired keys is proven to never bind to a fresh owner.
  */
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
-import { ChatContainer } from "./ChatContainer";
-import { streamA2A } from "../lib/a2a-client";
-import { subscribeRRStatus } from "../lib/a2a-status-client";
+import { describe, it, expect, beforeAll, vi, beforeEach, afterEach } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { StatusSubscribeOptions } from "../lib/a2a-status-client";
+import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
+import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { subscribeRRStatus } from "../lib/a2a-status-client";
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn((text: string, contextId?: string) => ({
-    jsonrpc: "2.0",
-    method: "message/stream",
-    params: { message: { parts: [{ kind: "text", text }], contextId } },
+    method: "message/stream", params: { message: { parts: [{ kind: "text", text }], contextId } },
   })),
   streamA2A: vi.fn(),
 }));
+vi.mock("../lib/a2a-status-client", () => ({ subscribeRRStatus: vi.fn() }));
+vi.mock("../lib/a2a-mock", () => ({ mockStreamA2A: vi.fn() }));
 
-vi.mock("../lib/a2a-status-client", () => ({
-  subscribeRRStatus: vi.fn(),
-}));
-
-vi.mock("../lib/mcp-client", async (importOriginal) => {
-  const orig = await importOriginal<typeof import("../lib/mcp-client")>();
-  return {
-    ...orig,
-    callMcpTool: vi.fn().mockResolvedValue({ result: {} }),
-    _resetSession: orig._resetSession,
-  };
-});
-
-const mockStreamA2A = vi.mocked(streamA2A);
+const mockStream = vi.mocked(streamA2A);
 const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
 
-const CONTEXT_KEY = "kubernaut-console-context";
-const PENDING_CONTEXT_KEY = "kubernaut-pending-context"; // pre-commit:allow-sensitive
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 beforeAll(() => {
   Element.prototype.scrollTo = vi.fn();
 });
 
-describe("ChatContainer — Session Awareness (ADR-008)", () => {
+function renderChat() {
+  return render(
+    <PageLifetimeChatOwnerProvider>
+      <ChatPresenter />
+    </PageLifetimeChatOwnerProvider>,
+  );
+}
+
+async function send(input: HTMLElement, text: string) {
+  await act(async () => {
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    vi.advanceTimersByTime(100);
+  });
+}
+
+function requestCall(index = 0): [string, string | undefined] {
+  const calls = vi.mocked(buildStreamRequest).mock.calls;
+  return calls[index] as unknown as [string, string | undefined];
+}
+
+type StreamOpts = Parameters<typeof streamA2A>[1];
+
+describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    vi.mocked(buildStreamRequest).mockClear();
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    mockStreamA2A.mockReset();
+    mockStream.mockReset();
     mockSubscribeStatus.mockReset();
   });
 
@@ -54,11 +68,8 @@ describe("ChatContainer — Session Awareness (ADR-008)", () => {
     vi.useRealTimers();
   });
 
-  function setupChatWithRR() {
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
+  function setupChatWithRR(impl?: (opts: StreamOpts) => void) {
+    mockStream.mockImplementation(async (_request, opts) => {
       opts.onEvent?.({
         kind: "status-update",
         taskId: "t1",
@@ -74,59 +85,62 @@ describe("ChatContainer — Session Awareness (ADR-008)", () => {
           target: "cache-primary",
         },
       });
+      impl?.(opts);
       opts.onComplete?.();
     });
   }
 
-  it("IT-CONSOLE-SESSION-001: terminal status saves deferred context to sessionStorage", async () => {
-    setupChatWithRR();
+  function completingStream() {
+    mockStream.mockImplementation(async (_request, opts) => {
+      opts.onComplete?.();
+    });
+  }
 
+  it("IT-CONSOLE-SESSION-001: terminal status defers the investigation context for the next turn", async () => {
+    setupChatWithRR();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Executing", { kind: "Deployment", target: "cache-primary", alert_name: "KubePodCrashLooping" });
       opts.onPhaseChange("Completed", { kind: "Deployment", target: "cache-primary", alert_name: "KubePodCrashLooping" });
       opts.onTerminal("Completed");
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate redis" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await send(input, "investigate redis");
 
+    completingStream();
+    await act(async () => { vi.advanceTimersByTime(600); });
+
+    await send(input, "show audit traces");
     await waitFor(() => {
-      const stored = sessionStorage.getItem(PENDING_CONTEXT_KEY);
-      expect(stored).toBeTruthy();
-      const parsed = JSON.parse(stored!);
-      expect(parsed[0]).toContain("<previous_investigation>");
-      expect(parsed[0]).toContain("rr_id: kubernaut-system/rr-redis-oom-42");
+      const [text] = requestCall(1);
+      expect(text).toContain("<previous_investigation>");
+      expect(text).toContain("rr_id: kubernaut-system/rr-redis-oom-42");
+      expect(text).toContain("show audit traces");
     });
   });
 
-  it("IT-CONSOLE-SESSION-002: terminal status generates fresh contextId (UUID) in sessionStorage", async () => {
+  it("IT-CONSOLE-SESSION-002: terminal status rotates the conversation to a fresh UUID context", async () => {
     setupChatWithRR();
-
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Completed", {});
       opts.onTerminal("Completed");
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await send(input, "investigate");
+    const [, firstContext] = requestCall(0);
+    expect(firstContext).toBeTruthy();
 
+    completingStream();
+    await act(async () => { vi.advanceTimersByTime(600); });
+    await send(input, "follow-up");
     await waitFor(() => {
-      const stored = sessionStorage.getItem(CONTEXT_KEY);
-      expect(stored).toBeTruthy();
-      expect(stored).not.toBe("ctx-initial-session");
-      expect(stored).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-      );
+      const [, rotated] = requestCall(1);
+      expect(rotated).toBeTruthy();
+      expect(rotated).not.toBe(firstContext);
+      expect(rotated).toMatch(UUID_V4);
     });
   });
 
@@ -139,17 +153,11 @@ describe("ChatContainer — Session Awareness (ADR-008)", () => {
       opts.onPhaseChange("Executing", {});
     });
 
-    const { buildStreamRequest } = await import("../lib/a2a-client");
-    (buildStreamRequest as ReturnType<typeof vi.fn>).mockClear();
-
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate redis" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await send(input, "investigate redis");
+    expect(requestCall(0)[0]).toBe("investigate redis");
 
     await act(async () => {
       statusOpts?.onPhaseChange("Completed", { kind: "Deployment", target: "cache-primary" });
@@ -157,28 +165,12 @@ describe("ChatContainer — Session Awareness (ADR-008)", () => {
       vi.advanceTimersByTime(100);
     });
 
-    (buildStreamRequest as ReturnType<typeof vi.fn>).mockClear();
+    completingStream();
+    await act(async () => { vi.advanceTimersByTime(600); });
 
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onComplete?: () => void;
-    }) => {
-      opts.onComplete?.();
-    });
-
-    await act(async () => {
-      vi.advanceTimersByTime(600);
-    });
-
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "show audit traces" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
-
+    await send(input, "show audit traces");
     await waitFor(() => {
-      const calls = (buildStreamRequest as ReturnType<typeof vi.fn>).mock.calls;
-      expect(calls.length).toBeGreaterThan(0);
-      const sentText = calls[0][0] as string;
+      const [sentText] = requestCall(1);
       expect(sentText).toContain("<previous_investigation>");
       expect(sentText).toContain("show audit traces");
     });
@@ -193,55 +185,27 @@ describe("ChatContainer — Session Awareness (ADR-008)", () => {
       opts.onPhaseChange("Executing", {});
     });
 
-    const { buildStreamRequest } = await import("../lib/a2a-client");
-
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
-
+    await send(input, "investigate");
     await act(async () => {
       statusOpts?.onPhaseChange("Completed", {});
       statusOpts?.onTerminal("Completed");
       vi.advanceTimersByTime(100);
     });
 
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onComplete?: () => void;
-    }) => {
-      opts.onComplete?.();
-    });
+    completingStream();
+    await act(async () => { vi.advanceTimersByTime(600); });
 
-    await act(async () => {
-      vi.advanceTimersByTime(600);
-    });
+    await send(input, "first post-terminal");
+    vi.mocked(buildStreamRequest).mockClear();
 
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "first post-terminal" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await act(async () => { vi.advanceTimersByTime(600); });
 
-    (buildStreamRequest as ReturnType<typeof vi.fn>).mockClear();
-
-    await act(async () => {
-      vi.advanceTimersByTime(600);
-    });
-
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "second message" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
-
+    await send(input, "second message");
     await waitFor(() => {
-      const calls = (buildStreamRequest as ReturnType<typeof vi.fn>).mock.calls;
-      expect(calls.length).toBeGreaterThan(0);
-      const sentText = calls[0][0] as string;
+      const [sentText] = requestCall(0);
       expect(sentText).toBe("second message");
       expect(sentText).not.toContain("<previous_investigation>");
     });
@@ -254,54 +218,49 @@ describe("ChatContainer — Session Awareness (ADR-008)", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-test" });
     });
 
-    render(<ChatContainer />);
+    renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
+    await send(input, "investigate");
+    const [, firstContext] = requestCall(0);
 
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
-
+    completingStream();
+    await act(async () => { vi.advanceTimersByTime(600); });
+    await send(input, "still the same investigation");
     await waitFor(() => {
-      const pending = sessionStorage.getItem(PENDING_CONTEXT_KEY);
-      expect(pending).toBeNull();
+      const [sentText, context] = requestCall(1);
+      expect(sentText).toBe("still the same investigation");
+      expect(sentText).not.toContain("<previous_investigation>");
+      expect(context).toBe(firstContext);
     });
   });
 
-  it("IT-CONSOLE-SESSION-006: browser refresh recovery — pending context loaded from sessionStorage", async () => {
-    sessionStorage.setItem(PENDING_CONTEXT_KEY, JSON.stringify([
+  it("IT-CONSOLE-SESSION-006: residual legacy sessionStorage state never binds to a fresh page owner", async () => {
+    // #294 (ADR-011): content left in the retired tab-global keys by an old
+    // deployment must not be consumed, resumed or reattached to by a fresh
+    // production owner (fail-closed session isolation).
+    sessionStorage.setItem("kubernaut-pending-context", JSON.stringify([
       "<previous_investigation>\n  rr_id: ns/rr-pre-refresh\n  phase: Succeeded\n</previous_investigation>",
     ]));
-    sessionStorage.setItem(CONTEXT_KEY, "fresh-uuid-from-before-refresh");
+    sessionStorage.setItem("kubernaut-console-context", "legacy-fixture-context");
+    sessionStorage.setItem("kubernaut-console-messages", JSON.stringify([
+      { id: "old", role: "user", text: "legacy transcript", timestamp: 1 },
+    ]));
 
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onComplete?: () => void;
-    }) => {
-      opts.onComplete?.();
-    });
+    completingStream();
     mockSubscribeStatus.mockImplementation(async () => {});
 
-    const { buildStreamRequest } = await import("../lib/a2a-client");
-    (buildStreamRequest as ReturnType<typeof vi.fn>).mockClear();
-
-    render(<ChatContainer />);
+    renderChat();
+    expect(screen.queryByText("legacy transcript")).not.toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "what happened?" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
-
+    await send(input, "what happened?");
     await waitFor(() => {
-      const calls = (buildStreamRequest as ReturnType<typeof vi.fn>).mock.calls;
-      expect(calls.length).toBeGreaterThan(0);
-      const sentText = calls[0][0] as string;
-      expect(sentText).toContain("rr_id: ns/rr-pre-refresh");
-      expect(sentText).toContain("what happened?");
-      const sentContextId = calls[0][1];
-      expect(sentContextId).toBe("fresh-uuid-from-before-refresh");
+      const [sentText, sentContextId] = requestCall(0);
+      expect(sentText).toBe("what happened?");
+      expect(sentText).not.toContain("rr_id: ns/rr-pre-refresh");
+      expect(sentText).not.toContain("<previous_investigation>");
+      expect(sentContextId).toBeTruthy();
+      expect(sentContextId).not.toBe("legacy-fixture-context");
     });
   });
 });

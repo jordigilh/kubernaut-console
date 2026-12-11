@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **Legacy standalone chat path (#294, per
+  [ADR-011](docs/adr/011-legacy-chat-path-deprecation.md)):** the deprecated
+  legacy interactive chat entry points and their persistence were deleted —
+  a **breaking change** for external consumers of `@kubernaut/ui-core`.
+  Removed: the public `ChatContainer` standalone component and its legacy
+  no-session `ChatOwnerProvider`; the public no-argument `useChat` hook;
+  the tab-global `sessionStorage` keys (`kubernaut-console-messages`,
+  `kubernaut-console-context`, `kubernaut-pending-context`,
+  `kubernaut-console-phase`, `kubernaut-console-workflow-resolved`) and all
+  their readers/writers; the `clearConsoleSessionState` sweep including the
+  once-per-document startup clear in the standalone `App`. No reader or
+  writer of the retired keys remains; residual data in them is never bound
+  to a fresh owner (fail-closed isolation, asserted by unit and mocked-e2e
+  tests). No in-repo consumers remained (ADR-007 removed the plugin
+  packages). **No behavior change for the production path:** the
+  `KubernautChat` → page-lifetime/scoped owner → `ChatPresenter` pipeline,
+  the #167 scoped browser-owned history and the #238 workspace conversation
+  seam are unchanged; per-owner phase/workflow latches moved to in-memory
+  session-seam slots with identical behavior.
+
 ### Added
 - **Workspace conversation surface (#238, gated early landing):** the
   `investigations.workspace` route can now present the interactive

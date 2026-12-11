@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import { useChat } from "./useChat";
+import { useChatWithSession, PENDING_CONTEXT_SLOT } from "./useChat";
+import { createPageChatSession, CONVERSATION_ID_SLOT } from "../lib/page-chat-session";
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn((text: string, contextId?: string) => ({
-    jsonrpc: "2.0",
     method: "message/stream",
     params: { message: { parts: [{ kind: "text", text }], contextId } },
   })),
@@ -17,10 +17,28 @@ vi.mock("../lib/a2a-mock", () => ({
   mockStreamA2A: vi.fn(),
 }));
 
-const CONTEXT_KEY = "kubernaut-console-context";
-const PENDING_CONTEXT_KEY = "kubernaut-pending-context"; // pre-commit:allow-sensitive
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-describe("useChat — Session Awareness (ADR-008)", () => {
+/**
+ * #294 (ADR-011): ADR-008 session awareness now runs against the production
+ * page-memory session seam. The retired tab-global sessionStorage keys
+ * (`kubernaut-console-context`, `kubernaut-pending-context`,
+ * `kubernaut-console-messages`, …) must never be read or written by the
+ * owner; residual data in them must not bind to a fresh owner.
+ */
+const LEGACY_KEYS = [
+  "kubernaut-console-messages",
+  "kubernaut-console-context",
+  "kubernaut-pending-context",
+  "kubernaut-console-phase",
+  "kubernaut-console-workflow-resolved",
+];
+
+function mountChat(session = createPageChatSession()) {
+  return { result: renderHook(() => useChatWithSession(session)).result, session };
+}
+
+describe("useChat — Session Awareness (ADR-008, page-memory session seam)", () => {
   beforeEach(() => {
     sessionStorage.clear();
     vi.useFakeTimers();
@@ -31,47 +49,43 @@ describe("useChat — Session Awareness (ADR-008)", () => {
     vi.restoreAllMocks();
   });
 
-  describe("SC-7: resetContext generates fresh UUID for session isolation", () => {
-    it("UT-CONSOLE-SESSION-009: resetContext stores a new UUID in sessionStorage", () => {
-      const { result } = renderHook(() => useChat());
+  describe("SC-7: fresh context isolation on the session seam", () => {
+    it("UT-CONSOLE-SESSION-009: the owner starts on a fresh UUID conversation id", () => {
+      const { result, session } = mountChat();
 
-      act(() => {
-        result.current.resetContext();
-      });
-
-      const stored = sessionStorage.getItem(CONTEXT_KEY);
-      expect(stored).toBeTruthy();
-      expect(stored).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-      );
+      const context = result.current.getConversationId();
+      expect(context).toBeTruthy();
+      expect(context).toMatch(UUID_V4);
+      expect(session.storage.getItem(CONVERSATION_ID_SLOT)).toBe(context);
     });
 
-    it("UT-CONSOLE-SESSION-010: resetContext produces different UUID on each call", () => {
-      const { result } = renderHook(() => useChat());
+    it("UT-CONSOLE-SESSION-010: resetContext produces a different UUID on each call", () => {
+      const { result } = mountChat();
 
+      const before = result.current.getConversationId();
       act(() => {
         result.current.resetContext();
       });
-      const first = sessionStorage.getItem(CONTEXT_KEY);
-
+      const first = result.current.getConversationId();
       act(() => {
         result.current.resetContext();
       });
-      const second = sessionStorage.getItem(CONTEXT_KEY);
+      const second = result.current.getConversationId();
 
-      expect(first).not.toBe(second);
+      expect(first).not.toBe(before);
+      expect(second).not.toBe(first);
     });
   });
 
-  describe("SC-7: addPendingContext persists deferred context in sessionStorage", () => {
-    it("UT-CONSOLE-SESSION-011: addPendingContext stores entry in sessionStorage", () => {
-      const { result } = renderHook(() => useChat());
+  describe("SC-7: addPendingContext persists deferred context on the session seam", () => {
+    it("UT-CONSOLE-SESSION-011: addPendingContext stores the entry", () => {
+      const { result, session } = mountChat();
 
       act(() => {
         result.current.addPendingContext("<previous_investigation>\n  rr_id: ns/rr-1\n</previous_investigation>");
       });
 
-      const stored = sessionStorage.getItem(PENDING_CONTEXT_KEY);
+      const stored = session.storage.getItem(PENDING_CONTEXT_SLOT);
       expect(stored).toBeTruthy();
       const parsed = JSON.parse(stored!);
       expect(parsed).toHaveLength(1);
@@ -79,29 +93,35 @@ describe("useChat — Session Awareness (ADR-008)", () => {
     });
 
     it("UT-CONSOLE-SESSION-012: addPendingContext accumulates multiple entries", () => {
-      const { result } = renderHook(() => useChat());
+      const { result, session } = mountChat();
 
       act(() => {
         result.current.addPendingContext("context-1");
         result.current.addPendingContext("context-2");
       });
 
-      const stored = JSON.parse(sessionStorage.getItem(PENDING_CONTEXT_KEY)!);
+      const stored = JSON.parse(session.storage.getItem(PENDING_CONTEXT_SLOT)!);
       expect(stored).toHaveLength(2);
       expect(stored[0]).toBe("context-1");
       expect(stored[1]).toBe("context-2");
     });
 
-    it("UT-CONSOLE-SESSION-013: pending context survives hook re-render (loaded from sessionStorage)", () => {
-      sessionStorage.setItem(PENDING_CONTEXT_KEY, JSON.stringify(["pre-stored context"]));
+    it("UT-CONSOLE-SESSION-013: pending context survives across re-renders within the page session", () => {
+      const session = createPageChatSession();
+      const first = renderHook(() => useChatWithSession(session));
 
-      const { result } = renderHook(() => useChat());
+      act(() => {
+        first.result.current.addPendingContext("pre-stored context");
+      });
 
+      // A new owner instance on the SAME session (the presenter-remount
+      // case: F7 keeps the owner session above route-scoped presenters).
+      const { result } = mountChat(session);
       act(() => {
         result.current.addPendingContext("new context");
       });
 
-      const stored = JSON.parse(sessionStorage.getItem(PENDING_CONTEXT_KEY)!);
+      const stored = JSON.parse(session.storage.getItem(PENDING_CONTEXT_SLOT)!);
       expect(stored).toHaveLength(2);
       expect(stored[0]).toBe("pre-stored context");
       expect(stored[1]).toBe("new context");
@@ -114,7 +134,7 @@ describe("useChat — Session Awareness (ADR-008)", () => {
       const { buildStreamRequest } = await import("../lib/a2a-client");
       (buildStreamRequest as ReturnType<typeof vi.fn>).mockClear();
 
-      const { result } = renderHook(() => useChat());
+      const { result } = mountChat();
 
       act(() => {
         result.current.addPendingContext("<previous_investigation>\n  rr_id: ns/rr-1\n</previous_investigation>");
@@ -130,28 +150,29 @@ describe("useChat — Session Awareness (ADR-008)", () => {
       expect(lastCall[0]).toContain("show me the audit traces");
     });
 
-    it("UT-CONSOLE-SESSION-015: sendMessage clears pending context from sessionStorage after consumption", async () => {
+    it("UT-CONSOLE-SESSION-015: sendMessage clears pending context after consumption", async () => {
       vi.useRealTimers();
-      const { result } = renderHook(() => useChat());
+      const session = createPageChatSession();
+      const { result } = mountChat(session);
 
       act(() => {
         result.current.addPendingContext("some context");
       });
 
-      expect(sessionStorage.getItem(PENDING_CONTEXT_KEY)).toBeTruthy();
+      expect(session.storage.getItem(PENDING_CONTEXT_SLOT)).toBeTruthy();
 
       await act(async () => {
         await result.current.sendMessage("hello");
       });
 
-      expect(sessionStorage.getItem(PENDING_CONTEXT_KEY)).toBeNull();
+      expect(session.storage.getItem(PENDING_CONTEXT_SLOT)).toBeNull();
     });
 
     it("UT-CONSOLE-SESSION-016: sendMessage does NOT prepend context for silent messages", async () => {
       vi.useRealTimers();
       const { buildStreamRequest } = await import("../lib/a2a-client");
 
-      const { result } = renderHook(() => useChat());
+      const { result } = mountChat();
 
       act(() => {
         result.current.addPendingContext("should-not-prepend");
@@ -172,7 +193,7 @@ describe("useChat — Session Awareness (ADR-008)", () => {
       const { buildStreamRequest } = await import("../lib/a2a-client");
       (buildStreamRequest as ReturnType<typeof vi.fn>).mockClear();
 
-      const { result } = renderHook(() => useChat());
+      const { result } = mountChat();
 
       await act(async () => {
         await result.current.sendMessage("plain message");
@@ -183,18 +204,17 @@ describe("useChat — Session Awareness (ADR-008)", () => {
     });
   });
 
-  describe("SI-10: tampered sessionStorage payloads are rejected, not cast", () => {
-    const MESSAGES_KEY = "kubernaut-console-messages"; // pre-commit:allow-sensitive
-
-    it("UT-CONSOLE-SESSION-021: a non-array messages payload is discarded", () => {
-      sessionStorage.setItem(MESSAGES_KEY, JSON.stringify({ not: "a list" }));
-      const { result } = renderHook(() => useChat());
+  describe("SI-10: residual legacy payloads are never bound to a fresh owner", () => {
+    it("UT-CONSOLE-SESSION-021: a non-array messages payload in the retired key never reaches state", () => {
+      sessionStorage.setItem("kubernaut-console-messages", JSON.stringify({ not: "a list" }));
+      const { result } = mountChat();
       expect(result.current.messages).toEqual([]);
+      expect(result.current.error).toBeNull();
     });
 
-    it("UT-CONSOLE-SESSION-022: non-message entries in the messages payload are filtered out", () => {
+    it("UT-CONSOLE-SESSION-022: well-formed-looking legacy messages never reach state either", () => {
       sessionStorage.setItem(
-        MESSAGES_KEY,
+        "kubernaut-console-messages",
         JSON.stringify([
           "just a string",
           null,
@@ -202,43 +222,53 @@ describe("useChat — Session Awareness (ADR-008)", () => {
           { noId: true },
         ]),
       );
-      const { result } = renderHook(() => useChat());
-      expect(result.current.messages).toHaveLength(1);
-      expect(result.current.messages[0].id).toBe("valid-message");
+      const { result } = mountChat();
+      expect(result.current.messages).toHaveLength(0);
     });
 
-    it("UT-CONSOLE-SESSION-023: a non-array pending-context payload is discarded", () => {
-      sessionStorage.setItem(PENDING_CONTEXT_KEY, JSON.stringify({ ctx: "object" }));
-      const { result } = renderHook(() => useChat());
+    it("UT-CONSOLE-SESSION-023: a tampered pending-context payload in the retired key is discarded", () => {
+      sessionStorage.setItem("kubernaut-pending-context", JSON.stringify({ ctx: "object" }));
+      const { result, session } = mountChat();
       act(() => { result.current.addPendingContext("valid entry"); });
-      // Only the legitimately added entry survives; the tampered payload
-      // never reaches request text.
-      expect(sessionStorage.getItem(PENDING_CONTEXT_KEY)).toBe(JSON.stringify(["valid entry"]));
+      // Only the legitimately added entry exists on the session seam; the
+      // tampered payload never reaches request text.
+      expect(session.storage.getItem(PENDING_CONTEXT_SLOT)).toBe(JSON.stringify(["valid entry"]));
+      expect(sessionStorage.getItem("kubernaut-pending-context")).toBe(JSON.stringify({ ctx: "object" }));
     });
 
-    it("UT-CONSOLE-SESSION-024: non-string pending-context entries are filtered out", () => {
-      sessionStorage.setItem(PENDING_CONTEXT_KEY, JSON.stringify(["keep-me", 42, null]));
-      const { result } = renderHook(() => useChat());
-      act(() => { result.current.addPendingContext("added"); });
-      expect(sessionStorage.getItem(PENDING_CONTEXT_KEY)).toBe(JSON.stringify(["keep-me", "added"]));
+    it("UT-CONSOLE-SESSION-024: the retired keys are never written by the owner", async () => {
+      vi.useRealTimers();
+      const seeded: Record<string, string> = Object.fromEntries(
+        LEGACY_KEYS.map((key) => [key, `residual-${key}`]),
+      );
+      for (const [key, value] of Object.entries(seeded)) sessionStorage.setItem(key, value);
+
+      const { result } = mountChat();
+      act(() => { result.current.addPendingContext("ctx"); });
+      await act(async () => { await result.current.sendMessage("session-seam send"); });
+      act(() => { result.current.clearHistory(); });
+
+      const stored = Object.fromEntries(LEGACY_KEYS.map((key) => [key, sessionStorage.getItem(key)]));
+      expect(stored).toEqual(seeded);
     });
   });
 
   describe("AC-6: clearHistory also clears pending context", () => {
-    it("UT-CONSOLE-SESSION-018: clearHistory removes pending context from sessionStorage", () => {
-      const { result } = renderHook(() => useChat());
+    it("UT-CONSOLE-SESSION-018: clearHistory removes pending context from the session seam", () => {
+      const session = createPageChatSession();
+      const { result } = mountChat(session);
 
       act(() => {
         result.current.addPendingContext("leftover context");
       });
 
-      expect(sessionStorage.getItem(PENDING_CONTEXT_KEY)).toBeTruthy();
+      expect(session.storage.getItem(PENDING_CONTEXT_SLOT)).toBeTruthy();
 
       act(() => {
         result.current.clearHistory();
       });
 
-      expect(sessionStorage.getItem(PENDING_CONTEXT_KEY)).toBeNull();
+      expect(session.storage.getItem(PENDING_CONTEXT_SLOT)).toBeNull();
     });
   });
 });

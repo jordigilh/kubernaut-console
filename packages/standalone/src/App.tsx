@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, clearConsoleSessionState, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -9,17 +9,12 @@ import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-// Console #168: reload cannot bind previously stored chat data to this page's
-// newly verified principal. Clear it once per document, before React renders.
-function clearUnboundState(): boolean {
-  try {
-    clearConsoleSessionState();
-    return true;
-  } catch {
-    return false;
-  }
-}
-let storageReady = clearUnboundState();
+// #294 (ADR-011): the once-per-document startup clear of the legacy
+// tab-global sessionStorage chat keys (Console #168/#170) was removed with
+// the deprecated standalone chat path — those keys now have no reader or
+// writer, so there is no unbound state left to sweep before React renders.
+// Conversation state lives in the page-lifetime/scoped chat owners that
+// KubernautChat mounts after App-level verification fails closed.
 
 // ADR-009 live E2E suite only: no oauth2-proxy fronts the fullpipeline
 // cluster, so auth falls back to a Dex-token-bearing provider instead of
@@ -107,7 +102,6 @@ declare global {
 }
 
 function App() {
-  const [ready, setReady] = useState(storageReady);
   const config = useMemo(
     () => ({
       backendUrl: "",
@@ -145,10 +139,6 @@ function App() {
   useEffect(() => {
     if (snapshot.phase === "active") setChatMounted(true);
   }, [snapshot.phase]);
-
-  if (!ready) {
-    return <div role="alert">Unable to clear session storage. <button onClick={() => { storageReady = clearUnboundState(); setReady(storageReady); }}>Retry</button></div>;
-  }
 
   // #238: the console composes inside the chat's owner only after App-level
   // verification succeeds (#163). Before that flip App renders ConsoleApp
