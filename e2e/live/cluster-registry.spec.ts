@@ -306,9 +306,19 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
     // console's nav/access presentation never bypasses it. AF checks the
     // capability before the registry, so the denial holds in both lane topologies.
     const baseURL = process.env.LIVE_E2E_CONSOLE_URL ?? (process.env.CI ? "" : "https://kubernaut-console.local:8843");
+    // Empty storageState override (issue #306, same as the #217 spec's 83b070d):
+    // a manual browser.newContext() inherits use.storageState — the logged-in
+    // sre session (verified empirically against playwright 1.65 in this repo) —
+    // and oauth2-proxy would then never present the Keycloak login form, so
+    // the deny persona would silently resolve to the authorized identity
+    // (sre-user, who holds the cluster-reader capability) instead of
+    // reader-user. The empty override guarantees the context starts
+    // unauthenticated and the IdP login form is really reached (AC-6: the
+    // deny persona must be the real persona, never an inherited session).
     const context = await browser.newContext({
       baseURL,
       ignoreHTTPSErrors: process.env.LIVE_E2E_IGNORE_HTTPS_ERRORS === "true" || !process.env.CI,
+      storageState: { cookies: [], origins: [] },
     });
     try {
       const freshPage = await context.newPage();
@@ -339,8 +349,11 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
         await freshPage.locator("#password").fill(denyPassword);
         await freshPage.locator("#kc-login").click();
       } catch {
-        // Already at the console without a login form: fall through to the
-        // assertions — the forbidden read still proves the deny persona.
+        // The catch stays only as a bounded-wait safety net (a stalled login
+        // render), not a legitimate already-authenticated path — with the
+        // empty storageState override above there is no inherited session.
+        // Fall through; the forbidden wait below then fails loudly rather
+        // than proving the deny persona.
       }
       await expect(freshPage).toHaveURL(/\/clusters/, { timeout: 60_000 });
 

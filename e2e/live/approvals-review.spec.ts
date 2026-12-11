@@ -129,11 +129,21 @@ const decideSection = (page: Page) => page.locator("section[aria-labelledby='rev
 /** The decided-state attribution block the page renders after a decision. */
 const decisionResult = (page: Page) => page.locator(".kn-approval-decision-result");
 
-/** Open a fresh, unauthenticated browser context for the second operator. */
+/**
+ * Open a fresh, unauthenticated browser context for the second operator.
+ * Empty storageState override (issue #306, same as the #217 spec's 83b070d):
+ * a manual browser.newContext() inherits use.storageState — the logged-in sre
+ * session — and the "independent" reviewer would silently resolve to the
+ * originator's identity, defeating the independent-reviewer assertion
+ * (ASVS V3, Session Management: session handling cannot escalate into
+ * another identity). The empty override guarantees the reviewer journey
+ * really starts unauthenticated.
+ */
 async function newReviewerContext(browser: Browser) {
   return await browser.newContext({
     baseURL: consoleURL || undefined,
     ignoreHTTPSErrors: process.env.LIVE_E2E_IGNORE_HTTPS_ERRORS === "true" || !process.env.CI,
+    storageState: { cookies: [], origins: [] },
   });
 }
 
@@ -155,9 +165,11 @@ async function loginAtIdp(page: Page, username: string, password: string): Promi
     await page.locator("#kc-login").click();
     filledForm = true;
   } catch {
-    // No login form: already at the console — fall through to the caller's
-    // URL/state assertions. The caller decides whether that is acceptable
-    // (a REUSED session is exactly what the boundary test must reject).
+    // The form did not render in time — a stalled-login safety net, not a
+    // legitimate already-authenticated path: fresh contexts carry the empty
+    // storageState override, and the callers that must PROVE a fresh IdP
+    // login assert on the returned value, so this can never let a session
+    // leak masquerade as a passed login.
   }
   if (consoleOrigin) {
     await page.waitForURL((url) => url.origin === consoleOrigin, { timeout: 60_000 });
