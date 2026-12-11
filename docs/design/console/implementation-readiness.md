@@ -281,6 +281,7 @@ separate decision; ADR-011's retiring rows are not reintroduced.
 The deprecated standalone interactive chat path is deleted (mechanical
 per ADR-011, on the #238 gate opened by the project-owner ruling —
 decision record: https://github.com/jordigilh/kubernaut-console/issues/294#issuecomment-7623032648;
+owner-confirmed 2026-12-11: https://github.com/jordigilh/kubernaut-console/issues/294#issuecomment-7623538810;
 the
 shared owner/presenter code landed; the standalone host's wiring of the
 `workspaceConversation` seam remains open per §#238): the public `ChatContainer`
