@@ -283,8 +283,15 @@ verified-relationship read gates presentation; the `driver` scope token
 names the per-case workspace relationship (provenance label, not a
 driver lease claim; O02). Sign-out, fencing, session rotation and
 re-verification withdraw or re-derive the binding through the snapshot
-the App already consumes — defense-in-depth under ConsoleApp's own
-`authVerified` withdrawal. Flipping the deployed gate now requires only
+the App already consumes. The redundancy with ConsoleApp's own
+`authVerified` withdrawal is fence-class-asymmetric: an auth-caused
+fence withdraws the binding at both layers, but for an incarnation-only
+fence ConsoleApp's documented policy keeps the other host-injected live
+reads supplied ("reads continue"), so the App-level active-phase gate
+is the sole withdrawer of the conversation binding there — the
+workspace conversation fails closed to its honest note while case
+reads continue (zero-presenter divergence direction). Flipping the
+deployed gate now requires only
 a console release; deployed/cross-user/real-oauth2 acceptance evidence
 remains its own lane per the stage-4 evidence boundary. "No console
 reissue" applies to hosts that already supply the binding; the

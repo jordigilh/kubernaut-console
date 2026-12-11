@@ -74,4 +74,16 @@ describe("qualifiedWorkspaceConversationHost", () => {
     expect(host.resolveBinding("rr-1")).toEqual(again!.resolveBinding("rr-1"));
     expect(host.resolveBinding("rr-1")).toEqual(host.resolveBinding("rr-1"));
   });
+
+  it("UT-CONSOLE-238-085: an opaque (sandboxed-iframe) origin string never qualifies as source provenance", () => {
+    // window.location.origin is the literal "null" in a sandboxed iframe
+    // without allow-same-origin: a label naming no deployment must fail
+    // closed like an absent origin — never a fabricated source (review
+    // loop 2 NIT; the oauth2-proxy verification cannot complete there
+    // anyway, so this pins the factory's honesty, not a runtime path).
+    // Supplied through the state.origin seam — jsdom's location.origin is
+    // non-configurable and cannot be spied.
+    expect(qualifiedWorkspaceConversationHost({ ...qualified(), origin: "null" })).toBeUndefined();
+    expect(qualifiedWorkspaceConversationHost({ ...qualified(), origin: "" })).toBeUndefined();
+  });
 });

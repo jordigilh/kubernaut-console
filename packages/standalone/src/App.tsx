@@ -139,8 +139,13 @@ function App() {
   // live-e2e identities do not, so those lanes keep the honest not-live
   // note — never a fabricated session value). Session rotation or
   // re-verification re-derives from the new snapshot; a fence or sign-out
-  // withdraws the binding entirely (defense-in-depth under ConsoleApp's
-  // own authVerified withdrawal of every host-injected live source).
+  // withdraws the binding entirely. NOTE the redundancy is asymmetric per
+  // fence class (review loop 2): ConsoleApp's authVerified withdrawal keeps
+  // other host-injected live reads supplied through an INCARNATION-ONLY
+  // fence (reads continue there), so for that fence class this App-level
+  // phase gate is the SOLE withdrawer of the conversation binding — the
+  // workspace conversation fails closed to its honest note while the case
+  // reads continue; for an auth-caused fence both layers withdraw it.
   const workspaceConversation = useMemo(() => {
     if (snapshot.phase !== "active") return undefined;
     const sessionUser = session.getSessionUser();
