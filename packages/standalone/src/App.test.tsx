@@ -35,6 +35,12 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
     getSnapshot() {
       return snapshot;
     }
+    // #238: the verified session user behind the (fixed) active snapshot —
+    // no server session, so the workspace-conversation binding fails closed
+    // in every pre-existing test exactly as it did before this seam existed.
+    getSessionUser() {
+      return { displayName: "Dev User", principalKey: "mock:dev-user", authSession: null };
+    }
   }
   return {
     mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),

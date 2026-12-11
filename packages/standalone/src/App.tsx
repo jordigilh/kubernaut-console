@@ -5,6 +5,7 @@ import {
 } from "@kubernaut/ui-core";
 import { ConsoleApp } from "./console/ConsoleApp";
 import { createAccessContextReader } from "./console/access-context";
+import { qualifiedWorkspaceConversationHost } from "./console/workspace-conversation";
 import { ProxyAuthProvider } from "./ProxyAuthProvider";
 import { LiveE2EAuthProvider } from "./LiveE2EAuthProvider";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -130,6 +131,25 @@ function App() {
     () => session.getSnapshot(),
   );
 
+  // #238 (residual, §#238): the standalone host's qualified per-case
+  // conversation binding, derived from the App-level verified
+  // identity/session state. Qualified ONLY while the approvals session is
+  // actively verified AND the verified user carries a server session
+  // (real oauth2-proxy deployments always do; the mock-user, local-dev and
+  // live-e2e identities do not, so those lanes keep the honest not-live
+  // note — never a fabricated session value). Session rotation or
+  // re-verification re-derives from the new snapshot; a fence or sign-out
+  // withdraws the binding entirely (defense-in-depth under ConsoleApp's
+  // own authVerified withdrawal of every host-injected live source).
+  const workspaceConversation = useMemo(() => {
+    if (snapshot.phase !== "active") return undefined;
+    const sessionUser = session.getSessionUser();
+    return qualifiedWorkspaceConversationHost({
+      principalKey: sessionUser?.principalKey ?? null,
+      authSession: sessionUser?.authSession ?? null,
+    });
+  }, [snapshot, session]);
+
   // The chat mounts only after App-level verification succeeds (#163): a
   // dead session renders the session surface with its sign-in path before
   // the chat's own redirect can race it. Once mounted, the chat stays
@@ -160,6 +180,7 @@ function App() {
         policyContextRead={policyContextRead}
         readAccessContext={readAccessContext}
         investigationsRead={investigationsRead}
+        workspaceConversation={workspaceConversation}
         approvals={{
           snapshot,
           retry: () => session.retry(),

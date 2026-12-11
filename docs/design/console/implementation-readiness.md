@@ -241,7 +241,7 @@ fixture-fallback amendment (rev 2) covers the list and case routes only and
 is not extended here. No new upstream surface is required or faked; the
 conversation-surface gap remains tracked in the stage-4 matrix gates.
 
-### #238 Workspace conversation surface: scoped amendment (rev 1 — gated early landing)
+### #238 Workspace conversation surface: scoped amendment (rev 2 — gated early landing; standalone host wiring)
 
 The conversation surface of `investigations.workspace` lands **behind a
 runtime gate** (owner direction, this issue's open scope decision): the
@@ -263,17 +263,33 @@ lifetime). No second chat instance can exist: mounting is
 predicate can only suppress more, so the only divergence direction on
 an anomaly is zero presenters. The verified chat surface keeps its own
 D9 phase surfaces in the slot; sign-out and principal change fence
-through the chat's existing invalidation pipeline. Today's host
-(#168/#184 not yet qualified) supplies no binding, so every deployment
-renders the honest not-live-ready note — the truthful state; the
-qualified host contract opens the gate through the host seam — but the
-**standalone host does not wire the seam yet**: flipping the gate for the
-deployed console still requires the host-side binding input in `App.tsx`
-(deriving the binding from the qualified identity/session state) plus a
-console release. "No console reissue" applies only to hosts that already
-supply the binding through `workspaceConversation`; the console-side
-contract itself is unchanged by qualification. The #236 tests and their
-honest states are unchanged. The dock remains a
+through the chat's existing invalidation pipeline. The gate is ruled
+OPEN (owner decision record on #294: issues/294#issuecomment-7623032648,
+owner-confirmed 7623538810) on the landed shared-owner architecture and
+the #168/#184 binding authority — and the **standalone host now wires
+the seam** (rev 2): `App.tsx` derives the binding from the App-level
+verified identity/session state — the approvals session's active
+snapshot plus its verified session user (`ApprovalsSessionManager.getSessionUser()`)
+— through the fail-closed `qualifiedWorkspaceConversationHost` factory
+(`console/workspace-conversation.ts`). Qualification is honest, never
+fabricated (G1): a binding is supplied only for an actively verified
+session whose verified user carries a real server session id; the
+mock-user, local-dev and live-e2e identities (no server session) keep
+the honest not-live note — which keeps the production-entrypoint e2e
+lane's honest-note assertions truthful. Per-case authorization is
+asserted by nothing here: the case comes from the route, is echoed
+verbatim (never a cross-case binding), and the workspace's own #236
+verified-relationship read gates presentation; the `driver` scope token
+names the per-case workspace relationship (provenance label, not a
+driver lease claim; O02). Sign-out, fencing, session rotation and
+re-verification withdraw or re-derive the binding through the snapshot
+the App already consumes — defense-in-depth under ConsoleApp's own
+`authVerified` withdrawal. Flipping the deployed gate now requires only
+a console release; deployed/cross-user/real-oauth2 acceptance evidence
+remains its own lane per the stage-4 evidence boundary. "No console
+reissue" applies to hosts that already supply the binding; the
+console-side contract is unchanged. The #236 tests and their honest
+states are unchanged. The dock remains a
 separate decision; ADR-011's retiring rows are not reintroduced.
 
 ### #294 Legacy chat path removal (ADR-011 completion)
@@ -284,7 +300,8 @@ decision record: https://github.com/jordigilh/kubernaut-console/issues/294#issue
 owner-confirmed 2026-12-11: https://github.com/jordigilh/kubernaut-console/issues/294#issuecomment-7623538810;
 the
 shared owner/presenter code landed; the standalone host's wiring of the
-`workspaceConversation` seam remains open per §#238): the public `ChatContainer`
+`workspaceConversation` seam was open per §#238 at deletion time — it
+lands under §#238 rev 2): the public `ChatContainer`
 standalone entry and its legacy `ChatOwnerProvider` (no-session,
 tab-global `sessionStorage` persistence), the public no-argument
 `useChat` with `loadMessages`/`saveMessages`, the five tab-global keys
