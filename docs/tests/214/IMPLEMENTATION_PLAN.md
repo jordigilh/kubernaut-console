@@ -18,15 +18,17 @@
 | Decision | Choice | Rationale |
 |---|---|---|
 | New file | `e2e/live/audit-lifecycle.spec.ts` (sibling to `cluster-registry.spec.ts`) | #215 precedent; prefer new spec files over editing shared ones |
-| Remediation shape | Full lifecycle (investigate → decision → approve → execute → verify → Complete) on the dedicated crashloop fixture | Enriches the trail with the canonical phases incl. **Approval** (human actor + `acting_user`, AU-3) and Execution/Effectiveness; reuses proven helpers verbatim |
+| Remediation shape | Full lifecycle (investigate → decision → approve → execute → verify → Complete) on the dedicated **statefulset-pvc** fixture | Enriches the trail with the canonical phases incl. **Approval** (human actor + `acting_user`, AU-3) and Execution/Effectiveness; the canonical approval policy classifies StatefulSet as a sensitive resource and **always** requires human approval (helpers.ts `assertApprovalGateReachable` doc; `approval-gate.spec.ts` approve path), making the AU-3 anchor deterministic. A production crashloop (Deployment) fixture was rejected: canonical policy can auto-approve high-confidence production incidents, which would make the human-approval anchor policy-dependent |
 | Wire-level proofs | Capture the real JSON envelope for every journey (200/403/404) and assert the rendered provenance (paging/completeness/retention strings, event ids, attribution) derives **verbatim** from it | SOC2 CC7.2 verbatim-provenance; presentation cannot invent values it never received |
 | Assertions on phases | Every rendered phase heading ∈ the frozen canonical vocabulary; Approval group present with human attribution; NO hardcoded full-phase-set assertion | Real phase set is service-determined at runtime; over-pinning invites false failures |
 
 ## 2. Files
 
-1. `e2e/live/scripts/fixtures.list` — add `console-e2e-audit-lifecycle|crashloop`.
+1. `e2e/live/scripts/fixtures.list` — add `console-e2e-audit-lifecycle|statefulset-pvc-failure`.
 2. `e2e/live/audit-lifecycle.spec.ts` — new (tests below).
 3. `docs/tests/214/IMPLEMENTATION_PLAN.md` — this plan.
+
+4. `playwright.live-kind.config.ts` — widen the per-test timeout ceiling by a 180s additive term: the audit seeding test stacks more bounded wait segments than the formula's original full-remediation shape (mandatory approval gate, RR-name poll, kubectl ground truth), and a slow-but-honest run must outlive their sum instead of dying inside a swallowed bounded wait.
 
 No changes to `e2e-live.yml`, `skip-allowlist.json`, helpers, or any shared spec. No CHANGELOG entry: the #215 precedent (#299) added none for a test-only live-lane spec.
 
@@ -45,7 +47,7 @@ No changes to `e2e-live.yml`, `skip-allowlist.json`, helpers, or any shared spec
 
 | # | Test | Journey |
 |---|---|---|
-| 1 | seeds a real remediation lifecycle | drive crashloop fixture through investigation, approval, execution, verification; capture RR name = correlation ID (module state) |
+| 1 | seeds a real remediation lifecycle | drive the statefulset-pvc fixture through investigation, approval (deterministically required: StatefulSet is a sensitive resource under the canonical policy), execution, verification; capture RR name = correlation ID (module state) |
 | 2 | reconstructs the lifecycle (authorized) | deep-link `/audit?correlation=<rr>`; poll with the real resubmit affordance (audit flush latency); assert verbatim reconstruction + AU-3 + AU-9 + Load-more present exactly when wire `has_more` |
 | 3 | later-page event resolution and back | API-level `limit=1` page 1 → `next_cursor` → page 2 (identical `total`, disjoint events); deep-link an event from page 2 via `AuditEventLiveScreen`; Back returns to the scoped list with the correlation preserved |
 | 4 | deny persona (fresh context, reader-user) | typed 403 wire-proof + Access denied, zero records |

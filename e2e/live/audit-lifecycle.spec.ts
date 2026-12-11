@@ -3,16 +3,15 @@ import {
   openConsole,
   sendChatMessage,
   waitForInvestigationSummaryOrFailure,
-  waitForPhaseLabel,
   clickExecuteWorkflow,
   assertApprovalGateReachable,
   REAL_EXECUTION_TIMEOUT_MS,
   REAL_VERIFICATION_TIMEOUT_MS,
-  crashloopTarget,
-  crashloopInvestigateMessage,
-  CRASHLOOP_WORKFLOW,
+  statefulsetPvcFailureTarget,
+  statefulsetPvcFailureInvestigateMessage,
+  STATEFULSET_PVC_WORKFLOW,
   fixtureNamespace,
-  assertCrashloopWasRemediated,
+  assertStatefulSetPvcFailureWasRemediated,
   getRemediationRequestForTarget,
   startPeriodicScreenshots,
 } from "./helpers";
@@ -93,11 +92,18 @@ import {
 //     audit correlation id is the RemediationRequest's name (DD-AF-019 /
 //     #2749; kubernaut docs/tests/2772: "RR.Name is the correlation id").
 //     The first test drives a full real remediation on the dedicated
-//     crashloop fixture (console-e2e-audit-lifecycle, seeded by
+//     statefulset-pvc fixture (console-e2e-audit-lifecycle, seeded by
 //     fixtures.list) — investigating, approving and executing through the
 //     real mock-llm-configured stack — and captures the RR name via
 //     getRemediationRequestForTarget. workers=1 and a single spec file keep
-//     that module state private to this file's serial tests.
+//     that module state private to this file's serial tests. The fixture is
+//     deliberately the StatefulSet/PVC one (not a crashloop Deployment):
+//     the canonical approval policy classifies StatefulSet as a sensitive
+//     resource and ALWAYS requires human approval (helpers.ts's
+//     assertApprovalGateReachable doc; approval-gate.spec.ts's approve
+//     path), which makes the AU-3 anchor below — a real human approval
+//     decision with the acting-user lineage — deterministic rather than
+//     policy-dependent (production crashloop targets can auto-approve).
 //   - Both matrix topologies (local and fleet) run the audit read: the
 //     contract has no fleet-only gate, so no test here is mode-gated. The
 //     whole file IS gated to this disposable lane (LIVE_E2E_SETUP_MANIFEST,
@@ -166,11 +172,13 @@ const CANONICAL_PHASES = [
   "Other",
 ] as const;
 
-/** Dedicated crashloop fixture (fixtures.list): a real `worker` Deployment
- * mirroring the pinned demo scenario, labeled environment=production so the
- * pinned rollback workflow is selectable — the same target contract as
- * full-remediation-lifecycle.spec.ts, in its own per-run namespace. */
-const TARGET = crashloopTarget(fixtureNamespace("console-e2e-audit-lifecycle"));
+/** Dedicated statefulset-pvc fixture (fixtures.list): a real `kv-store`
+ * StatefulSet with one replica Pending on a deliberately broken
+ * StorageClass — the same target contract as approval-gate.spec.ts's
+ * approve path, in its own per-run namespace. The canonical approval
+ * policy classifies StatefulSet as a sensitive resource and ALWAYS
+ * requires human approval, making the suite's AU-3 anchor deterministic. */
+const TARGET = statefulsetPvcFailureTarget(fixtureNamespace("console-e2e-audit-lifecycle"));
 
 /** Module state shared by this file's serial tests (workers: 1): the real
  * correlation ID (RR name) captured by the first test. */
@@ -274,10 +282,11 @@ test.describe("Audit lifecycle live read (#214)", () => {
   test("seeds a real remediation lifecycle and captures its correlation ID", async ({ page }) => {
     // This test stages the shared correlation under test: a REAL
     // remediation — investigation, human approval, execution, verification
-    // — against the real stack on the dedicated crashloop fixture. Every
-    // later test in this file reads the audit trail of this event chain.
+    // — against the real stack on the dedicated statefulset-pvc fixture.
+    // Every later test in this file reads the audit trail of this event
+    // chain.
     await openConsole(page);
-    await sendChatMessage(page, crashloopInvestigateMessage(TARGET));
+    await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(TARGET));
 
     await test.step("real KubernautAgent investigation completes", async () => {
       await waitForInvestigationSummaryOrFailure(page);
@@ -286,27 +295,32 @@ test.describe("Audit lifecycle live read (#214)", () => {
     await test.step("workflow is selected and approved by the human persona", async () => {
       // The Approve click below is the AU-3 anchor asserted later: it is a
       // real human decision by the logged-in sre-user identity, audited
-      // with a human actor and the acting user lineage. The target's
-      // production label makes the OPA approval policy deterministically
-      // require approval (same reasoning as full-remediation-lifecycle's
-      // TARGETS doc), so a missing gate is a real failure of this suite's
-      // own precondition — fail loudly here instead of surfacing ten
-      // minutes later as a missing Approval group.
-      await clickExecuteWorkflow(page, CRASHLOOP_WORKFLOW);
+      // with a human actor and the acting user lineage. The canonical
+      // approval policy classifies StatefulSet as a sensitive resource and
+      // always requires approval (approval-gate.spec.ts's approve path is
+      // the established contract), so a missing gate here is a policy or
+      // fixture regression — fail loudly instead of surfacing ten minutes
+      // later as a missing Approval group in the audit assertions.
+      await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
       const requested = await assertApprovalGateReachable(page);
-      expect(requested, "the AU-3 anchor requires a real approval gate on this production-labeled target").toBe(true);
+      expect(requested, "StatefulSet is a sensitive resource under the canonical policy and must reach AwaitingApproval; an auto-approved run is a policy or fixture regression").toBe(true);
       await page.getByRole("button", { name: "Approve" }).click();
     });
 
-    await test.step("real Job-based execution reaches Verifying", async () => {
-      await waitForPhaseLabel(page, "Verifying", REAL_EXECUTION_TIMEOUT_MS);
+    await test.step("real Job-based execution reaches the terminal phases", async () => {
+      // Same tolerant intermediate phase as approval-gate's approve path:
+      // by the time the approval is recorded the workflow may already be
+      // Executing or past it.
+      await expect(page.locator(".kn-phase-label")).toHaveText(/Executing|Verifying|Complete/, {
+        timeout: REAL_EXECUTION_TIMEOUT_MS,
+      });
     });
 
     await test.step("real stabilization window completes with a successful terminal phase", async () => {
       await expect(page.locator(".kn-phase-label")).toHaveText("Complete", {
         timeout: REAL_VERIFICATION_TIMEOUT_MS,
       });
-      assertCrashloopWasRemediated(TARGET.namespace);
+      assertStatefulSetPvcFailureWasRemediated(TARGET.namespace);
     });
 
     await test.step("the RemediationRequest's name is captured as the audit correlation ID", async () => {
@@ -343,7 +357,7 @@ test.describe("Audit lifecycle live read (#214)", () => {
     // against React's render).
     const settled = page.waitForResponse(
       (response) => new URL(response.url()).pathname === LIFECYCLE_PATH && response.status() === 200,
-      { timeout: 60_000 },
+      { timeout: 150_000 },
     ).catch(() => null);
     await page.getByRole("button", { name: "Read lifecycle" }).click();
     // The click must actually leave the settled ready state before the
@@ -568,51 +582,70 @@ test.describe("Audit lifecycle live read (#214)", () => {
     try {
       const freshPage = await context.newPage();
 
-      // Wire proof of the typed denial (presentation cannot distinguish 403
-      // from 401 — the adapter maps both to forbidden). Registered before
-      // navigation so the oauth2-proxy pre-auth redirect (302, on the same
-      // path) can never match; .catch(null) turns the event timeout into a
-      // named assertion failure without an unhandled rejection.
-      const deny403 = freshPage.waitForResponse(
-        (response) => new URL(response.url()).pathname === LIFECYCLE_PATH && response.status() === 403,
-        { timeout: 150_000 },
-      ).catch(() => null);
-
-      await freshPage.goto(`/audit?correlation=${encodeURIComponent(correlationId)}`);
-
-      // The lane's Keycloak login form (same journey as local-auth.setup):
-      // a fresh, unauthenticated browser context must re-authenticate.
-      const loginField = freshPage.locator("#username");
+      // This test drives freshPage, not the worker's default `page` (the
+      // deny persona needs a fresh unauthenticated context), so the suite's
+      // beforeEach screenshot hook would record only a blank tab here —
+      // start the periodic screenshots on the page the journey actually
+      // uses (the interactive Keycloak login is where visual state matters
+      // most on this lane).
+      const stopDenyScreenshots = startPeriodicScreenshots(
+        freshPage,
+        `audit-lifecycle-deny-${correlationId.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`,
+      );
       try {
-        await loginField.waitFor({ state: "visible", timeout: 30_000 });
-        await loginField.fill(denyUsername);
-        await freshPage.locator("#password").fill(denyPassword);
-        await freshPage.locator("#kc-login").click();
-      } catch {
-        // Already at the console without a login form: fall through to the
-        // assertions — the forbidden read still proves the deny persona.
+        // Wire proof of the typed denial (presentation cannot distinguish 403
+        // from 401 — the adapter maps both to forbidden). Registered before
+        // navigation so the oauth2-proxy pre-auth redirect (302, on the same
+        // path) can never match; .catch(null) turns the event timeout into a
+        // named assertion failure without an unhandled rejection.
+        const deny403 = freshPage.waitForResponse(
+          (response) => new URL(response.url()).pathname === LIFECYCLE_PATH && response.status() === 403,
+          { timeout: 150_000 },
+        ).catch(() => null);
+
+        await freshPage.goto(`/audit?correlation=${encodeURIComponent(correlationId)}`);
+
+        // The lane's Keycloak login form (same journey as local-auth.setup):
+        // a fresh, unauthenticated browser context must re-authenticate.
+        const loginField = freshPage.locator("#username");
+        try {
+          await loginField.waitFor({ state: "visible", timeout: 30_000 });
+          await loginField.fill(denyUsername);
+          await freshPage.locator("#password").fill(denyPassword);
+          await freshPage.locator("#kc-login").click();
+        } catch {
+          // Already at the console without a login form: fall through to the
+          // assertions — the forbidden read still proves the deny persona.
+        }
+
+        // Post-login route proof (the #215 precedent): if the login
+        // round-trip lands off-route, this fails with a targeted URL
+        // message instead of the opaque panel-never-settled timeout.
+        await expect(freshPage).toHaveURL(/\/audit/, { timeout: 60_000 });
+
+        await waitForTrailReadState(freshPage, "forbidden", { resubmit: false });
+        await expect(freshPage.getByText("Audit trail: Access denied")).toBeVisible();
+
+        // The wire-level denial is a typed 403 forbidden envelope, not a 401
+        // or a proxy intercept: the capability denial is genuinely
+        // server-side.
+        const denial = await deny403;
+        expect(denial, "the deny persona's lifecycle read never returned a 403 — expected the typed forbidden envelope").not.toBeNull();
+        const denialBody = await (denial as Response).json().catch(() => null);
+        expect(denialBody, "the denial envelope must be typed JSON").not.toBeNull();
+        expect((denialBody as { state?: string }).state).toBe("forbidden");
+
+        // No audit content whatsoever: the browser never receives records it
+        // is not authorized for (server-authoritative withhold on 403). The
+        // deny persona can still reach the query form — the read is denied,
+        // not the surface — but no lifecycle may render.
+        await expect(freshPage.getByText("Query by correlation ID")).toBeVisible();
+        await expect(freshPage.locator("[data-audit-screen='list'] li")).toHaveCount(0);
+        await expect(freshPage.getByText(/^Correlation ID: /)).toHaveCount(0);
+        await expect(freshPage.getByText(/^Actor kind: /)).toHaveCount(0);
+      } finally {
+        stopDenyScreenshots();
       }
-
-      await waitForTrailReadState(freshPage, "forbidden", { resubmit: false });
-      await expect(freshPage.getByText("Audit trail: Access denied")).toBeVisible();
-
-      // The wire-level denial is a typed 403 forbidden envelope, not a 401
-      // or a proxy intercept: the capability denial is genuinely
-      // server-side.
-      const denial = await deny403;
-      expect(denial, "the deny persona's lifecycle read never returned a 403 — expected the typed forbidden envelope").not.toBeNull();
-      const denialBody = await (denial as Response).json().catch(() => null);
-      expect(denialBody, "the denial envelope must be typed JSON").not.toBeNull();
-      expect((denialBody as { state?: string }).state).toBe("forbidden");
-
-      // No audit content whatsoever: the browser never receives records it
-      // is not authorized for (server-authoritative withhold on 403). The
-      // deny persona can still reach the query form — the read is denied,
-      // not the surface — but no lifecycle may render.
-      await expect(freshPage.getByText("Query by correlation ID")).toBeVisible();
-      await expect(freshPage.locator("[data-audit-screen='list'] li")).toHaveCount(0);
-      await expect(freshPage.getByText(/^Correlation ID: /)).toHaveCount(0);
-      await expect(freshPage.getByText(/^Actor kind: /)).toHaveCount(0);
     } finally {
       await context.close();
     }

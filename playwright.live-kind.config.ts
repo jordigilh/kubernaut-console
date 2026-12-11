@@ -10,9 +10,16 @@ if (process.env.CI && !baseURL) {
 const jsonReportPath = process.env.LIVE_E2E_JSON_REPORT ?? "test-results/live-e2e-kind.json";
 const retainBrowserArtifacts = process.env.LIVE_E2E_RETAIN_BROWSER_ARTIFACTS === "1";
 const investigationTimeoutMs = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 300_000;
+// The per-test ceiling must exceed a single test's full worst-case internal
+// wait sum: full-remediation's shape (investigation ×2 + execution +
+// verification + headroom) plus, since #214, the audit seeding test's extra
+// bounded segments (mandatory approval gate ~30s, RR-name poll 60s, the
+// kubectl-backed ground-truth assertions ~45s each) — otherwise a slow but
+// honest run dies inside a swallowed bounded wait before the real gate runs
+// (the failure mode helpers.ts:133 documents from practice).
 const perTestTimeoutMs = Math.max(
   1_200_000,
-  investigationTimeoutMs * 2 + 60_000 + 240_000 + 120_000,
+  investigationTimeoutMs * 2 + 60_000 + 240_000 + 120_000 + 180_000,
 );
 
 export default defineConfig({
