@@ -10,6 +10,8 @@
 console-e2e-approval|statefulset-pvc-failure
 console-e2e-approval-2|statefulset-pvc-failure
 console-e2e-approval-3|memory-eater
+console-e2e-approvals-review|statefulset-pvc-failure
+console-e2e-approvals-review-2|statefulset-pvc-failure
 console-e2e-contract|memory-eater
 console-e2e-contract-2|memory-eater
 console-e2e-contract-3|crashloop
