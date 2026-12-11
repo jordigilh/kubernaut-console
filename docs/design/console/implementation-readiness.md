@@ -292,9 +292,9 @@ verbatim (never a cross-case binding), and the workspace's own #236
 verified-relationship read gates presentation; the `driver` scope token
 names the per-case workspace relationship (provenance label, not a
 driver lease claim; O02). Lifecycle: the binding follows the chat
-owner's own — sign-out and principal/session replacement clear the
-verified user and withdraw the binding in the same re-render that
-re-presents the conversation; the approvals session's role is
+owner's own — sign-out and principal/session replacement withdraw it in
+the same re-render that re-keys the owner (rotation) or degrades the
+surface (invalidation); the approvals session's role is
 ConsoleApp's existing #249 layer-2 gate, applied like every other
 host-injected live read: an AUTH-caused approvals fence withdraws the
 binding in ConsoleApp (workspace fails closed to the honest note while

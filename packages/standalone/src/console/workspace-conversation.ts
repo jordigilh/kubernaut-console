@@ -62,9 +62,11 @@ export interface QualifiedWorkspaceConversationState {
 
 /**
  * The standalone host's `workspaceConversation` seam input: a stable,
- * side-effect-free resolver qualified only by the App-level verified
- * identity/session state, or `undefined` (fail closed) when any scope part
- * is missing or unpopulated. The qualified host binds the conversation
+ * side-effect-free resolver qualified only by the host-supplied verified
+ * identity/session state (rev 3: the LIVE CHAT OWNER's AuthContext user —
+ * never an approvals-session-derived scope), or `undefined` (fail closed)
+ * when any scope part is missing or unpopulated.
+ * The qualified host binds the conversation
  * scope to the EXACT requested rrId — `resolveBinding` echoes the route's
  * case verbatim; the `driver` token names that per-case workspace
  * relationship (a provenance label for the binding authority, NOT a driver

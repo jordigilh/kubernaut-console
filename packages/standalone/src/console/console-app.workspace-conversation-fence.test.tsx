@@ -5,8 +5,10 @@ import { ChatSurface, ChatSurfaceContext } from "@kubernaut/ui-core";
 import type { ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "@kubernaut/ui-core";
 
 // #238 (residual, §#238 rev 3 — CodeRabbit review fix, PR #308
-// r4891151749): direct pins for ConsoleApp's #249 layer-2 gate on the
-// `workspaceConversation` seam. The host (App.tsx, rev 3) supplies the
+// r4891151749): direct pins (UT-CONSOLE-238-152, next free ledger ID —
+// -150/-151 name the ErrB2 region-crash tests on main) for ConsoleApp's
+// #249 layer-2 gate on the `workspaceConversation` seam. The host
+// (App.tsx, rev 3) supplies the
 // binding unconditionally from the live chat owner — exactly like every
 // other host-injected live read — so the auth-lifecycle withdrawal is
 // ConsoleApp's own: an AUTH-caused approvals fence must withdraw the
@@ -91,7 +93,7 @@ function renderWorkspace(props: Partial<Parameters<typeof ConsoleApp>[0]> = {}) 
   return render(<ChatSurfaceContext.Provider value={readySurface}>{node}</ChatSurfaceContext.Provider>);
 }
 
-describe("UT-CONSOLE-238-150: ConsoleApp layer-2 withdrawal of the workspaceConversation binding (#249 gate)", () => {
+describe("UT-CONSOLE-238-152: ConsoleApp layer-2 withdrawal of the workspaceConversation binding (#249 gate)", () => {
   beforeEach(() => {
     window.history.replaceState(null, "", "/");
   });
