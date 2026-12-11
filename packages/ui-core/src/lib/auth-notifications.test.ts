@@ -32,6 +32,37 @@ describe("cross-tab authentication notifications", () => {
     vi.unstubAllGlobals();
   });
 
+  // #199: recipients validate the payload shape — a primitive or
+  // wrong-typed broadcast payload never triggers a revalidation cycle, and
+  // a well-formed-but-unrecognized storage payload stays an opaque prompt
+  // (never trusted fields, AC-2/SI-10).
+  it("UT-CONSOLE-199-AN-01: non-object and wrong-typed channel payloads are ignored", () => {
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+    const revalidate = vi.fn();
+    const unsubscribe = subscribeAuthLifecycleNotifications(revalidate);
+
+    FakeBroadcastChannel.instances[0].emit("not-an-object");
+    FakeBroadcastChannel.instances[0].emit(42);
+    FakeBroadcastChannel.instances[0].emit({ type: "some-other-notification" });
+
+    expect(revalidate).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("UT-CONSOLE-199-AN-02: a storage payload that decodes but is not a lifecycle notification stays opaque", () => {
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+    const revalidate = vi.fn();
+    const unsubscribe = subscribeAuthLifecycleNotifications(revalidate);
+
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "kubernaut-console-auth-notification",
+      newValue: JSON.stringify({ type: "unrelated" }),
+    }));
+
+    expect(revalidate).toHaveBeenCalledExactlyOnceWith(undefined);
+    unsubscribe();
+  });
+
   it("UT-CONSOLE-168-026: sends only an opaque lifecycle event", () => {
     vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
 

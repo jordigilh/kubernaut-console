@@ -247,6 +247,208 @@ describe("approval review fixture model", () => {
   });
 });
 
+// #199: the remaining createApprovalFixtureAdapter branch arms. Every arm
+// below is a fail-closed or honesty behavior the demo tier owes the operator:
+// unknown records stay missing, retries never fabricate recovery, list rows
+// keep the recorded status only when a reviewable record backs them, and
+// configured stubs detach the demo transport verbatim (FedRAMP AC-3 intent —
+// the human approver's evidence is never synthesized by the client).
+describe("approval fixture adapter residual arms (#199)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-31T14:05:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads an unknown request id as missing with an explicit scope message", async () => {
+    const adapter = createApprovalFixtureAdapter();
+    const result = await adapter.read("rar-demo-does-not-exist");
+
+    expect(result).toEqual({
+      status: "missing",
+      message: "Approval request rar-demo-does-not-exist was not found in the fixture scope.",
+    });
+  });
+
+  it("decides an unknown request id as unknown instead of recording a fabricated decision", async () => {
+    const adapter = createApprovalFixtureAdapter();
+    const result = await adapter.decide({
+      requestId: "rar-demo-does-not-exist",
+      requestUid: null,
+      decision: "Approved",
+      reason: "Approved in error.",
+      reviewedContentVersion: "rar-demo-does-not-exist/review-v1",
+      reviewToken: null,
+      reviewer: FIXTURE_REVIEWER,
+    });
+
+    expect(result).toEqual({
+      status: "unknown",
+      message: "The fixture review could not be read before deciding.",
+    });
+  });
+
+  it("retries related evidence for an unknown request id as missing, not as empty evidence", async () => {
+    const adapter = createApprovalFixtureAdapter();
+    const result = await adapter.retryEvidence("rar-demo-does-not-exist");
+
+    expect(result).toEqual({
+      status: "missing",
+      message: "Related evidence for rar-demo-does-not-exist was not found in the fixture scope.",
+    });
+  });
+
+  it("returns a ready-evidence record unchanged on retry instead of fabricating a recovery", async () => {
+    const adapter = createApprovalFixtureAdapter();
+
+    const before = await adapter.retryEvidence("rar-demo-01");
+    const after = await adapter.retryEvidence("rar-demo-01");
+
+    expect(after.status).toBe("ready");
+    expect(after).toEqual(before);
+  });
+
+  it.each([["partial", "rar-demo-03"], ["unavailable", "rar-demo-02"]] as const)(
+    "retries related evidence for the %s demo record without inventing new data",
+    async (_label, requestId) => {
+      const adapter = createApprovalFixtureAdapter();
+      const first = await adapter.retryEvidence(requestId);
+      const second = await adapter.retryEvidence(requestId);
+
+      // The partial demo record stays partial; the unavailable record only
+      // recovers because the fixture demonstrably holds its evidence, and a
+      // second retry observes the recovered record without duplicating work.
+      expect(first.status).not.toBe("missing");
+      if (requestId === "rar-demo-02") {
+        expect(second.status).toBe("ready");
+        if (second.status !== "ready") return;
+        expect(second.data.kind).toBe("items");
+      }
+      expect(second).toEqual(first);
+    },
+  );
+
+  it("recovers a configured-unavailable evidence record as an empty items list paired with a non-data review", async () => {
+    // A request the fixture scope knows about (a configured review state)
+    // but for which no evidence payload exists: recovery stays honest —
+    // an explicit empty list, never an invented relationship.
+    const adapter = createApprovalFixtureAdapter({
+      reviewStates: {
+        "rar-demo-04": { status: "unavailable", message: "The fixture review is unavailable." },
+      },
+      evidenceStates: {
+        "rar-demo-04": { status: "unavailable", message: "Related evidence is unavailable." },
+      },
+    });
+
+    const recovered = await adapter.retryEvidence("rar-demo-04");
+    expect(recovered).toEqual({
+      status: "ready",
+      data: { kind: "items", data: [] },
+      observedAt: "2026-10-31T14:00:00Z",
+    });
+
+    // A second retry observes the already-recovered record, and the
+    // non-data review state stays untouched (no fabricated review).
+    const second = await adapter.retryEvidence("rar-demo-04");
+    expect(second).toEqual(recovered);
+    const review = await adapter.read("rar-demo-04");
+    expect(review).toEqual({ status: "unavailable", message: "The fixture review is unavailable." });
+  });
+
+  it("keeps the recorded list row when its review state is not reviewable data", async () => {
+    const base = createApprovalFixtureAdapter();
+    const defaultList = await base.list();
+    if (defaultList.status !== "ready") throw new Error("Fixture list was not ready.");
+
+    const adapter = createApprovalFixtureAdapter({
+      reviewStates: {
+        "rar-demo-02": { status: "unavailable", message: "The fixture read is unavailable." },
+      },
+    });
+    const list = await adapter.list();
+
+    expect(list.status).toBe("ready");
+    if (list.status !== "ready") return;
+    const overridden = list.data.find((item) => item.id === "rar-demo-02");
+    const recorded = defaultList.data.find((item) => item.id === "rar-demo-02");
+    expect(overridden).toEqual(recorded);
+    expect(overridden?.status).toBe("pending");
+  });
+
+  it.each(["partial", "stale"] as const)(
+    "mirrors the recorded decision status for a %s review state and clears the list reviewer",
+    async (status) => {
+      const base = createApprovalFixtureAdapter();
+      const current = await base.read("rar-demo-02");
+      if (current.status !== "ready") throw new Error("Fixture read was not ready.");
+      const observedAt = "2026-10-31T13:00:00Z";
+      const state: ApprovalReadState<ApprovalReview> = status === "partial"
+        ? { status, data: { ...current.data, decision: { ...current.data.decision, status: "rejected" } }, missingFields: ["relatedEvidence"], observedAt }
+        : { status, data: { ...current.data, decision: { ...current.data.decision, status: "rejected" } }, observedAt, staleSince: "2026-10-31T13:30:00Z" };
+
+      const adapter = createApprovalFixtureAdapter({ reviewStates: { "rar-demo-02": state } });
+      const list = await adapter.list();
+
+      expect(list.status).toBe("ready");
+      if (list.status !== "ready") return;
+      const item = list.data.find((entry) => entry.id === "rar-demo-02");
+      expect(item?.status).toBe("rejected");
+      // The adapter clears the list reviewer for reviewable rows
+      // (createApprovalFixtureAdapter.list); the property is runtime-
+      // observable though absent from the ApprovalListItem type.
+      expect((item as { reviewer?: unknown }).reviewer).toBeUndefined();
+    },
+  );
+
+  it("skips explicitly-undefined configured states and keeps the recorded fixture record", async () => {
+    const base = createApprovalFixtureAdapter();
+    const recorded = await base.read("rar-demo-02");
+    const adapter = createApprovalFixtureAdapter({
+      reviewStates: { "rar-demo-02": undefined },
+      evidenceStates: { "rar-demo-01": undefined },
+    });
+    const review = await adapter.read("rar-demo-02");
+
+    // A sparse configuration map never replaces the recorded record with a
+    // blank one: the review stays exactly as the fixture recorded it.
+    expect(review).toEqual(recorded);
+  });
+
+  it("returns a configured list state verbatim so the demo host can detach the list transport", async () => {
+    const configured = { status: "unavailable", message: "The fixture list is unavailable." } as const;
+    const adapter = createApprovalFixtureAdapter({ listState: configured });
+
+    await expect(adapter.list()).resolves.toEqual(configured);
+  });
+
+  it("routes a configured decide stub verbatim so no fixture decision is recorded behind it", async () => {
+    const stubbed = { status: "conflict", message: "Decided elsewhere by the demo host." } as const;
+    const adapter = createApprovalFixtureAdapter({
+      decide: async () => stubbed,
+    });
+
+    const result = await adapter.decide({
+      requestId: "rar-demo-02",
+      requestUid: "rar-demo-02-uid",
+      decision: "Approved",
+      reason: "Approved through the demo stub.",
+      reviewedContentVersion: "rar-demo-02/review-v1",
+      reviewToken: null,
+      reviewer: FIXTURE_REVIEWER,
+    });
+    expect(result).toEqual(stubbed);
+
+    // The stub never mutated the fixture record.
+    const review = await adapter.read("rar-demo-02");
+    if (review.status !== "ready") throw new Error("Fixture read was not ready.");
+    expect(review.data.decision.status).toBe("pending");
+  });
+});
+
 // #180 / kubernaut #2586: RCA confidence and workflow-selection confidence
 // are distinct contract values. Missing RCA confidence is unknown, never 0%;
 // an explicit 0 stays 0%. The browser never computes a score — formatConfidenceScore
