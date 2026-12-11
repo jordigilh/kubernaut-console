@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { useChatWithSession } from "./useChat";
 import type { RCAData, WorkflowOption } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
@@ -8,9 +9,11 @@ import { streamA2A } from "../lib/a2a-client";
 // #294 (ADR-011): the legacy no-argument useChat() (tab-global
 // sessionStorage persistence) was removed. Unit tests mount the hook on the
 // production page-memory session seam instead — same owner machinery, no
-// browser storage.
+// browser storage. One session is kept per mounted hook (useState), matching
+// the production owner's per-provider session identity.
 function useTestChat() {
-  return useChatWithSession(createPageChatSession());
+  const [session] = useState(() => createPageChatSession());
+  return useChatWithSession(session);
 }
 
 vi.mock("../lib/a2a-client", () => ({

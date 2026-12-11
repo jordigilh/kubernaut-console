@@ -20,8 +20,11 @@ the draft and accepts a synthetic stream and status update without an additional
 send, status subscription, cancellation or MCP call. Disposing the provider
 aborts its subscriptions. This is a single-owner structural seam, not scoped
 identity, multi-investigation isolation, live concurrency, or recovery evidence.
-`KubernautChat` mounts `PageLifetimeChatOwnerProvider` and `ChatPresenter`
-after its auth/access gate; the mounted page-memory path uses the
+`KubernautChat` mounts a conversation owner and `ChatPresenter` after its
+auth/access gate: `ScopedChatOwnerProvider` for a verified identity with an
+authSession (the #167 qualified scope), falling back to
+`PageLifetimeChatOwnerProvider` when no scope is available; the mounted
+page-memory path uses the
 merged #168 lifecycle-aware `McpClient`. The separate scoped MCP seam is not
 connected to the owner or host. Local production-path integration and browser
 evidence now exist; identity, deployed logout/source-change, transport-auth,

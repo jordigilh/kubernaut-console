@@ -1,12 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { useChatWithSession } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
 
 // #294 (ADR-011): the legacy no-argument useChat() was removed; integration
-// tests run the hook on the production page-memory session seam.
+// tests run the hook on the production page-memory session seam. One session
+// per mounted hook (useState), matching the production owner.
 function useTestChat() {
-  return useChatWithSession(createPageChatSession());
+  const [session] = useState(() => createPageChatSession());
+  return useChatWithSession(session);
 }
 
 vi.mock("../lib/a2a-client", () => ({
