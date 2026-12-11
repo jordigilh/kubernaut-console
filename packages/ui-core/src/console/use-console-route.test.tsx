@@ -19,11 +19,16 @@ function currentPath(): string {
 }
 
 async function renderHarness() {
+  // jsdom's window.scrollTo throws "Not implemented" (and logs) — stub it for
+  // every test so call counts are the assertion surface (#169: push
+  // navigations scroll to top; popstate never scrolls manually).
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   render(<Harness />);
   return {
     screen: () => screen.getByTestId("screen").textContent,
     go: () => act(async () => { screen.getByRole("button", { name: "go" }).click(); }),
     goAgain: () => act(async () => { screen.getByRole("button", { name: "go-again" }).click(); }),
+    scrollToCalls: () => vi.mocked(window.scrollTo).mock.calls,
   };
 }
 
@@ -50,6 +55,35 @@ describe("UT-CONSOLE-169-010: history routing hook", () => {
     await h.go();
     expect(h.screen()).toBe("approvals.inbox");
     expect(currentPath()).toBe("/approvals");
+  });
+
+  it("scrolls the document to top on a console-initiated navigation (#169 AC scroll)", async () => {
+    const h = await renderHarness();
+    await h.go();
+    expect(h.screen()).toBe("approvals.inbox");
+    expect(h.scrollToCalls()).toEqual([[0, 0]]);
+  });
+
+  it("does not scroll on a duplicate-path navigation", async () => {
+    const h = await renderHarness();
+    await h.go();
+    await h.goAgain();
+    expect(h.scrollToCalls()).toEqual([[0, 0]]);
+  });
+
+  it("never scrolls manually on browser Back/Forward — native restoration owns the return position", async () => {
+    const h = await renderHarness();
+    await h.go();
+    expect(h.scrollToCalls()).toEqual([[0, 0]]);
+    await act(async () => {
+      window.history.back();
+    });
+    await waitFor(() => expect(h.screen()).toBe("overview"));
+    await act(async () => {
+      window.history.forward();
+    });
+    await waitFor(() => expect(h.screen()).toBe("approvals.inbox"));
+    expect(h.scrollToCalls()).toEqual([[0, 0]]);
   });
 
   it("does not push a duplicate history entry for the same path", async () => {

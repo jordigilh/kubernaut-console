@@ -1,10 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "./ConsoleApp";
 import { notifyAuthLifecycleChanged } from "@kubernaut/ui-core";
 
 const CHAT_LABEL = "chat-stub";
+
+// jsdom has no real window.scrollTo (it logs "Not implemented"); the console
+// router scrolls to top on push navigations (#169), so stub it for every
+// test rather than letting jsdom complain.
+beforeEach(() => {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+});
 
 let chatMounts = 0;
 
@@ -61,6 +68,35 @@ describe("UT-CONSOLE-169-050: shared shell renders the accepted navigation", () 
     const nav = screen.getByRole("navigation", { name: "Console navigation" });
     expect(within(nav).queryByRole("link")).toBeNull();
   });
+
+  it("keeps the approvals direct route honest under approval-only access, every other destination fails closed (NAV-04)", async () => {
+    // NAV-04 (AC-6): a reviewer with only the approvals grant navigates
+    // their direct routes; no other section becomes reachable or readable
+    // by completion of the menu or a direct link.
+    window.history.replaceState(null, "", "/approvals/review/rar-rr-1");
+    renderApp({
+      access: ["approvals"],
+      approvals: activeApprovalsSession(),
+      topology: "fleet",
+    });
+    // The granted section's direct route reaches the live review page.
+    expect(await screen.findByText(/approval request rar-rr-1/i)).toBeVisible();
+    // The nav omits every non-granted section (visibility = authorization
+    // surface, never more).
+    const nav = screen.getByRole("navigation", { name: "Console navigation" });
+    expect(within(nav).getByRole("link", { name: "Approvals" })).toBeVisible();
+    for (const name of ["Workflows", "Investigations", "Clusters", "Settings", "Overview"]) {
+      expect(within(nav).queryByRole("link", { name })).toBeNull();
+    }
+    // A direct link to a non-granted destination fails closed: the honest
+    // not-live-ready state, never protected data or another record.
+    window.history.replaceState(null, "", "/workflows");
+    cleanup();
+    renderApp({ access: ["approvals"], approvals: activeApprovalsSession(), topology: "fleet" });
+    expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
+    expect(screen.getByText(/Not live-ready/i)).toBeVisible();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
 });
 
 describe("UT-CONSOLE-169-051: production routing behavior", () => {
@@ -94,6 +130,31 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     expect(focused).not.toBeNull();
     expect(focused).toHaveAttribute("role", "group");
     expect(focused).toHaveAccessibleName("Approvals");
+  });
+
+  it("moves route focus without scrolling on routed screens; the chat route keeps its native reveal", async () => {
+    // #169 AC "scroll": the route container receives focus with
+    // preventScroll on routed screens — Chromium's reveal-on-focus would
+    // otherwise scroll back toward the document-top container on Back to a
+    // tall screen and fight the browser's own scroll restoration, which alone
+    // owns the return position. The push-direction reveal is owned by
+    // navigate() scrolling to top, asserted in use-console-route.test.tsx.
+    // The chat route keeps the pre-existing native reveal: its arrival
+    // geometry (composer revealed on entry, E2E-CONSOLE-175-011) relies on it.
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      renderApp();
+      await clickNav("Workflows");
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
+      focus.mockClear();
+      await act(async () => {
+        screen.getByRole("link", { name: "Chat" }).click();
+      });
+      await waitFor(() => expect(screen.getByTestId(CHAT_LABEL)).toBeVisible());
+      expect(focus).toHaveBeenCalledWith({ preventScroll: false });    } finally {
+      focus.mockRestore();
+    }
   });
 
   it("renders the #113 Workflows catalog reading the #2751 contract with focus on the new route", async () => {

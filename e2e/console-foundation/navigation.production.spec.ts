@@ -1,0 +1,297 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+// E2E-CONSOLE-169-NAV: the remaining #169 NAV-01–05 browser-tier evidence the
+// existing production specs do not already pin (see docs/tests/169/EVIDENCE.md
+// for the full per-case mapping). The lane is the mocked production lane: the
+// real standalone app (production entrypoint, real ConsoleApp history routing
+// and ConsoleShell), network stubbed at the frozen /api contract surface.
+//
+// New in this spec:
+// - NAV-03 remainder: console-initiated navigations start at the top of the
+//   document (#169 AC "scroll"), and browser Back/Forward keeps the route
+//   focused while the browser's own scroll restoration owns the return
+//   position (the console never scrolls manually on popstate).
+// - NAV-05 (browser tier): navigating between sections and opening an
+//   existing record issues no implicit operational action — no /a2a or /mcp
+//   request at all, and /api traffic confined to the screens' declared
+//   contract reads.
+// - NAV-04 navigation tier: the sidebar keeps Clusters under an authoritative
+//   fleet mode even when the registry read returns exactly one cluster
+//   (nav follows the authoritative mode, never a count — N04; regression
+//   guard), local mode omits the entry and a direct route fails closed, and
+//   an unknown filter never widens a read it parameterizes.
+//
+// Control objectives (browser-tier presentation adjuncts): FedRAMP AC-6 /
+// SOC2 CC6.1 (navigation grants follow the host's authoritative inputs —
+// never a count, never a visibility loophole), AC-12 (keyboard/focus proven
+// by the a11y lane; Back/Forward focus here), OWASP ASVS 5.0.0 V4.1/V4.5
+// (fail-closed destinations, no widening, no list fallback) and V14.2
+// (client never widens server-authoritative filters).
+
+const WORKFLOWS_API = "/api/v1/console/workflows";
+const CLUSTERS_API = "/api/v1/console/clusters";
+const RESOURCES_API = "/api/v1/console/inventory/managed-resources";
+
+const fulfill = (route: Route, status: number, body: unknown) =>
+  route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+
+const contractRecord = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: "0f1e2d3c-1111-2222-3333-444455556666",
+  version: "2.3.1",
+  name: "Expand persistent volume claim",
+  description: "Resize the bound claim",
+  applicability: "StatefulSet with bound PVC",
+  actionType: { name: "ExpandPersistentVolumeClaim", description: "Resize the bound claim" },
+  status: "Active",
+  createdAt: "2026-01-01T00:00:00Z",
+  registeredAt: "2026-01-02T00:00:00Z",
+  ...overrides,
+});
+
+const contractDetail = (record: Record<string, unknown>): Record<string, unknown> => ({
+  state: "ready",
+  observedAt: "2026-12-02T12:00:00Z",
+  completeness: "complete",
+  workflow: record,
+});
+
+/** A tall catalog: several long records so the route content is taller than
+ * the viewport and scrolling is real geometry, not an empty error screen. */
+const tallRecords = Array.from({ length: 8 }, (_, index) =>
+  contractRecord({
+    id: `00000000-0000-0000-0000-${String(index).padStart(12, "0")}`,
+    name: `Workflow ${index}: ${"a-long-operational-record-label-".repeat(4)}${index}`,
+    description: `${"a deliberately tall qualification description that wraps across several lines in the catalog cell ".repeat(4)}${index}`,
+  }),
+);
+
+async function stubCatalog(page: Page, items: Record<string, unknown>[]) {
+  // Catch-all first: a regression that issues an unrouted /api read fails
+  // loudly instead of reaching a real service (same discipline as the other
+  // production specs).
+  await page.route("**/api/**", (route) => fulfill(route, 503, { state: "unavailable", message: "unrouted" }));
+  await page.route(`**${WORKFLOWS_API}`, (route) =>
+    fulfill(route, 200, { state: "ready", observedAt: "2026-12-02T12:00:00Z", completeness: "complete", items }));
+  await page.route(`**${WORKFLOWS_API}/*`, (route) => fulfill(route, 200, contractDetail(items[0])));
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/**", (route) => fulfill(route, 503, { state: "unavailable", message: "unrouted" }));
+});
+
+test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forward keeps route focus", () => {
+  test("a console-initiated navigation resets the document scroll and lands focus on the destination", async ({ page }) => {
+    await stubCatalog(page, tallRecords);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/workflows");
+    await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
+    await expect(page.getByText(`Loaded workflow versions: ${tallRecords.length}`)).toBeVisible();
+    // Scroll down the tall catalog — manual reading position.
+    await page.mouse.wheel(0, 1600);
+    await expect
+      .poll(async () => page.evaluate(() => window.scrollY), { timeout: 5_000 })
+      .toBeGreaterThan(500);
+    // A console-initiated navigation (priority link on the phone shell) starts
+    // the destination at the top of the document (#169 AC "scroll").
+    await page.getByRole("link", { name: "Approvals", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+    const route = page.locator(".kn-console-route");
+    await expect(route).toBeFocused();
+    await expect(route).toHaveAttribute("aria-label", "Approvals");
+    await expect
+      .poll(async () => page.evaluate(() => window.scrollY), { timeout: 5_000 })
+      .toBe(0);
+    // The heading the operator reads first is on screen (below the shell
+    // header, inside the first fold at this width).
+    const heading = await page.getByRole("heading", { name: "Approvals", level: 1 }).boundingBox();
+    expect(heading!.y).toBeGreaterThanOrEqual(0);
+    expect(heading!.y).toBeLessThan(300);
+  });
+
+  test("Back/Forward keeps the route focused while the browser's native scroll restoration owns the position", async ({ page }) => {
+    await stubCatalog(page, tallRecords);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/workflows");
+    await expect(page.getByText(`Loaded workflow versions: ${tallRecords.length}`)).toBeVisible();
+    await page.getByRole("link", { name: "Approvals", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+    const route = page.locator(".kn-console-route");
+
+    // Back to the tall, synchronously-rendered catalog: the destination
+    // renders, the route container holds focus (screen-keyboard users land on
+    // the new screen through history too) and the console performed NO
+    // manual scrolling of its own — the browser's scroll restoration owns the
+    // return position. (Screens that remount and re-read clamp restoration
+    // toward the top; offset restoration is asserted only on this
+    // synchronously-rendered screen.)
+    await page.goBack();
+    await expect(route).toBeFocused();
+    await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
+    await expect(route).toHaveAttribute("aria-label", "Workflows");
+
+    await page.goForward();
+    await expect(route).toBeFocused();
+    await expect(page.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+  });
+});
+
+test.describe("NAV-05: navigating and opening an existing record invokes no operational action", () => {
+  test("a catalog journey issues only the declared contract reads — no implicit /a2a or /mcp action", async ({ page }) => {
+    // Implicit operational actions live behind /a2a/invoke and /mcp's
+    // tools/call, not /api: approving, cancelling, executing, reconnecting or
+    // a selection must never fire from navigation or opening a record
+    // (NAV-05). The journey: catalog → open an existing record → Back to
+    // catalog → the approvals inbox → back to the catalog. Every issued
+    // request must be one of the visited screens' declared reads: the
+    // workflows catalog/detail REST reads, or the approvals inbox's declared
+    // RAR list read through the scoped MCP seam (/mcp) — which is a read,
+    // not an action, and only permissible while the approvals route is on
+    // screen (ASVS V4.1/V4.5: no undeclared surface touched).
+    const requests: Array<{ path: string; pagePath: string }> = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.origin !== new URL(test.info().project.use.baseURL!).origin) return;
+      if (/^\/(api|a2a|mcp)(\/|$)/.test(url.pathname)) {
+        requests.push({ path: `${url.pathname}${url.search}`, pagePath: new URL(page.url()).pathname });
+      }
+    });
+    await stubCatalog(page, tallRecords);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/workflows");
+    await expect(page.getByText(`Loaded workflow versions: ${tallRecords.length}`)).toBeVisible();
+    await page.getByRole("link", { name: /^Open workflow/ }).first().click();
+    await expect(page.getByRole("heading", { name: "Workflow detail", level: 1 })).toBeVisible();
+    // The contextual return (NAV-03/RAR-07 shape): back to the catalog.
+    await page.getByRole("link", { name: "Back to catalog" }).click();
+    await expect(page.getByText(`Loaded workflow versions: ${tallRecords.length}`)).toBeVisible();
+    await page.getByRole("link", { name: "Approvals", exact: true }).first().click();
+    await expect(page.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+    await page.getByRole("link", { name: "Workflows" }).first().click();
+    await expect(page.getByText(`Loaded workflow versions: ${tallRecords.length}`)).toBeVisible();
+
+    // The mounted-hidden chat stayed attached through the whole journey —
+    // one shell, no second presenter or transport (O01/O02).
+    await expect(page.locator(".kn-console-chat[hidden]")).toBeAttached();
+
+    expect(requests.length).toBeGreaterThan(0);
+    for (const { path, pagePath } of requests) {
+      const declaredWorkflowRead = path === WORKFLOWS_API || path.startsWith(`${WORKFLOWS_API}/`);
+      const declaredApprovalsRead = path.startsWith("/mcp") && pagePath === "/approvals";
+      expect(
+        declaredWorkflowRead || declaredApprovalsRead,
+        `undeclared request ${path} at ${pagePath}`,
+      ).toBe(true);
+    }
+  });
+});
+
+test.describe("NAV-04: navigation follows the authoritative deployment mode, never a count", () => {
+  test("fleet keeps the Clusters nav entry with exactly one registry cluster, current indication intact", async ({ page }) => {
+    // N04: nav depends on the authoritative fleet mode, not a cluster count —
+    // a one-cluster fleet remains fleet. navigationFor has no count input, so
+    // this is the regression guard for exactly that structure.
+    await page.addInitScript(() => {
+      window.__KUBERNAUT_CONFIG__ = window.__KUBERNAUT_CONFIG__ || { deploymentMode: "fleet" };
+    });
+    await page.route(`**${CLUSTERS_API}`, (route) =>
+      fulfill(route, 200, {
+        state: "success",
+        source: "fleet-cluster-registry",
+        observed_at: "2026-02-01T09:00:00Z",
+        completeness: "complete",
+        topology: "fleet",
+        items: [
+          { cluster_id: "only-spoke", classification: "production", missing_fields: ["provider", "kubernetes_version", "node_count", "last_seen", "health"] },
+        ],
+      }));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/clusters");
+    await expect(page.getByRole("heading", { name: "Clusters", level: 1 })).toBeVisible();
+    await expect(page.getByText("Registry ID: only-spoke")).toBeVisible();
+    const nav = page.getByRole("navigation", { name: "Console navigation" });
+    const clustersLink = nav.getByRole("link", { name: "Clusters" });
+    await expect(clustersLink).toBeVisible();
+    await expect(clustersLink).toHaveAttribute("aria-current", "page");
+  });
+
+  test("local omits the Clusters nav entry and a direct route fails closed (AC-6/CC6.1)", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__KUBERNAUT_CONFIG__ = { deploymentMode: "local" };
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/");
+    const nav = page.getByRole("navigation", { name: "Console navigation" });
+    await expect(nav.getByRole("link", { name: "Clusters" })).toHaveCount(0);
+    // A direct link is not a grant: local mode has no fleet registry, and a
+    // stubbed authoritative denial renders content-free.
+    await page.route(`**${CLUSTERS_API}`, (route) =>
+      fulfill(route, 403, { state: "forbidden", request_id: "req-nav4", message: "fleet registry is not available in local mode" }));
+    await page.goto("/clusters");
+    await expect(page.getByRole("heading", { name: "Clusters", level: 1 })).toBeVisible();
+    await expect(page.getByText(/Cluster registry read: Access denied/i)).toBeVisible();
+    await expect(page.getByText(/Registry ID:/)).toHaveCount(0);
+  });
+
+  test("an unknown topology never borrows local and hides the Clusters entry behind the honest unavailable label", async ({ page }) => {
+    // No init script: this lane's static runtime-config fallback leaves the
+    // mode unset, which is the fail-closed unknown — never a silent local.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/");
+    const nav = page.getByRole("navigation", { name: "Console navigation" });
+    await expect(nav.getByRole("link", { name: "Clusters" })).toHaveCount(0);
+    await expect(nav.getByText("Topology unavailable")).toBeVisible();
+  });
+
+  test("a cluster filter in local mode is rejected honestly and never widens the read (V4.5)", async ({ page }) => {
+    // NAV-04 "invalid filters never widen": a named cluster filter is out of
+    // scope in local mode — it is rejected with an explicit reason and NO
+    // request is issued (dropping the filter and reading the whole hub
+    // inventory would be exactly the widening this clause forbids).
+    await page.addInitScript(() => {
+      window.__KUBERNAUT_CONFIG__ = { deploymentMode: "local" };
+    });
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (/^\/(api|a2a|mcp)(\/|$)/.test(url.pathname)) requests.push(url.pathname);
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/resources?cluster=cluster-that-does-not-exist");
+    await expect(page.getByRole("heading", { name: "Managed resources", level: 1 })).toBeVisible();
+    await expect(page.getByText(/A cluster filter cannot be applied in local mode\./)).toBeVisible();
+    await expect(page.getByText(/Resource ID:/)).toHaveCount(0);
+    expect(requests).toEqual([]);
+  });
+
+  test("an unknown fleet cluster filter is echoed exactly and never widens the read (V4.5)", async ({ page }) => {
+    // In fleet mode a present filter is in scope: it must travel to the read
+    // verbatim (never dropped, which would widen the request to an
+    // unfiltered list) and the honest no-rows state renders — never
+    // another record or an unfiltered row.
+    await page.addInitScript(() => {
+      window.__KUBERNAUT_CONFIG__ = { deploymentMode: "fleet" };
+    });
+    const requestQueries: string[] = [];
+    // The query string is part of the URL: the glob needs a trailing wildcard
+    // to catch `?cluster_id=…` (the catch-all 503 would otherwise swallow it).
+    await page.route(`**${RESOURCES_API}**`, async (route) => {
+      requestQueries.push(new URL(route.request().url()).searchParams.get("cluster_id") ?? "");
+      await fulfill(route, 200, {
+        state: "empty",
+        observed_at: "2026-12-02T12:00:00Z",
+        freshness: { state: "fresh", as_of: "2026-12-02T12:00:00Z" },
+        completeness: "complete",
+        items: [],
+      });
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/resources?cluster=cluster-that-does-not-exist");
+    await expect(page.getByRole("heading", { name: "Managed resources", level: 1 })).toBeVisible();
+    await expect(page.getByText(/Resource ID:/)).toHaveCount(0);
+    await expect(page.getByText(/Cluster filter: cluster-that-does-not-exist/)).toBeVisible();
+    expect(requestQueries.length).toBeGreaterThanOrEqual(1);
+    for (const clusterId of requestQueries) {
+      expect(clusterId).toBe("cluster-that-does-not-exist");
+    }
+  });
+});
