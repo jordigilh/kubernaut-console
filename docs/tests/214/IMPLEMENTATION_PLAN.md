@@ -27,8 +27,8 @@
 1. `e2e/live/scripts/fixtures.list` — add `console-e2e-audit-lifecycle|statefulset-pvc-failure`.
 2. `e2e/live/audit-lifecycle.spec.ts` — new (tests below).
 3. `docs/tests/214/IMPLEMENTATION_PLAN.md` — this plan.
-
-4. `playwright.live-kind.config.ts` — widen the per-test timeout ceiling by a 240s additive term: the audit seeding test stacks more bounded wait segments than the formula's original full-remediation shape (mandatory approval gate, RR-name poll, five kubectl ground-truth checks), and a slow-but-honest run must outlive their realistic sum instead of dying inside a swallowed bounded wait.
+4. `e2e/live/README.md` — the Suite layout table gains the #214 row (the reviewed-by-default map of what the nightly proves).
+5. `playwright.live-kind.config.ts` — widen the per-test timeout ceiling by a 240s additive term: the audit seeding test stacks more bounded wait segments than the formula's original full-remediation shape (mandatory approval gate, RR-name poll, five kubectl ground-truth checks), and a slow-but-honest run must outlive their realistic sum instead of dying inside a swallowed bounded wait.
 
 No changes to `e2e-live.yml`, `skip-allowlist.json`, helpers, or any shared spec. No CHANGELOG entry: the #215 precedent (#299) added none for a test-only live-lane spec.
 
