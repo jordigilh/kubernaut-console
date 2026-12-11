@@ -412,6 +412,11 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
       // The reader-facing URL stays the deep link; heading shows the decided view.
       await expect(reviewer).toHaveURL(new RegExp(`/approvals/review/${rarName}$`));
       await expect(reviewer.getByRole("heading", { name: "Review remediation" })).toBeVisible();
+
+      // CodeRabbit: re-check the write count after the authoritative reread
+      // and decided UI have settled — the initial poll above could in
+      // principle race a delayed reconciliation replay into passing.
+      expect(approveRequests, "exactly one kubernaut_approve write across the whole decide path").toHaveLength(1);
     } finally {
       await reviewerContext.close();
     }
@@ -484,6 +489,12 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
       await expect(reviewer.getByRole("heading", { name: "Review and decide" })).toBeVisible();
       await expect(reviewer.getByLabel("Decision reason")).toHaveValue("");
       await expect(reviewer.getByText(draftReason)).toHaveCount(0);
+
+      // CodeRabbit: refill the draft so the logout leg starts from a
+      // POPULATED in-session draft — otherwise the post-login empty-value
+      // assertion below would not independently prove draft isolation across
+      // the logout boundary (the reload already emptied it).
+      await reviewer.getByLabel("Decision reason").fill(draftReason);
 
       // The true session boundary: sign out through the IdP (full provider
       // logout with id_token_hint — the demo's configured
