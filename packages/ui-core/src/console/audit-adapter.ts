@@ -203,22 +203,12 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
       const limit = options?.limit !== undefined && Number.isInteger(options.limit) && options.limit >= 1 && options.limit <= 200 ? options.limit : 50;
       const query: ConsoleGetQuery<typeof AUDIT_LIFECYCLE_PATH> = { correlation_id: correlationId, limit };
       if (options?.cursor) query.cursor = options.cursor;
-      const headers: Record<string, string> = { Accept: "application/json" };
-      // Token acquisition sits inside the fail-closed boundary: a rejecting
-      // provider never escapes read() as an unhandled rejection.
-      let token = "";
-      if (getToken) {
-        try {
-          token = await getToken();
-        } catch {
-          return { status: "forbidden", message: "Authentication is required for the audit lifecycle read." };
-        }
-      }
-      if (token) headers.Authorization = `Bearer ${token}`;
-      let read: { response: Response; errorBody: unknown } | "timeout";
-      // One deadline races the whole generated-client call (transport plus
-      // the client's non-ok body consumption): a stalled body resolves as
-      // an honest timeout. The caller's abort signal stays forwarded.
+      // One deadline across token acquisition, the whole generated-client
+      // call (transport plus the client's non-ok body consumption) AND the
+      // success-body read: a stalled token provider, a stalled error body or
+      // a stalled 200 body all resolve as the honest timeout — the total
+      // budget the timeoutMs option promises. The caller's abort signal is
+      // forwarded to the transport.
       const controller = new AbortController();
       const signal = options?.signal;
       const onOuterAbort = () => controller.abort();
@@ -238,7 +228,26 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
         }, budget);
       });
       try {
-        read = await Promise.race([
+        const headers: Record<string, string> = { Accept: "application/json" };
+        // Token acquisition sits inside the fail-closed boundary: a rejecting
+        // provider never escapes read() as an unhandled rejection (kept as
+        // the honest forbidden state), and a stalling one falls to the
+        // deadline rather than hanging the read.
+        let token = "";
+        if (getToken) {
+          try {
+            const acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+            if (acquired === "timeout" || timedOut) {
+              return unavailable("The audit lifecycle read timed out.");
+            }
+            token = acquired;
+          } catch {
+            if (timedOut) return unavailable("The audit lifecycle read timed out.");
+            return { status: "forbidden", message: "Authentication is required for the audit lifecycle read." };
+          }
+        }
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const read = await Promise.race([
           consoleApiGet(client, AUDIT_LIFECYCLE_PATH, {
             params: { query },
             headers,
@@ -247,32 +256,40 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
           }),
           deadline,
         ]);
+        if (read === "timeout" || timedOut) {
+          return unavailable("The audit lifecycle read timed out.");
+        }
+        const { response, errorBody } = read;
+        if (response.status === 404) return mapNotFound(errorBody);
+        if (response.status === 403) return { status: "forbidden", message: "The wired capability source does not include audit read access." };
+        if (response.status === 401) return { status: "forbidden", message: "Authentication is required for the audit lifecycle read." };
+        if (response.status === 400) {
+          const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
+          const detail = string(problem?.detail) ?? string(problem?.title);
+          return unavailable(detail ? `The audit lifecycle read rejected the request: ${detail}` : "The audit lifecycle read rejected the request.");
+        }
+        if (response.status === 503 || !response.ok) return unavailable(`The audit lifecycle read is unavailable (HTTP ${response.status}).`);
+        let body: unknown;
+        try {
+          // The success-body read stays inside the deadline: a 200 whose
+          // body stalls resolves as the honest timeout, never an open-ended
+          // wait; a body that arrives but is not JSON keeps the honest
+          // non-JSON state.
+          body = await Promise.race([response.json(), deadline]);
+        } catch {
+          if (timedOut) return unavailable("The audit lifecycle read timed out.");
+          return unavailable("The audit lifecycle read returned a non-JSON response.");
+        }
+        if (body === "timeout" || timedOut) {
+          return unavailable("The audit lifecycle read timed out.");
+        }
+        return mapPage(body as ApiAuditLifecyclePage);
       } catch {
         return unavailable("The audit lifecycle read could not be reached.");
       } finally {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
         if (signal) signal.removeEventListener("abort", onOuterAbort);
       }
-      if (read === "timeout" || timedOut) {
-        return unavailable("The audit lifecycle read timed out.");
-      }
-      const { response, errorBody } = read;
-      if (response.status === 404) return mapNotFound(errorBody);
-      if (response.status === 403) return { status: "forbidden", message: "The wired capability source does not include audit read access." };
-      if (response.status === 401) return { status: "forbidden", message: "Authentication is required for the audit lifecycle read." };
-      if (response.status === 400) {
-        const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
-        const detail = string(problem?.detail) ?? string(problem?.title);
-        return unavailable(detail ? `The audit lifecycle read rejected the request: ${detail}` : "The audit lifecycle read rejected the request.");
-      }
-      if (response.status === 503 || !response.ok) return unavailable(`The audit lifecycle read is unavailable (HTTP ${response.status}).`);
-      let body: unknown;
-      try {
-        body = await response.json();
-      } catch {
-        return unavailable("The audit lifecycle read returned a non-JSON response.");
-      }
-      return mapPage(body as ApiAuditLifecyclePage);
     },
   };
 }
