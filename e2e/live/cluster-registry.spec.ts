@@ -339,9 +339,9 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       await freshPage.goto("/clusters");
 
       // The lane's Keycloak login form (same journey as local-auth.setup):
-      // a fresh, unauthenticated browser context must re-authenticate.
-      // waitFor (unlike isVisible, which ignores timeouts) makes this a real
-      // bounded wait for the redirected login page.
+      // with the empty storage state the context is genuinely
+      // unauthenticated, so the form MUST appear. waitFor (unlike isVisible,
+      // which ignores timeouts) makes this a real bounded wait.
       const loginField = freshPage.locator("#username");
       try {
         await loginField.waitFor({ state: "visible", timeout: 30_000 });
@@ -352,10 +352,23 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
         // The catch stays only as a bounded-wait safety net (a stalled login
         // render), not a legitimate already-authenticated path — with the
         // empty storageState override above there is no inherited session.
-        // Fall through; the forbidden wait below then fails loudly rather
-        // than proving the deny persona.
+        // Fall through; the identity and forbidden assertions below then
+        // fail loudly rather than proving the deny persona.
       }
       await expect(freshPage).toHaveURL(/\/clusters/, { timeout: 60_000 });
+
+      // The identity proof (the inheritance bug's lesson): a context that
+      // silently carried another session's cookies would read as that user.
+      // logout.spec's header-title treatment asserts the login really is
+      // the deny persona, independent of the read's outcome.
+      await expect(freshPage.locator(".kn-header-avatar")).toHaveAttribute(
+        "title",
+        // Anchored substring: the title is formatUserIdentity(name, email),
+        // i.e. "reader-user (reader-user@kubernaut.ai)" or a bare username —
+        // never another identity merely containing these characters.
+        new RegExp(`^${denyUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: |$)`),
+        { timeout: 30_000 },
+      );
 
       await waitForClusterReadState(freshPage, "forbidden", { clickRetry: false });
       await expect(freshPage.getByText("Cluster registry read: Access denied")).toBeVisible();
