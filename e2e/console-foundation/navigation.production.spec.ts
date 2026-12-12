@@ -154,12 +154,14 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
     const route = page.locator(".kn-console-route");
 
     // Back to the tall, synchronously-rendered catalog: the destination
-    // renders, the route container holds focus (screen-keyboard users land on
-    // the new screen through history too) and the console performed NO
-    // manual scrolling of its own — the browser's scroll restoration owns the
-    // return position. (Screens that remount and re-read clamp restoration
-    // toward the top; offset restoration is asserted only on this
-    // synchronously-rendered screen.)
+    // renders and the route container holds focus (screen-keyboard users land
+    // on the new screen through history too). The console performed NO
+    // manual scrolling of its own — the browser's native scroll restoration
+    // owns the return position. The restored OFFSET is deliberately not
+    // asserted (this screen's catalog loads asynchronously, so the browser's
+    // clamp makes any offset claim fragile); focus, heading and label are
+    // the deterministic assertions. Offset restoration is documented as not
+    // established in docs/tests/169/EVIDENCE.md.
     await page.goBack();
     await expect(route).toBeFocused();
     await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
@@ -190,6 +192,14 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
     const header = await page.locator("header.kn-foundation-header").boundingBox();
     expect(header).toBeTruthy();
 
+    // fill() leaves focus inside the textarea; restarting from the shell's
+    // first control (the sticky header) makes the sweep cover the FULL tab
+    // order — header links, navigation, conversation content, the grown
+    // composer and its row — not just the stops after the composer.
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>(".kn-foundation-header a, .kn-foundation-header button")?.focus();
+    });
+
     // Derived-bound sweep over the full tab order (same discipline as the
     // a11y lane): the order wraps past the composer, and every stop must
     // stay inside the reading band — below the sticky header, above the
@@ -200,6 +210,8 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
     );
     expect(tabbableCount).toBeGreaterThan(0);
     let wrapped = false;
+    let sawComposerRow = false;
+    let sawContentStop = false;
     for (let i = 0; i < tabbableCount + 5 && !wrapped; i += 1) {
       await page.keyboard.press("Tab");
       const stop = await page.evaluate(() => {
@@ -217,12 +229,18 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
         // The composer's own row (send controls sit beside the textarea):
         // it must stay inside the viewport — it is the band's floor, and the
         // clause above-the-composer does not apply to the composer itself.
+        sawComposerRow = true;
         expect(stop.bottom, "tab stop " + i).toBeLessThanOrEqual(viewportHeight + 0.5);
         continue;
       }
+      sawContentStop = true;
       expect(stop.bottom, "tab stop " + i).toBeLessThanOrEqual(composerTop + 1);
     }
+    // The sweep actually covered both halves of the band: content links
+    // above the grown composer AND the composer row itself.
     expect(wrapped).toBe(true);
+    expect(sawComposerRow).toBe(true);
+    expect(sawContentStop).toBe(true);
   });
 });
 

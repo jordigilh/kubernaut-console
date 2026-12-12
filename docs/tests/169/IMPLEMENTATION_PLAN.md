@@ -43,12 +43,15 @@ minimally to reveal it and cannot correct this when it is partially in view.
   chat-route focus keeps `preventScroll: false` — unchanged from the shipped
   shell. The console never manually scrolls on popstate and never
   continuously anchors manual scrolling (design-and-navigation.md).
-- Honest limit, recorded: screens that remount and re-read on popstate
-  (the session-generation Fragment remount) render short at restore time, so
-  the browser clamps restoration toward the top for them. Native restoration
-  is genuinely delivered for synchronously-rendered screens; the Back e2e
-  asserts on such a screen and never claims offset restoration for
-  data-fetching screens.
+- Honest limit, recorded (review round 3 wording): screens that remount and
+  re-read on popstate (the session-generation Fragment remount) render short
+  at restore time, so the browser clamps restoration toward the top for them.
+  The Back e2e asserts focus, heading and route label only — the restored
+  scroll **offset** is deliberately not asserted anywhere in this slice
+  (asynchronous loads make any offset claim fragile), and the claim in
+  EVIDENCE.md is limited accordingly: what is proven is that the console
+  itself never scrolls manually on popstate (component tier), not that a
+  nonzero offset is restored by the browser.
 - Same-path navigations keep their existing no-op behavior (no scroll either).
 
 Tests (UT, `use-console-route.test.tsx`): push-navigation scrolls to top

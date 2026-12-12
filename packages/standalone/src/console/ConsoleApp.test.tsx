@@ -69,7 +69,7 @@ describe("UT-CONSOLE-169-050: shared shell renders the accepted navigation", () 
     expect(within(nav).queryByRole("link")).toBeNull();
   });
 
-  it("keeps the approvals direct route honest under approval-only access, every other destination fails closed (NAV-04)", async () => {
+  it("keeps the approvals direct route honest under approval-only access, every non-granted nav entry omitted (NAV-04)", async () => {
     // NAV-04 (AC-6): a reviewer with only the approvals grant navigates
     // their direct routes; no other section becomes reachable or readable
     // by completion of the menu or a direct link.
@@ -88,8 +88,13 @@ describe("UT-CONSOLE-169-050: shared shell renders the accepted navigation", () 
     for (const name of ["Workflows", "Investigations", "Clusters", "Settings", "Overview"]) {
       expect(within(nav).queryByRole("link", { name })).toBeNull();
     }
-    // A direct link to a non-granted destination fails closed: the honest
-    // not-live-ready state, never protected data or another record.
+    // A direct link to a non-granted section renders the honest content-free
+    // fallback. Precision (review round 3, N03): in this composition the
+    // fallback comes from the absent host reader — `access` gates nav
+    // *visibility* only and direct routes are not client-side rejected; the
+    // authoritative grant boundary stays server-side (the production specs'
+    // 403 rows are the denial evidence). The assertion pins what is visibly
+    // true: no table, no protected data, the honest state.
     window.history.replaceState(null, "", "/workflows");
     cleanup();
     renderApp({ access: ["approvals"], approvals: activeApprovalsSession(), topology: "fleet" });
