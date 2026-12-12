@@ -302,7 +302,7 @@ test.describe("keyboard navigation and focus behavior", () => {
 
 test.describe("zoom and responsive widths", () => {
   for (const theme of ["light", "dark"] as const) {
-    for (const width of [320, 390, 620, 700, 1024, 1440]) {
+    for (const width of [320, 360, 390, 620, 699, 700, 1024, 1440]) {
       test(`E2E-CONSOLE-175-010: ${theme} ${width}px chat and catalog reflow without document overflow`, async ({ page }) => {
         await stubWorkflows(page, [contractRecord()]);
         await page.setViewportSize({ width, height: 844 });
