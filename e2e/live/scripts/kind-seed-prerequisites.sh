@@ -68,6 +68,58 @@ fi
 echo "==> Seeding ActionType catalog"
 run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-action-types.sh" --timeout 120
 
+# Bind the operator-rendered coarse console-access gate (#1919) to the
+# approver persona's IdP group. The demo's own SOP binding covers only the
+# demo's primary group (BindDemoConsoleRBAC binds "sre" — see kubernaut's
+# demo_operator.go), and the persona tool ClusterRoles grant the approver
+# the approval-decision TOOLS but not the coarse console gate, which is
+# deny-by-default — so the independent reviewer of #163/#225's journey hits
+# "permission denied: no console access" at the approvals inbox before any
+# tool ACL is even consulted (helios08 live run 2026-12-12, first Phase B
+# ever reached after the #309 class-1 selector fix unmasked it). The gate
+# is intentionally the ONLY grant added: the approver keeps exactly the
+# persona tool ACL (approve/list/get approval requests) and deliberately
+# does NOT receive console-reader or console-inventory-reader, preserving
+# the least-privilege posture (AC-6) upstream pins for this persona
+# (kubernaut's investigative-only #2757 qualification stays unbroken).
+bind_kubectl() { kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" "$@"; }
+# The operator renders the ClusterRole asynchronously after reconciliation;
+# "operator pod up" does not guarantee the RBAC landed yet, and this lane's
+# history is flake-shaped — poll for it instead of failing instantly
+# (#309 round-3 review: a loaded runner must not die here with a misleading
+# message).
+gate_deadline=$((SECONDS + 120))
+until bind_kubectl get clusterrole kubernaut-console-access >/dev/null 2>&1; do
+  if (( SECONDS >= gate_deadline )); then
+    echo "error: operator-rendered ClusterRole kubernaut-console-access not found; either the operator has not reconciled yet or the resolved operator pin does not render it" >&2
+    exit 1
+  fi
+  sleep 5
+done
+if ! bind_kubectl auth reconcile -f - <<'GATE_RBAC'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: console-e2e-remediation-approver-console-access-binding
+  labels:
+    app.kubernetes.io/part-of: kubernaut-e2e
+    kubernaut.ai/console-live-e2e-approver-gate: "309"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubernaut-console-access
+subjects:
+  - kind: Group
+    name: remediation-approver
+    apiGroup: rbac.authorization.k8s.io
+GATE_RBAC
+then
+  echo "error: failed to reconcile the approver console-access gate binding" >&2
+  exit 1
+fi
+echo "==> Approver console-access gate bound to group remediation-approver"
+
 echo "==> Seeding RemediationWorkflow catalog"
 run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-workflows.sh"
 
