@@ -68,6 +68,49 @@ fi
 echo "==> Seeding ActionType catalog"
 run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-action-types.sh" --timeout 120
 
+# Bind the operator-rendered coarse console-access gate (#1919) to the
+# approver persona's IdP group. The demo's own SOP binding covers only the
+# demo's primary group (BindDemoConsoleRBAC binds "sre" — see kubernaut's
+# demo_operator.go), and the persona tool ClusterRoles grant the approver
+# the approval-decision TOOLS but not the coarse console gate, which is
+# deny-by-default — so the independent reviewer of #163/#225's journey hits
+# "permission denied: no console access" at the approvals inbox before any
+# tool ACL is even consulted (helios08 live run 2026-12-12, first Phase B
+# ever reached after the #309 class-1 selector fix unmasked it). The gate
+# is intentionally the ONLY grant added: the approver keeps exactly the
+# persona tool ACL (approve/list/get approval requests) and deliberately
+# does NOT receive console-reader or console-inventory-reader, preserving
+# the least-privilege posture (AC-6) upstream pins for this persona
+# (kubernaut's investigative-only #2757 qualification stays unbroken).
+kctl() { kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" "$@"; }
+kctl get clusterrole kubernaut-console-access >/dev/null 2>&1 || {
+  echo "error: operator-rendered ClusterRole kubernaut-console-access not found; the operator cannot have reconciled yet" >&2
+  exit 1
+}
+if ! kctl auth reconcile -f - <<'GATE_RBAC'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: console-e2e-remediation-approver-console-access-binding
+  labels:
+    app.kubernetes.io/part-of: kubernaut-e2e
+    kubernaut.ai/console-live-e2e-approver-gate: "309"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubernaut-console-access
+subjects:
+  - kind: Group
+    name: remediation-approver
+    apiGroup: rbac.authorization.k8s.io
+GATE_RBAC
+then
+  echo "error: failed to reconcile the approver console-access gate binding" >&2
+  exit 1
+fi
+echo "approver console-access gate bound to group remediation-approver"
+
 echo "==> Seeding RemediationWorkflow catalog"
 run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-workflows.sh"
 
