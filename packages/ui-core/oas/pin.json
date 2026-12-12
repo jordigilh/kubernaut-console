@@ -1,8 +1,8 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "1786264cbbec073448f7eae1db9b206bf8ce1162",
-  "branch": "refactor/2825-console-api-consolidation",
-  "upstream": "kubernaut PR #2826 (closes #2825); re-pin to the merge commit SHA before merging this PR",
-  "fetched": "2026-12-11"
+  "commit": "6c3e72d213db4e8b6028a575ea44bf6d4f28150c",
+  "branch": "main (merge of PR #2826, closes #2825)",
+  "upstream": "kubernaut PR #2826 merged 2026-12-12; the vendored spec is byte-identical between this merge SHA and the previously pinned branch commit 1786264 (verified by checksum)",
+  "fetched": "2026-12-12"
 }
