@@ -121,16 +121,18 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
   // URL-driven inbound sync: the filter rides the address (drill-in links
   // carry it, Back restores it), so an externally driven navigation — a
   // URL edit or a history jump to a differently-scoped list — must not
-  // keep serving a stale scope under a mismatched URL. The effect keys on
-  // the route's query value; the local Apply/Clear flow deliberately does
-  // not write the URL, and it never changes route.query, so this effect
-  // cannot fight the local flow — it only corrects the scope when the URL
-  // itself changed under the mounted page.
+  // keep serving a stale scope under a mismatched URL. React's endorsed
+  // adjust-state-during-render pattern (guarded by a ref, so it fires
+  // exactly once per query change and not on every render): the local
+  // Apply/Clear flow deliberately does not write the URL and never changes
+  // route.query, so this cannot fight the local flow.
   const routeWorkflowId = (route.query.workflowId ?? "").trim() || undefined;
-  useEffect(() => {
+  const lastRouteWorkflowId = useRef(routeWorkflowId);
+  if (lastRouteWorkflowId.current !== routeWorkflowId) {
+    lastRouteWorkflowId.current = routeWorkflowId;
     setAppliedFilter((current) => (current === routeWorkflowId ? current : routeWorkflowId));
     setFilterDraft((current) => (current === (routeWorkflowId ?? "") ? current : routeWorkflowId ?? ""));
-  }, [routeWorkflowId]);
+  }
 
   useEffect(() => {
     if (!readExecutions) return;
@@ -190,6 +192,11 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
       cancelled = true;
     };
   }, [readExecutions, isDetail, executionId, appliedFilter, retryNonce]);
+  // NOTE: on the detail route the only appliedFilter change is the rare
+  // URL-edit sync above; the re-run re-issues an identical read pair for
+  // the unchanged id. Harmless by construction — the identity guards above
+  // keep the stale read from committing — so the rare-path fetch churn is
+  // accepted rather than adding an effect-shaping special case.
 
   useEffect(() => {
     if (!readExecutions) return;

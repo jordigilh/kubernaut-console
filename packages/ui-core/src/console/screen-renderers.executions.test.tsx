@@ -70,7 +70,7 @@ describe("UT-CONSOLE-319-301: renderer registry wiring", () => {
     expect(consoleScreenRenderers["executions.detail"]?.(detailRoute, {})).toBeUndefined();
   });
 
-  it("keeps host navigation working through the generic context fallback", async () => {
+  it("renders through the generic context navigation fallback", async () => {
     const node = consoleScreenRenderers["workflows.executions"]?.(listRoute, { executions: { read: service } });
     render(<>{node}</>);
     expect(await screen.findByText("Loaded executions: 1")).toBeVisible();
