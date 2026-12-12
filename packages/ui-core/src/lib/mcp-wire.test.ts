@@ -12,6 +12,27 @@ it("UT-CONSOLE-170-MCP-045: empty SSE data does not become an implicit success",
   expect(result.result).toBeUndefined();
 });
 
+// #199: residual decoding arms. Failing reads stay explicit errors — an
+// isError result without renderable content, or with content entries that
+// carry no text, degrades to the generic tool-failure message instead of
+// fabricating a success (ASVS V5 fail-closed).
+describe("parseMcpResponse residual arms (#199)", () => {
+  it("UT-CONSOLE-199-MW-01: an empty data line is skipped and the next populated line decodes", () => {
+    const result = parseMcpResponse('data:\ndata: {"result":{"content":[]}}');
+    expect(result.result).toEqual({ content: [] });
+  });
+
+  it("UT-CONSOLE-199-MW-02: an isError result without a content field degrades to the generic message", () => {
+    const result = parseMcpResponse('{"result":{"isError":true}}');
+    expect(result.error).toEqual({ code: -32000, message: "Tool call failed" });
+  });
+
+  it("UT-CONSOLE-199-MW-03: content entries without text are filtered, not printed as undefined", () => {
+    const result = parseMcpResponse('{"result":{"isError":true,"content":[{"type":"text"},{"text":"real failure detail"}]}}');
+    expect(result.error).toEqual({ code: -32000, message: "real failure detail" });
+  });
+});
+
 describe("readScopedMessages", () => {
   it("UT-CONSOLE-170-MCP-046: plain JSON without SSE framing wraps into a single message", () => {
     expect(readScopedMessages('{"jsonrpc":"2.0"}')).toEqual([{ jsonrpc: "2.0" }]);

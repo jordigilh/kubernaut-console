@@ -46,7 +46,8 @@ jobs:
         # The >90% business-logic coverage guarantee must be enforced at
         # merge time, not just measured: vitest fails non-zero below the
         # thresholds in each package's vitest.config.ts (statements/lines/
-        # functions >= 90; ui-core branches at the adjudicated 88% floor).
+        # functions/branches >= 90; #199 raised ui-core branches from the
+        # prior 88% adjudicated floor alongside the logic-tier tests).
         run: |
           pnpm --filter @kubernaut/ui-core exec vitest run --coverage
           pnpm --filter @kubernaut/standalone exec vitest run --coverage

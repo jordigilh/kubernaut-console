@@ -700,4 +700,93 @@ describe("streamA2A", () => {
     expect(events).toHaveLength(0);
     expect(onComplete).not.toHaveBeenCalled();
   });
+  // #199: residual stream-lifecycle arms, mirroring the status-stream
+  // fences (AC-12): a stale session never replays investigation requests,
+  // and an incarnation-gated stream reports the loss on transport failure
+  // rather than silently proceeding.
+  it("UT-CONSOLE-A2A-019: a stale session never dispatches the stream request", async () => {
+    const fetchFn = vi.fn();
+    const onError = vi.fn();
+    await streamA2A(buildStreamRequest("stale"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), isCurrent: () => false,
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-A2A-020: a session going stale while the response resolves surfaces no events", async () => {
+    let stale = false;
+    const fetchFn = vi.fn(async () => {
+      stale = true;
+      return createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        result: { kind: "artifact-update", taskId: "t1", contextId: "ctx-1", artifact: { artifactId: "a1", parts: [{ kind: "text", text: "late" }] } },
+      })]);
+    });
+    const onEvent = vi.fn();
+    const onError = vi.fn();
+    await streamA2A(buildStreamRequest("stale"), {
+      fetchFn, onEvent, onError, onComplete: vi.fn(), isCurrent: () => !stale,
+    });
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-A2A-021: an incarnation-gated stream reports the loss when the transport fails before a response", async () => {
+    const onBackendIncarnation = vi.fn();
+    const onStreamInterrupted = vi.fn();
+    await streamA2A(buildStreamRequest("gate"), {
+      fetchFn: vi.fn().mockRejectedValue(new TypeError("fetch failed")),
+      onEvent: vi.fn(), onError: vi.fn(), onComplete: vi.fn(),
+      requireBackendIncarnation: true, onBackendIncarnation, onStreamInterrupted,
+      maxRetries: 0,
+    });
+    expect(onBackendIncarnation).toHaveBeenCalledWith(null);
+    expect(onStreamInterrupted).toHaveBeenCalledOnce();
+  });
+
+  it("UT-CONSOLE-A2A-022: a non-auth HTTP failure on an incarnation-gated stream reports the incarnation loss", async () => {
+    const onBackendIncarnation = vi.fn();
+    const onError = vi.fn();
+    await streamA2A(buildStreamRequest("gate"), {
+      fetchFn: vi.fn().mockResolvedValue(new Response("Bad Request", { status: 400 })),
+      onEvent: vi.fn(), onError, onComplete: vi.fn(),
+      requireBackendIncarnation: true, onBackendIncarnation,
+    });
+    expect(onBackendIncarnation).toHaveBeenCalledWith(null);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("UT-CONSOLE-A2A-023: a JSON-RPC auth rejection carries the detail when the message field is empty", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "", data: { error: "invalid token" } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-auth"), {
+      onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    // Positive: the empty message falls back to the auth-shaped detail.
+    expect(onAuthenticationRequired).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-A2A-024: an empty message with an ordinary error detail stays a plain error, not an auth rejection", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const onComplete = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "", data: { error: "quota exceeded" } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-quota"), {
+      onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
+    });
+    // Negative control: only the auth-shaped vocabulary fences the session,
+    // and a fatal frame terminates the stream without completing it.
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+  });
 });

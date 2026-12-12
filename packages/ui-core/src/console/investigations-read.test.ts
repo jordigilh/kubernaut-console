@@ -558,3 +558,197 @@ describe("UT-CONSOLE-171-104: host auth seam", () => {
     expect((await service.readList()).status).toBe("ready");
   });
 });
+
+// #199 — UT-CONSOLE-199-INV: branch arms the #171 suite leaves unexercised.
+// Each test names a control objective: fail-closed input validation on every
+// wire shape (ASVS V5 — a malformed payload is rejected as unavailable, never
+// rendered partially), evidence honesty (SOC2 AU — fields the server supplied
+// map through exactly; the envelope state vocabulary and observation times
+// are validated before any data is trusted), and honest degradation prose
+// (the message reflects exactly what the transport said).
+describe("UT-CONSOLE-199-INV: envelope, evidence and degradation arms", () => {
+  it("#199 rejects a record body without a usable state before trusting any field", async () => {
+    // A record carrying no state, and one carrying a state outside the
+    // ConsoleReadState vocabulary, both fail closed before cases are read.
+    const noState = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, {
+      source: "remediation-request",
+      observed_at: observedAt,
+      completeness: "complete",
+      cases: [],
+      paging: { limit: 50, has_more: false },
+    }))).readList();
+    expect(noState.status).toBe("unavailable");
+    expect(noState.rows).toBeUndefined();
+    const bogusState = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "bogus" })))).readList();
+    expect(bogusState.status).toBe("unavailable");
+    expect(bogusState.rows).toBeUndefined();
+  });
+
+  it("#199 fails closed when an empty label contradicts a page of valid rows", async () => {
+    // ASVS V5: an "empty" state over a well-formed non-empty page is an
+    // ambiguous body; trusting the label over the records would under-report.
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      state: "empty",
+      cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: { signal_name: "x" } }],
+    })));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("unavailable");
+    expect(result.rows).toBeUndefined();
+  });
+
+  it("#199 invalidates a list row whose completed_at is present but malformed", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: { signal_name: "x" }, started_at: observedAt, completed_at: "not-a-date" }],
+    })));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("unavailable");
+    expect(result.rows).toBeUndefined();
+  });
+
+  it("#199 fails closed when a case record lacks a schema-required section", async () => {
+    // SOC2 AU: a case missing spec, lifecycle detail or attribution is not
+    // evidence — it renders unavailable, never as a partial record.
+    const lifecycle = caseRecord().lifecycle;
+    const attribution = caseRecord().attribution;
+    const bodies: unknown[] = [
+      caseEnvelope({ case: { id: "rr-1", name: "rr-1", namespace: "ns", lifecycle, attribution } }),
+      caseEnvelope({ case: caseRecord({ spec: { target: {}, alert: "not-an-object" } }) }),
+      caseEnvelope({ case: caseRecord({ lifecycle: undefined }) }),
+      caseEnvelope({ case: caseRecord({ lifecycle: { conditions: [], completion_status: {} } }) }),
+      caseEnvelope({ case: caseRecord({ lifecycle: { ...lifecycle, completion_status: undefined } }) }),
+      caseEnvelope({ case: caseRecord({ attribution: undefined }) }),
+    ];
+    for (const body of bodies) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readCase("rr-1");
+      expect(result.status).toBe("unavailable");
+      expect(result.record).toBeUndefined();
+    }
+  });
+
+  it("#199 invalidates a case whose lifecycle completed_at is present but malformed", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, started_at: observedAt, completed_at: "not-a-date" } }),
+    })));
+    const result = await makeRead(fetchImpl).readCase("rr-1");
+    expect(result.status).toBe("unavailable");
+    expect(result.record).toBeUndefined();
+  });
+
+  it("#199 maps every supplied optional evidence field exactly as the server sent it", async () => {
+    // SOC2 AU evidence honesty: the full timeline (firing, receipt, start,
+    // completion, target apiVersion) renders when the server supplies it.
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({
+        spec: {
+          ...caseRecord().spec,
+          target: { kind: "Deployment", name: "api-server", namespace: "kubernaut-system", api_version: "apps/v1" },
+          firing_time: observedAt,
+          received_time: observedAt,
+        },
+        lifecycle: { ...caseRecord().lifecycle, started_at: observedAt, completed_at: observedAt },
+      }),
+    })));
+    const result = await makeRead(fetchImpl).readCase("rr-1");
+    expect(result.status).toBe("ready");
+    expect(result.record?.target.apiVersion).toBe("apps/v1");
+    expect(result.record?.firingTime).toBe(observedAt);
+    expect(result.record?.receivedTime).toBe(observedAt);
+    expect(result.record?.startedAt).toBe(observedAt);
+    expect(result.record?.completedAt).toBe(observedAt);
+  });
+
+  it("#199 rejects a case body that is not a record or echoes a non-string id", async () => {
+    for (const body of [caseEnvelope({ case: "not-a-record" }), caseEnvelope({ case: { id: 7 } })]) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, body))).readCase("rr-1");
+      expect(result.status).toBe("unavailable");
+      expect(result.record).toBeUndefined();
+    }
+  });
+
+  it("#199 rejects a completeness label that contradicts the envelope state on a case read", async () => {
+    const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({ state: "stale", completeness: "partial" })))).readCase("rr-1");
+    expect(result.status).toBe("unavailable");
+    expect(result.record).toBeUndefined();
+  });
+
+  it("#199 rejects detail envelopes whose source or observation time is dishonest", async () => {
+    const foreignSource = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, {
+      state: "success", observed_at: observedAt, completeness: "complete", case: caseRecord(),
+    }))).readCase("rr-1");
+    expect(foreignSource.status).toBe("unavailable");
+    const badObservedAt = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ observed_at: "not-a-date" })))).readWorkspace("rr-1");
+    expect(badObservedAt.status).toBe("unavailable");
+  });
+
+  it("#199 surfaces the honest HTTP prose on unhandled case and workspace statuses", async () => {
+    const serverMessageCase = await makeRead(vi.fn().mockResolvedValue(jsonResponse(503, { state: "unavailable", message: "Remediation API offline." }))).readCase("rr-1");
+    expect(serverMessageCase.status).toBe("unavailable");
+    expect(serverMessageCase.message).toBe("Remediation API offline.");
+    const serverMessageWorkspace = await makeRead(vi.fn().mockResolvedValue(jsonResponse(503, { state: "unavailable", message: "Remediation API offline." }))).readWorkspace("rr-1");
+    expect(serverMessageWorkspace.status).toBe("unavailable");
+    expect(serverMessageWorkspace.message).toBe("Remediation API offline.");
+    const fallbackCase = await makeRead(vi.fn().mockResolvedValue(jsonResponse(500, {}))).readCase("rr-1");
+    expect(fallbackCase.status).toBe("unavailable");
+    expect(fallbackCase.message).toBe("The recorded-case read returned HTTP 500.");
+    const fallbackWorkspace = await makeRead(vi.fn().mockResolvedValue(jsonResponse(500, {}))).readWorkspace("rr-1");
+    expect(fallbackWorkspace.status).toBe("unavailable");
+    expect(fallbackWorkspace.message).toBe("The workspace-relationship read returned HTTP 500.");
+  });
+
+  it("#199 treats a hung case or workspace transport as an honest timeout", async () => {
+    const hung = createInvestigationsRead({ fetchImpl: vi.fn().mockImplementation(() => new Promise<Response>(() => undefined)) as unknown as typeof fetch, timeoutMs: 5 });
+    const caseTimeout = await hung.readCase("rr-1");
+    expect(caseTimeout.status).toBe("unavailable");
+    expect(caseTimeout.message).toContain("timed out");
+    const workspaceTimeout = await hung.readWorkspace("rr-1");
+    expect(workspaceTimeout.status).toBe("unavailable");
+    expect(workspaceTimeout.message).toContain("timed out");
+  });
+
+  it("#199 rejects an out-of-vocabulary verification outcome even with a valid method", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ verification: { outcome: "maybe", method: "owner-reference-gvk-name-uid" } })));
+    const result = await makeRead(fetchImpl).readWorkspace("rr-1");
+    expect(result.status).toBe("unavailable");
+    expect(result.workspace).toBeUndefined();
+  });
+
+  it("#199 keeps the honest stale degradation on a verified workspace read", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({ state: "stale" })));
+    const result = await makeRead(fetchImpl).readWorkspace("rr-1");
+    expect(result.status).toBe("stale");
+    expect(result.outcome).toBe("verified");
+    expect(result.workspace?.sessionName).toBe("is-rr-1");
+  });
+
+  it("#199 falls back to the host's global fetch when none is injected", async () => {
+    const globalFetch = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()));
+    vi.stubGlobal("fetch", globalFetch);
+    try {
+      const result = await createInvestigationsRead({ timeoutMs: 2000 }).readList();
+      expect(result.status).toBe("ready");
+      expect(globalFetch).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("#199 fails closed when the body stalls past the deadline or the abort rejects the transport", async () => {
+    const stalledBody = createInvestigationsRead({
+      fetchImpl: vi.fn().mockResolvedValue({ status: 200, ok: true, json: () => new Promise(() => undefined) }) as unknown as typeof fetch,
+      timeoutMs: 5,
+    });
+    const stalled = await stalledBody.readList();
+    expect(stalled.status).toBe("unavailable");
+    expect(stalled.message).toContain("timed out");
+
+    const abortRejecting = createInvestigationsRead({
+      fetchImpl: vi.fn().mockImplementation((_path: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        (init.signal as AbortSignal).addEventListener("abort", () => reject(new Error("aborted")));
+      })) as unknown as typeof fetch,
+      timeoutMs: 5,
+    });
+    const aborted = await abortRejecting.readList();
+    expect(aborted.status).toBe("unavailable");
+    expect(aborted.message).toContain("timed out");
+  });
+});

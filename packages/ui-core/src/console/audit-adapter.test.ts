@@ -209,3 +209,105 @@ describe("IT-CONSOLE-313-BUDGET: the audit read is bounded", () => {
     expect(read.message).toBe("The audit lifecycle read timed out.");
   });
 });
+
+// #199: residual mapping arms. Each case is an honesty behavior of the
+// sanitized audit seam (SOC2 AU-3/AU-6, ASVS V7.4 evidence): malformed
+// contract data never renders a partial record, unknown states keep their
+// label, and retention/paging prose reflects exactly what was supplied.
+describe("UT-CONSOLE-199-AUDIT: adapter residual mapping arms", () => {
+  it("rejects malformed events as unavailable rather than rendering a partial record", async () => {
+    const cases: Array<[Partial<typeof apiEvent> | Record<string, unknown>, RegExp]> = [
+      [{ actor: { kind: "human" } }, /malformed event/],
+      [{ actor: { kind: "robot", name: "robo" } }, /malformed actor/],
+      [{ actor: { kind: "human", name: "" } }, /malformed actor/],
+      [{ id: undefined } as Record<string, unknown>, /malformed event/],
+    ];
+    for (const [override] of cases) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+        jsonResponse(apiPage({ events: [{ ...apiEvent, ...override }] })));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read).toMatchObject({ status: "unavailable", message: /malformed/ });
+    }
+  });
+
+  it("fills Unknown for absent version/category and drops wrongly typed retention fields", async () => {
+    const sparseEvent = {
+      id: "evt-s", time: "2026-02-01T09:10:00Z", action: "approval.decided", outcome: "approved",
+      actor: { kind: "service", name: "svc" },
+      legal_hold: "yes", retention_days: "one year",
+    };
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({ events: [sparseEvent] })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+
+    expect(read.status).toBe("ready");
+    const event = read.lifecycle?.events[0];
+    expect(event?.version).toBe("Unknown");
+    expect(event?.category).toBe("Unknown");
+    expect(event?.phase).toBeUndefined();
+    expect(event?.legalHold).toBeUndefined();
+    expect(event?.retentionDays).toBeUndefined();
+  });
+
+  it("keeps every state-only outcome honest, with the body message preferred over the default", async () => {
+    const stateOnly: Array<[string, string, string | undefined, string]> = [
+      ["unavailable", "unavailable", "Optional maintenance window message.", "Optional maintenance window message."],
+      ["forbidden", "forbidden", "Custom SAR denial note.", "Custom SAR denial note."],
+      ["missing", "missing", undefined, "No lifecycle resolves for this correlation ID in scope."],
+      ["forbidden", "forbidden", undefined, "The wired capability source does not include audit read access."],
+      ["garbage_state", "unavailable", undefined, "The audit lifecycle read returned an unknown state."],
+    ];
+    for (const [state, expected, message, expectedMessage] of stateOnly) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+        jsonResponse({ state, ...(message !== undefined ? { message } : {}) }));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read).toMatchObject({ status: expected, message: expectedMessage });
+      expect(read.lifecycle).toBeUndefined();
+    }
+  });
+
+  it("treats a success page without a reviewable lifecycle as unavailable", async () => {
+    for (const override of [{ events: "not-an-array" }, { correlation_id: "" }, { case_id: "" }] as Array<Record<string, unknown>>) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage(override)));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read).toMatchObject({ status: "unavailable", message: /malformed page/ });
+    }
+  });
+
+  it("prose-arms: retention days without hold, boundless paging and a singular record count read exactly as supplied", async () => {
+    const daysOnly = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({ retention: { min_retention_days: 30, has_legal_hold: false } })));
+    const daysRead = await adapterWith(daysOnly).read("corr-1");
+    expect(daysRead.retention).toBe("Minimum 30 days");
+
+    const singular = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({ paging: { total: 1, has_more: true, next_cursor: "cursor-2" } })));
+    const singleRead = await adapterWith(singular).read("corr-1");
+    expect(singleRead.paging).toBe("1 event on record, more pages available");
+    expect(singleRead.hasMore).toBe(true);
+    expect(singleRead.nextCursor).toBe("cursor-2");
+    expect(singleRead.total).toBe(1);
+
+    const noPaging = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({ paging: { has_more: false }, retention: {}, completeness: "" })));
+    const plainRead = await adapterWith(noPaging).read("corr-1");
+    expect(plainRead.paging).toBe("Unknown");
+    expect(plainRead.retention).toBe("Unknown");
+    expect(plainRead.completeness).toBe("Unknown");
+    expect(plainRead.total).toBeUndefined();
+  });
+
+  it("a 400 rejection falls back from the problem detail to the title and then to the plain message", async () => {
+    const titled = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({ title: "correlation_id is malformed", status: 400 }, 400));
+    const titledRead = await adapterWith(titled).read("corr-1");
+    expect(titledRead).toMatchObject({ status: "unavailable", message: "The audit lifecycle read rejected the request: correlation_id is malformed" });
+
+    const bare = new Response("Bad Request", { status: 400 });
+    const bareRead = await adapterWith(vi.fn(async () => bare)).read("corr-1");
+    expect(bareRead).toMatchObject({
+      status: "unavailable",
+      message: "The audit lifecycle read rejected the request.",
+    });
+  });
+});

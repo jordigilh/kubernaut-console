@@ -3,6 +3,9 @@ import { createElement, type ReactNode } from "react";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useRRStatus } from "./useRRStatus";
 import { AuthContext } from "../providers/auth";
+import type { subscribeRRStatus } from "../lib/a2a-status-client";
+
+type RRStatusOpts = Parameters<typeof subscribeRRStatus>[1];
 
 vi.mock("../lib/a2a-status-client", () => ({
   subscribeRRStatus: vi.fn(),
@@ -527,5 +530,45 @@ describe("useRRStatus — Integration Tests", () => {
       expect(result.current.neverConnectedNotFound).toBe(false);
       expect(result.current.isTerminal).toBe(false);
     });
+  });
+
+  // #199: every stream callback re-checks the page lifecycle before mutating
+  // status state. A backend stream that outlives its session must not leak
+  // phases, terminal flags, errors, reconnect churn or not_found latches
+  // into the successor session's UI (FedRAMP AC-12 — fenced session state).
+  it("IT-CONSOLE-STATUS-030: stream callbacks arriving after the lifecycle went stale change nothing", async () => {
+    let current = true;
+    const lifecycle = { generation: 4, isCurrent: () => current, invalidate: vi.fn() };
+    const provider = { getToken: vi.fn(async () => "token") };
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(AuthContext.Provider, {
+        value: { provider, user: null, isLoading: false, error: null, lifecycle },
+      }, children);
+
+    // Deliver a phase while the session is current, keeping the stream open.
+    let captured: RRStatusOpts | undefined;
+    mockSubscribe.mockImplementationOnce(async (_rrId, opts) => {
+      captured = opts;
+      opts.onPhaseChange("Investigating", {});
+      await new Promise(() => {});
+    });
+    const { result } = renderHook(() => useRRStatus("rr-live"), { wrapper });
+    await waitFor(() => expect(result.current.statusConnection).toBe("connected"));
+
+    // The host replaces the provider; the still-open stream keeps emitting.
+    current = false;
+    await act(async () => {
+      captured?.onPhaseChange("Verifying", {});
+      captured?.onTerminal?.("Completed");
+      captured?.onError(new Error("late failure"));
+      captured?.onReconnecting?.(2);
+      captured?.onNotFound?.();
+    });
+
+    // Every late event was fenced: no successor-session state mutated.
+    expect(result.current.statusPhase).toBe("Investigating");
+    expect(result.current.isTerminal).toBe(false);
+    expect(result.current.statusConnection).toBe("connected");
+    expect(result.current.neverConnectedNotFound).toBe(false);
   });
 });

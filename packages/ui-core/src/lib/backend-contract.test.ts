@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CONSOLE_CONTRACT_PATH,
+  BackendContractUnavailableError,
   isValidBackendIncarnation,
   readBackendIncarnation,
 } from "./backend-contract";
@@ -71,5 +72,30 @@ describe("backend incarnation contract", () => {
     await assertion;
     expect((fetchFn.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true);
     vi.useRealTimers();
+  });
+
+  // #199: residual transport arms — a genuine transport failure is wrapped
+  // into the contract error type, an upstream contract error is rethrown
+  // verbatim, and a JSON body that is not an object never reaches pattern
+  // validation (fail-closed backend lifecycle check, AC-12/SA-11).
+  it("UT-CONSOLE-199-BC-01: wraps a generic transport failure as a contract-unavailable error", async () => {
+    await expect(readBackendIncarnation({
+      fetchFn: vi.fn().mockRejectedValue(new TypeError("fetch failed")),
+    })).rejects.toThrow(BackendContractUnavailableError);
+  });
+
+  it("UT-CONSOLE-199-BC-02: rethrows an upstream contract error without re-wrapping it", async () => {
+    const upstream = new BackendContractUnavailableError("upstream contract read refused");
+    // Identity, not message: a re-wrap that preserved the message must fail.
+    const thrown = await readBackendIncarnation({
+      fetchFn: vi.fn().mockRejectedValue(upstream),
+    }).then(() => undefined, (error: unknown) => error);
+    expect(thrown).toBe(upstream);
+  });
+
+  it("UT-CONSOLE-199-BC-03: a JSON body that is not a record is rejected as an invalid incarnation", async () => {
+    await expect(readBackendIncarnation({
+      fetchFn: vi.fn().mockResolvedValue(new Response(JSON.stringify("process-2026-11-06"), { status: 200 })),
+    })).rejects.toThrow(/invalid incarnation/);
   });
 });

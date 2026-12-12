@@ -315,3 +315,67 @@ describe("UT-CONSOLE-313-BUDGET: whole-call deadline covers the error-body read"
     expect(outcome.message).toBe("Managed-resource read timed out.");
   });
 });
+
+// #199 — UT-CONSOLE-199-RES: branch arms the #172 suite leaves unexercised.
+// Control objectives: fail-closed input validation on every scope, resource
+// and freshness shape (ASVS V5), error honesty (only a string server message
+// is surfaced; anything else gets the safe fallback prose) and AC-6 label
+// preservation (partial/stale survive item-less pages instead of
+// downgrading to empty).
+describe("UT-CONSOLE-199-RES: scope, error-prose and degradation arms", () => {
+  it("#199 fails closed on each malformed scope, resource and freshness shape", async () => {
+    const bodies = [
+      contractPage({ items: [contractResource({ scope: "not-an-object" })] }),
+      contractPage({ items: [contractResource({ scope: { included: true, resource_label: "true", namespace_label: "maybe", source: "none", cluster_scoped: false } })] }),
+      contractPage({ items: [contractResource({ scope: { included: true, resource_label: "true", namespace_label: "true", source: "none", cluster_scoped: "false" } })] }),
+      contractPage({ items: [contractResource({ group: 7 })] }),
+      contractPage({ freshness: "not-an-object" }),
+      contractPage({ freshness: { state: "fresh", as_of: "not-a-time" } }),
+    ];
+    for (const body of bodies) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, body));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("#199 surfaces only a string server error message, else the safe fallback prose", async () => {
+    const denied = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(403, null)) });
+    expect(denied.status).toBe("forbidden");
+    expect(denied.message).toBe("Access denied.");
+    const nonStringFields = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(403, { state: 7, message: 9 })) });
+    expect(nonStringFields.status).toBe("forbidden");
+    expect(nonStringFields.message).toBe("Access denied.");
+    const notFound = await readManagedResources({ kind: "detail", clusterId: "spoke-a", resourceId: "res-x" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(404, null)) });
+    expect(notFound.status).toBe("missing");
+    expect(notFound.message).toBe("Resource not found or out of scope.");
+    const degraded = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(503, null)) });
+    expect(degraded.status).toBe("unavailable");
+    expect(degraded.message).toBe("Managed-resource read unavailable.");
+    const crashed = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(500, null)) });
+    expect(crashed.status).toBe("unavailable");
+    expect(crashed.message).toBe("Managed-resource read returned HTTP 500.");
+  });
+
+  it("#199 keeps the partial and stale labels on pages that carry no items", async () => {
+    const partial = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state: "partial", completeness: "partial", items: [] }))) });
+    expect(partial.status).toBe("partial");
+    expect(partial.data?.kind === "list" && partial.data.resources).toEqual([]);
+    const stale = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state: "stale", items: [] }))) });
+    expect(stale.status).toBe("stale");
+    expect(stale.data?.kind === "list" && stale.data.resources).toEqual([]);
+  });
+
+  it("#199 falls back to the host's global fetch when none is injected", async () => {
+    const globalFetch = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    vi.stubGlobal("fetch", globalFetch);
+    try {
+      const outcome = await readManagedResources({ kind: "list", clusterId: "spoke-a" });
+      expect(outcome.status).toBe("ready");
+      expect(globalFetch).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

@@ -264,3 +264,121 @@ describe("UT-CONSOLE-313-BUDGET: whole-call deadline covers the error-body read"
     expect(outcome.message).toBe("Policy-scope read timed out.");
   });
 });
+
+// #199 — UT-CONSOLE-199-SCOPE: branch arms the #173 suite leaves unexercised.
+// Control objectives: fail-closed input validation on every item and
+// envelope shape (ASVS V5 — no partial renders), error honesty (only a
+// string server message is surfaced; anything else gets the safe fallback
+// prose), AC-6 label preservation (partial/stale survive item-less pages),
+// and bounded paging (the cursor is opaque, the limit clamped, neither
+// synthesized).
+describe("UT-CONSOLE-199-SCOPE: item, envelope and paging arms", () => {
+  it("#199 fails closed on each malformed item, policy, evaluation and freshness shape", async () => {
+    const evalTime = "2026-12-01T10:00:00Z";
+    const bodies = [
+      contractPage({ items: ["not-an-item"] }),
+      contractPage({ items: [policyScopeItem({ id: "" })] }),
+      contractPage({ items: [policyScopeItem({ id: 7 })] }),
+      contractPage({ items: [policyScopeItem({ inventoryLink: " " })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: ["not-a-policy"] })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ type: "other" })] })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ type: 9 })] })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ configMapName: " " })] })] }),
+      contractPage({ items: [policyScopeItem({ currentPolicies: [policyMetadata({ threshold: { value: 0.5, source: "runtime-config", kind: "other" } })] })] }),
+      contractPage({ items: [policyScopeItem({ historicalEvaluations: ["not-an-evaluation"] })] }),
+      contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: "not-a-time" }] })] }),
+      contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: evalTime, policyHash: 7 }] })] }),
+      contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: evalTime, decision: 7 }] })] }),
+      contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: evalTime, matchedRules: "denied" }] })] }),
+      contractPage({ freshness: "not-an-object" }),
+    ];
+    for (const body of bodies) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, body));
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("#199 renders absent optionals as absent and never fabricates them", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({
+      items: [
+        policyScopeItem({ currentPolicies: [policyMetadata({ threshold: undefined })], historicalEvaluations: undefined }),
+        policyScopeItem({
+          currentPolicies: [policyMetadata()],
+          historicalEvaluations: [{ source: "SignalProcessing", observedAt: "2026-12-01T10:00:00Z", policyHash: "", decision: "" }],
+        }),
+      ],
+      nextCursor: "",
+    })));
+    const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+    expect(outcome.status).toBe("ready");
+    expect(outcome.nextCursor).toBeUndefined();
+    const first = outcome.data?.items[0];
+    expect(first?.currentPolicies[0]?.threshold).toBeUndefined();
+    expect(first?.historicalEvaluations).toBeUndefined();
+    const second = outcome.data?.items[1]?.historicalEvaluations?.[0];
+    expect(second?.policyHash).toBeUndefined();
+    expect(second?.decision).toBeUndefined();
+    expect(second?.matchedRules).toEqual([]);
+  });
+
+  it("#199 forwards the opaque cursor and clamps the page limit to the contract bounds", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    await readPolicyScope({ clusterId: "spoke-a", cursor: "9", limit: 500 }, { fetchFn });
+    expect(fetchFn.mock.calls[0][0]).toBe(`${POLICY_SCOPE_PATH}?cluster_id=spoke-a&cursor=9&limit=100`);
+    await readPolicyScope({ clusterId: "spoke-a", limit: 0 }, { fetchFn });
+    expect(fetchFn.mock.calls[1][0]).toBe(`${POLICY_SCOPE_PATH}?cluster_id=spoke-a&limit=1`);
+  });
+
+  it("#199 surfaces only a string server error message, else the safe fallback prose", async () => {
+    const denied = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(403, null)) });
+    expect(denied.status).toBe("forbidden");
+    expect(denied.message).toBe("Access denied.");
+    const nonStringFields = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(403, { state: 7, message: 9 })) });
+    expect(nonStringFields.status).toBe("forbidden");
+    expect(nonStringFields.message).toBe("Access denied.");
+    const degraded = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(503, null)) });
+    expect(degraded.status).toBe("unavailable");
+    expect(degraded.message).toBe("Policy-scope read unavailable.");
+  });
+
+  it("#199 fails closed on envelope states and observation times outside the contract", async () => {
+    const bogusState = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state: "bogus" }))) });
+    expect(bogusState.status).toBe("unavailable");
+    const badObservedAt = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ observedAt: "not-a-time" }))) });
+    expect(badObservedAt.status).toBe("unavailable");
+  });
+
+  it("#199 keeps the partial and stale labels on pages that carry no items", async () => {
+    const partial = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state: "partial", completeness: "partial", items: [] }))) });
+    expect(partial.status).toBe("partial");
+    expect(partial.data?.items).toEqual([]);
+    const stale = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ state: "stale", items: [] }))) });
+    expect(stale.status).toBe("stale");
+    expect(stale.data?.items).toEqual([]);
+  });
+
+  it("#199 omits the Authorization header without a token provider or with an empty token", async () => {
+    const noProvider = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    const noProviderOutcome = await createPolicyScopeRead({ fetchImpl: noProvider })({ clusterId: "spoke-a" });
+    expect(noProviderOutcome.status).toBe("ready");
+    expect((noProvider.mock.calls[0][1] as RequestInit).headers).not.toHaveProperty("Authorization");
+    const emptyToken = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    const emptyTokenOutcome = await createPolicyScopeRead({ getToken: () => "", fetchImpl: emptyToken })({ clusterId: "spoke-a" });
+    expect(emptyTokenOutcome.status).toBe("ready");
+    expect((emptyToken.mock.calls[0][1] as RequestInit).headers).not.toHaveProperty("Authorization");
+  });
+
+  it("#199 falls back to the host's global fetch when none is injected", async () => {
+    const globalFetch = vi.fn().mockResolvedValue(jsonResponse(200, contractPage()));
+    vi.stubGlobal("fetch", globalFetch);
+    try {
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" });
+      expect(outcome.status).toBe("ready");
+      expect(globalFetch).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

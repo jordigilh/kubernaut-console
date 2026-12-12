@@ -90,7 +90,8 @@ done
 # analysisJSON emits confidence 0 and the AA marks "Low confidence
 # workflow, requires human review".
 for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
-  console_e2e_approval console_e2e_approval_decline console_e2e_full_remediation console_e2e_lifecycle \
+  console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
+  console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
   console_e2e_audit_lifecycle; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
@@ -333,6 +334,24 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_audit_lifecycle \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_decline \
   "$(fixture_ns console-e2e-approval-2)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+# #225/#301 approvals-review: the independent second-operator RAR journeys
+# run on their own statefulset-pvc fixtures. Without selectors every
+# approvals-review conversation falls to the default registry, which serves
+# a memory-eater RCA with an EMPTY summary — and the default registry's RCA
+# is not routed through the AF interactive chain, so no decision card ever
+# renders and waitForInvestigationSummaryOrFailure can never pass (issue #309 class 1:
+# runs 48805765991 and 48844115615, both modes, browser error-context shows
+# exactly the default-registry bubble with summary ""). Same kv-store chain
+# as the sibling approval fixtures — #301 created fixtures.list entries but
+# these two selectors were missed.
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approvals_review \
+  "$(fixture_ns console-e2e-approvals-review)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approvals_review_2 \
+  "$(fixture_ns console-e2e-approvals-review-2)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_dismiss \
