@@ -19,13 +19,14 @@
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 import { wireResource, type ManagedResourceRecord } from "./resources-read";
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./api/client";
 
 export const POLICY_SCOPE_PATH = "/api/v1/console/policies/scope";
 
 // Compile-time pin: the exported path literal must exist verbatim in the
-// generated OAS contract (oas/apifrontend-v1.yaml).
-const PATH: ConsoleGetPath = POLICY_SCOPE_PATH;
+// generated OAS contract (oas/apifrontend-v1.yaml); a renamed upstream route
+// fails the build here.
+const PATH = POLICY_SCOPE_PATH satisfies ConsoleGetPath;
 
 /** Server-emitted projection states (OpenAPI ConsoleReadState). */
 type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
@@ -221,7 +222,7 @@ export async function readPolicyScope(
   // hub (DD-AF-022 v2): the parameter is omitted entirely, never sent as an
   // empty value. Key order preserves the contract's canonical
   // cluster_id, cursor, limit ordering on the wire.
-  const query: Record<string, string | number> = {};
+  const query: ConsoleGetQuery<typeof PATH> = {};
   if (request.clusterId !== undefined && request.clusterId !== "") query.cluster_id = request.clusterId;
   if (request.cursor !== undefined) query.cursor = request.cursor;
   if (request.limit !== undefined) query.limit = Math.min(Math.max(1, request.limit), MAX_LIMIT);

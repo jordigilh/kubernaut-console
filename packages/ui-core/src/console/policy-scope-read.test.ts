@@ -9,6 +9,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { POLICY_SCOPE_PATH, readPolicyScope, createPolicyScopeRead } from "./policy-scope-read";
+import type { FetchFn } from "../providers/config";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -245,5 +246,21 @@ describe("UT-CONSOLE-173-012: remaining fail-closed branches", () => {
     expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: badSource })).status).toBe("unavailable");
     const longRule = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-01T10:00:00Z", matchedRules: ["x".repeat(129)] }] })] })));
     expect((await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn: longRule })).status).toBe("unavailable");
+  });
+});
+
+describe("UT-CONSOLE-313-BUDGET: whole-call deadline covers the error-body read", () => {
+  it("maps a 403 whose body stalls past the budget to the honest timeout, not a denial", async () => {
+    // Ratified invariant (console#313 migration): the generated-client call —
+    // transport plus any client-side error-body consumption — sits inside the
+    // adapter's single deadline race. Previously the error-body read was a
+    // separate raced-but-swallowed step, so a stalled 403 body still mapped
+    // to forbidden; the honest behavior for a body that never arrives within
+    // the budget is the timeout.
+    const hanging = { status: 403, json: () => new Promise<unknown>(() => { /* never */ }) } as unknown as Response;
+    const fetchFn = vi.fn(() => Promise.resolve(hanging)) as unknown as FetchFn;
+    const outcome = await readPolicyScope({ kind: "list" }, { fetchFn, timeoutMs: 5 });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.message).toBe("Policy-scope read timed out.");
   });
 });

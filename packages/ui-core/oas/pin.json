@@ -3,6 +3,6 @@
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
   "commit": "1786264cbbec073448f7eae1db9b206bf8ce1162",
   "branch": "refactor/2825-console-api-consolidation",
-  "upstream": "jubernaut PR #2826 (closes #2825); re-pin to the merge commit SHA before merging this PR",
+  "upstream": "kubernaut PR #2826 (closes #2825); re-pin to the merge commit SHA before merging this PR",
   "fetched": "2026-12-11"
 }

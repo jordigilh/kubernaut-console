@@ -83,6 +83,18 @@ describe("UT-CONSOLE-313-002: SI-10 query parameter presence semantics (ratified
     await consoleApiGet(client, "/api/v1/console/policies/scope", { params: { query: { cursor: "v1:12" } } });
     expect((fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe("/api/v1/console/policies/scope?cursor=v1%3A12");
   });
+
+  it("pins the generated serializer's percent-encoding of spaces (accepted delta from the URLSearchParams era)", async () => {
+    // The hand-rolled adapters built queries with URLSearchParams (space ->
+    // '+'); the generated client's serializer percent-encodes reserved
+    // characters per RFC 3986 (space -> %20). Both decode identically on
+    // standard servers; this pins the new wire form deliberately so the
+    // encoder change is a documented contract, not drift.
+    const fetchImpl = vi.fn(() => Promise.resolve(jsonResponse(200, {}))) as unknown as FetchFn;
+    const client = createConsoleApiClient({ fetchImpl });
+    await consoleApiGet(client, "/api/v1/console/policies/scope", { params: { query: { cursor: "v1 42" } } });
+    expect((fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe("/api/v1/console/policies/scope?cursor=v1%2042");
+  });
 });
 
 describe("UT-CONSOLE-313-003: AU-3 error-body correlation and strict-read preservation", () => {

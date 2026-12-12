@@ -12,11 +12,11 @@
 // as unavailable rather than "correlation not found".
 
 import type { AuditEventRecord, AuditListRead } from "./audit-screen";
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./api/client";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).
-const AUDIT_LIFECYCLE_PATH: ConsoleGetPath = "/api/v1/console/audit/lifecycle";
+const AUDIT_LIFECYCLE_PATH = "/api/v1/console/audit/lifecycle" satisfies ConsoleGetPath;
 
 export interface AuditLifecycleAdapter {
   /** Read one bounded page of the lifecycle for an exact correlation ID. */
@@ -190,7 +190,7 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
       // contract's canonical correlation_id, limit, cursor ordering; the
       // client omits nothing and never sends an empty value.
       const limit = options?.limit !== undefined && Number.isInteger(options.limit) && options.limit >= 1 && options.limit <= 200 ? options.limit : 50;
-      const query: Record<string, string | number> = { correlation_id: correlationId, limit };
+      const query: ConsoleGetQuery<typeof AUDIT_LIFECYCLE_PATH> = { correlation_id: correlationId, limit };
       if (options?.cursor) query.cursor = options.cursor;
       const headers: Record<string, string> = { Accept: "application/json" };
       // Token acquisition sits inside the fail-closed boundary: a rejecting

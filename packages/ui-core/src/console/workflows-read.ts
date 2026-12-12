@@ -147,6 +147,19 @@ function errorResult(status: number, kind: "list" | "detail"): WorkflowListResul
 
 interface HttpWorkflowsReadAdapterOptions {
   fetchImpl?: typeof fetch;
+  /**
+   * Origin (or reverse-proxy path) prefix for the generated workflow-catalog
+   * routes. Option semantics CHANGED with the generated-client migration
+   * (console#313): the value is now a PREFIX, optionally ending in the
+   * canonical route path itself — "" (default) and "/proxy" route the
+   * canonical paths; "/api/v1/console/workflows" (the historical default
+   * form) and "/proxy/api/v1/console/workflows" are also accepted and their
+   * canonical suffix is recognized. A base with any OTHER suffix is treated
+   * as an origin prefix followed by the canonical routes; the old verbatim
+   * "baseUrl IS the list URL" semantics no longer exist, so a host that
+   * served the catalog at a custom non-canonical path must now front it
+   * with a proxy that maps the canonical routes.
+   */
   baseUrl?: string;
   /** Extra headers merged with the fixed Accept/credentials pair (host auth-seam injection point); the fixed headers always win. */
   headers?: Record<string, string>;
@@ -211,9 +224,10 @@ async function fetchJson(
 }
 
 /** Canonical generated route literals (DD-API-001, pinned OAS contract). */
-const WORKFLOWS_LIST_PATH: ConsoleGetPath = "/api/v1/console/workflows";
-const WORKFLOWS_DETAIL_PATH: ConsoleGetPath = "/api/v1/console/workflows/{workflowId}";
-const WORKFLOWS_CANONICAL_BASE = "/api/v1/console/workflows";
+const WORKFLOWS_LIST_PATH = "/api/v1/console/workflows" satisfies ConsoleGetPath;
+const WORKFLOWS_DETAIL_PATH = "/api/v1/console/workflows/{workflowId}" satisfies ConsoleGetPath;
+/** The canonical base is the list route literal itself. */
+const WORKFLOWS_CANONICAL_BASE: string = WORKFLOWS_LIST_PATH;
 
 /**
  * Resolve the origin prefix for the generated client from the adapter's

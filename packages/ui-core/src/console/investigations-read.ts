@@ -25,7 +25,7 @@
 //   grant fail closed forbidden — the honest rendering, no workaround.
 // - No retry, no cache, no fixture fallback inside this adapter.
 
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetParams } from "./api/client";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 
@@ -33,9 +33,9 @@ export const INVESTIGATIONS_CASES_PATH = "/api/v1/console/remediation-cases";
 
 // Generated path literals (DD-API-001): all three must exist verbatim in the
 // pinned OAS contract; a renamed upstream route fails the build here.
-const CASES_LIST_PATH: ConsoleGetPath = INVESTIGATIONS_CASES_PATH;
-const CASES_DETAIL_PATH: ConsoleGetPath = "/api/v1/console/remediation-cases/{rrID}";
-const CASES_WORKSPACE_PATH: ConsoleGetPath = "/api/v1/console/remediation-cases/{rrID}/workspace";
+const CASES_LIST_PATH = INVESTIGATIONS_CASES_PATH satisfies ConsoleGetPath;
+const CASES_DETAIL_PATH = "/api/v1/console/remediation-cases/{rrID}" satisfies ConsoleGetPath;
+const CASES_WORKSPACE_PATH = "/api/v1/console/remediation-cases/{rrID}/workspace" satisfies ConsoleGetPath;
 
 /** Upstream tracker for surfaces these reads still lack (related records). */
 export const INVESTIGATIONS_UPSTREAM_ISSUE = "kubernaut#2565/#2589 follow-ups";
@@ -418,10 +418,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
   const client = createConsoleApiClient({ fetchImpl: options.fetchImpl ?? globalThis.fetch.bind(globalThis), baseUrl: options.baseUrl ?? "" });
   const budget = Math.max(1, options.timeoutMs ?? DEFAULT_INVESTIGATIONS_TIMEOUT_MS);
 
-  /** Generated-route request: a typed path literal plus typed params. */
-  type RouteRequest = { path: ConsoleGetPath; params?: unknown };
-
-  async function send(route: RouteRequest, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | "timeout"> {
+  async function send<P extends ConsoleGetPath>(route: { path: P; params?: ConsoleGetParams<P> }, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | "timeout"> {
     const startedAt = Date.now();
     let token = "";
     if (getToken) {

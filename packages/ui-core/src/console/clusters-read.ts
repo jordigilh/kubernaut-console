@@ -27,8 +27,8 @@ export const CLUSTERS_LIST_PATH = "/api/v1/console/clusters";
 
 // Generated path literals (DD-API-001): both must exist verbatim in the
 // pinned OAS contract; a renamed upstream route fails the build here.
-const LIST_PATH: ConsoleGetPath = CLUSTERS_LIST_PATH;
-const CLUSTERS_DETAIL_PATH: ConsoleGetPath = "/api/v1/console/clusters/{clusterID}";
+const LIST_PATH = CLUSTERS_LIST_PATH satisfies ConsoleGetPath;
+const CLUSTERS_DETAIL_PATH = "/api/v1/console/clusters/{clusterID}" satisfies ConsoleGetPath;
 
 export type FleetClustersRequest = { kind: "list" } | { kind: "detail"; clusterId: string };
 

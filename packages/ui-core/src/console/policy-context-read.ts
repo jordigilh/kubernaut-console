@@ -24,7 +24,7 @@ export const POLICY_CONTEXT_PATH = "/api/v1/console/policies/context";
 // Compile-time pin: the exported path literal must exist verbatim in the
 // generated OAS contract (oas/apifrontend-v1.yaml); a renamed upstream route
 // fails the build here, not at runtime.
-const PATH: ConsoleGetPath = POLICY_CONTEXT_PATH;
+const PATH = POLICY_CONTEXT_PATH satisfies ConsoleGetPath;
 
 /** Server-emitted projection states (OpenAPI ConsoleReadState). */
 type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";

@@ -26,14 +26,14 @@
 
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./api/client";
 
 export const MANAGED_RESOURCES_PATH = "/api/v1/console/inventory/managed-resources";
 
 // Generated path literals (DD-API-001): both must exist verbatim in the
 // pinned OAS contract; a renamed upstream route fails the build here.
-const LIST_PATH: ConsoleGetPath = MANAGED_RESOURCES_PATH;
-const DETAIL_PATH: ConsoleGetPath = "/api/v1/console/inventory/managed-resources/{resourceID}";
+const LIST_PATH = MANAGED_RESOURCES_PATH satisfies ConsoleGetPath;
+const DETAIL_PATH = "/api/v1/console/inventory/managed-resources/{resourceID}" satisfies ConsoleGetPath;
 
 /** Server-emitted projection states (OpenAPI ConsoleReadState). */
 type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
@@ -183,8 +183,8 @@ function outcome(status: ReadStatus, message?: string, data?: ResourcesReadData,
 }
 
 /** Generated, schema-typed query record (SI-10): absent keys stay absent. */
-function listQueryRecord(request: { clusterId?: string; cursor?: string; limit?: number }): Record<string, string | number> {
-  const query: Record<string, string | number> = {};
+function listQueryRecord(request: { clusterId?: string; cursor?: string; limit?: number }): ConsoleGetQuery<typeof LIST_PATH> {
+  const query: ConsoleGetQuery<typeof LIST_PATH> = {};
   // Absent or empty clusterId is the hub (DD-AF-022 v2): the parameter is
   // omitted entirely, never sent as an empty value — the ratifiied D2
   // contract makes a supplied-but-empty value a 400.

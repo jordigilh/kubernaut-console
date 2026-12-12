@@ -10,6 +10,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MANAGED_RESOURCES_PATH, readManagedResources, createManagedResourcesRead, wireResource } from "./resources-read";
+import type { FetchFn } from "../providers/config";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -298,5 +299,19 @@ describe("UT-CONSOLE-172-014: remaining fail-closed branches", () => {
     const outcome = await read({ kind: "list", clusterId: "spoke-a" });
     expect(outcome.status).toBe("ready");
     expect(fetchImpl.mock.calls[0][0]).toBe(`/proxy${MANAGED_RESOURCES_PATH}?cluster_id=spoke-a`);
+  });
+});
+
+describe("UT-CONSOLE-313-BUDGET: whole-call deadline covers the error-body read", () => {
+  it("maps a 503 whose body stalls past the budget to the honest timeout, not the fallback message", async () => {
+    // Ratified invariant (console#313 migration): the generated-client call
+    // sits inside the adapter's single deadline race; a stalled error body
+    // resolves as the honest timeout (previously it mapped to the status
+    // with the body swallowed).
+    const hanging = { status: 503, json: () => new Promise<unknown>(() => { /* never */ }) } as unknown as Response;
+    const fetchFn = vi.fn(() => Promise.resolve(hanging)) as unknown as FetchFn;
+    const outcome = await readManagedResources({ kind: "list" }, { fetchFn, timeoutMs: 5 });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.message).toBe("Managed-resource read timed out.");
   });
 });
