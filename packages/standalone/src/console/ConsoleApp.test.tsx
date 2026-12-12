@@ -1018,6 +1018,35 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(/Not live-ready/i)).not.toBeInTheDocument();
   });
+
+  it("issues and renders no executions read while fenced for auth; recovery re-reads (#319)", async () => {
+    const readList = vi.fn(async () => ({
+      status: "ready" as const,
+      rows: [{ id: "we-live-1", namespace: "kubernaut-system", workflow: { workflowId: "wf-1", workflowName: "w", actionType: "a", version: "1" }, target: { resource: "Deployment/apps/api" } }],
+      provenance: { source: "workflow-execution", observedAt: "2026-12-11T12:00:00Z" },
+      hasMore: false,
+    }));
+    const readExecution = vi.fn(async () => ({ status: "ready" as const }));
+    const readVerification = vi.fn(async () => ({ status: "ready" as const }));
+    window.history.replaceState(null, "", "/executions");
+    const view = render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} executionsRead={{ readList, readExecution, readVerification } as never} />);
+    await waitFor(() => expect(readList).toHaveBeenCalledTimes(1));
+
+    // The auth fence withdraws the executions reader like every other
+    // host-injected live source: the remounted page renders the honest
+    // not-live-ready state and no read issues.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(authFenced)} executionsRead={{ readList, readExecution, readVerification } as never} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(readList).toHaveBeenCalledTimes(1);
+    expect(readExecution).toHaveBeenCalledTimes(0);
+    await waitFor(() => expect(screen.getByText(/Not live-ready/i)).toBeInTheDocument());
+    expect(screen.queryByText("we-live-1")).not.toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+
+    // Verified recovery (new generation): a fresh read fires.
+    view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active("gen-2"))} executionsRead={{ readList, readExecution, readVerification } as never} />);
+    await waitFor(() => expect(readList).toHaveBeenCalledTimes(2));
+  });
 });
 
 describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition tile", () => {
