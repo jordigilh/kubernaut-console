@@ -289,11 +289,13 @@ export interface paths {
         /**
          * List sanitized managed-resource inventory
          * @description Returns bounded, cursor-paginated managed-resource identity metadata.
-         *     `local` reads project the hub; non-local lists dispatch to the FMC
+         *     Hub inventory is selected by OMITTING the cluster_id parameter
+         *     (supplied-but-empty is rejected with 400, #2825 ratified contract);
+         *     non-local lists dispatch to the FMC
          *     inventory endpoint (`fleet.fmc.endpoint`), gated by the non-local
          *     namespace-list SAR (a denial returns `403 forbidden` state-only), and
          *     fail closed state-only `unavailable` when that endpoint is not
-         *     configured — they never fall back to the local reader.
+         *     configured — they never fall back to the hub reader.
          */
         get: operations["listConsoleManagedResources"];
         put?: never;
@@ -727,13 +729,17 @@ export interface components {
             jsonrpc: "2.0";
             id?: string | number;
             method: string;
-            params?: Record<string, never>;
+            params?: {
+                [key: string]: unknown;
+            };
         };
         JsonRpcResponse: {
             /** @constant */
             jsonrpc: "2.0";
             id?: string | number;
-            result?: Record<string, never>;
+            result?: {
+                [key: string]: unknown;
+            };
             error?: {
                 code?: number;
                 message?: string;
@@ -816,6 +822,14 @@ export interface components {
             /** @description Any event on the returned page is under legal hold */
             has_legal_hold: boolean;
         };
+        /**
+         * @description Opaque server-issued forward continuation token — the bare decimal
+         *     next-page offset (e.g. "50"). Pass a previous page's next_cursor
+         *     back unchanged; tokens are never prefixed (console#315 CodeRabbit
+         *     finding 3).
+         * @example 50
+         */
+        AuditLifecycleCursor: string;
         AuditLifecyclePaging: {
             /** @description Total events matching the correlation query */
             total: number;
@@ -825,8 +839,7 @@ export interface components {
             offset: number;
             /** @description More pages exist beyond this one */
             has_more: boolean;
-            /** @description Opaque forward continuation token; empty on the last page */
-            next_cursor?: string;
+            next_cursor?: components["schemas"]["AuditLifecycleCursor"];
         };
         AuditLifecyclePage: {
             /** @constant */
@@ -1468,11 +1481,16 @@ export interface components {
             /** @description Opaque continuation token present when more records remain */
             nextCursor?: string;
         };
+        /**
+         * @description The HTTP 200 body always carries the stored workflow record: the
+         *     only success path sets it, and absent records are the separate 404
+         *     state envelope (console#315 CodeRabbit finding 2).
+         */
         WorkflowDetailPage: {
             state: components["schemas"]["ConsoleReadState"];
             /** Format: date-time */
             observedAt: string;
-            workflow?: components["schemas"]["WorkflowDetail"];
+            workflow: components["schemas"]["WorkflowDetail"];
         };
         PolicyMetadata: {
             /** @enum {string} */
@@ -1561,7 +1579,7 @@ export interface components {
             freshness: components["schemas"]["ConsoleFreshness"];
             /** @enum {string} */
             completeness: "complete" | "partial";
-            engines: components["schemas"]["PolicyEngineContext"][];
+            engines: components["schemas"]["PolicyEngineContext"][] & (unknown & unknown);
         };
         /**
          * @description Bounded freshness metadata for the completed backend read. This is not
@@ -2376,8 +2394,8 @@ export interface operations {
                 correlation_id: string;
                 /** @description Bounded event page size; defaults to 50 and cannot exceed 200 */
                 limit?: number;
-                /** @description Opaque forward continuation token returned by a previous page */
-                cursor?: string;
+                /** @description Opaque forward continuation token returned by a previous page; pass a previous page's next_cursor back unchanged */
+                cursor?: components["schemas"]["AuditLifecycleCursor"];
             };
             header?: never;
             path?: never;
