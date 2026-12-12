@@ -73,7 +73,11 @@ const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[
 /** Server-issued continuation tokens (pinned OAS pattern, v1:<offset>). */
 const CURSOR_PATTERN = /^v1:[1-9][0-9]*$/;
 
-/** WorkflowExecution names are RFC 1123 DNS subdomains (max 253 chars). */
+/** WorkflowExecution names are RFC 1123 DNS subdomains (max 253 chars).
+ * Deliberately tighter than the OAS path-param pattern (^[a-z0-9._-]+$):
+ * the CRD's DNS-subdomain name grammar is the authoritative identity — a
+ * reference matching the OAS pattern but not the CRD grammar (e.g. with
+ * '_' or a leading '-') cannot resolve and fails closed as missing. */
 const EXECUTION_ID_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
 const EXECUTION_ID_MAX_LENGTH = 253;
 
@@ -326,7 +330,10 @@ function dataStatus(state: ConsoleWireState): ReadStatus {
 function workflowRef(value: unknown): ExecutionWorkflowRef | null {
   if (!isRecord(value)) return null;
   if (
+    // workflow_id is the only ref field with a pinned minLength: 1 — an
+    // empty served catalog id is a contract violation, never a blank chip.
     typeof value.workflow_id !== "string"
+    || value.workflow_id.length === 0
     || typeof value.workflow_name !== "string"
     || typeof value.action_type !== "string"
     || typeof value.version !== "string"
@@ -484,8 +491,13 @@ function wireVerification(value: unknown, requestedId: string): ExecutionVerific
   if (!isRecord(value)) return null;
   // Exact-identity binding on the record's execution id, within the bound.
   if (typeof value.execution_id !== "string" || value.execution_id !== requestedId) return null;
-  // correlation_id is schema-required within the pinned bound.
-  const correlationId = boundedString(value.correlation_id, CORRELATION_ID_MAX_LENGTH);
+  // correlation_id is schema-required (a present string; EMPTY is legal —
+  // the spec carries no minLength here, unlike execution_id) within the
+  // pinned bound.
+  const correlationId =
+    typeof value.correlation_id === "string" && value.correlation_id.length <= CORRELATION_ID_MAX_LENGTH
+      ? value.correlation_id
+      : undefined;
   if (correlationId === undefined) return null;
   if (!isRecord(value.lifecycle)) return null;
   const lifecyclePhase = value.lifecycle.phase;
@@ -748,8 +760,11 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     }
     if (envelope.state === "empty" && rows.length > 0) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
     // A confirmed-empty first page (offset 0, no skipped records, per the
-    // operation contract) cannot honestly claim more pages exist.
+    // operation contract) cannot honestly claim more pages exist, and an
+    // empty state answering a CURSOR is page drift (state success per the
+    // contract) — never a re-confirmed empty continuation.
     if (envelope.state === "empty" && paging.has_more) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
+    if (envelope.state === "empty" && request.cursor !== undefined) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
     if (envelope.state === "empty") {
       return { status: "empty", rows, provenance: { source: "workflow-execution", observedAt: envelope.observedAt }, limit: paging.limit, hasMore: false };
     }

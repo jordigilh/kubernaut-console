@@ -240,6 +240,7 @@ describe("UT-CONSOLE-319-101: list wire mapping", () => {
     ["next_cursor at the excluded v1:0 form", { paging: { limit: 100, has_more: true, next_cursor: "v1:0" } }],
     ["empty page claiming more pages exist", { state: "empty", executions: [], paging: { limit: 100, has_more: true, next_cursor: "v1:3" } }],
     ["row id beyond the pinned 253-char bound", { executions: [{ id: "a".repeat(254), namespace: "n", workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
+    ["empty workflow_id (pinned minLength 1)", { executions: [{ id: "we-x", namespace: "n", workflow: { workflow_id: "", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
     ["namespace beyond the pinned 63-char bound", { executions: [{ id: "we-x", namespace: "n".repeat(64), workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
     ["correlation_id beyond the pinned bound", { executions: [{ id: "we-x", namespace: "n", correlation_id: "c".repeat(254), workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
     ["malformed row id", { executions: [{ id: "", namespace: "n", workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
@@ -505,6 +506,20 @@ describe("UT-CONSOLE-319-106: deadline honesty (whole-call budget, Symbol sentin
     const list = await makeRead(fetchImpl).readList();
     expect(list.status).toBe("unavailable");
     expect(list.message).toBe("The execution-history read returned an invalid response.");
+  });
+
+  it("an empty state answering a cursor is page drift (state success per the contract), never a re-confirmed empty — fail closed", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", executions: [], paging: { limit: 2, has_more: false } })));
+    const result = await makeRead(fetchImpl).readList({ cursor: "v1:3" });
+    expect(result.status).toBe("unavailable");
+    expect(result.rows).toBeUndefined();
+  });
+
+  it("a contract-legal empty correlation_id on the verification record is accepted verbatim", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, verificationEnvelope({ verification: { ...verificationEnvelope().verification, correlation_id: "" } })));
+    const result = await makeRead(fetchImpl).readVerification("we-abc-123");
+    expect(result.status).toBe("ready");
+    expect(result.verification?.correlationId).toBe("");
   });
 
   it("an unhandled status (5xx-class transport answers) keeps the honest HTTP-labelled unavailable with server message when present", async () => {

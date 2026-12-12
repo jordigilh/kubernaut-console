@@ -314,8 +314,17 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open execution we-abc-123" }));
     expect(navigate).toHaveBeenCalledWith("/executions/we-abc-123?workflowId=wf-hash-1");
   });
-});
+  it("a URL-driven scope change re-syncs the applied filter from the address (no ghost scope under a mismatched URL)", async () => {
+    const readList = vi.fn().mockResolvedValue(readyList());
+    const view = render(<ExecutionsPage route={{ ...listRoute, query: { workflowId: "wf-a" } }} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    await waitFor(() => expect(readList).toHaveBeenLastCalledWith({ workflowId: "wf-a" }));
+    // Externally driven navigation (URL edit/history jump) to the unfiltered list.
+    view.rerender(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    await waitFor(() => expect(readList).toHaveBeenLastCalledWith(undefined));
+    expect(screen.queryByText(/Scoped to workflow id/)).toBeNull();
+  });
 
+});
 describe("UT-CONSOLE-319-204: host fallback and auth-lifecycle fence", () => {
   it("without a host read the honest not-live-ready state renders and no read issues", () => {
     render(<ExecutionsPage route={listRoute} navigate={vi.fn()} />);

@@ -118,6 +118,20 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
   /** The workflowId currently scoping the list (applied filter, trimmed; empty = unfiltered). */
   const [appliedFilter, setAppliedFilter] = useState((route.query.workflowId ?? "").trim() || undefined);
 
+  // URL-driven inbound sync: the filter rides the address (drill-in links
+  // carry it, Back restores it), so an externally driven navigation — a
+  // URL edit or a history jump to a differently-scoped list — must not
+  // keep serving a stale scope under a mismatched URL. The effect keys on
+  // the route's query value; the local Apply/Clear flow deliberately does
+  // not write the URL, and it never changes route.query, so this effect
+  // cannot fight the local flow — it only corrects the scope when the URL
+  // itself changed under the mounted page.
+  const routeWorkflowId = (route.query.workflowId ?? "").trim() || undefined;
+  useEffect(() => {
+    setAppliedFilter((current) => (current === routeWorkflowId ? current : routeWorkflowId));
+    setFilterDraft((current) => (current === (routeWorkflowId ?? "") ? current : routeWorkflowId ?? ""));
+  }, [routeWorkflowId]);
+
   useEffect(() => {
     if (!readExecutions) return;
     let cancelled = false;
@@ -393,6 +407,9 @@ function Field({ label, value }: { label: string; value?: string }) {
  * unrepresentable scores stay explicitly absent, never coerced. */
 function ComponentScoreView({ label, score }: { label: string; score: { assessed: boolean; score?: number } }) {
   if (score.score !== undefined) {
+    // The "(not assessed)" arm is unreachable from the live adapter (a
+    // score paired with assessed:false fails the whole read closed); it is
+    // kept as presentation hardening for any future service-shaped input.
     return <p>{label}: {score.score} {score.assessed ? "(assessed)" : "(not assessed)"}</p>;
   }
   return <p>{label}: {score.assessed ? "Assessed; recorded value outside the published 0-1 range" : "Not assessed"}</p>;
