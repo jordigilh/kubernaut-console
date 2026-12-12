@@ -37,7 +37,11 @@ export function parsePin(pinJsonText) {
 export function readInstalledGeneratorVersion(packagesUiCoreDir) {
   try {
     const pkg = JSON.parse(readFileSync(join(packagesUiCoreDir, "node_modules/openapi-typescript/package.json"), "utf8"));
-    return typeof pkg?.version === "string" ? pkg.version : undefined;
+    // Empty/whitespace versions are as unresolvable as missing ones: gen:oas
+    // treats undefined as "refuse even under OAS_ALLOW_GENERATOR_DRIFT".
+    if (typeof pkg?.version !== "string") return undefined;
+    const version = pkg.version.trim();
+    return version === "" ? undefined : version;
   } catch {
     return undefined;
   }

@@ -205,6 +205,17 @@ describe("readInstalledGeneratorVersion (fail-closed install read)", () => {
     expect(readInstalledGeneratorVersion(join(tmpdir(), "surely-absent-dir"))).toBeUndefined();
   });
 
+  it("treats an empty or whitespace version as unresolvable (gen:oas must refuse even under the override)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gen-oas-blankver-"));
+    try {
+      mkdirSync(join(dir, "node_modules/openapi-typescript"), { recursive: true });
+      writeFileSync(join(dir, "node_modules/openapi-typescript/package.json"), JSON.stringify({ version: "   " }));
+      expect(readInstalledGeneratorVersion(dir)).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads the version from the real install", () => {
     expect(readInstalledGeneratorVersion(join(repoRoot, "packages/ui-core"))).toBe("7.13.0");
   });
