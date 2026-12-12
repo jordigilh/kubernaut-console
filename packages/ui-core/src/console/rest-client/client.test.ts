@@ -121,7 +121,9 @@ describe("UT-CONSOLE-313-003: AU-3 error-body correlation and strict-read preser
     const fetchImpl = vi.fn(() => Promise.resolve(new Response("<html>bad gateway", { status: 502 }))) as unknown as FetchFn;
     const client = createConsoleApiClient({ fetchImpl });
     const read = await consoleApiGet(client, "/api/v1/console/policies/context", {});
-    expect(typeof read.errorBody === "string" || read.errorBody === undefined).toBe(true);
+    // Exact raw text: a regression that discards or silently empties the
+    // error body must fail here, not slip through a loose typeof check.
+    expect(read.errorBody).toBe("<html>bad gateway");
   });
 
   it("keeps a non-ok status mappable when the native error-body read rejects (real Response)", async () => {
@@ -152,5 +154,60 @@ describe("IT-CONSOLE-313-004: FetchFn double compatibility (seam contract regres
     expect(read.response.status).toBe(403);
     // The json-only double's body stays observable through the error path.
     expect(read.errorBody).toEqual({ state: "forbidden", message: "denied" });
+  });
+});
+
+describe("UT-CONSOLE-313-005: explicit request policies and the middleware surface", () => {
+  it("preserves a caller's explicit redirect policy while stripping only the injected default", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(jsonResponse(200, {}))) as unknown as FetchFn;
+    const client = createConsoleApiClient({ fetchImpl });
+    // Explicit "error" survives (the fetch would reject a redirect instead of following it).
+    await client.GET("/api/v1/console/policies/context" as never, { redirect: "error" } as never);
+    const [, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect((init as Record<string, unknown>).redirect).toBe("error");
+    // The injected "follow" default is still stripped byte-faithfully.
+    await consoleApiGet(client, "/api/v1/console/policies/context", {});
+    const [, init2] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[1] as [string, RequestInit];
+    expect((init2 as Record<string, unknown>).redirect).toBeUndefined();
+  });
+
+  it("exposes headers on the request stand-in so an onRequest middleware can read them", async () => {
+    // CodeRabbit re-review finding: the package exports the raw client, so
+    // an onRequest middleware is part of the surface contract. The Request
+    // stand-in must answer request.headers.get(...) like a real Request.
+    let middlewareAccept: string | null = null;
+    const fetchImpl = vi.fn(() => Promise.resolve(jsonResponse(200, {}))) as unknown as FetchFn;
+    const client = createConsoleApiClient({ fetchImpl });
+    await client.GET("/api/v1/console/policies/context", {
+      headers: { Accept: "application/json" },
+      middleware: [
+        {
+          onRequest({ request }) {
+            middlewareAccept = request.headers.get("Accept");
+            return undefined;
+          },
+        },
+      ],
+    } as never);
+    expect(middlewareAccept).toBe("application/json");
+    // And the injected FetchFn still receives the canonical plain record.
+    const [, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(init.headers).toEqual({ Accept: "application/json" });
+  });
+
+  it("rejects a failed OK-body read instead of resolving empty-string success data", async () => {
+    // CodeRabbit re-review finding: the guarded text() fallback applies ONLY
+    // to non-ok responses. A 200 consumed through the raw client's text
+    // parser must surface a failed read as a rejection, never as data: "".
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("body read failed"));
+      },
+    });
+    const fetchImpl = vi.fn(() => Promise.resolve(new Response(body, { status: 200, headers: { "Content-Type": "text/plain" } }))) as unknown as FetchFn;
+    const client = createConsoleApiClient({ fetchImpl });
+    await expect(
+      client.GET("/api/v1/console/policies/context", { parseAs: "text" } as never),
+    ).rejects.toThrow();
   });
 });

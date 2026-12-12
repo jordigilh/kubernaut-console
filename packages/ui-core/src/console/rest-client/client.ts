@@ -78,25 +78,36 @@ class ConsoleApiRequest {
     // init.headers as a plain record with canonical casing and init free of
     // injected extras: normalize here, once, centrally. Header field names
     // are case-insensitive per RFC 9110; the canonical form is what the
-    // adapters have always sent, and the stripped extras equal the fetch
-    // defaults anyway.
+    // adapters have always sent. An EXPLICIT caller redirect policy
+    // ("error"/"manual") is preserved — only the injected "follow" default
+    // (which equals the fetch default anyway) is stripped.
     const headers = init?.headers;
     const rest: Record<string, unknown> = { ...(init ?? {}) };
-    delete rest.redirect;
-    // GET requests carry no body; stripping the injected `body: undefined`
-    // key keeps init byte-equivalent to the hand-rolled era. Non-GET methods
-    // keep their serialized body — the seam supports the generated client's
-    // full method surface (console reads are GET-only today; nothing must
-    // silently swallow a POST body).
+    if (rest.redirect === "follow") delete rest.redirect;
     const method = (init?.method as string) ?? "GET";
     if (method === "GET") delete rest.body;
+    let plainHeaders: Record<string, string> | undefined;
     if (headers instanceof Headers) {
-      const plain: Record<string, string> = {};
-      for (const [key, value] of headers.entries()) plain[canonicalHeaderName(key)] = value;
-      rest.headers = plain;
+      plainHeaders = {};
+      for (const [key, value] of headers.entries()) plainHeaders[canonicalHeaderName(key)] = value;
+      rest.headers = plainHeaders;
     }
     this.init = rest as RequestInit;
     this.method = method;
+    this.#headers = plainHeaders ?? ((headers as Record<string, string>) ?? {});
+  }
+  // openapi-fetch hands this stand-in to onRequest middlewares as the
+  // "request"; a middleware reading request.headers must not crash. Expose
+  // a Headers VIEW over the canonical record (built once, cached): .get()
+  // and .entries() work for readers, and the underlying record handed to
+  // the injected FetchFn stays plain.
+  #headers: Record<string, string>;
+  #headersView: Headers | undefined;
+  get headers(): Headers {
+    if (this.#headersView === undefined) {
+      this.#headersView = typeof Headers !== "undefined" ? new Headers(this.#headers) : (this.#headers as unknown as Headers);
+    }
+    return this.#headersView;
   }
 }
 
@@ -139,11 +150,16 @@ function withGuaranteedHeaders(response: unknown): unknown {
       }
       if (property === "text") {
         if ("text" in (target as object)) {
-          // Guard the native read: a mid-body transport failure on an error
-          // response must not reject the whole client call — the adapters'
-          // status-based fallback messages own that case, as they always
-          // have.
+          // Guard the native read ONLY for error responses: a mid-body
+          // transport failure on a NON-OK response must not reject the
+          // whole client call — the adapters' status-based fallback
+          // messages own that case, as they always have. An OK response
+          // keeps the native semantics (a failed success-body read
+          // rejects; callers consuming it must see the failure, never a
+          // bogus empty string as success data).
           const native = (Reflect.get(target, "text", target) as () => Promise<string>).bind(target);
+          const isOk = Boolean(Reflect.get(target, "ok", target));
+          if (isOk) return native;
           return async () => {
             try {
               return await native();

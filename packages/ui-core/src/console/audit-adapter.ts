@@ -220,11 +220,16 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
       }
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
-      const deadline = new Promise<"timeout">((resolve) => {
+      // Unique deadline sentinel: a token is an arbitrary string, so the
+      // race must never confuse a literal token value with deadline
+      // completion (a getToken() that resolves to the string "timeout" is a
+      // Bearer token, not the deadline firing).
+      const TIMEBOX = Symbol("audit-lifecycle-deadline");
+      const deadline = new Promise<typeof TIMEBOX>((resolve) => {
         timeoutId = setTimeout(() => {
           timedOut = true;
           controller.abort();
-          resolve("timeout");
+          resolve(TIMEBOX);
         }, budget);
       });
       try {
@@ -237,7 +242,7 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
         if (getToken) {
           try {
             const acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
-            if (acquired === "timeout" || timedOut) {
+            if (acquired === TIMEBOX || timedOut) {
               return unavailable("The audit lifecycle read timed out.");
             }
             token = acquired;
@@ -256,7 +261,7 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
           }),
           deadline,
         ]);
-        if (read === "timeout" || timedOut) {
+        if (read === TIMEBOX || timedOut) {
           return unavailable("The audit lifecycle read timed out.");
         }
         const { response, errorBody } = read;

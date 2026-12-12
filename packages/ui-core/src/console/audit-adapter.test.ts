@@ -345,3 +345,20 @@ describe("IT-CONSOLE-313-BUDGET-2: the total budget spans token and success body
     expect(read.message).toBe("The audit lifecycle read returned a non-JSON response.");
   });
 });
+
+describe("IT-CONSOLE-313-BUDGET-3: the deadline sentinel cannot collide with a token value", () => {
+  it("treats a getToken() that resolves to the literal string 'timeout' as a Bearer token, not deadline completion", async () => {
+    // CodeRabbit re-review finding: the race sentinel must be unique. A
+    // provider returning the string "timeout" is an ordinary (odd but legal)
+    // token; the read proceeds and issues the request with it as the Bearer
+    // value instead of fabricating a timeout outcome.
+    const page = apiPage();
+    const fetchImpl = vi.fn(async () => jsonResponse(page)) as unknown as typeof fetch;
+    const adapter = createAuditLifecycleAdapter({ getToken: () => "timeout", fetchImpl });
+    const read = await adapter.read("corr-1");
+    expect(read.status).toBe("ready");
+    const [url, init] = (fetchImpl as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/console/audit/lifecycle?correlation_id=corr-1&limit=50");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer timeout");
+  });
+});
