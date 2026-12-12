@@ -19,8 +19,14 @@
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 import { wireResource, type ManagedResourceRecord } from "./resources-read";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 
 export const POLICY_SCOPE_PATH = "/api/v1/console/policies/scope";
+
+// Compile-time pin: the exported path literal must exist verbatim in the
+// generated OAS contract (oas/apifrontend-v1.yaml); a renamed upstream route
+// fails the build here.
+const PATH = POLICY_SCOPE_PATH satisfies ConsoleGetPath;
 
 /** Server-emitted projection states (OpenAPI ConsoleReadState). */
 type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
@@ -210,13 +216,16 @@ export async function readPolicyScope(
   if (request.clusterId !== undefined && request.clusterId !== "" && request.clusterId.trim() === "") {
     return outcome("missing", "A cluster context is required for the policy-scope read.");
   }
-  const params = new URLSearchParams();
-  // Absent or empty clusterId is the hub (DD-AF-022 v2): the parameter is
-  // omitted entirely, never sent as an empty value.
-  if (request.clusterId !== undefined && request.clusterId !== "") params.set("cluster_id", request.clusterId);
-  if (request.cursor !== undefined) params.set("cursor", request.cursor);
-  if (request.limit !== undefined) params.set("limit", String(Math.min(Math.max(1, request.limit), MAX_LIMIT)));
-  const query = params.toString();
+  // Generated, schema-typed query surface (SI-10): absent keys stay absent —
+  // the generated client skips undefined values, and the ratified D2 contract
+  // makes a supplied-but-empty value a 400. Absent or empty clusterId is the
+  // hub (DD-AF-022 v2): the parameter is omitted entirely, never sent as an
+  // empty value. Key order preserves the contract's canonical
+  // cluster_id, cursor, limit ordering on the wire.
+  const query: ConsoleGetQuery<typeof PATH> = {};
+  if (request.clusterId !== undefined && request.clusterId !== "") query.cluster_id = request.clusterId;
+  if (request.cursor !== undefined) query.cursor = request.cursor;
+  if (request.limit !== undefined) query.limit = Math.min(Math.max(1, request.limit), MAX_LIMIT);
   const controller = new AbortController();
   const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_POLICY_SCOPE_TIMEOUT_MS);
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -229,12 +238,15 @@ export async function readPolicyScope(
       reject(timeoutError);
     }, timeoutMs);
   });
+  // Generated client (DD-API-001) over the pinned spec; the whole call is
+  // raced against the deadline and the 200 body is read strictly below.
+  const client = createConsoleApiClient({ fetchImpl: options.fetchFn });
   try {
-    let response: Response;
+    let read: { response: Response; errorBody: unknown };
     try {
-      response = await Promise.race([
-        (options.fetchFn ?? fetch)(query === "" ? POLICY_SCOPE_PATH : `${POLICY_SCOPE_PATH}?${query}`, {
-          method: "GET",
+      read = await Promise.race([
+        consoleApiGet(client, PATH, {
+          params: Object.keys(query).length > 0 ? { query } : undefined,
           headers: { Accept: "application/json" },
           credentials: "same-origin",
           cache: "no-store",
@@ -245,27 +257,19 @@ export async function readPolicyScope(
     } catch {
       return outcome("unavailable", timedOut ? "Policy-scope read timed out." : "Policy-scope read failed.");
     }
-    const readErrorBody = async (): Promise<unknown> => {
-      try {
-        return await Promise.race([response.json(), deadline]);
-      } catch {
-        return undefined;
-      }
-    };
+    const { response, errorBody } = read;
 
     if (response.status === 401) {
       return outcome("forbidden", "Authentication required.");
     }
     if (response.status === 403) {
-      const body = await readErrorBody();
-      return outcome("forbidden", errorState(body).message ?? "Access denied.");
+      return outcome("forbidden", errorState(errorBody).message ?? "Access denied.");
     }
     if (response.status === 400) {
       return outcome("unavailable", "The policy-scope read rejected the request.");
     }
     if (response.status === 503) {
-      const body = await readErrorBody();
-      return outcome("unavailable", errorState(body).message ?? "Policy-scope read unavailable.");
+      return outcome("unavailable", errorState(errorBody).message ?? "Policy-scope read unavailable.");
     }
     if (response.status !== 200) {
       return outcome("unavailable", `Policy-scope read returned HTTP ${response.status}.`);

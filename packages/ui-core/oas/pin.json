@@ -1,0 +1,8 @@
+{
+  "repo": "jordigilh/kubernaut",
+  "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
+  "commit": "773b4c9579d29c33e03fa3576bce09447732951f",
+  "branch": "main (merge of PR #2829 — OAS tightening with the 7 accepted console#315 review findings — on top of PR #2826)",
+  "upstream": "kubernaut PRs #2826 + #2829 merged 2026-12-12; single vendoring covering the ratified D1-D3 contract and the tightened schemas (AuditLifecycleCursor bare-decimal tokens, has_more-requires-next_cursor, exactly-one-engine, required workflow record on the detail 200, hub-omit wording, JsonRpc additionalProperties, 429 header optional)",
+  "fetched": "2026-12-12"
+}

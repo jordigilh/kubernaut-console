@@ -25,10 +25,17 @@
 //   grant fail closed forbidden — the honest rendering, no workaround.
 // - No retry, no cache, no fixture fallback inside this adapter.
 
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 
 export const INVESTIGATIONS_CASES_PATH = "/api/v1/console/remediation-cases";
+
+// Generated path literals (DD-API-001): all three must exist verbatim in the
+// pinned OAS contract; a renamed upstream route fails the build here.
+const CASES_LIST_PATH = INVESTIGATIONS_CASES_PATH satisfies ConsoleGetPath;
+const CASES_DETAIL_PATH = "/api/v1/console/remediation-cases/{rrID}" satisfies ConsoleGetPath;
+const CASES_WORKSPACE_PATH = "/api/v1/console/remediation-cases/{rrID}/workspace" satisfies ConsoleGetPath;
 
 /** Upstream tracker for surfaces these reads still lack (related records). */
 export const INVESTIGATIONS_UPSTREAM_ISSUE = "kubernaut#2565/#2589 follow-ups";
@@ -408,11 +415,16 @@ function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecor
  */
 export function createInvestigationsRead(options: InvestigationsReadFactoryOptions = {}) {
   const getToken = options.getToken;
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const baseUrl = options.baseUrl ?? "";
+  const client = createConsoleApiClient({ fetchImpl: options.fetchImpl ?? globalThis.fetch.bind(globalThis), baseUrl: options.baseUrl ?? "" });
   const budget = Math.max(1, options.timeoutMs ?? DEFAULT_INVESTIGATIONS_TIMEOUT_MS);
 
-  async function send(path: string, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | "timeout"> {
+  /** Discriminated generated-route request: each route reaches its own fully typed call. */
+  type CasesRoute =
+    | { route: "list"; cursor?: string }
+    | { route: "detail"; rrId: string }
+    | { route: "workspace"; rrId: string };
+
+  async function send(request: CasesRoute, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | "timeout"> {
     const startedAt = Date.now();
     let token = "";
     if (getToken) {
@@ -430,7 +442,8 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     // Race the transport AND the body parse against the deadline: an
     // injected dependency that ignores the abort signal, or a response whose
     // headers arrive but whose body stalls, still resolves the read as a
-    // timeout.
+    // timeout. The generated client never consumes an ok body (parseAs
+    // "stream"); non-ok bodies arrive pre-parsed via errorBody.
     const controller = new AbortController();
     const remaining = Math.max(1, budget - (Date.now() - startedAt));
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -444,22 +457,44 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     try {
       const headers: Record<string, string> = { Accept: "application/json" };
       if (token) headers.Authorization = `Bearer ${token}`;
-      const response = await Promise.race([
-        fetchImpl(`${baseUrl}${path}`, {
-          method: "GET",
-          headers,
-          credentials: "same-origin",
-          cache: "no-store",
-          signal: controller.signal,
-        }),
-        deadline,
-      ]);
-      if (response === "timeout") return "timeout";
+      // Each route reaches its own fully typed generated call — required path
+      // parameters are enforced by the seam's conditional arity.
+      const issued =
+        request.route === "list"
+          ? consoleApiGet(client, CASES_LIST_PATH, {
+              params: request.cursor !== undefined ? { query: { cursor: request.cursor } } : undefined,
+              headers,
+              credentials: "same-origin",
+              cache: "no-store",
+              signal: controller.signal,
+            })
+          : request.route === "detail"
+            ? consoleApiGet(client, CASES_DETAIL_PATH, {
+                params: { path: { rrID: request.rrId } },
+                headers,
+                credentials: "same-origin",
+                cache: "no-store",
+                signal: controller.signal,
+              })
+            : consoleApiGet(client, CASES_WORKSPACE_PATH, {
+                params: { path: { rrID: request.rrId } },
+                headers,
+                credentials: "same-origin",
+                cache: "no-store",
+                signal: controller.signal,
+              });
+      const read = await Promise.race([issued, deadline]);
+      if (read === "timeout") return "timeout";
+      const { response, errorBody } = read;
       let body: unknown = undefined;
-      try {
-        body = await Promise.race([response.json(), deadline]);
-      } catch {
-        body = undefined;
+      if (response.ok) {
+        try {
+          body = await Promise.race([response.json(), deadline]);
+        } catch {
+          body = undefined;
+        }
+      } else {
+        body = errorBody;
       }
       if (body === "timeout") return "timeout";
       return { ok: response.ok, status: response.status, body };
@@ -485,10 +520,10 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
 
   async function readList(request: { cursor?: string } = {}): Promise<InvestigationListRead> {
     const deadlineId = { timedOut: false };
-    const path = request.cursor !== undefined
-      ? `${INVESTIGATIONS_CASES_PATH}?cursor=${encodeURIComponent(request.cursor)}`
-      : INVESTIGATIONS_CASES_PATH;
-    const response = await send(path, deadlineId);
+    const response = await send(
+      request.cursor !== undefined ? { route: "list", cursor: request.cursor } : { route: "list" },
+      deadlineId,
+    );
     if (response === "timeout") return { status: "unavailable", message: "The recorded-investigations read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, false);
@@ -546,7 +581,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
       return { status: "missing", message: "The requested recorded case reference is malformed." };
     }
     const deadlineId = { timedOut: false };
-    const response = await send(`${INVESTIGATIONS_CASES_PATH}/${encodeURIComponent(id)}`, deadlineId);
+    const response = await send({ route: "detail", rrId: id }, deadlineId);
     if (response === "timeout") return { status: "unavailable", message: "The recorded-case read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, true);
@@ -584,7 +619,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
       return { status: "missing", message: "The requested recorded case reference is malformed." };
     }
     const deadlineId = { timedOut: false };
-    const response = await send(`${INVESTIGATIONS_CASES_PATH}/${encodeURIComponent(id)}/workspace`, deadlineId);
+    const response = await send({ route: "workspace", rrId: id }, deadlineId);
     if (response === "timeout") return { status: "unavailable", message: "The workspace-relationship read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, true);
