@@ -7,6 +7,14 @@
 # Base names must match the string literals wrapped in fixtureNamespace(...)
 # in the corresponding *.spec.ts file (see helpers.ts's fixtureNamespace doc
 # comment) — grep the spec files for `fixtureNamespace("` to cross-check.
+#
+# INVARIANT: every fixture namespace a live spec names in a CHAT MESSAGE must
+# also carry a keyword scenario selector (and a scenarios-entry confidence
+# override) in e2e/live/scripts/deploy-mock-llm.sh, enforced with count/shape
+# assertions in e2e/live/scripts/test-deploy-mock-llm.sh — a fixtures.list
+# entry without its selector sends that spec's conversations to the mock's
+# default registry, whose empty-summary RCA stalls the spec at its 300s
+# investigation wait (issue #309 class 1; #301 missed exactly this).
 console-e2e-approval|statefulset-pvc-failure
 console-e2e-approval-2|statefulset-pvc-failure
 console-e2e-approval-3|memory-eater

@@ -549,11 +549,29 @@ jobs:
         run: |
           set -euo pipefail
           image="localhost/${SERVICE}:${IMAGE_TAG}"
-          docker build --pull=false --platform linux/amd64 \
+          # Build-phase retry (issue #309 bonus finding): after
+          # kubernaut#2819 the from-source image builds got heavy and
+          # per-build failures land on random, non-overlapping services
+          # (runs 48780689465/48792408586 failed 5 then 2 different
+          # services on SHA d1c223b that had built cleanly hours earlier).
+          # Bounded to 3 attempts with a fixed 20s delay — deliberately
+          # retrying every non-zero exit, since the flake classes are
+          # indistinguishable from the log tail alone; the artifact
+          # verification below still proves the archive's integrity.
+          attempt=0
+          until docker build --pull=false --platform linux/amd64 \
             --build-arg GOFLAGS=-cover \
             --tag "${image}" \
             --file "kubernaut/${DOCKERFILE}" \
-            kubernaut
+            kubernaut; do
+            attempt=$((attempt + 1))
+            if (( attempt >= 3 )); then
+              echo "::error::docker build for ${SERVICE} failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+            echo "docker build for ${SERVICE} failed (attempt ${attempt}); retrying in 20s"
+            sleep 20
+          done
 
           mkdir -p artifact
           docker save --output "artifact/${SERVICE}.tar" "${image}"
@@ -617,18 +635,23 @@ jobs:
         run: |
           set -euo pipefail
           image="localhost/${SERVICE}:${IMAGE_TAG}"
+          # Build-phase retry (issue #309): same rationale as the kubernaut
+          # service-image matrix above.
+          attempt=0
           if [[ "${SERVICE}" == "must-gather" ]]; then
-            docker build --pull=false --platform linux/amd64 \
-              --build-arg TARGETARCH=amd64 \
-              --tag "${image}" \
-              --file "kubernaut/${DOCKERFILE}" \
-              "kubernaut/${BUILD_CONTEXT}"
+            build_args=(--build-arg TARGETARCH=amd64 --tag "${image}" --file "kubernaut/${DOCKERFILE}" "kubernaut/${BUILD_CONTEXT}")
           else
-            docker build --pull=false --platform linux/amd64 \
-              --tag "${image}" \
-              --file "kubernaut/${DOCKERFILE}" \
-              "kubernaut/${BUILD_CONTEXT}"
+            build_args=(--tag "${image}" --file "kubernaut/${DOCKERFILE}" "kubernaut/${BUILD_CONTEXT}")
           fi
+          until docker build --pull=false --platform linux/amd64 "${build_args[@]}"; do
+            attempt=$((attempt + 1))
+            if (( attempt >= 3 )); then
+              echo "::error::docker build for ${SERVICE} failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+            echo "docker build for ${SERVICE} failed (attempt ${attempt}); retrying in 20s"
+            sleep 20
+          done
 
           mkdir -p artifact
           docker save --output "artifact/${SERVICE}.tar" "${image}"
@@ -1074,6 +1097,34 @@ jobs:
 
           echo "127.0.0.1 keycloak kubernaut-console.local" | sudo tee -a /etc/hosts >/dev/null
 
+      - name: Raise the kernel keyring quota (session-key exhaustion, #309)
+        # runc joins a session keyring on every container start; retired
+        # keyrings linger up to the kernel's 5-minute GC delay. The live
+        # fixtures are restart-heavy (crashloop pods, WFE job pods, rollouts),
+        # and with the suite's growth the per-UID keys quota exhausts
+        # mid-run: every further container start dies at runc "unable to
+        # join session keyring: unable to create session key: disk quota
+        # exceeded", so real workflow executions end Failed via
+        # BackoffLimitExceeded while no pod is ever OOMKilled or evicted
+        # (issue #309 class 2; run 48844115615's spoke kubelet/events show
+        # 40+ such errors and the green 48597778143 shows the same error at
+        # lower volume — chronic, merely exposed by suite growth). keys
+        # sysctls are global per host kernel (not per container), so raising
+        # them on the runner host covers both kind nodes.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Defaults: maxkeys=200 / maxbytes=20000 for non-root UIDs (the
+          # fixture workloads' run users), root_maxkeys=1000000 /
+          # root_maxbytes=25000000. Raise the non-root per-UID quotas
+          # 500x (and root 2-4x) so restart churn between kernel GC passes
+          # cannot exhaust them.
+          sudo sysctl -w kernel.keys.maxkeys=100000 \
+            kernel.keys.maxbytes=10000000 \
+            kernel.keys.root_maxkeys=2000000 \
+            kernel.keys.root_maxbytes=100000000
+          grep -H . /proc/sys/kernel/keys/{maxkeys,maxbytes,root_maxkeys,root_maxbytes}
+
       - name: Define isolated runtime paths
         shell: bash
         run: |
@@ -1518,6 +1569,26 @@ jobs:
             ${{ runner.temp }}/kubernaut-console-live-${{ matrix.mode }}-${{ github.run_id }}/live-e2e-kind.json
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Surface withheld or lost diagnostics
+        # The upload above is gated on the credential scan's success by
+        # design (SECURITY.md: a tainted artifact must never publish), but
+        # run 48805765991 showed the failure mode where the lane's evidence
+        # simply disappears with no trace. Cover every non-success scan
+        # outcome — including cancellation mid-scan, where the upload skips
+        # but the old failure-only gate left no annotation at all.
+        if: always() && steps.artifact_scan.outcome != 'success'
+        env:
+          # env-mapping, not inline ${{ }}, so the (enum-constrained) value
+          # never becomes a copy-paste injection surface.
+          SCAN_OUTCOME: ${{ steps.artifact_scan.outcome }}
+        run: |
+          case "${SCAN_OUTCOME}" in
+            failure|cancelled)
+              echo "::warning::sanitized live diagnostics were NOT uploaded: the credential scan ended '${SCAN_OUTCOME}', so the artifact was withheld (SECURITY.md) or the job was cancelled mid-scan; expect no complete live-e2e-diagnostics-* artifact for this run. Investigate the scan step's log." ;;
+            *)
+              echo "::warning::sanitized live diagnostics were NOT uploaded: credential scan outcome was '${SCAN_OUTCOME}'." ;;
+          esac
 
       - name: Tear down run-owned Kind resources
         if: always()
