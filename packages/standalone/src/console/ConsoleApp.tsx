@@ -122,17 +122,29 @@ export function ConsoleApp({
   const previousPath = useRef<string | null>(null);
   const currentPath = `${location.pathname}${location.search}`;
 
+  const isChat = route?.screenId === "chat";
+
   // Final-render focus: after a route change, move focus to the route
   // content so keyboard and screen-reader users land on the new screen
-  // (design-and-navigation.md navigation contract).
+  // (design-and-navigation.md navigation contract). preventScroll is
+  // required on routed screens: Chromium's reveal-on-focus would otherwise
+  // scroll back toward the document-top container on Back to a tall
+  // synchronously-rendered screen, fighting the browser's native scroll
+  // restoration, which is the sole owner of the return position (#169 AC
+  // "scroll"; the push-direction reveal is owned by navigate() scrolling to
+  // top). The chat route is the documented exception, kept deliberately and
+  // NOT merely preserved from the pre-slice shell: its arrival geometry —
+  // the composer revealed on route entry under 200%-zoom emulation — is
+  // pinned by E2E-CONSOLE-175-011, which fails with preventScroll: true on
+  // this route (verified in the #169 slice): the native reveal of the tall
+  // route container is what brings the composer into the viewport.
   useEffect(() => {
     if (previousPath.current !== null && previousPath.current !== currentPath) {
-      routeContent.current?.focus();
+      routeContent.current?.focus({ preventScroll: !isChat });
     }
     previousPath.current = currentPath;
-  }, [currentPath]);
+  }, [currentPath, isChat]);
 
-  const isChat = route?.screenId === "chat";
   const section = route ? sectionForScreen(route.screenId) : undefined;
   // #249 (resolving the CodeRabbit major from #246): the cross-screen
   // session fence is two layers, applied uniformly. Layer 1: every live
