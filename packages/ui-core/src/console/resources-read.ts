@@ -26,8 +26,14 @@
 
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 
 export const MANAGED_RESOURCES_PATH = "/api/v1/console/inventory/managed-resources";
+
+// Generated path literals (DD-API-001): both must exist verbatim in the
+// pinned OAS contract; a renamed upstream route fails the build here.
+const LIST_PATH = MANAGED_RESOURCES_PATH satisfies ConsoleGetPath;
+const DETAIL_PATH = "/api/v1/console/inventory/managed-resources/{resourceID}" satisfies ConsoleGetPath;
 
 /** Server-emitted projection states (OpenAPI ConsoleReadState). */
 type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
@@ -176,14 +182,16 @@ function outcome(status: ReadStatus, message?: string, data?: ResourcesReadData,
   return { status, message, data, nextCursor };
 }
 
-function listQueryString(request: { clusterId?: string; cursor?: string; limit?: number }): string {
-  const params = new URLSearchParams();
+/** Generated, schema-typed query record (SI-10): absent keys stay absent. */
+function listQueryRecord(request: { clusterId?: string; cursor?: string; limit?: number }): ConsoleGetQuery<typeof LIST_PATH> {
+  const query: ConsoleGetQuery<typeof LIST_PATH> = {};
   // Absent or empty clusterId is the hub (DD-AF-022 v2): the parameter is
-  // omitted entirely, never sent as an empty value.
-  if (request.clusterId !== undefined && request.clusterId !== "") params.set("cluster_id", request.clusterId);
-  if (request.cursor !== undefined) params.set("cursor", request.cursor);
-  if (request.limit !== undefined) params.set("limit", String(Math.min(Math.max(1, request.limit), MAX_LIMIT)));
-  return params.toString();
+  // omitted entirely, never sent as an empty value — the ratifiied D2
+  // contract makes a supplied-but-empty value a 400.
+  if (request.clusterId !== undefined && request.clusterId !== "") query.cluster_id = request.clusterId;
+  if (request.cursor !== undefined) query.cursor = request.cursor;
+  if (request.limit !== undefined) query.limit = Math.min(Math.max(1, request.limit), MAX_LIMIT);
+  return query;
 }
 
 /**
@@ -203,13 +211,12 @@ export async function readManagedResources(
   if (request.clusterId !== undefined && request.clusterId !== "" && request.clusterId.trim() === "") {
     return outcome("missing", "A cluster context is required for the managed-resource read.");
   }
-  const listQuery = listQueryString(request);
-  const detailQuery = listQueryString({ clusterId: request.clusterId });
-  const path = request.kind === "list"
-    ? listQuery === "" ? MANAGED_RESOURCES_PATH : `${MANAGED_RESOURCES_PATH}?${listQuery}`
-    : detailQuery === ""
-      ? `${MANAGED_RESOURCES_PATH}/${encodeURIComponent(request.resourceId)}`
-      : `${MANAGED_RESOURCES_PATH}/${encodeURIComponent(request.resourceId)}?${detailQuery}`;
+  const listQuery = listQueryRecord(request);
+  // Detail carries only the fleet routing key — generated-typed against the
+  // DETAIL route's own (narrower) query surface, so a cursor/limit can never
+  // reach a detail URL by type error.
+  const detailQuery: ConsoleGetQuery<typeof DETAIL_PATH> = {};
+  if (request.clusterId !== undefined && request.clusterId !== "") detailQuery.cluster_id = request.clusterId;
   const controller = new AbortController();
   const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_RESOURCES_TIMEOUT_MS);
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -222,41 +229,47 @@ export async function readManagedResources(
       reject(timeoutError);
     }, timeoutMs);
   });
+  // Generated client (DD-API-001) over the pinned spec; the whole call is
+  // raced against the deadline and the 200 body is validated strictly below.
+  const client = createConsoleApiClient({ fetchImpl: options.fetchFn });
   try {
-    let response: Response;
+    let read: { response: Response; errorBody: unknown };
     try {
-      response = await Promise.race([
-        (options.fetchFn ?? fetch)(path, {
-          method: "GET",
-          headers: { Accept: "application/json" },
-          credentials: "same-origin",
-          cache: "no-store",
-          signal: controller.signal,
-        }),
+      read = await Promise.race([
+        request.kind === "list"
+          ? consoleApiGet(client, LIST_PATH, {
+              params: Object.keys(listQuery).length > 0 ? { query: listQuery } : undefined,
+              headers: { Accept: "application/json" },
+              credentials: "same-origin",
+              cache: "no-store",
+              signal: controller.signal,
+            })
+          : consoleApiGet(client, DETAIL_PATH, {
+              params: {
+                path: { resourceID: request.resourceId },
+                ...(Object.keys(detailQuery).length > 0 ? { query: detailQuery } : {}),
+              },
+              headers: { Accept: "application/json" },
+              credentials: "same-origin",
+              cache: "no-store",
+              signal: controller.signal,
+            }),
         deadline,
       ]);
     } catch {
       return outcome("unavailable", timedOut ? "Managed-resource read timed out." : "Managed-resource read failed.");
     }
-    const readErrorBody = async (): Promise<unknown> => {
-      try {
-        return await Promise.race([response.json(), deadline]);
-      } catch {
-        return undefined;
-      }
-    };
+    const { response, errorBody } = read;
 
     if (response.status === 401) {
       return outcome("forbidden", "Authentication required.");
     }
     if (response.status === 403) {
-      const body = await readErrorBody();
-      return outcome("forbidden", errorState(body).message ?? "Access denied.");
+      return outcome("forbidden", errorState(errorBody).message ?? "Access denied.");
     }
     if (response.status === 404) {
       if (request.kind === "detail") {
-        const body = await readErrorBody();
-        return outcome("missing", errorState(body).message ?? "Resource not found or out of scope.");
+        return outcome("missing", errorState(errorBody).message ?? "Resource not found or out of scope.");
       }
       return outcome("unavailable", "The managed-resource read is not available.");
     }
@@ -265,8 +278,7 @@ export async function readManagedResources(
       return outcome("unavailable", "The managed-resource read rejected the request.");
     }
     if (response.status === 503) {
-      const body = await readErrorBody();
-      return outcome("unavailable", errorState(body).message ?? "Managed-resource read unavailable.");
+      return outcome("unavailable", errorState(errorBody).message ?? "Managed-resource read unavailable.");
     }
     if (response.status !== 200) {
       return outcome("unavailable", `Managed-resource read returned HTTP ${response.status}.`);

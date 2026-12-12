@@ -6,7 +6,7 @@ import { resolve } from "path";
 export default defineConfig({
   plugins: [
     react(),
-    dts({ rollupTypes: true, exclude: ["**/*.test.*", "**/*.spec.*", "**/*.stories.*", "**/test/**"] }),
+    dts({ rollupTypes: true, copyDtsFiles: true, exclude: ["**/*.test.*", "**/*.spec.*", "**/*.stories.*", "**/test/**"] }),
   ],
   build: {
     lib: {

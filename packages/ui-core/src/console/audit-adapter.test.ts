@@ -194,6 +194,22 @@ describe("UT-CONSOLE-114-LIVE2: adapter fails closed on every ambiguity (AU-9/AC
   });
 });
 
+describe("IT-CONSOLE-313-BUDGET: the audit read is bounded", () => {
+  it("resolves a stalled non-ok body as the honest timeout, not an open-ended wait", async () => {
+    // Since the generated-client migration the client consumes non-ok
+    // bodies before the adapter sees the status; without a bound, a stalled
+    // 403 body would hang the read forever (the old adapter never read
+    // those bodies at all). The default budget makes the wait finite and
+    // the outcome the honest timeout.
+    const hanging = { status: 403, json: () => new Promise<unknown>(() => { /* never */ }) } as unknown as Response;
+    const fetchImpl = vi.fn(() => Promise.resolve(hanging)) as unknown as typeof fetch;
+    const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 5 });
+    const read = await adapter.read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read timed out.");
+  });
+});
+
 // #199: residual mapping arms. Each case is an honesty behavior of the
 // sanitized audit seam (SOC2 AU-3/AU-6, ASVS V7.4 evidence): malformed
 // contract data never renders a partial record, unknown states keep their
@@ -295,4 +311,54 @@ describe("UT-CONSOLE-199-AUDIT: adapter residual mapping arms", () => {
     });
   });
 });
+describe("IT-CONSOLE-313-BUDGET-2: the total budget spans token and success body", () => {
+  it("bounds a stalling token provider: the read resolves as the honest timeout, never a hang", async () => {
+    // CodeRabbit re-review finding: the timeoutMs option promises a TOTAL
+    // budget; the deadline must span token acquisition, not start after it.
+    const stallingToken = () => new Promise<string>(() => { /* never */ });
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    const adapter = createAuditLifecycleAdapter({ getToken: stallingToken, fetchImpl, timeoutMs: 5 });
+    const read = await adapter.read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read timed out.");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 
+  it("bounds a stalled 200 body: the read resolves as the honest timeout, never a hang", async () => {
+    // CodeRabbit re-review finding: the deadline must stay active through
+    // the success-body read — a 200 whose headers arrive but whose body
+    // stalls resolves as the timeout (the other adapters' whole-call
+    // invariant), not an open-ended wait.
+    const hanging = { status: 200, json: () => new Promise<unknown>(() => { /* never */ }) } as unknown as Response;
+    const fetchImpl = vi.fn(() => Promise.resolve(hanging)) as unknown as typeof fetch;
+    const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 5 });
+    const read = await adapter.read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read timed out.");
+  });
+
+  it("keeps the non-JSON honest state for a body that arrives unparsable within the budget", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(new Response("nope", { status: 200, headers: { "content-type": "text/plain" } }))) as unknown as typeof fetch;
+    const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 200 });
+    const read = await adapter.read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a non-JSON response.");
+  });
+});
+
+describe("IT-CONSOLE-313-BUDGET-3: the deadline sentinel cannot collide with a token value", () => {
+  it("treats a getToken() that resolves to the literal string 'timeout' as a Bearer token, not deadline completion", async () => {
+    // CodeRabbit re-review finding: the race sentinel must be unique. A
+    // provider returning the string "timeout" is an ordinary (odd but legal)
+    // token; the read proceeds and issues the request with it as the Bearer
+    // value instead of fabricating a timeout outcome.
+    const page = apiPage();
+    const fetchImpl = vi.fn(async () => jsonResponse(page)) as unknown as typeof fetch;
+    const adapter = createAuditLifecycleAdapter({ getToken: () => "timeout", fetchImpl });
+    const read = await adapter.read("corr-1");
+    expect(read.status).toBe("ready");
+    const [url, init] = (fetchImpl as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/console/audit/lifecycle?correlation_id=corr-1&limit=50");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer timeout");
+  });
+});

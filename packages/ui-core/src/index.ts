@@ -49,6 +49,8 @@ export { ApprovalConsole } from "./components/ApprovalConsole";
 export { ApprovalDecisionConfirmation } from "./components/ApprovalDecisionConfirmation";
 export { ApprovalReadStatePanel } from "./components/ApprovalReadState";
 export { ConsoleShell, ReadStatePanel } from "./console/foundation";
+export { createConsoleApiClient, consoleApiGet } from "./console/rest-client/client";
+export type { ConsoleApiClient, ConsoleApiClientOptions, ConsoleApiResult, ConsoleGetPath } from "./console/rest-client/client";
 export { FixtureApprovalWorkspace } from "./console/fixture-approval";
 export type { ConsoleShellProps, ConsoleReadState, ReadProvenance, ReadStatus } from "./console/foundation";
 export { navigationFor, screenIds } from "./console/registry";

@@ -8,6 +8,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { CLUSTERS_LIST_PATH, createClustersRead, readFleetClusters } from "./clusters-read";
+import type { FetchFn } from "../providers/config";
 
 function jsonResponse(status: number, body: unknown) {
   return { status, json: async () => body };
@@ -334,5 +335,19 @@ describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("UT-CONSOLE-313-BUDGET: whole-call deadline covers the error-body read", () => {
+  it("maps a 404 whose body stalls past the budget to the honest timeout, not missing", async () => {
+    // Ratified invariant (console#313 migration): the generated-client call
+    // sits inside the adapter's single deadline race; a stalled error body
+    // resolves as the honest timeout (previously it mapped to the status
+    // with the body swallowed).
+    const hanging = { status: 404, json: () => new Promise<unknown>(() => { /* never */ }) } as unknown as Response;
+    const fetchFn = vi.fn(() => Promise.resolve(hanging)) as unknown as FetchFn;
+    const outcome = await readFleetClusters({ kind: "detail", clusterId: "c-1" }, { fetchFn, timeoutMs: 5 });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.message).toBe("Fleet registry read timed out.");
   });
 });
