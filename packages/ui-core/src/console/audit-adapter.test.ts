@@ -193,3 +193,19 @@ describe("UT-CONSOLE-114-LIVE2: adapter fails closed on every ambiguity (AU-9/AC
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
+
+describe("IT-CONSOLE-313-BUDGET: the audit read is bounded", () => {
+  it("resolves a stalled non-ok body as the honest timeout, not an open-ended wait", async () => {
+    // Since the generated-client migration the client consumes non-ok
+    // bodies before the adapter sees the status; without a bound, a stalled
+    // 403 body would hang the read forever (the old adapter never read
+    // those bodies at all). The default budget makes the wait finite and
+    // the outcome the honest timeout.
+    const hanging = { status: 403, json: () => new Promise<unknown>(() => { /* never */ }) } as unknown as Response;
+    const fetchImpl = vi.fn(() => Promise.resolve(hanging)) as unknown as typeof fetch;
+    const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 5 });
+    const read = await adapter.read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read timed out.");
+  });
+});

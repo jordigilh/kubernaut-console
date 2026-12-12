@@ -38,6 +38,13 @@ export interface AuditLifecycleAdapterOptions {
   fetchImpl?: typeof fetch;
   /** Default "" — same-origin reverse proxy path. */
   baseUrl?: string;
+  /**
+   * Total budget for one read, default 10s. Bounded since the generated
+   * client consumes non-ok bodies before the adapter sees the status: a
+   * stalled body must resolve as an honest timeout, never an open-ended
+   * wait (the whole-stack budget invariant the other adapters keep).
+   */
+  timeoutMs?: number;
 }
 
 /** Snake_case contract event (allowlisted; no event_data or raw payload). */
@@ -182,8 +189,12 @@ function mapNotFound(body: unknown): AuditLifecyclePageRead {
   return unavailable("The audit lifecycle read is not available in this deployment.");
 }
 
-export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "" }: AuditLifecycleAdapterOptions = {}): AuditLifecycleAdapter {
+/** Default bound for one audit lifecycle read (mirror of the other adapters). */
+const DEFAULT_AUDIT_TIMEOUT_MS = 10_000;
+
+export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: AuditLifecycleAdapterOptions = {}): AuditLifecycleAdapter {
   const client = createConsoleApiClient({ fetchImpl, baseUrl });
+  const budget = Math.max(1, timeoutMs ?? DEFAULT_AUDIT_TIMEOUT_MS);
   return {
     async read(correlationId, options = {}) {
       // Generated, schema-typed query surface (SI-10): present keys keep the
@@ -204,16 +215,46 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
         }
       }
       if (token) headers.Authorization = `Bearer ${token}`;
-      let read: { response: Response; errorBody: unknown };
+      let read: { response: Response; errorBody: unknown } | "timeout";
+      // One deadline races the whole generated-client call (transport plus
+      // the client's non-ok body consumption): a stalled body resolves as
+      // an honest timeout. The caller's abort signal stays forwarded.
+      const controller = new AbortController();
+      const signal = options?.signal;
+      const onOuterAbort = () => controller.abort();
+      if (signal) {
+        if (signal.aborted) {
+          return unavailable("The audit lifecycle read was aborted before it started.");
+        }
+        signal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const deadline = new Promise<"timeout">((resolve) => {
+        timeoutId = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+          resolve("timeout");
+        }, budget);
+      });
       try {
-        read = await consoleApiGet(client, AUDIT_LIFECYCLE_PATH, {
-          params: { query },
-          headers,
-          credentials: "same-origin",
-          signal: options?.signal,
-        });
+        read = await Promise.race([
+          consoleApiGet(client, AUDIT_LIFECYCLE_PATH, {
+            params: { query },
+            headers,
+            credentials: "same-origin",
+            signal: controller.signal,
+          }),
+          deadline,
+        ]);
       } catch {
         return unavailable("The audit lifecycle read could not be reached.");
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+        if (signal) signal.removeEventListener("abort", onOuterAbort);
+      }
+      if (read === "timeout" || timedOut) {
+        return unavailable("The audit lifecycle read timed out.");
       }
       const { response, errorBody } = read;
       if (response.status === 404) return mapNotFound(errorBody);

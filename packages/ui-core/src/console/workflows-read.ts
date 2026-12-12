@@ -163,7 +163,7 @@ interface HttpWorkflowsReadAdapterOptions {
   baseUrl?: string;
   /** Extra headers merged with the fixed Accept/credentials pair (host auth-seam injection point); the fixed headers always win. */
   headers?: Record<string, string>;
-  /** Per-read deadline; a read aborted past it fails closed as an honest timeout, not a network failure. */
+  /** Per-read deadline (default 10s); a read aborted past it fails closed as an honest timeout, not a network failure. Previously undefined meant unbounded — since the generated-client migration every read is bounded (the client consumes non-ok bodies before status mapping). */
   timeoutMs?: number;
 }
 
@@ -261,7 +261,11 @@ export function createHttpWorkflowsReadAdapter(options?: HttpWorkflowsReadAdapte
   const fetchImpl = options?.fetchImpl ?? ((input, init) => fetch(input, init));
   const baseUrl = options?.baseUrl ?? "/api/v1/console/workflows";
   const headers = options?.headers;
-  const timeoutMs = options?.timeoutMs;
+  // Finite by default since the generated-client migration: the client
+  // consumes non-ok response bodies before the adapter sees the status, so
+  // a "no deadline" call would wait open-endedly on a stalled body. The
+  // factory wrapper passes its own remaining budget, which wins when set.
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKFLOWS_TIMEOUT_MS;
   // Generated client (DD-API-001) over the pinned spec: list and detail are
   // generated literals (the detail id is encoded by the client's path
   // serializer). The client never consumes a 200 body — fetchJson keeps its

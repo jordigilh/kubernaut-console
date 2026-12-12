@@ -51,6 +51,12 @@ export type ConsoleGetParams<P extends ConsoleGetPath> = paths[P]["get"] extends
 /** Generated query-parameter record for one console GET route. */
 export type ConsoleGetQuery<P extends ConsoleGetPath> = ConsoleGetParams<P> extends { query?: infer Q } ? Q : never;
 
+/** Required (non-optional) keys of an object type. */
+type RequiredKeysOf<T> = ({ [K in keyof T]-?: undefined extends T[K] ? never : K })[keyof T];
+
+/** True when the route's generated parameters carry at least one required key. */
+export type ConsoleApiParamsRequired<P extends ConsoleGetPath> = RequiredKeysOf<ConsoleGetParams<P>> extends never ? false : true;
+
 /**
  * Request stand-in passed to the shimmed fetch. openapi-fetch always
  * constructs a Request before calling fetch; with Node/undici semantics a
@@ -77,14 +83,20 @@ class ConsoleApiRequest {
     const headers = init?.headers;
     const rest: Record<string, unknown> = { ...(init ?? {}) };
     delete rest.redirect;
-    delete rest.body;
+    // GET requests carry no body; stripping the injected `body: undefined`
+    // key keeps init byte-equivalent to the hand-rolled era. Non-GET methods
+    // keep their serialized body — the seam supports the generated client's
+    // full method surface (console reads are GET-only today; nothing must
+    // silently swallow a POST body).
+    const method = (init?.method as string) ?? "GET";
+    if (method === "GET") delete rest.body;
     if (headers instanceof Headers) {
       const plain: Record<string, string> = {};
       for (const [key, value] of headers.entries()) plain[canonicalHeaderName(key)] = value;
       rest.headers = plain;
     }
     this.init = rest as RequestInit;
-    this.method = (init?.method as string) ?? "GET";
+    this.method = method;
   }
 }
 
@@ -104,26 +116,42 @@ const EMPTY_HEADERS = typeof Headers !== "undefined" ? new Headers() : ({} as He
  * empty instance instead of a client crash, and real Response objects pass
  * through untouched.
  */
+/**
+ * openapi-fetch reads response.headers unconditionally and consumes the
+ * error-body of every non-ok response. The console FetchFn seam has always
+ * accepted any Response-like (tests inject minimal doubles with only
+ * status/json), and the adapters have always mapped by STATUS when a body
+ * could not be read. This wrapper keeps both contracts working:
+ * - doubles missing headers/ok/text get synthesized members;
+ * - a real Response whose error-body read fails (or a double's json-only
+ *   body that throws) resolves text() as "" instead of letting the failure
+ *   escape the client call — the status stays mappable, exactly as in the
+ *   hand-rolled era. Everything else passes through by Reflect.
+ */
 function withGuaranteedHeaders(response: unknown): unknown {
-  // A real Response (any runtime: browser, jsdom, undici) has everything
-  // openapi-fetch touches — headers.get, ok, text — so it passes through
-  // untouched. Anything else is a test double of unknown completeness and
-  // gets the synthesizing proxy, so the FetchFn seam keeps accepting minimal
-  // { status, json }-style doubles exactly as the hand-rolled era did.
-  if (typeof Response !== "undefined" && response instanceof Response) return response;
+  const isRealResponse = typeof Response !== "undefined" && response instanceof Response;
   return new Proxy(response as object, {
     get(target, property) {
-      if (property === "headers") return EMPTY_HEADERS;
+      if (property === "headers" && !isRealResponse) return EMPTY_HEADERS;
       if (property === "ok" && !("ok" in (target as object))) {
         const status = (target as { status?: unknown }).status;
         return typeof status === "number" && status >= 200 && status < 300;
       }
-      if (property === "text" && !("text" in (target as object))) {
-        // json-only error doubles keep their parsed body observable; an
-        // unparseable error body is non-fatal (the adapters' honest
-        // fallback message owns that case), matching the previous seam
-        // where a throwing json() read resolved the error body as
-        // undefined.
+      if (property === "text") {
+        if ("text" in (target as object)) {
+          // Guard the native read: a mid-body transport failure on an error
+          // response must not reject the whole client call — the adapters'
+          // status-based fallback messages own that case, as they always
+          // have.
+          const native = (Reflect.get(target, "text", target) as () => Promise<string>).bind(target);
+          return async () => {
+            try {
+              return await native();
+            } catch {
+              return "";
+            }
+          };
+        }
         return async () => {
           try {
             const parsed = await (target as { json?: () => Promise<unknown> }).json?.();
@@ -185,6 +213,23 @@ export type ConsoleApiGetInit<P extends ConsoleGetPath> = {
 };
 
 /**
+ * Argument tuple for consoleApiGet: init is REQUIRED (with params) for
+ * routes whose generated parameters have required keys — e.g. the {clusterID}
+ * path parameter on detail routes or the correlation_id query parameter on
+ * the audit route — and optional (params omittable) for the parameterless or
+ * all-optional routes. A call that forgets a required parameter fails the
+ * build, never the wire.
+ */
+export type ConsoleApiGetArgs<P extends ConsoleGetPath> = ConsoleApiParamsRequired<P> extends true
+  ? [init: RequiredParamsInit<P>]
+  : [init?: ConsoleApiGetInit<P>];
+
+/** init shape when the route has required parameters: params must be present. */
+export interface RequiredParamsInit<P extends ConsoleGetPath> extends ConsoleApiGetInit<P> {
+  params: ConsoleGetParams<P>;
+}
+
+/**
  * Issue a GET through the generated client and normalize the result for the
  * adapters' fail-closed handling. The route literal and its parameters are
  * compile-time checked against the generated contract. Mirrors the previous
@@ -194,8 +239,9 @@ export type ConsoleApiGetInit<P extends ConsoleGetPath> = {
 export async function consoleApiGet<P extends ConsoleGetPath>(
   client: ConsoleApiClient,
   path: P,
-  init: ConsoleApiGetInit<P> = {},
+  ...args: ConsoleApiGetArgs<P>
 ): Promise<ConsoleApiResult> {
+  const init = (args[0] ?? {}) as ConsoleApiGetInit<P>;
   // The public surface is fully typed against the generated contract (wrong
   // path literal, query key or value type fails the build at every call
   // site). TypeScript cannot prove assignability of a *generic* init to

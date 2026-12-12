@@ -123,6 +123,24 @@ describe("UT-CONSOLE-313-003: AU-3 error-body correlation and strict-read preser
     const read = await consoleApiGet(client, "/api/v1/console/policies/context", {});
     expect(typeof read.errorBody === "string" || read.errorBody === undefined).toBe(true);
   });
+
+  it("keeps a non-ok status mappable when the native error-body read rejects (real Response)", async () => {
+    // AU-3/AC-6 regression: a real Response whose body read fails mid-flight
+    // must not reject the whole client call — the adapters map by status with
+    // their honest fallback message, exactly as in the hand-rolled era.
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("body read failed"));
+      },
+    });
+    const httpAdapterRead = new Response(body, { status: 403, headers: { "Content-Type": "application/json" } });
+    const fetchImpl = vi.fn(() => Promise.resolve(httpAdapterRead)) as unknown as FetchFn;
+    const client = createConsoleApiClient({ fetchImpl });
+    const read = await consoleApiGet(client, "/api/v1/console/policies/context", {});
+    expect(read.response.status).toBe(403);
+    // The unreadable body degrades to the empty raw text, never a throw.
+    expect(read.errorBody).toBe("");
+  });
 });
 
 describe("IT-CONSOLE-313-004: FetchFn double compatibility (seam contract regression guard)", () => {
