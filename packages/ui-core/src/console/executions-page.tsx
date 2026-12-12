@@ -106,6 +106,12 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
   const isDetail = route.screenId === "executions.detail";
   const executionId = isDetail ? route.params.executionId : undefined;
   const [live, setLive] = useState<LiveState>(null);
+  // While the cross-tab signout latch is set, the DENIED outcome covers the
+  // whole session, not just the request it replaced: any route or filter
+  // change under the latch must keep showing the honest denied state (no
+  // reads issue, so no new outcome could exist), never a fabricated
+  // loading-for-a-new-scope view.
+  const [signoutDenied, setSignoutDenied] = useState(false);
   // Explicit retry for the unavailable state: a nonce refetch, never an
   // automatic replay.
   const [retryNonce, setRetryNonce] = useState(0);
@@ -113,6 +119,8 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
   const signedOut = useRef(false);
   /** Bumped on every list read-effect run; guards continuation writes. */
   const listEpoch = useRef(0);
+  /** Bumped by a revalidate notification; guards detail reads against stale pre-revalidate writes. */
+  const readGeneration = useRef(0);
   /** The filter is typed local state until applied; applying it re-scopes the list. */
   const [filterDraft, setFilterDraft] = useState(route.query.workflowId ?? "");
   /** The workflowId currently scoping the list (applied filter, trimmed; empty = unfiltered). */
@@ -136,20 +144,30 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
 
   useEffect(() => {
     if (!readExecutions) return;
+    // A cross-tab signout latches: while latched, NO read issues (a route
+    // or filter change must not resume reads under credentials the host
+    // has begun invalidating) and no in-flight outcome commits. Only a
+    // well-formed revalidate notification unlatches (below), which then
+    // refetches via the retry nonce.
+    if (signedOut.current) return;
     let cancelled = false;
-    // Each effect run (route change, filter change, retry) starts from the
-    // current auth state; the one-way signedOut latch only voids outcomes
-    // of reads in flight when the sign-out arrived.
-    signedOut.current = false;
+    // Read generation: bumped by the revalidate handler, so a read in
+    // flight from before a revalidate can never write back into the
+    // cleared request state even in the window before this effect's
+    // cleanup cancels it.
+    const generation = readGeneration.current;
+    const currentGeneration = () => !cancelled && !signedOut.current && generation === readGeneration.current;
     if (isDetail) {
       const request = { kind: "detail" as const, executionId: executionId ?? "" };
       const apply = (read: ExecutionRead | null) => {
-        if (!cancelled && !signedOut.current) {
-          // Functional and identity-guarded: a verification read that
-          // already settled is preserved when the record read settles later
-          // — the settlement order must not decide what renders.
+        if (currentGeneration()) {
+          // A NEW read generation starts from loading on both reads: a
+          // stale verification from a previous attempt never renders
+          // beside the new record while the new verification is pending.
+          // Once both effects' promises race, whichever settles first can
+          // still commit — settlement order must not decide what renders.
           setLive((previous) => isDetailState(previous) && previous.request.executionId === (executionId ?? "")
-            ? { ...previous, read, verification: previous.verification }
+            ? { ...previous, read, verification: read === null ? null : previous.verification }
             : { request, read, verification: null });
         }
       };
@@ -160,13 +178,13 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
         apply({ status: "unavailable", message: "The execution read failed." });
       });
       readExecutions.readVerification(executionId ?? "").then((verification) => {
-        if (!cancelled && !signedOut.current) {
+        if (currentGeneration()) {
           setLive((previous) => isDetailState(previous) && previous.request.executionId === (executionId ?? "") ? { ...previous, verification } : previous);
         }
       }).catch(() => {
         // A rejected verification read is an honest unavailable line, never
         // an eternal "loading" line.
-        if (!cancelled && !signedOut.current) {
+        if (currentGeneration()) {
           setLive((previous) => isDetailState(previous) && previous.request.executionId === (executionId ?? "")
             ? { ...previous, verification: { status: "unavailable", message: "The verification read failed." } }
             : previous);
@@ -177,7 +195,7 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
       listEpoch.current += 1;
       const epoch = listEpoch.current;
       const apply = (read: ExecutionListRead | null) => {
-        if (!cancelled && !signedOut.current) {
+        if (currentGeneration()) {
           setLive({ request, epoch, read, rows: read?.rows ?? [], nextCursor: read?.nextCursor, hasMore: read?.hasMore === true, loadingMore: false });
         }
       };
@@ -205,6 +223,7 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
     return subscribeAuthLifecycleNotifications((notification) => {
       if (notification?.action === "signout-started") {
         signedOut.current = true;
+        setSignoutDenied(true);
         // Store a data-free forbidden outcome for the current request: the
         // screen shows the honest denied state instead of a stuck Loading,
         // and the latch still voids any in-flight read (AC-6). Bumping the
@@ -222,7 +241,13 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
       if (notification === undefined) return;
       // A well-formed revalidate may carry a principal change: clear the
       // current request's data synchronously and refetch under the current
-      // credentials; retained data is replaced, never kept.
+      // credentials; retained data is replaced, never kept. The revalidate
+      // also unlatches the signout fence and voids reads in flight from
+      // before it (the read-generation bump blocks their writes even
+      // within the window before the effect cleanup runs).
+      signedOut.current = false;
+      setSignoutDenied(false);
+      readGeneration.current += 1;
       if (isDetail) {
         setLive({ request: { kind: "detail", executionId: executionId ?? "" }, read: null, verification: null });
       } else {
@@ -248,8 +273,13 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
   const current = sameRequest ? live : null;
   const currentList = isListState(current) ? current : null;
   const currentDetail = isDetailState(current) ? current : null;
-  const state = readState(currentList?.read ?? currentDetail?.read ?? null);
-  const onRetry = state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
+  // Session-scoped denial: under the signout latch the denied state covers
+  // every request shape (no reads issue until a revalidate unlatches), and
+  // the forbidden panel suppresses children by construction (AC-6).
+  const state = signoutDenied
+    ? { status: "forbidden" as const, message: "Authentication is required for execution reads." }
+    : readState(currentList?.read ?? currentDetail?.read ?? null);
+  const onRetry = !signoutDenied && state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
 
   const loadMore = async () => {
     if (!readExecutions || currentList === null) return;
@@ -283,27 +313,48 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
           : previous);
         return;
       }
-      setLive((previous) => isListState(previous) && previous.epoch === epoch
-        ? {
-            ...previous,
-            // Continuation rows append, merged by execution id: the
-            // contract's page drift may re-serve a row across pages, and a
-            // duplicate id must not double-count or duplicate a React key.
-            rows: (() => {
-              const seen = new Set(previous.rows.map((row) => row.id));
-              const merged = [...previous.rows];
-              for (const row of page.rows ?? []) {
-                if (seen.has(row.id)) continue;
-                seen.add(row.id);
-                merged.push(row);
-              }
-              return merged;
-            })(),
-            nextCursor: page.nextCursor,
-            hasMore: page.hasMore === true,
-            loadingMore: false,
-          }
-        : previous);
+      setLive((previous) => {
+        if (!isListState(previous) || previous.epoch !== epoch) return previous;
+        // Sticky qualification: a partial page appended to the loaded set
+        // makes part of the loaded history an incomplete read — the read
+        // status carries the partial qualification with it, and a later
+        // complete page cannot erase what still applies to the earlier
+        // rows. The read's provenance stays the FIRST page's (it is the
+        // address of the loaded set's head).
+        const stickyStatus = previous.read?.status === "partial" || page.status === "partial"
+          ? "partial"
+          : previous.read?.status === "stale" || page.status === "stale"
+            ? "stale"
+            : (previous.read?.status ?? page.status);
+        return {
+          ...previous,
+          read: previous.read === null
+            ? previous.read
+            : {
+                ...previous.read,
+                status: stickyStatus,
+                // The most recent qualification message wins: it names the
+                // page that is actually partial.
+                ...(page.status === "partial" || page.status === "stale" ? { message: page.message } : {}),
+              },
+          // Continuation rows append, merged by execution id: the
+          // contract's page drift may re-serve a row across pages, and a
+          // duplicate id must not double-count or duplicate a React key.
+          rows: (() => {
+            const seen = new Set(previous.rows.map((row) => row.id));
+            const merged = [...previous.rows];
+            for (const row of page.rows ?? []) {
+              if (seen.has(row.id)) continue;
+              seen.add(row.id);
+              merged.push(row);
+            }
+            return merged;
+          })(),
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore === true,
+          loadingMore: false,
+        };
+      });
     } catch {
       setLive((previous) => isListState(previous) && previous.epoch === epoch
         ? { ...previous, loadingMore: false, continuationMessage: "The continuation read failed." }
@@ -321,6 +372,48 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
           </a>
         </p>
       )}
+      {!isDetail && (
+        // The filter stays reachable in EVERY read state — an empty or
+        // rejected result (e.g. an invalid filter rejected with 400) must
+        // leave the user able to correct or clear the scope; hiding the
+        // form would strand them on Retry with the same bad filter.
+        <>
+          <form
+            className="kn-executions-filter"
+            onSubmit={(event) => {
+              event.preventDefault();
+              // SI-10 at the browser seam: applying an empty/whitespace
+              // filter means unfiltered — an empty string is never sent.
+              const next = filterDraft.trim();
+              const scoped = next.length > 0 ? next : undefined;
+              setAppliedFilter(scoped);
+              // The filter rides the address (Back and reload keep the
+              // scope); the URL sync above keeps state and address
+              // consistent when navigation is a no-op or a full reload.
+              navigate(formatConsoleRoute("workflows.executions", {}, scoped !== undefined ? { workflowId: scoped } : {}));
+            }}
+          >
+            <label>
+              Filter by exact workflow catalog id
+              <input type="search" value={filterDraft} onChange={(event) => setFilterDraft(event.target.value)} />
+            </label>
+            <button type="submit">Apply filter</button>
+            {appliedFilter !== undefined && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterDraft("");
+                  setAppliedFilter(undefined);
+                  navigate(formatConsoleRoute("workflows.executions"));
+                }}
+              >
+                Clear filter
+              </button>
+            )}
+          </form>
+          {appliedFilter !== undefined && <p>Scoped to workflow id {appliedFilter} (exact recorded id; no broadening).</p>}
+        </>
+      )}
       <ReadStatePanel state={state} label="Execution" onRetry={onRetry}>
         {isDetail ? (
           currentDetail && currentDetail.read && (currentDetail.read.status === "ready" || currentDetail.read.status === "partial" || currentDetail.read.status === "stale") ? (
@@ -329,34 +422,6 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
         ) : (
           currentList && currentList.read && (currentList.read.status === "ready" || currentList.read.status === "partial" || currentList.read.status === "stale" || currentList.read.status === "empty") ? (
             <>
-              <form
-                className="kn-executions-filter"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  // SI-10 at the browser seam: applying an empty/whitespace
-                  // filter means unfiltered — an empty string is never sent.
-                  const next = filterDraft.trim();
-                  setAppliedFilter(next.length > 0 ? next : undefined);
-                }}
-              >
-                <label>
-                  Filter by exact workflow catalog id
-                  <input type="search" value={filterDraft} onChange={(event) => setFilterDraft(event.target.value)} />
-                </label>
-                <button type="submit">Apply filter</button>
-                {appliedFilter !== undefined && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilterDraft("");
-                      setAppliedFilter(undefined);
-                    }}
-                  >
-                    Clear filter
-                  </button>
-                )}
-              </form>
-              {appliedFilter !== undefined && <p>Scoped to workflow id {appliedFilter} (exact recorded id; no broadening).</p>}
               <p>Loaded executions: {currentList.rows.length}</p>
               {currentList.hasMore
                 ? <p className="kn-exec-loaded-note">More executions may exist — this page is not a total; no count is fabricated.</p>
@@ -513,7 +578,16 @@ function ExecutionDetailView({ record, verification }: { record: NonNullable<Exe
         {verification === null ? (
           <p role="note">Verification read: loading.</p>
         ) : verification.status === "ready" || verification.status === "partial" || verification.status === "stale" ? (
-          <VerificationView verification={verification} />
+          <>
+            {(verification.status === "partial" || verification.status === "stale") && (
+              // The verification read carries its own qualification: a
+              // DS-degraded (partial) or stale verification still serves
+              // the K8s-recorded states — its state and message surface
+              // here, never merged into the execution record's status.
+              <p role="note">Verification read state: {verification.status}{verification.message ? ` — ${verification.message}` : ""}; the supplied verification data is served as recorded.</p>
+            )}
+            <VerificationView verification={verification} />
+          </>
         ) : verification.status === "missing" ? (
           // The verification chain did not resolve for this execution: the
           // honest line, never another record's verification data (AC-6).

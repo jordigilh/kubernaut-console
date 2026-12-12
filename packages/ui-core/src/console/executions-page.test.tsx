@@ -175,14 +175,16 @@ describe("UT-CONSOLE-319-201: execution history list wiring", () => {
 });
 
 describe("UT-CONSOLE-319-202: SI-10 at the browser seam (filter presence semantics)", () => {
-  it("applies the workflowId filter as an exact scope and re-scopes the list", async () => {
+  it("applies the workflowId filter as an exact scope, re-scopes the list and pushes the scope into the URL", async () => {
     const readList = vi.fn().mockResolvedValue(readyList());
-    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    const navigate = vi.fn();
+    render(<ExecutionsPage route={listRoute} navigate={navigate} readExecutions={makeService({ readList })} />);
     await screen.findByText("Loaded executions: 2");
     expect(readList).toHaveBeenLastCalledWith(undefined);
     fireEvent.change(screen.getByLabelText(/Filter by exact workflow catalog id/), { target: { value: "wf-hash-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply filter" }));
     await waitFor(() => expect(readList).toHaveBeenLastCalledWith({ workflowId: "wf-hash-1" }));
+    expect(navigate).toHaveBeenCalledWith("/executions?workflowId=wf-hash-1");
     expect(await screen.findByText(/Scoped to workflow id wf-hash-1/)).toBeVisible();
   });
 
@@ -193,6 +195,53 @@ describe("UT-CONSOLE-319-202: SI-10 at the browser seam (filter presence semanti
     fireEvent.change(screen.getByLabelText(/Filter by exact workflow catalog id/), { target: { value: "   " } });
     fireEvent.click(screen.getByRole("button", { name: "Apply filter" }));
     await waitFor(() => expect(readList).toHaveBeenLastCalledWith(undefined));
+  });
+
+  it("the filter stays editable while the read is failed or empty — an invalid filter can be corrected or cleared", async () => {
+    const readList = vi.fn().mockResolvedValue({ status: "unavailable", message: "the server rejected the filter" });
+    const failed = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    expect(await failed.findByText(/the server rejected the filter/)).toBeVisible();
+    expect(failed.getByRole("button", { name: "Apply filter" })).toBeVisible();
+    expect(failed.getByLabelText(/Filter by exact workflow catalog id/)).toBeVisible();
+    failed.unmount();
+    const empty = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList: vi.fn().mockResolvedValue(readyList({ status: "empty", rows: [] })) })} />);
+    expect(await empty.findByText("Execution: No results")).toBeVisible();
+    expect(empty.getByRole("button", { name: "Apply filter" })).toBeVisible();
+  });
+
+  it("a partial appended page qualifies the whole loaded set (sticky through later complete pages)", async () => {
+    const readList = vi.fn()
+      .mockResolvedValueOnce(readyList({ hasMore: true, nextCursor: "v1:2" }))
+      .mockResolvedValueOnce(readyList({ status: "partial", message: "part of the history could not be projected", rows: [makeRow("we-p2-a"), makeRow("we-p2-b")], hasMore: true, nextCursor: "v1:4" }))
+      .mockResolvedValueOnce(readyList({ rows: [makeRow("we-p3-a")], hasMore: false }));
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    await screen.findByText("Loaded executions: 2");
+    expect(document.querySelector(".kn-foundation-read")?.getAttribute("data-read-state")).toBe("ready");
+    fireEvent.click(screen.getByRole("button", { name: "Load more executions" }));
+    await screen.findByText("Loaded executions: 4");
+    expect(document.querySelector(".kn-foundation-read")?.getAttribute("data-read-state")).toBe("partial");
+    fireEvent.click(screen.getByRole("button", { name: "Load more executions" }));
+    await screen.findByText("Loaded executions: 5");
+    // A LATER complete page does not erase the partial qualification that
+    // still applies to the earlier loaded rows.
+    expect(document.querySelector(".kn-foundation-read")?.getAttribute("data-read-state")).toBe("partial");
+  });
+
+  it("after a cross-tab signout a route or filter change issues no read until a revalidate unlatches", async () => {
+    const readList = vi.fn().mockResolvedValue(readyList());
+    const view = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    await screen.findByText("Loaded executions: 2");
+    notifyAuthLifecycleChanged("signout-started");
+    expect(await screen.findByText(/Authentication is required for execution reads/)).toBeVisible();
+    // A filter change while latched issues no read (the latch clears only
+    // on a well-formed revalidate).
+    fireEvent.change(screen.getByLabelText(/Filter by exact workflow catalog id/), { target: { value: "wf-hash-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply filter" }));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(readList).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Authentication is required for execution reads/)).toBeVisible();
+    notifyAuthLifecycleChanged();
+    await waitFor(() => expect(readList).toHaveBeenCalledTimes(2));
   });
 });
 
@@ -261,6 +310,12 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
     expect(screen.getByText(/Effectiveness: not supplied by this read/)).toBeVisible();
     expect(screen.getByText("Signal target: Deployment/api-server")).toBeVisible();
     expect(screen.getByText(/Remediation target: Deployment\/api-server/)).toBeVisible();
+  });
+
+  it("a verification read with its own partial/stale qualification surfaces it while still serving the data", async () => {
+    render(<ExecutionsPage route={detailRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification: vi.fn().mockResolvedValue({ ...readyVerification, status: "partial", message: "the DS effectiveness enrichment degraded" }) })} />);
+    expect(await screen.findByText(/Verification read state: partial — the DS effectiveness enrichment degraded/)).toBeVisible();
+    expect(screen.getByText("DS effectiveness score: 0.9")).toBeVisible();
   });
 
   it("a verification read that has not settled yet renders the honest loading line", async () => {

@@ -15,6 +15,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { createExecutionsRead, EXECUTIONS_LIST_PATH } from "./executions-read";
+import { AuthenticationUnavailableError } from "../providers/auth";
 
 function jsonResponse(status: number, body: unknown) {
   return { status, ok: status >= 200 && status < 300, json: async () => body };
@@ -171,6 +172,24 @@ describe("UT-CONSOLE-319-101: list wire mapping", () => {
     expect(result.rows).toHaveLength(2);
   });
 
+  it("accepts the contract's unfiltered success+partial page (unprojectable history) as an incomplete read, never a confirmed empty", async () => {
+    // Pinned operation doc: without a filter, when no record can be
+    // projected, the response is state success with completeness partial —
+    // an incomplete read, not a confirmed-empty result.
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "success", completeness: "partial", executions: [], paging: { limit: 100, has_more: false } })));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("partial");
+    expect(result.rows).toEqual([]);
+    expect(result.hasMore).toBe(false);
+  });
+
+  it("rejects a backward continuation token (v1:10 answered with v1:2) — continuations must advance", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 2, has_more: true, next_cursor: "v1:2" } })));
+    const result = await makeRead(fetchImpl).readList({ cursor: "v1:10" });
+    expect(result.status).toBe("unavailable");
+    expect(result.rows).toBeUndefined();
+  });
+
   it("a conservative has_more without a cursor keeps the served rows with the more-may-exist note and no continuation (no token is synthesized)", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 100, has_more: true } })));
     const result = await makeRead(fetchImpl).readList();
@@ -225,12 +244,17 @@ describe("UT-CONSOLE-319-101: list wire mapping", () => {
     ["wrong source const", { source: "remediation-request" }],
     ["missing observed_at", { observed_at: undefined }],
     ["malformed observed_at", { observed_at: "Dec 11 2026" }],
+    ["impossible calendar date in observed_at", { observed_at: "2026-13-40T12:00:00Z" }],
+    ["impossible time-of-day in freshness as_of", { freshness: { state: "fresh", as_of: "2026-12-11T25:00:00Z" } }],
     ["missing freshness block", { freshness: undefined }],
     ["bad freshness state", { freshness: { state: "unknown", as_of: observedAt } }],
     ["bad freshness as_of", { freshness: { state: "fresh", as_of: "not-a-date" } }],
-    ["completeness contradiction", { completeness: "partial" }],
+    ["empty page claiming more pages exist", { state: "empty", executions: [], paging: { limit: 100, has_more: true, next_cursor: "v1:3" } }],
+    ["empty page paired with partial completeness", { state: "empty", executions: [], completeness: "partial", paging: { limit: 100, has_more: false } }],
+    ["partial state paired with complete completeness", { state: "partial", completeness: "complete" }],
     ["missing executions array", { executions: undefined }],
     ["missing paging block", { paging: undefined }],
+    ["row id that cannot address a detail route (dot segment)", { executions: [{ id: ".", namespace: "n", workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
     ["limit echo below the ratified range", { paging: { limit: 0, has_more: false } }],
     ["limit echo above the ratified range", { paging: { limit: 501, has_more: false } }],
     ["non-integer limit echo", { paging: { limit: 2.5, has_more: false } }],
@@ -328,6 +352,7 @@ describe("UT-CONSOLE-319-103: detail wire mapping and exact-identity binding", (
     ["missing freshness", { freshness: undefined }],
     ["malformed failure reason", { execution: executionRecord({ failure: { reason: "Exploded", was_execution_failure: true } }) }],
     ["failure missing was_execution_failure", { execution: executionRecord({ failure: { reason: "TaskFailed" } }) }],
+    ["non-string failed_task in a declared optional string field", { execution: executionRecord({ failure: { reason: "TaskFailed", failed_task: 7, was_execution_failure: true } }) }],
   ])("fails closed on a %s", async (_label, overrides) => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope(overrides)));
     const result = await makeRead(fetchImpl).readExecution("we-abc-123");
@@ -486,19 +511,40 @@ describe("UT-CONSOLE-319-106: deadline honesty (whole-call budget, Symbol sentin
     expect(result.message).toBe("The execution-history read timed out.");
   });
 
-  it("one budget spans token acquisition and the read — a slow token leaves the stall a timed-out read", async () => {
-    const fetchImpl = vi.fn(() => new Promise(() => {}));
+  it("one budget spans token acquisition and the read — fake-timer proof the deadline is the ORIGINAL budget, not a fresh one", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(() => new Promise(() => {}));
+      const pending = createExecutionsRead({
+        fetchImpl: fetchImpl as typeof fetch,
+        timeoutMs: 100,
+        // The token resolves inside the budget (80ms); with a FRESH
+        // transport deadline the read would live to 180ms total.
+        getToken: () => new Promise<string>((resolve) => setTimeout(() => resolve("late-token"), 80)),
+      }).readList();
+      await vi.advanceTimersByTimeAsync(80);
+      // The read issued with ~20ms of the shared budget left...
+      expect(fetchImpl).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(21);
+      // ...and settled at the original 100ms deadline, before any fresh
+      // deadline could fire.
+      const result = await pending;
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The execution-history read timed out.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a typed temporary token-provider failure (AuthenticationUnavailableError) maps to unavailable, issues no request", async () => {
+    const fetchImpl = vi.fn();
     const result = await createExecutionsRead({
       fetchImpl: fetchImpl as typeof fetch,
-      timeoutMs: 100,
-      // The token resolves inside the budget (80ms), so the read issues —
-      // with the ~20ms the slow token left. A stalling transport inside
-      // that remainder still resolves as the honest timeout.
-      getToken: () => new Promise<string>((resolve) => setTimeout(() => resolve("late-token"), 80)),
+      timeoutMs: 2000,
+      getToken: () => Promise.reject(new AuthenticationUnavailableError("idp briefly unreachable")),
     }).readList();
     expect(result.status).toBe("unavailable");
-    expect(result.message).toBe("The execution-history read timed out.");
-    expect(fetchImpl).toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("the Symbol sentinel cannot collide with a body value — a literal 'timeout' body is an invalid response, not a timeout", async () => {

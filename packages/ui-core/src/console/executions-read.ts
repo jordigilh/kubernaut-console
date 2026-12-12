@@ -39,6 +39,7 @@
 // - No retry, no cache, no fixture fallback inside this adapter.
 
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
+import { AuthenticationUnavailableError } from "../providers/auth";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 
@@ -111,8 +112,30 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+/** A present-but-NON-STRING value in a declared optional string field is a
+ * contract violation and fails the body closed — never a silent drop. An
+ * empty string stays a present string (the caller decides what an empty
+ * recorded value means). */
+function strictOptionalString(value: unknown): string | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") return null;
+  return value;
+}
+
+/** RFC 3339 validation beyond layout: the calendar date and time-of-day
+ * must be real (2026-13-40T25:00:00Z matches the pattern but is not a
+ * moment). Date.parse is delegated the calendar check on a normalized
+ * form (the pattern is lenient on the T/Z case and a space separator, as
+ * the investigations adapter precedent is). Valid values pass through
+ * verbatim. */
+function isValidRfc3339(value: string): boolean {
+  if (!RFC3339_PATTERN.test(value)) return false;
+  const normalized = value.replace(" ", "T").replace("t", "T").replace("z", "Z");
+  return !Number.isNaN(Date.parse(normalized));
+}
+
 function asDate(value: unknown): string | undefined {
-  return typeof value === "string" && RFC3339_PATTERN.test(value) ? value : undefined;
+  return typeof value === "string" && isValidRfc3339(value) ? value : undefined;
 }
 
 /** A present-but-malformed optional date invalidates the body (fail closed). */
@@ -296,14 +319,14 @@ function parseEnvelope(body: unknown, requireFreshness: boolean): ParsedEnvelope
   if (!isRecord(body)) return null;
   if (typeof body.state !== "string" || !WIRE_STATES.includes(body.state as ConsoleWireState)) return null;
   if (body.source !== "workflow-execution") return null;
-  if (typeof body.observed_at !== "string" || !RFC3339_PATTERN.test(body.observed_at)) return null;
+  if (typeof body.observed_at !== "string" || !isValidRfc3339(body.observed_at)) return null;
   if (requireFreshness) {
     if (
       !isRecord(body.freshness)
       || typeof body.freshness.state !== "string"
       || (body.freshness.state !== "fresh" && body.freshness.state !== "stale")
       || typeof body.freshness.as_of !== "string"
-      || !RFC3339_PATTERN.test(body.freshness.as_of)
+      || !isValidRfc3339(body.freshness.as_of)
     ) {
       return null;
     }
@@ -399,6 +422,10 @@ function wireRow(item: unknown): ExecutionRow | null {
   // id is the row identity: required non-empty within the pinned bound.
   const id = boundedString(item.id, EXECUTION_ID_MAX_LENGTH_253);
   if (id === undefined) return null;
+  // A served id that cannot address a detail route ("." and ".." are
+  // normalized away by the browser or rejected by the route formatter)
+  // would render an Open affordance that throws — fail closed instead.
+  if (id === "." || id === "..") return null;
   // namespace is schema-required (a present string; empty is legal) within
   // the pinned 63-character bound.
   if (typeof item.namespace !== "string" || item.namespace.length > NAMESPACE_MAX_LENGTH) return null;
@@ -431,17 +458,18 @@ function wireRecord(value: unknown, requestedId: string): ExecutionRecord | null
       reason: value.failure.reason,
       wasExecutionFailure: value.failure.was_execution_failure,
     };
-    const failedTask = asString(value.failure.failed_task);
-    if (failedTask !== undefined) failure.failedTask = failedTask;
-    const failedStep = asString(value.failure.failed_step);
-    if (failedStep !== undefined) failure.failedStep = failedStep;
+    const failedTask = strictOptionalString(value.failure.failed_task);
+    if (failedTask === null) return null;
+    if (failedTask !== undefined && failedTask.length > 0) failure.failedTask = failedTask;
+    const failedStep = strictOptionalString(value.failure.failed_step);
+    if (failedStep === null) return null;
+    if (failedStep !== undefined && failedStep.length > 0) failure.failedStep = failedStep;
     record.failure = failure;
   }
   return record;
 }
 
-function componentScore(value: unknown): ExecutionComponentScore | null {
-  if (!isRecord(value)) return null;
+function componentScore(value: unknown): ExecutionComponentScore | null {  if (!isRecord(value)) return null;
   if (typeof value.assessed !== "boolean") return null;
   const score: ExecutionComponentScore = { assessed: value.assessed };
   if (value.score !== undefined) {
@@ -460,10 +488,14 @@ function hashComponent(value: unknown): ExecutionHashComponent | null {
   if (!isRecord(value)) return null;
   if (typeof value.computed !== "boolean") return null;
   const hash: ExecutionHashComponent = { computed: value.computed };
-  const post = asString(value.post_remediation_spec_hash);
-  if (post !== undefined) hash.postRemediationSpecHash = post;
-  const current = asString(value.current_spec_hash);
-  if (current !== undefined) hash.currentSpecHash = current;
+  // Exposed verbatim per the contract; a present non-string fails closed,
+  // a present empty hash reads as not recorded.
+  const post = strictOptionalString(value.post_remediation_spec_hash);
+  if (post === null) return null;
+  if (post.length > 0) hash.postRemediationSpecHash = post;
+  const current = strictOptionalString(value.current_spec_hash);
+  if (current === null) return null;
+  if (current.length > 0) hash.currentSpecHash = current;
   return hash;
 }
 
@@ -476,14 +508,13 @@ function optionalEnum(value: unknown, allowed: readonly string[]): string | unde
 function verificationTargetRef(value: unknown): VerificationTargetRef | null {
   if (!isRecord(value)) return null;
   const ref: VerificationTargetRef = {};
-  const kind = asString(value.kind);
-  if (kind !== undefined) ref.kind = kind;
-  const name = asString(value.name);
-  if (name !== undefined) ref.name = name;
-  const namespace = asString(value.namespace);
-  if (namespace !== undefined) ref.namespace = namespace;
-  const apiVersion = asString(value.api_version);
-  if (apiVersion !== undefined) ref.apiVersion = apiVersion;
+  for (const [wireKey, key] of [["kind", "kind"], ["name", "name"], ["namespace", "namespace"], ["api_version", "apiVersion"]] as const) {
+    const field = strictOptionalString(value[wireKey]);
+    // A present non-string fails closed; a present empty string reads as
+    // not recorded for these sanitized display fields.
+    if (field === null) return null;
+    if (field !== undefined && field.length > 0) ref[key] = field;
+  }
   return ref;
 }
 
@@ -552,8 +583,9 @@ function wireVerification(value: unknown, requestedId: string): ExecutionVerific
       return null;
     }
     const effectiveness: ExecutionEffectiveness = { score: value.effectiveness.score };
-    const assessmentStatus = asString(value.effectiveness.assessment_status);
-    if (assessmentStatus !== undefined) effectiveness.assessmentStatus = assessmentStatus;
+    const assessmentStatus = strictOptionalString(value.effectiveness.assessment_status);
+    if (assessmentStatus === null) return null;
+    if (assessmentStatus !== undefined && assessmentStatus.length > 0) effectiveness.assessmentStatus = assessmentStatus;
     if (!validOptionalDate(value.effectiveness.computed_at)) return null;
     const computedAt = asDate(value.effectiveness.computed_at);
     if (computedAt !== undefined) effectiveness.computedAt = computedAt;
@@ -600,21 +632,30 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     const startedAt = Date.now();
     let token = "";
     if (getToken) {
+      let tokenTimeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
-        let tokenTimeoutId: ReturnType<typeof setTimeout> | undefined;
         const acquired = await Promise.race([
           Promise.resolve(getToken()),
           new Promise<null>((resolve) => {
             tokenTimeoutId = setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)));
           }),
         ]);
-        // A promptly acquired token must not leave its race timer pending
-        // (a stacked timer would hold handles alive for the whole budget).
-        if (tokenTimeoutId !== undefined) clearTimeout(tokenTimeoutId);
         if (acquired === null || Date.now() - startedAt >= budget) return TIMEOUT;
         token = acquired;
-      } catch {
+      } catch (error) {
+        // A typed temporary dependency failure (the auth seam is briefly
+        // unreachable) is the honest unavailable, never a fabricated
+        // denied capability; every other rejection stays forbidden.
+        if (error instanceof AuthenticationUnavailableError) {
+          return { ok: false, status: 503, body: undefined };
+        }
         return { ok: false, status: 401, body: undefined };
+      } finally {
+        // The race timer is released on EVERY exit — a promptly acquired
+        // token, a racing timeout (TIMEOUT return), a rejecting provider
+        // and the overdue check alike — so no pending timer stacks per
+        // read.
+        if (tokenTimeoutId !== undefined) clearTimeout(tokenTimeoutId);
       }
     }
     // Race the transport AND the body parse against the deadline: an
@@ -726,7 +767,17 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     if (envelope === null) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
     const stateOnlyStatus = stateOnly(envelope.state);
     if (stateOnlyStatus !== null) return { status: stateOnlyStatus, message: envelope.message };
-    if (!completenessMatches(envelope)) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
+    // The list operation's population scoping gives success a SECOND legal
+    // completeness pairing: unfiltered, when no record can be projected,
+    // the pinned contract answers state success with completeness partial
+    // — an incomplete read, never a fabricated confirmed-empty. state
+    // partial pairs with partial; empty asserts a confirmed-empty first
+    // page (complete). Any other pairing is invalid.
+    const invalidList = { status: "unavailable" as const, message: "The execution-history read returned an invalid response." };
+    const completeness = envelope.body.completeness;
+    if (envelope.state === "partial" && completeness !== "partial") return invalidList;
+    if (envelope.state === "empty" && completeness !== "complete") return invalidList;
+    if ((envelope.state === "success" || envelope.state === "stale") && completeness !== "complete" && completeness !== "partial") return invalidList;
     const body = envelope.body;
     if (!Array.isArray(body.executions) || !isRecord(body.paging)) {
       return { status: "unavailable", message: "The execution-history read returned an invalid response." };
@@ -754,9 +805,19 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
       nextCursor = paging.next_cursor;
     }
     // An issued continuation always advances past the served page: a page
-    // answering a cursor with the same cursor would loop forever.
+    // answering a cursor with the same cursor would loop forever, and the
+    // pinned v1:<offset> format makes backward tokens observable — a
+    // continuation that moves backwards cannot be issued by a conforming
+    // server, so it fails closed (the token itself is never rewritten).
     if (request.cursor !== undefined && nextCursor === request.cursor) {
       return { status: "unavailable", message: "The execution-history read returned an invalid response." };
+    }
+    if (request.cursor !== undefined && nextCursor !== undefined) {
+      const requestedOffset = Number(request.cursor.slice(3));
+      const nextOffset = Number(nextCursor.slice(3));
+      if (!(nextOffset > requestedOffset)) {
+        return { status: "unavailable", message: "The execution-history read returned an invalid response." };
+      }
     }
     if (envelope.state === "empty" && rows.length > 0) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
     // A confirmed-empty first page (offset 0, no skipped records, per the
@@ -769,7 +830,10 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
       return { status: "empty", rows, provenance: { source: "workflow-execution", observedAt: envelope.observedAt }, limit: paging.limit, hasMore: false };
     }
     return {
-      status: dataStatus(envelope.state),
+      // A partial-loaded page (either its own state or the completeness
+      // pairing above) reads as partial: an incomplete read, never a
+      // confirmed empty total.
+      status: completeness === "partial" ? "partial" : dataStatus(envelope.state),
       rows,
       message: envelope.message,
       provenance: { source: "workflow-execution", observedAt: envelope.observedAt },
