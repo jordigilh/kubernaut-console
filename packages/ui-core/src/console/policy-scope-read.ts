@@ -19,7 +19,7 @@
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 import { wireResource, type ManagedResourceRecord } from "./resources-read";
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 
 export const POLICY_SCOPE_PATH = "/api/v1/console/policies/scope";
 

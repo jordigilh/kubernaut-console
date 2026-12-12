@@ -21,7 +21,7 @@
 import type { FetchFn } from "../providers/config";
 import type { ScopeCluster, ScopeFixtureData } from "./scope-fixtures";
 import type { ReadStatus } from "./foundation";
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 
 export const CLUSTERS_LIST_PATH = "/api/v1/console/clusters";
 

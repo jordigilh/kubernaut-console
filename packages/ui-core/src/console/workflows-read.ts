@@ -11,7 +11,7 @@
 // adds the host auth seam (Bearer token or oauth2-proxy header omission)
 // and one deadline across token acquisition and the read.
 
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 
 export interface WorkflowActionType {
   name: string;

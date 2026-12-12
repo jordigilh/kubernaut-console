@@ -12,7 +12,7 @@
 // as unavailable rather than "correlation not found".
 
 import type { AuditEventRecord, AuditListRead } from "./audit-screen";
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).

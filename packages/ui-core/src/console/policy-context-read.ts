@@ -17,7 +17,7 @@
 import type { FetchFn } from "../providers/config";
 import { AuthenticationUnavailableError } from "../providers/auth";
 import type { ReadStatus } from "./foundation";
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 
 export const POLICY_CONTEXT_PATH = "/api/v1/console/policies/context";
 

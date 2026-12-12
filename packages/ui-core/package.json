@@ -28,7 +28,7 @@
     "test": "vitest run --coverage",
     "test:watch": "vitest",
     "lint": "eslint .",
-    "gen:oas": "openapi-typescript oas/apifrontend-v1.yaml -o src/console/api/apifrontend-v1.gen.d.ts"
+    "gen:oas": "openapi-typescript oas/apifrontend-v1.yaml -o src/console/rest-client/apifrontend-v1.gen.d.ts"
   },
   "dependencies": {
     "@patternfly/chatbot": "^6.9.0",

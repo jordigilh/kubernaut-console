@@ -25,7 +25,7 @@
 //   grant fail closed forbidden — the honest rendering, no workaround.
 // - No retry, no cache, no fixture fallback inside this adapter.
 
-import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./api/client";
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 
