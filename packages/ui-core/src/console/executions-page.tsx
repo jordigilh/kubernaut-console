@@ -65,8 +65,8 @@ type DetailState = { request: { kind: "detail"; executionId: string }; read: Exe
 
 type LiveState = ListState | DetailState | null;
 
-function detailRoute(executionId: string): string {
-  return formatConsoleRoute("executions.detail", { executionId });
+function detailRoute(executionId: string, workflowId?: string): string {
+  return formatConsoleRoute("executions.detail", { executionId }, workflowId !== undefined ? { workflowId } : {});
 }
 
 function readState(read: { status: ReadStatus; message?: string; provenance?: { source: string; observedAt: string } } | null): ConsoleReadState {
@@ -186,11 +186,15 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
         signedOut.current = true;
         // Store a data-free forbidden outcome for the current request: the
         // screen shows the honest denied state instead of a stuck Loading,
-        // and the latch still voids any in-flight read (AC-6).
+        // and the latch still voids any in-flight read (AC-6). Bumping the
+        // list epoch additionally voids any continuation in flight — its
+        // guard `previous.epoch === epoch` can never match again, so rows
+        // from a read the signout latched cannot re-append on top of the
+        // cleared state.
         const denied = { status: "forbidden" as const, message: "Authentication is required for execution reads." };
         setLive(isDetail
           ? { request: { kind: "detail", executionId: executionId ?? "" }, read: denied, verification: null }
-          : { request: { kind: "list", ...(appliedFilter !== undefined ? { workflowId: appliedFilter } : {}) }, epoch: listEpoch.current, read: denied, rows: [], hasMore: false, loadingMore: false });
+          : { request: { kind: "list", ...(appliedFilter !== undefined ? { workflowId: appliedFilter } : {}) }, epoch: ++listEpoch.current, read: denied, rows: [], hasMore: false, loadingMore: false });
         return;
       }
       // A malformed cross-tab payload (undefined) is not a revalidate.
@@ -356,7 +360,7 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
                           </td>
                           <td>
                             <div className="kn-exec-actions">
-                              <button type="button" onClick={() => navigate(detailRoute(row.id))}>Open execution {row.id}</button>
+                              <button type="button" onClick={() => navigate(detailRoute(row.id, appliedFilter))}>Open execution {row.id}</button>
                             </div>
                           </td>
                         </tr>
@@ -461,7 +465,7 @@ function ExecutionDetailView({ record, verification }: { record: NonNullable<Exe
         <Field label="Version" value={record.workflow.version} />
       </section>
       <section className="kn-exec-scope"><h2>Target and lifecycle</h2>
-        <Field label="Namespace" value={record.namespace} />
+        <Field label="Namespace" value={record.namespace.trim() === "" ? "Empty (recorded)" : record.namespace} />
         <p>Target: {record.target.resource} · <ClusterValue clusterId={record.target.clusterId} /></p>
         <p>Recorded phase: <PhaseValue phase={record.phase} /></p>
         {record.correlationId && <Field label="Parent case (correlation)" value={record.correlationId} />}

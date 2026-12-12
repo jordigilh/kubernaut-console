@@ -7,7 +7,7 @@
 // request that produced it), and the auth-lifecycle fence (a cross-tab
 // signout voids in-flight reads into the honest denied state).
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExecutionsPage } from "./executions-page";
 import type { ExecutionsReadService } from "./executions-read";
@@ -287,14 +287,32 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("the back-to-history link carries the applied filter scope", async () => {
+  it("the back-to-history link carries the applied filter scope when the detail was reached from a scoped list", async () => {
     const navigate = vi.fn();
-    render(<ExecutionsPage route={{ ...detailRoute, query: {} }} navigate={navigate} readExecutions={makeService()} />);
+    render(<ExecutionsPage route={{ ...detailRoute, query: { workflowId: "wf-hash-1" } }} navigate={navigate} readExecutions={makeService()} />);
+    expect(await screen.findByText("Execution ID: we-abc-123")).toBeVisible();
+    const back = screen.getByRole("link", { name: "Back to execution history" });
+    expect(back).toHaveAttribute("href", "/executions?workflowId=wf-hash-1");
+    fireEvent.click(back, { button: 0 });
+    expect(navigate).toHaveBeenCalledWith("/executions?workflowId=wf-hash-1");
+  });
+
+  it("the back-to-history link stays unscoped when no filter was applied", async () => {
+    const navigate = vi.fn();
+    render(<ExecutionsPage route={detailRoute} navigate={navigate} readExecutions={makeService()} />);
     expect(await screen.findByText("Execution ID: we-abc-123")).toBeVisible();
     const back = screen.getByRole("link", { name: "Back to execution history" });
     expect(back).toHaveAttribute("href", "/executions");
-    fireEvent.click(back, { button: 0 });
+    fireEvent.click(screen.getByRole("link", { name: "Back to execution history" }), { button: 0 });
     expect(navigate).toHaveBeenCalledWith("/executions");
+  });
+
+  it("drilling into a row from a scoped list carries the applied filter on the detail route", async () => {
+    const navigate = vi.fn();
+    render(<ExecutionsPage route={{ ...listRoute, query: { workflowId: "wf-hash-1" } }} navigate={navigate} readExecutions={makeService()} />);
+    await screen.findByText("Loaded executions: 2");
+    fireEvent.click(screen.getByRole("button", { name: "Open execution we-abc-123" }));
+    expect(navigate).toHaveBeenCalledWith("/executions/we-abc-123?workflowId=wf-hash-1");
   });
 });
 
@@ -328,5 +346,24 @@ describe("UT-CONSOLE-319-204: host fallback and auth-lifecycle fence", () => {
     expect(screen.queryByText(/Loaded executions/)).toBeNull();
     notifyAuthLifecycleChanged();
     expect(await screen.findByText("Loaded executions: 2")).toBeVisible();
+  });
+
+  it("a signout while a CONTINUATION is in flight voids its rows too — prior-session rows cannot re-append (AC-6)", async () => {
+    let resolveContinuation: (value: ExecutionListRead) => void = () => {};
+    const readList = vi.fn()
+      .mockResolvedValueOnce(readyList({ hasMore: true, nextCursor: "v1:2" }))
+      .mockImplementationOnce(() => new Promise<ExecutionListRead>((resolve) => { resolveContinuation = resolve; }));
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    await screen.findByText("Loaded executions: 2");
+    fireEvent.click(screen.getByRole("button", { name: "Load more executions" }));
+    await screen.findByText("Loading more…");
+    // Signout lands mid-continuation: the denied state installs, then the
+    // latched continuation resolves ready — its rows must not re-append.
+    notifyAuthLifecycleChanged("signout-started");
+    expect(await screen.findByText(/Authentication is required for execution reads/)).toBeVisible();
+    resolveContinuation(readyList({ rows: [makeRow("we-ghost-1")] }));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.queryByText("we-ghost-1")).toBeNull();
+    expect(screen.queryByText(/Loaded executions/)).toBeNull();
   });
 });

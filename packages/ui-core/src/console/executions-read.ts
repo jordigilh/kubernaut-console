@@ -70,6 +70,9 @@ const APPLICATION_OUTCOMES: readonly string[] = ["Remediated", "NoActionRequired
 /** RFC 3339 date-time, lenient on case and optional fractional seconds. */
 const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
+/** Server-issued continuation tokens (pinned OAS pattern, v1:<offset>). */
+const CURSOR_PATTERN = /^v1:[1-9][0-9]*$/;
+
 /** WorkflowExecution names are RFC 1123 DNS subdomains (max 253 chars). */
 const EXECUTION_ID_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
 const EXECUTION_ID_MAX_LENGTH = 253;
@@ -77,6 +80,16 @@ const EXECUTION_ID_MAX_LENGTH = 253;
 /** Ratified per-route limit: 1..500, server default 100 (issue-2825). */
 const LIMIT_MIN = 1;
 const LIMIT_MAX = 500;
+
+/** Pinned contract bounds on identity strings (maxLength in the OAS spec). */
+const EXECUTION_ID_MAX_LENGTH_253 = 253;
+const NAMESPACE_MAX_LENGTH = 63;
+const CORRELATION_ID_MAX_LENGTH = 253;
+
+/** A non-empty string within its pinned contract bound; longer fails closed. */
+function boundedString(value: unknown, maxLength: number): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= maxLength ? value : undefined;
+}
 
 /** Deadline sentinel: a Symbol cannot collide with any body or token value. */
 const TIMEOUT = Symbol("executions-read-deadline");
@@ -349,41 +362,51 @@ function optionalPhase(value: unknown): string | undefined | null {
   return value;
 }
 
-/** Common row/record projection fields, validated strictly. */
-function baseRow(value: Record<string, unknown>): Omit<ExecutionRow, "id" | "namespace" | "workflow" | "target"> | null {
+/** Common row/record projection fields, validated strictly. Optional
+ * strings without contract empty-semantics (unlike target.cluster_id,
+ * whose empty string means the local hub) project as present-non-empty
+ * only: a served empty string reads as not recorded, a present non-string
+ * fails closed via the type check. */
+type RowBase = Omit<ExecutionRow, "id" | "namespace" | "workflow" | "target">;
+function baseRow(value: Record<string, unknown>): RowBase | null {
   const phase = optionalPhase(value.phase);
   if (phase === null) return null;
-  if (!validOptionalDate(value.created_at) || !validOptionalDate(value.started_at) || !validOptionalDate(value.completed_at)) return null;
-  const row: Record<string, unknown> = {};
-  if (phase !== undefined) row.phase = phase;
+  // correlation_id is bounded by the pinned contract (maxLength 253).
   const correlationId = asString(value.correlation_id);
-  if (correlationId !== undefined) row.correlationId = correlationId;
+  if (value.correlation_id !== undefined && (typeof value.correlation_id !== "string" || value.correlation_id.length > CORRELATION_ID_MAX_LENGTH)) return null;
+  if (!validOptionalDate(value.created_at) || !validOptionalDate(value.started_at) || !validOptionalDate(value.completed_at)) return null;
   const createdAt = asDate(value.created_at);
-  if (createdAt !== undefined) row.createdAt = createdAt;
   const startedAt = asDate(value.started_at);
-  if (startedAt !== undefined) row.startedAt = startedAt;
   const completedAt = asDate(value.completed_at);
+  const row: RowBase = {};
+  if (phase !== undefined) row.phase = phase;
+  if (correlationId !== undefined) row.correlationId = correlationId;
+  if (createdAt !== undefined) row.createdAt = createdAt;
+  if (startedAt !== undefined) row.startedAt = startedAt;
   if (completedAt !== undefined) row.completedAt = completedAt;
-  return row as Omit<ExecutionRow, "id" | "namespace" | "workflow" | "target">;
+  return row;
 }
 
 function wireRow(item: unknown): ExecutionRow | null {
   if (!isRecord(item)) return null;
-  if (typeof item.id !== "string" || item.id.trim() === "") return null;
-  // namespace is schema-required (a present string; empty is legal).
-  if (typeof item.namespace !== "string") return null;
+  // id is the row identity: required non-empty within the pinned bound.
+  const id = boundedString(item.id, EXECUTION_ID_MAX_LENGTH_253);
+  if (id === undefined) return null;
+  // namespace is schema-required (a present string; empty is legal) within
+  // the pinned 63-character bound.
+  if (typeof item.namespace !== "string" || item.namespace.length > NAMESPACE_MAX_LENGTH) return null;
   const workflow = workflowRef(item.workflow);
   const target = readTarget(item.target);
   const base = baseRow(item);
   if (workflow === null || target === null || base === null) return null;
-  return { id: item.id, namespace: item.namespace, workflow, target, ...base };
+  return { id, namespace: item.namespace, workflow, target, ...base };
 }
 
 function wireRecord(value: unknown, requestedId: string): ExecutionRecord | null {
   if (!isRecord(value)) return null;
   // Exact-identity binding: the resolved execution must equal the request.
   if (typeof value.id !== "string" || value.id !== requestedId) return null;
-  if (typeof value.namespace !== "string") return null;
+  if (typeof value.namespace !== "string" || value.namespace.length > NAMESPACE_MAX_LENGTH) return null;
   const workflow = workflowRef(value.workflow);
   const target = readTarget(value.target);
   const base = baseRow(value);
@@ -415,8 +438,11 @@ function componentScore(value: unknown): ExecutionComponentScore | null {
   if (typeof value.assessed !== "boolean") return null;
   const score: ExecutionComponentScore = { assessed: value.assessed };
   if (value.score !== undefined) {
-    // The wire omits out-of-range values; a present score outside the
-    // published 0-1 range is a contract violation, never clamped.
+    // The wire omits the score when the component was not assessed OR when
+    // the recorded value is outside the published 0-1 range: a score
+    // carried on a NOT-ASSESSED component, or outside the range, is a
+    // contract violation — never clamped, never rendered.
+    if (!value.assessed) return null;
     if (typeof value.score !== "number" || !Number.isFinite(value.score) || value.score < 0 || value.score > 1) return null;
     score.score = value.score;
   }
@@ -456,9 +482,11 @@ function verificationTargetRef(value: unknown): VerificationTargetRef | null {
 
 function wireVerification(value: unknown, requestedId: string): ExecutionVerificationRecord | null {
   if (!isRecord(value)) return null;
-  // Exact-identity binding on the record's execution id.
+  // Exact-identity binding on the record's execution id, within the bound.
   if (typeof value.execution_id !== "string" || value.execution_id !== requestedId) return null;
-  if (typeof value.correlation_id !== "string") return null;
+  // correlation_id is schema-required within the pinned bound.
+  const correlationId = boundedString(value.correlation_id, CORRELATION_ID_MAX_LENGTH);
+  if (correlationId === undefined) return null;
   if (!isRecord(value.lifecycle)) return null;
   const lifecyclePhase = value.lifecycle.phase;
   if (typeof lifecyclePhase !== "string" || !VERIFICATION_PHASES.includes(lifecyclePhase)) return null;
@@ -488,7 +516,7 @@ function wireVerification(value: unknown, requestedId: string): ExecutionVerific
   if (signal === null || recovery === null) return null;
   const record: ExecutionVerificationRecord = {
     executionId: value.execution_id,
-    correlationId: value.correlation_id,
+    correlationId,
     lifecycle: {
       phase: lifecyclePhase,
       ...(assessmentReason !== undefined ? { assessmentReason } : {}),
@@ -561,10 +589,16 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     let token = "";
     if (getToken) {
       try {
+        let tokenTimeoutId: ReturnType<typeof setTimeout> | undefined;
         const acquired = await Promise.race([
           Promise.resolve(getToken()),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)))),
+          new Promise<null>((resolve) => {
+            tokenTimeoutId = setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)));
+          }),
         ]);
+        // A promptly acquired token must not leave its race timer pending
+        // (a stacked timer would hold handles alive for the whole budget).
+        if (tokenTimeoutId !== undefined) clearTimeout(tokenTimeoutId);
         if (acquired === null || Date.now() - startedAt >= budget) return TIMEOUT;
         token = acquired;
       } catch {
@@ -692,12 +726,17 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
       rows.push(row);
     }
     const paging = body.paging;
-    if (typeof paging.has_more !== "boolean" || typeof paging.limit !== "number" || paging.limit < LIMIT_MIN || paging.limit > LIMIT_MAX) {
+    // limit is a pinned integer (1..500; the ratified per-route range — the
+    // server default 100 when omitted): a non-integer echo fails closed.
+    if (typeof paging.has_more !== "boolean" || typeof paging.limit !== "number" || !Number.isInteger(paging.limit) || paging.limit < LIMIT_MIN || paging.limit > LIMIT_MAX) {
       return { status: "unavailable", message: "The execution-history read returned an invalid response." };
     }
     let nextCursor: string | undefined;
     if (paging.next_cursor !== undefined) {
-      if (typeof paging.next_cursor !== "string" || paging.next_cursor.length === 0) {
+      // Continuations are server-issued v1:<offset> tokens (pinned OAS
+      // pattern); any other shape is a contract violation, never surfaced
+      // as a continuation the page would round-trip.
+      if (typeof paging.next_cursor !== "string" || !CURSOR_PATTERN.test(paging.next_cursor)) {
         return { status: "unavailable", message: "The execution-history read returned an invalid response." };
       }
       nextCursor = paging.next_cursor;
@@ -708,6 +747,9 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
       return { status: "unavailable", message: "The execution-history read returned an invalid response." };
     }
     if (envelope.state === "empty" && rows.length > 0) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
+    // A confirmed-empty first page (offset 0, no skipped records, per the
+    // operation contract) cannot honestly claim more pages exist.
+    if (envelope.state === "empty" && paging.has_more) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
     if (envelope.state === "empty") {
       return { status: "empty", rows, provenance: { source: "workflow-execution", observedAt: envelope.observedAt }, limit: paging.limit, hasMore: false };
     }
@@ -717,6 +759,13 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
       message: envelope.message,
       provenance: { source: "workflow-execution", observedAt: envelope.observedAt },
       limit: paging.limit,
+      // has_more is CONSERVATIVE (true whenever the page is full and
+      // further-row existence is unknown); the schema does not tie a
+      // continuation token to it. A conservative has_more without a
+      // cursor keeps the honest data and the more-may-exist note on the
+      // page (no Load More affordance can render — there is no token to
+      // pass), rather than withholding a legitimately served page or
+      // synthesizing a continuation the server did not issue.
       nextCursor: paging.has_more ? nextCursor : undefined,
       hasMore: paging.has_more,
     };
@@ -771,8 +820,9 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     if (stateOnlyStatus !== null) return { status: stateOnlyStatus, message: envelope.message };
     if (!completenessMatches(envelope)) return { status: "unavailable", message: "The verification read returned an invalid response." };
     const body = envelope.body;
-    // Exact-identity binding: the envelope must echo the requested id.
-    if (typeof body.execution_id !== "string" || body.execution_id.length === 0) {
+    // Exact-identity binding: the envelope must echo the requested id
+    // (non-empty, within the pinned bound).
+    if (typeof body.execution_id !== "string" || body.execution_id.length === 0 || body.execution_id.length > EXECUTION_ID_MAX_LENGTH_253) {
       return { status: "unavailable", message: "The verification read returned an invalid response." };
     }
     if (body.execution_id !== id) return { status: "missing", message: "The requested execution does not exist or is out of scope." };

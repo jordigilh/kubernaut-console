@@ -171,6 +171,33 @@ describe("UT-CONSOLE-319-101: list wire mapping", () => {
     expect(result.rows).toHaveLength(2);
   });
 
+  it("a conservative has_more without a cursor keeps the served rows with the more-may-exist note and no continuation (no token is synthesized)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 100, has_more: true } })));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("ready");
+    expect(result.rows).toHaveLength(2);
+    expect(result.hasMore).toBe(true);
+    expect(result.nextCursor).toBeUndefined();
+  });
+
+  it.each([
+    ["401 missing authentication", 401],
+    ["403 capability SAR denial", 403],
+  ])("list %s maps to forbidden with data withheld (AC-6)", async (_label, status) => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(status, { state: "forbidden", message: `HTTP ${status}` }));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("forbidden");
+    expect(result.rows).toBeUndefined();
+    expect(result.message).toBe(`HTTP ${status}`);
+  });
+
+  it("an ok body whose parse rejects (non-timeout) is the honest invalid response", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({ status: 200, ok: true, json: () => Promise.reject(new Error("truncated")) });
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toBe("The execution-history read returned an invalid response.");
+  });
+
   it("an empty label contradicting a non-empty payload fails closed, never trusting the label", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty" })));
     const result = await makeRead(fetchImpl).readList();
@@ -206,8 +233,15 @@ describe("UT-CONSOLE-319-101: list wire mapping", () => {
     ["missing paging block", { paging: undefined }],
     ["limit echo below the ratified range", { paging: { limit: 0, has_more: false } }],
     ["limit echo above the ratified range", { paging: { limit: 501, has_more: false } }],
+    ["non-integer limit echo", { paging: { limit: 2.5, has_more: false } }],
     ["has_more not boolean", { paging: { limit: 100, has_more: "yes" } }],
     ["empty next_cursor", { paging: { limit: 100, has_more: true, next_cursor: "" } }],
+    ["next_cursor violating the pinned v1 pattern", { paging: { limit: 100, has_more: true, next_cursor: "bogus" } }],
+    ["next_cursor at the excluded v1:0 form", { paging: { limit: 100, has_more: true, next_cursor: "v1:0" } }],
+    ["empty page claiming more pages exist", { state: "empty", executions: [], paging: { limit: 100, has_more: true, next_cursor: "v1:3" } }],
+    ["row id beyond the pinned 253-char bound", { executions: [{ id: "a".repeat(254), namespace: "n", workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
+    ["namespace beyond the pinned 63-char bound", { executions: [{ id: "we-x", namespace: "n".repeat(64), workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
+    ["correlation_id beyond the pinned bound", { executions: [{ id: "we-x", namespace: "n", correlation_id: "c".repeat(254), workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
     ["malformed row id", { executions: [{ id: "", namespace: "n", workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } }] }],
     ["non-enum phase", { executions: [{ id: "we-x", namespace: "n", workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" }, phase: "Exploded" }] }],
     ["malformed optional date", { executions: [{ id: "we-x", namespace: "n", workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" }, started_at: "yesterday" }] }],
@@ -383,7 +417,9 @@ describe("UT-CONSOLE-319-104: verification wire mapping and identity binding", (
     ["record identity mismatch with envelope (binding to the record, not the envelope)", { verification: { ...verificationEnvelope().verification, execution_id: "we-other-1" } }],
     ["non-enum lifecycle phase", { verification: { ...verificationEnvelope().verification, lifecycle: { phase: "Exploded" } } }],
     ["component score outside the 0-1 range (never clamped)", { verification: { ...verificationEnvelope().verification, signal: { assessed: true, score: 4 } } }],
+    ["component score paired with assessed:false (contract violation)", { verification: { ...verificationEnvelope().verification, signal: { assessed: false, score: 0.7 } } }],
     ["component score missing the required assessed flag", { verification: { ...verificationEnvelope().verification, signal: {} } }],
+    ["correlation_id beyond the pinned bound", { verification: { ...verificationEnvelope().verification, correlation_id: "c".repeat(254) } }],
     ["effectiveness score outside the published range", { verification: { ...verificationEnvelope().verification, effectiveness: { score: 42 } } }],
     ["hash component missing computed", { verification: { ...verificationEnvelope().verification, assessment: { components: { ...verificationEnvelope().verification.assessment.components, hash: {} } } } }],
     ["non-enum application outcome", { verification: { ...verificationEnvelope().verification, application: { outcome: "Magical" } } }],
