@@ -25,9 +25,11 @@
 //   when parseable, raw text otherwise) so error-state correlation fields
 //   (AU-3 request_id) remain observable without re-reading a consumed body.
 // - SI-10: query parameters are built by the generated, schema-typed params
-//   surface. Adapters pass undefined for absent keys (never empty strings):
-//   the ratified D2 contract makes a supplied-but-empty value a 400, so
-//   "absent" must stay absent on the wire.
+//   surface. Adapters pass undefined for absent keys. A caller that
+//   deliberately supplies an empty-string value owns that choice: it is
+//   forwarded as a supplied-but-empty value and the server rejects it with
+//   400 per the ratified D2 contract — the client never silently drops or
+//   silently empties a supplied parameter.
 // - Tokens: a Bearer token is added by the adapter as a request header and
 //   only transits the generated client's in-memory header merge; the client
 //   never places it in a URL. It is re-materialized as a plain header record
@@ -103,10 +105,12 @@ const EMPTY_HEADERS = typeof Headers !== "undefined" ? new Headers() : ({} as He
  * through untouched.
  */
 function withGuaranteedHeaders(response: unknown): unknown {
-  if (response !== null && typeof response === "object") {
-    const headers = (response as { headers?: { get?: unknown } }).headers;
-    if (headers !== null && headers !== undefined && typeof headers.get === "function") return response;
-  }
+  // A real Response (any runtime: browser, jsdom, undici) has everything
+  // openapi-fetch touches — headers.get, ok, text — so it passes through
+  // untouched. Anything else is a test double of unknown completeness and
+  // gets the synthesizing proxy, so the FetchFn seam keeps accepting minimal
+  // { status, json }-style doubles exactly as the hand-rolled era did.
+  if (typeof Response !== "undefined" && response instanceof Response) return response;
   return new Proxy(response as object, {
     get(target, property) {
       if (property === "headers") return EMPTY_HEADERS;

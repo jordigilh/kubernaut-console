@@ -212,7 +212,11 @@ export async function readManagedResources(
     return outcome("missing", "A cluster context is required for the managed-resource read.");
   }
   const listQuery = listQueryRecord(request);
-  const detailQuery = listQueryRecord({ clusterId: request.clusterId });
+  // Detail carries only the fleet routing key — generated-typed against the
+  // DETAIL route's own (narrower) query surface, so a cursor/limit can never
+  // reach a detail URL by type error.
+  const detailQuery: ConsoleGetQuery<typeof DETAIL_PATH> = {};
+  if (request.clusterId !== undefined && request.clusterId !== "") detailQuery.cluster_id = request.clusterId;
   const controller = new AbortController();
   const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_RESOURCES_TIMEOUT_MS);
   let timeoutId: ReturnType<typeof setTimeout> | undefined;

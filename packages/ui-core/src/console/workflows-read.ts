@@ -241,9 +241,14 @@ const WORKFLOWS_CANONICAL_BASE: string = WORKFLOWS_LIST_PATH;
  * detail URL for such bases).
  */
 function workflowsOriginPrefix(baseUrl: string): string {
-  if (baseUrl === WORKFLOWS_CANONICAL_BASE) return "";
-  if (baseUrl.endsWith(WORKFLOWS_CANONICAL_BASE)) return baseUrl.slice(0, baseUrl.length - WORKFLOWS_CANONICAL_BASE.length);
-  return baseUrl.replace(/\/+$/, "");
+  // Normalize trailing slashes BEFORE the canonical-suffix checks: a
+  // "/proxy/api/v1/console/workflows/" must lose its suffix, not half-apply
+  // the normalization.
+  const base = baseUrl.replace(/\/+$/, "");
+  if (base === WORKFLOWS_CANONICAL_BASE || base.endsWith(WORKFLOWS_CANONICAL_BASE)) {
+    return base.slice(0, base.length - WORKFLOWS_CANONICAL_BASE.length);
+  }
+  return base;
 }
 
 /**

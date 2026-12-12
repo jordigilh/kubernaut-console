@@ -259,7 +259,7 @@ describe("UT-CONSOLE-313-BUDGET: whole-call deadline covers the error-body read"
     // the budget is the timeout.
     const hanging = { status: 403, json: () => new Promise<unknown>(() => { /* never */ }) } as unknown as Response;
     const fetchFn = vi.fn(() => Promise.resolve(hanging)) as unknown as FetchFn;
-    const outcome = await readPolicyScope({ kind: "list" }, { fetchFn, timeoutMs: 5 });
+    const outcome = await readPolicyScope({}, { fetchFn, timeoutMs: 5 });
     expect(outcome.status).toBe("unavailable");
     expect(outcome.message).toBe("Policy-scope read timed out.");
   });
