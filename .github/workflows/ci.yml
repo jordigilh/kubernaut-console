@@ -52,6 +52,13 @@ jobs:
           pnpm --filter @kubernaut/ui-core exec vitest run --coverage
           pnpm --filter @kubernaut/standalone exec vitest run --coverage
 
+      - name: Verify vendored OAS pin and generated declarations
+        # The generated-client contract check (console#313): the vendored
+        # spec must match pin.json (sha256 against the pinned upstream
+        # commit) and gen:oas output must be byte-reproducible against the
+        # committed declarations. CodeRabbit review evidence on #315.
+        run: pnpm --filter @kubernaut/ui-core run verify:oas
+
       - name: Verify ui-core output
         run: |
           test -f packages/ui-core/dist/index.js
