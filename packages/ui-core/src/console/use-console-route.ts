@@ -37,6 +37,14 @@ export function useConsoleRoute(): UseConsoleRouteResult {
     if (url.pathname === window.location.pathname && url.search === window.location.search) return;
     window.history.pushState(null, "", url);
     setLocation({ pathname: url.pathname, search: url.search });
+    // A console-initiated destination starts at the top of the document
+    // (design-and-navigation.md): without this the previous screen's scroll
+    // offset survives the pushState and the new short screen lands
+    // mid-document. Browser Back/Forward (popstate) deliberately performs no
+    // manual scrolling — the browser's native scroll restoration owns the
+    // return position, and the console never fights it or continuously
+    // anchors manual scrolling (#169 AC "scroll", part of NAV-03).
+    window.scrollTo(0, 0);
   }, []);
 
   const route = useMemo(
