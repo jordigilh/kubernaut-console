@@ -75,11 +75,41 @@ function makeService(overrides: Partial<ExecutionsReadService> = {}): Executions
   };
 }
 
+// BroadcastChannel notifications are delivered asynchronously; a stray
+// notification queued by a previous test (its trailing revalidate) can
+// otherwise land in this test's freshly mounted component and consume a
+// queued readList mock. Drain pending deliveries before mounting.
+beforeEach(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
+  // The signout fence is module-scoped by design (it must survive
+  // remounts across the screen family): unlatch it between tests with a
+  // well-formed revalidate, exactly as the runtime would.
+  notifyAuthLifecycleChanged();
 });
 
 describe("UT-CONSOLE-319-201: execution history list wiring", () => {
+  it("the signout fence survives remounting the screen family — no post-signout reads on a fresh mount until revalidate", async () => {
+    const readList = vi.fn().mockResolvedValue(readyList());
+    const first = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    await first.findByText("Loaded executions: 2");
+    notifyAuthLifecycleChanged("signout-started");
+    await first.findByText(/Authentication is required for execution reads/);
+    first.unmount();
+    // A remount after the signout is a fresh component instance, but the
+    // fence spans the family: the new instance starts denied and issues
+    // no read.
+    const second = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    expect(await second.findByText(/Authentication is required for execution reads/)).toBeVisible();
+    const callsAfterRemount = readList.mock.calls.length;
+    notifyAuthLifecycleChanged();
+    await second.findByText("Loaded executions: 2");
+    expect(readList.mock.calls.length).toBeGreaterThan(callsAfterRemount);
+  });
+
   it("renders a ready page of authorized rows with provenance and the no-total note", async () => {
     render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService()} />);
     expect(await screen.findByText("Loaded executions: 2")).toBeVisible();

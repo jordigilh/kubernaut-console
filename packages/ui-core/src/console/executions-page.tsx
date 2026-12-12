@@ -37,6 +37,32 @@ import type { ReadStatus } from "./foundation";
 
 export type { ExecutionsReadService } from "./executions-read";
 
+/**
+ * Module-scope signout fence (cross-mount): a cross-tab signout-started
+ * notification latches the WHOLE executions screen family — navigating to
+ * another screen and back remounts the page as a fresh instance, and the
+ * fence must survive that remount so no read issues under credentials the
+ * host has begun invalidating. The server remains the enforcement
+ * boundary; this fence is the honest client posture. The fence itself is
+ * maintained by a document-lifetime subscription (the same
+ * document-lifetime pattern auth-notifications itself uses for its
+ * BroadcastChannel/storage transport): a well-formed revalidate must
+ * unlatch it even when no executions page is currently mounted — a
+ * component-scoped listener would drop that notification and leave the
+ * family fenced forever after a remount. A remounted instance reads the
+ * fence from its initial state and renders the denied state.
+ */
+const signoutFence = { latched: false };
+subscribeAuthLifecycleNotifications((notification) => {
+  if (notification?.action === "signout-started") {
+    signoutFence.latched = true;
+    return;
+  }
+  // A malformed cross-tab payload (undefined) is not a revalidate.
+  if (notification === undefined) return;
+  signoutFence.latched = false;
+});
+
 export interface ExecutionsPageProps {
   route: ConsoleRoute;
   /** Host SPA navigation (useConsoleRoute.navigate). */
@@ -106,17 +132,17 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
   const isDetail = route.screenId === "executions.detail";
   const executionId = isDetail ? route.params.executionId : undefined;
   const [live, setLive] = useState<LiveState>(null);
-  // While the cross-tab signout latch is set, the DENIED outcome covers the
+  // While the cross-tab signout fence is set, the DENIED outcome covers the
   // whole session, not just the request it replaced: any route or filter
   // change under the latch must keep showing the honest denied state (no
   // reads issue, so no new outcome could exist), never a fabricated
-  // loading-for-a-new-scope view.
-  const [signoutDenied, setSignoutDenied] = useState(false);
+  // loading-for-a-new-scope view. Initialized from the module fence so a
+  // remount after a signout starts denied.
+  const [signoutDenied, setSignoutDenied] = useState(signoutFence.latched);
   // Explicit retry for the unavailable state: a nonce refetch, never an
   // automatic replay.
   const [retryNonce, setRetryNonce] = useState(0);
   // Cross-tab sign-out fence and principal-change refetch (the effect below).
-  const signedOut = useRef(false);
   /** Bumped on every list read-effect run; guards continuation writes. */
   const listEpoch = useRef(0);
   /** Bumped by a revalidate notification; guards detail reads against stale pre-revalidate writes. */
@@ -149,14 +175,14 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
     // has begun invalidating) and no in-flight outcome commits. Only a
     // well-formed revalidate notification unlatches (below), which then
     // refetches via the retry nonce.
-    if (signedOut.current) return;
+    if (signoutFence.latched) return;
     let cancelled = false;
     // Read generation: bumped by the revalidate handler, so a read in
     // flight from before a revalidate can never write back into the
     // cleared request state even in the window before this effect's
     // cleanup cancels it.
     const generation = readGeneration.current;
-    const currentGeneration = () => !cancelled && !signedOut.current && generation === readGeneration.current;
+    const currentGeneration = () => !cancelled && !signoutFence.latched && generation === readGeneration.current;
     if (isDetail) {
       const request = { kind: "detail" as const, executionId: executionId ?? "" };
       const apply = (read: ExecutionRead | null) => {
@@ -221,8 +247,10 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
     // The handler captures the current request shape; the effect resubscribes
     // on route change so it never stores an outcome for a stale route.
     return subscribeAuthLifecycleNotifications((notification) => {
+      // The module-level subscription maintains the cross-mount fence;
+      // this component handler mirrors the notification into its own
+      // render state only.
       if (notification?.action === "signout-started") {
-        signedOut.current = true;
         setSignoutDenied(true);
         // Store a data-free forbidden outcome for the current request: the
         // screen shows the honest denied state instead of a stuck Loading,
@@ -242,10 +270,9 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
       // A well-formed revalidate may carry a principal change: clear the
       // current request's data synchronously and refetch under the current
       // credentials; retained data is replaced, never kept. The revalidate
-      // also unlatches the signout fence and voids reads in flight from
-      // before it (the read-generation bump blocks their writes even
-      // within the window before the effect cleanup runs).
-      signedOut.current = false;
+      // also voids reads in flight from before it (the read-generation
+      // bump blocks their writes even within the window before the effect
+      // cleanup runs); the fence unlatches in the module-level handler.
       setSignoutDenied(false);
       readGeneration.current += 1;
       if (isDetail) {
@@ -395,12 +422,13 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
           >
             <label>
               Filter by exact workflow catalog id
-              <input type="search" value={filterDraft} onChange={(event) => setFilterDraft(event.target.value)} />
+              <input type="search" value={filterDraft} onChange={(event) => setFilterDraft(event.target.value)} disabled={signoutDenied} />
             </label>
-            <button type="submit">Apply filter</button>
+            <button type="submit" disabled={signoutDenied}>Apply filter</button>
             {appliedFilter !== undefined && (
               <button
                 type="button"
+                disabled={signoutDenied}
                 onClick={() => {
                   setFilterDraft("");
                   setAppliedFilter(undefined);

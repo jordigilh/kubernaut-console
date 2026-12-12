@@ -538,9 +538,13 @@ function wireVerification(value: unknown, requestedId: string): ExecutionVerific
   if (!validOptionalDate(value.lifecycle.completed_at) || !validOptionalDate(value.lifecycle.validity_deadline)) return null;
   if (!isRecord(value.application)) return null;
   const application: ExecutionApplication = {};
-  if (value.application.overall_phase !== undefined) {
-    if (typeof value.application.overall_phase !== "string" || value.application.overall_phase.length === 0) return null;
-    application.overallPhase = value.application.overall_phase;
+  {
+    // Present non-string fails closed; a present EMPTY string reads as not
+    // recorded — the same rule as every sibling optional string (the spec
+    // pins no minLength here).
+    const overallPhase = strictOptionalString(value.application.overall_phase);
+    if (overallPhase === null) return null;
+    if (overallPhase !== undefined && overallPhase.length > 0) application.overallPhase = overallPhase;
   }
   const outcome = optionalEnum(value.application.outcome, APPLICATION_OUTCOMES);
   if (outcome === null) return null;
@@ -644,12 +648,17 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
         token = acquired;
       } catch (error) {
         // A typed temporary dependency failure (the auth seam is briefly
-        // unreachable) is the honest unavailable, never a fabricated
-        // denied capability; every other rejection stays forbidden.
+        // unreachable) is the honest unavailable — with a message that
+        // names the local auth dependency, never a fabricated server
+        // status. Every other rejection is the honest forbidden with its
+        // own distinct message: a token-provider failure is not "access
+        // denied" and must not read as one. In both cases no request
+        // issues and the message routes through the adapters' normal
+        // serverMessage surfacing (AU-3).
         if (error instanceof AuthenticationUnavailableError) {
-          return { ok: false, status: 503, body: undefined };
+          return { ok: false, status: 503, body: { state: "unavailable", message: "Authentication is temporarily unavailable." } };
         }
-        return { ok: false, status: 401, body: undefined };
+        return { ok: false, status: 401, body: { state: "forbidden", message: "Authentication is required for the executions read." } };
       } finally {
         // The race timer is released on EVERY exit — a promptly acquired
         // token, a racing timeout (TIMEOUT return), a rejecting provider

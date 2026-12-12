@@ -458,6 +458,14 @@ describe("UT-CONSOLE-319-104: verification wire mapping and identity binding", (
     expect(result.verification).toBeUndefined();
   });
 
+  it("a contract-legal empty application.overall_phase reads as not recorded, like every sibling optional string", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, verificationEnvelope({ verification: { ...verificationEnvelope().verification, application: { overall_phase: "", outcome: "Remediated" } } })));
+    const result = await makeRead(fetchImpl).readVerification("we-abc-123");
+    expect(result.status).toBe("ready");
+    expect(result.verification?.application.overallPhase).toBeUndefined();
+    expect(result.verification?.application.outcome).toBe("Remediated");
+  });
+
   it("keeps an explicit null DS score (no component scores) distinct from absence", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, verificationEnvelope({ verification: { ...verificationEnvelope().verification, effectiveness: { score: null } } })));
     const result = await makeRead(fetchImpl).readVerification("we-abc-123");
@@ -476,10 +484,11 @@ describe("UT-CONSOLE-319-105: host auth seam and AU-3 surfacing", () => {
     expect("Authorization" in headers).toBe(false);
   });
 
-  it("a rejecting token provider never escapes as an unhandled rejection", async () => {
+  it("a rejecting token provider never escapes as an unhandled rejection, and reads as its own distinct denial message", async () => {
     const fetchImpl = vi.fn();
     const result = await createExecutionsRead({ fetchImpl: fetchImpl as typeof fetch, timeoutMs: 2000, getToken: () => Promise.reject(new Error("no session")) }).readList();
     expect(result.status).toBe("forbidden");
+    expect(result.message).toBe("Authentication is required for the executions read.");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
@@ -536,7 +545,18 @@ describe("UT-CONSOLE-319-106: deadline honesty (whole-call budget, Symbol sentin
     }
   });
 
-  it("a typed temporary token-provider failure (AuthenticationUnavailableError) maps to unavailable, issues no request", async () => {
+  it("the distinct auth-failure messages surface on the detail and verification reads too (shared send path pinned per route)", async () => {
+    const fetchImpl = vi.fn();
+    const detail = await createExecutionsRead({ fetchImpl: fetchImpl as typeof fetch, timeoutMs: 2000, getToken: () => Promise.reject(new AuthenticationUnavailableError("idp down")) }).readExecution("we-abc-123");
+    expect(detail.status).toBe("unavailable");
+    expect(detail.message).toBe("Authentication is temporarily unavailable.");
+    const verification = await createExecutionsRead({ fetchImpl: fetchImpl as typeof fetch, timeoutMs: 2000, getToken: () => Promise.reject(new Error("no session")) }).readVerification("we-abc-123");
+    expect(verification.status).toBe("forbidden");
+    expect(verification.message).toBe("Authentication is required for the executions read.");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("a typed temporary token-provider failure (AuthenticationUnavailableError) maps to unavailable, issues no request, and names the local auth dependency — never a fabricated server status", async () => {
     const fetchImpl = vi.fn();
     const result = await createExecutionsRead({
       fetchImpl: fetchImpl as typeof fetch,
@@ -544,6 +564,7 @@ describe("UT-CONSOLE-319-106: deadline honesty (whole-call budget, Symbol sentin
       getToken: () => Promise.reject(new AuthenticationUnavailableError("idp briefly unreachable")),
     }).readList();
     expect(result.status).toBe("unavailable");
+    expect(result.message).toBe("Authentication is temporarily unavailable.");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
