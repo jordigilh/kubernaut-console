@@ -328,7 +328,7 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
         // authorized data and are cleared (AC-6), matching the first-page
         // forbidden treatment.
         setLive((previous) => isListState(previous) && previous.epoch === epoch
-          ? { ...previous, read: page, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false }
+          ? { ...previous, read: page, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false, continuationMessage: undefined }
           : previous);
         return;
       }

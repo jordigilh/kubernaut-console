@@ -449,6 +449,11 @@ describe("UT-CONSOLE-319-104: verification wire mapping and identity binding", (
     ["effectiveness score outside the published range", { verification: { ...verificationEnvelope().verification, effectiveness: { score: 42 } } }],
     ["hash component missing computed", { verification: { ...verificationEnvelope().verification, assessment: { components: { ...verificationEnvelope().verification.assessment.components, hash: {} } } } }],
     ["non-enum application outcome", { verification: { ...verificationEnvelope().verification, application: { outcome: "Magical" } } }],
+    ["non-enum lifecycle assessment_reason", { verification: { ...verificationEnvelope().verification, lifecycle: { phase: "Completed", assessment_reason: "Sometimes" } } }],
+    ["non-enum assessment-level assessment_reason", { verification: { ...verificationEnvelope().verification, assessment: { ...verificationEnvelope().verification.assessment, assessment_reason: "Sometimes" } } }],
+    ["non-string signal_target kind (declared optional string)", { verification: { ...verificationEnvelope().verification, signal_target: { kind: 7 } } }],
+    ["non-string remediation_target namespace (declared optional string)", { verification: { ...verificationEnvelope().verification, remediation_target: { namespace: 7 } } }],
+    ["non-string hash post-remediation value (declared optional string)", { verification: { ...verificationEnvelope().verification, assessment: { components: { ...verificationEnvelope().verification.assessment.components, hash: { computed: true, post_remediation_spec_hash: 7 } } } } }],
     ["non-string missing_fields marker", { missing_fields: ["ok", 7] }],
     ["completeness contradiction", { completeness: "partial" }],
   ])("fails closed on a %s", async (_label, overrides) => {

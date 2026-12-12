@@ -86,8 +86,9 @@ const EXECUTION_ID_MAX_LENGTH = 253;
 const LIMIT_MIN = 1;
 const LIMIT_MAX = 500;
 
-/** Pinned contract bounds on identity strings (maxLength in the OAS spec). */
-const EXECUTION_ID_MAX_LENGTH_253 = 253;
+/** Pinned contract bounds on identity strings (maxLength in the OAS spec):
+ * the OAS execution-id bound applies to served row ids, request references
+ * and the verification envelope echo alike. */
 const NAMESPACE_MAX_LENGTH = 63;
 const CORRELATION_ID_MAX_LENGTH = 253;
 
@@ -420,7 +421,7 @@ function baseRow(value: Record<string, unknown>): RowBase | null {
 function wireRow(item: unknown): ExecutionRow | null {
   if (!isRecord(item)) return null;
   // id is the row identity: required non-empty within the pinned bound.
-  const id = boundedString(item.id, EXECUTION_ID_MAX_LENGTH_253);
+  const id = boundedString(item.id, EXECUTION_ID_MAX_LENGTH);
   if (id === undefined) return null;
   // A served id that cannot address a detail route ("." and ".." are
   // normalized away by the browser or rejected by the route formatter)
@@ -469,7 +470,8 @@ function wireRecord(value: unknown, requestedId: string): ExecutionRecord | null
   return record;
 }
 
-function componentScore(value: unknown): ExecutionComponentScore | null {  if (!isRecord(value)) return null;
+function componentScore(value: unknown): ExecutionComponentScore | null {
+  if (!isRecord(value)) return null;
   if (typeof value.assessed !== "boolean") return null;
   const score: ExecutionComponentScore = { assessed: value.assessed };
   if (value.score !== undefined) {
@@ -910,7 +912,7 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     const body = envelope.body;
     // Exact-identity binding: the envelope must echo the requested id
     // (non-empty, within the pinned bound).
-    if (typeof body.execution_id !== "string" || body.execution_id.length === 0 || body.execution_id.length > EXECUTION_ID_MAX_LENGTH_253) {
+    if (typeof body.execution_id !== "string" || body.execution_id.length === 0 || body.execution_id.length > EXECUTION_ID_MAX_LENGTH) {
       return { status: "unavailable", message: "The verification read returned an invalid response." };
     }
     if (body.execution_id !== id) return { status: "missing", message: "The requested execution does not exist or is out of scope." };
