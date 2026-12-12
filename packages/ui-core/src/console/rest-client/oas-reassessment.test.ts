@@ -178,6 +178,27 @@ describe("gen:oas drift refusal (end-to-end on a stubbed tree)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+  it("refuses an install whose version is blank even with the re-audit flag (CodeRabbit finding, PR #320)", () => {
+    // The exact scenario from the review: a corrupt install recording
+    // version "  " must NOT be overridable via OAS_ALLOW_GENERATOR_DRIFT.
+    const dir = mkdtempSync(join(tmpdir(), "gen-oas-blankflag-"));
+    try {
+      mkdirSync(join(dir, "oas"), { recursive: true });
+      mkdirSync(join(dir, "node_modules/openapi-typescript"), { recursive: true });
+      writeFileSync(join(dir, "oas/pin.json"), JSON.stringify({ "openapi-typescript": "7.13.0" }));
+      writeFileSync(join(dir, "node_modules/openapi-typescript/package.json"), JSON.stringify({ version: "  " }));
+      const r = spawnSync(process.execPath, [genScript], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, OAS_ALLOW_GENERATOR_DRIFT: "1" },
+      });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("gen:oas REFUSED");
+      expect(r.stderr).toContain("no resolvable openapi-typescript install");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
   it("refuses with a pointed diagnostic when no generator install resolves, even with the re-audit flag", () => {
     const dir = mkdtempSync(join(tmpdir(), "gen-oas-noinstall-"));
     try {
@@ -210,6 +231,9 @@ describe("readInstalledGeneratorVersion (fail-closed install read)", () => {
     try {
       mkdirSync(join(dir, "node_modules/openapi-typescript"), { recursive: true });
       writeFileSync(join(dir, "node_modules/openapi-typescript/package.json"), JSON.stringify({ version: "   " }));
+      expect(readInstalledGeneratorVersion(dir)).toBeUndefined();
+      // Non-string types (e.g. 123) are equally unresolvable.
+      writeFileSync(join(dir, "node_modules/openapi-typescript/package.json"), JSON.stringify({ version: 123 }));
       expect(readInstalledGeneratorVersion(dir)).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
