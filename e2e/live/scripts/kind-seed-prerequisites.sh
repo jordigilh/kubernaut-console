@@ -82,12 +82,21 @@ run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-action-types.
 # does NOT receive console-reader or console-inventory-reader, preserving
 # the least-privilege posture (AC-6) upstream pins for this persona
 # (kubernaut's investigative-only #2757 qualification stays unbroken).
-kctl() { kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" "$@"; }
-kctl get clusterrole kubernaut-console-access >/dev/null 2>&1 || {
-  echo "error: operator-rendered ClusterRole kubernaut-console-access not found; the operator cannot have reconciled yet" >&2
-  exit 1
-}
-if ! kctl auth reconcile -f - <<'GATE_RBAC'
+bind_kubectl() { kubectl_with_timeout --kubeconfig "$HUB_KUBECONFIG" "$@"; }
+# The operator renders the ClusterRole asynchronously after reconciliation;
+# "operator pod up" does not guarantee the RBAC landed yet, and this lane's
+# history is flake-shaped — poll for it instead of failing instantly
+# (#309 round-3 review: a loaded runner must not die here with a misleading
+# message).
+gate_deadline=$((SECONDS + 120))
+until bind_kubectl get clusterrole kubernaut-console-access >/dev/null 2>&1; do
+  if (( SECONDS >= gate_deadline )); then
+    echo "error: operator-rendered ClusterRole kubernaut-console-access not found; either the operator has not reconciled yet or the resolved operator pin does not render it" >&2
+    exit 1
+  fi
+  sleep 5
+done
+if ! bind_kubectl auth reconcile -f - <<'GATE_RBAC'
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -109,7 +118,7 @@ then
   echo "error: failed to reconcile the approver console-access gate binding" >&2
   exit 1
 fi
-echo "approver console-access gate bound to group remediation-approver"
+echo "==> Approver console-access gate bound to group remediation-approver"
 
 echo "==> Seeding RemediationWorkflow catalog"
 run_bounded 180 "${seed_env[@]}" bash "$SCENARIOS_DIR/scripts/seed-workflows.sh"
