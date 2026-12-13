@@ -249,8 +249,15 @@ async function mcpToolPayload(response: Response): Promise<PayloadCapture> {
   // Bounded diagnostic snippet with the decision-binding token redacted:
   // the review_token is a server-issued single-use credential-shaped value
   // and never belongs in a published artifact, even sanitized ones (the
-  // lane's credential scanner gates uploads on its absence).
-  const snippet = bodyText.slice(0, 200).replace(/("review_token"\s*:\s*")[^"]*/g, "$1[redacted]");
+  // lane's credential scanner gates uploads on its absence). The payload
+  // travels as JSON inside the frame's content[].text JSON string, so the
+  // RAW frame encodes the token with escaped quotes (\"review_token\":
+  // \"…\") — the redaction matches both escaped and unescaped forms, and
+  // still redacts when the 200-char slice truncates the value mid-stream
+  // (the end-of-input alternative) or the value itself carries escapes.
+  const snippet = bodyText
+    .slice(0, 200)
+    .replace(/(\\?"review_token\\?"\s*:\s*\\?")((?:[^"\\]|\\.)*?)(?=\\"|"|$)/g, "$1[redacted]");
   let body: Awaited<ReturnType<typeof parseMcpResponseBody>>;
   try {
     body = await parseMcpResponseBody(bodyText);
