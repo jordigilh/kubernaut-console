@@ -503,7 +503,7 @@
       "menu": "Policies & audit",
       "prototypeRouteTemplate": "#policy/scope",
       "routeKind": "offline hash study, not mandated production URL/API",
-      "headingHint": "Policy context",
+      "headingHint": "Policy scope",
       "purpose": "Effective managed-scope precedence/provenance",
       "sourceBoundary": "Server-derived inclusion/exclusion context",
       "actions": "read shared inventory; no mutation",

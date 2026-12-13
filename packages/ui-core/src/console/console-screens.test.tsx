@@ -28,7 +28,11 @@ describe("UT-CONSOLE-169-020: not-live-ready screens are honest about readiness"
   it("renders a not-live-ready screen's heading, unavailable state and pending contract", () => {
     render(<NotLiveReadyScreen route={route("governance.audit")} />);
     expect(screen.getByRole("heading", { name: "Audit trail", level: 1 })).toBeVisible();
-    expect(screen.getByText(/kubernaut#2565/)).toBeVisible();
+    // The citation names the served correlation-scoped lifecycle read (kubernaut#2749),
+    // not the retired #2565 generic-audit ask.
+    expect(screen.getByText(/kubernaut#2749/)).toBeVisible();
+    expect(screen.getByText(/api\/v1\/console\/audit\/lifecycle/)).toBeVisible();
+    expect(screen.queryByText(/kubernaut#2565/)).not.toBeInTheDocument();
     expect(screen.getByText("Audit trail: Unavailable")).toBeVisible();
   });
 
@@ -46,6 +50,29 @@ describe("UT-CONSOLE-169-020: not-live-ready screens are honest about readiness"
   it("echoes exact query filters without widening them", () => {
     render(<NotLiveReadyScreen route={route("workflows.executions", {}, { workflow: "wf-demo-01" })} />);
     expect(screen.getByText(/workflow: wf-demo-01/)).toBeVisible();
+  });
+
+  it("cites the served upstream contracts for the screens #321 refreshed", () => {
+    const expectations: Array<[ConsoleRoute["screenId"], RegExp]> = [
+      ["clusters.list", /api\/v1\/console\/clusters/],
+      ["clusters.detail", /api\/v1\/console\/clusters\/\{clusterID\}/],
+      ["outcomes.verification", /#322/],
+      ["audit.event", /kubernaut#2749/],
+    ];
+    for (const [screenId, cite] of expectations) {
+      const { unmount } = render(<NotLiveReadyScreen route={route(screenId)} />);
+      expect(screen.getByText(cite), screenId).toBeVisible();
+      expect(screen.queryByText(/not yet qualified/), screenId).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("titles the scope-policy fallback distinctly from policy context (heading duplication fix)", () => {
+    const { unmount } = render(<NotLiveReadyScreen route={route("policies.scope")} />);
+    expect(screen.getByRole("heading", { name: "Policy scope", level: 1 })).toBeVisible();
+    unmount();
+    render(<NotLiveReadyScreen route={route("policies.context")} />);
+    expect(screen.getByRole("heading", { name: "Policy context", level: 1 })).toBeVisible();
   });
 
   it("keeps the path reference when a query key collides with it", () => {
