@@ -3,11 +3,11 @@ import { expect, test, type Route } from "@playwright/test";
 // Cross-stack validation for the #173 administration and settings views
 // against the real standalone app (production entrypoint, real ConsoleApp
 // routing). This lane must never reach a real service: every /api request is
-// routed. Assertions prove the ownership separation, the honest fail-closed
-// platform-settings gap, the trusted-identity read from the host's verified
-// auth contract, and the absence of any mutation affordance (AC-6/CM-3/
-// CM-5/AU-9). No platform-settings read is wired in the standalone host
-// because no qualified upstream surface exists; the screen states that gap.
+// routed. Assertions prove the ownership separation, the retired
+// settings.platform boundary (kubernaut#2767 closed the sanitized
+// effective-configuration read as NOT_PLANNED; #323 removed the route with a
+// hard-404), the trusted-identity read from the host's verified auth
+// contract, and the absence of any mutation affordance (AC-6/CM-3/CM-5/AU-9).
 
 const fulfill = (route: Route, status: number, body: unknown) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -16,12 +16,15 @@ test.beforeEach(({ page }) => {
   page.route("**/api/**", (route) => fulfill(route, 503, { state: "unavailable", message: "unrouted" }));
 });
 
-test("the administration hub separates the three ownership domains and links their destinations", async ({ page }) => {
+test("the administration hub separates the three ownership domains and links their live destinations", async ({ page }) => {
   await page.goto("/administration");
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open console settings" })).toHaveAttribute("href", "/settings/console");
-  await expect(page.getByRole("link", { name: "Open platform settings" })).toHaveAttribute("href", "/settings/platform");
   await expect(page.getByRole("link", { name: "Open access context" })).toHaveAttribute("href", "/settings/access");
+  // settings.platform retired (#323; kubernaut#2767 NOT_PLANNED): the hub
+  // states the boundary, it does not link a platform destination.
+  await expect(page.getByText(/sanitized effective-configuration read is not planned upstream/i)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open platform settings" })).toHaveCount(0);
   await expect(page.getByText(/does not manage credentials, roles or platform writes/i)).toBeVisible();
 });
 
@@ -36,20 +39,22 @@ test("console settings present the browser-local theme preview without persisten
   await expect(page.locator(".kn-foundation")).toHaveAttribute("data-theme", "dark");
 });
 
-test("platform settings fail closed honestly: no qualified read, no mutation affordances", async ({ page }) => {
-  await page.goto("/settings/platform");
-  await expect(page.getByRole("heading", { name: "Platform settings", level: 1 })).toBeVisible();
-  await expect(page.getByText(/Platform settings read: Unavailable/i)).toBeVisible();
-  await expect(page.getByText(/No authorized sanitized platform-configuration read exists yet/i)).toBeVisible();
-  await expect(page.getByText(/No backend URL or secret editor, connection test, restart, save or rollback exists here/i)).toBeVisible();
-  // No read is issued because no qualified platform read is wired.
+test("the retired /settings/platform route hard-404s with no silent redirect (#323)", async ({ page }) => {
+  // kubernaut#2767 closed the sanitized effective-configuration read as
+  // NOT_PLANNED, so the screen's route is retired the way #233 retired
+  // /policies/approval: exact-match fail-closed routing, no alias, no
+  // redirect. No /api request may fire for the unknown route.
   const requests: string[] = [];
   page.on("request", (request) => {
     if (request.url().includes("/api/")) requests.push(request.url());
   });
-  await page.reload();
-  await expect(page.getByText(/Platform settings read: Unavailable/i)).toBeVisible();
+  await page.goto("/settings/platform");
+  await expect(page.getByRole("heading", { name: /Console route not found/i, level: 1 })).toBeVisible();
   expect(requests).toHaveLength(0);
+  // No mutation affordance exists on the 404 result.
+  for (const label of [/^assign/i, /^revoke/i, /^rotate/i, /^save/i, /^restart/i, /^rollback/i]) {
+    await expect(page.getByRole("button", { name: label })).toHaveCount(0);
+  }
 });
 
 test("access context renders the trusted identity from the verified session and keeps capabilities unknown", async ({ page }) => {
@@ -76,7 +81,7 @@ test("access context states the host-owned sign-out boundary without a session m
 });
 
 test("no settings screen offers credential, role or configuration mutation", async ({ page }) => {
-  for (const path of ["/administration", "/settings/console", "/settings/platform", "/settings/access"]) {
+  for (const path of ["/administration", "/settings/console", "/settings/access"]) {
     await page.goto(path);
     for (const label of [/^assign/i, /^revoke/i, /^rotate/i, /^save/i, /^restart/i, /^rollback/i, /^sign ?out/i]) {
       await expect(page.getByRole("button", { name: label })).toHaveCount(0);

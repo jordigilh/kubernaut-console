@@ -40,7 +40,6 @@ import {
   type PolicyScopeReadOutcome,
   type PolicyScopeRequest,
   type AccessContextReadOutcome,
-  type PlatformSettingsReadOutcome,
   type ResourcesReadOutcome,
   type ResourcesRequest,
   type Topology,
@@ -84,7 +83,6 @@ export function ConsoleApp({
   resourcesRead,
   policyScopeRead,
   policyContextRead,
-  readPlatformSettings,
   readAccessContext,
   approvals,
   investigationsRead,
@@ -107,8 +105,6 @@ export function ConsoleApp({
   policyScopeRead?: (request: PolicyScopeRequest) => Promise<PolicyScopeReadOutcome>;
   /** Host-supplied live kubernaut#2772 policy-context read (#173); absent ⇒ not-live-ready. */
   policyContextRead?: () => Promise<PolicyContextReadOutcome>;
-  /** Host-supplied qualified sanitized platform-settings read (#173); absent ⇒ honest unavailable. */
-  readPlatformSettings?: () => Promise<PlatformSettingsReadOutcome>;
   /** Host-supplied trusted identity read from the verified auth contract (#173); absent ⇒ honest unavailable. */
   readAccessContext?: () => Promise<AccessContextReadOutcome>;
   /** Live approvals session surface handed down by the host (#163). */
@@ -321,7 +317,6 @@ export function ConsoleApp({
                   navigate,
                   theme,
                   onPreviewTheme: () => setTheme(theme === "light" ? "dark" : "light"),
-                  readPlatformSettings: authVerified ? readPlatformSettings : undefined,
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate, conversation: liveWorkspaceConversation } : undefined,

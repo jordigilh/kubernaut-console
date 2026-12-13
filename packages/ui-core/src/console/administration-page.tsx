@@ -36,7 +36,6 @@ export function AdministrationScreen({ route, access, navigate }: Administration
     }
   };
   const consolePath = formatConsoleRoute("settings.console");
-  const platformPath = formatConsoleRoute("settings.platform");
   const accessPath = formatConsoleRoute("settings.access");
   return <div className="kn-console-administration">
     <header><h1>Settings</h1><p>Read-only ownership overview. Browser preferences, platform configuration and identity/access context have separate owners.</p></header>
@@ -48,8 +47,7 @@ export function AdministrationScreen({ route, access, navigate }: Administration
       </section>
       <section className="kn-console-card">
         <h2>Platform configuration</h2>
-        <p>Operator- and GitOps-managed effective configuration. Owned by the operator/platform, not this console.</p>
-        <a href={platformPath} onClick={link(platformPath)}>Open platform settings</a>
+        <p>Operator- and GitOps-managed effective configuration. A sanitized effective-configuration read is not planned upstream (kubernaut#2767); effective values stay unknown.</p>
       </section>
       <section className="kn-console-card">
         <h2>Identity &amp; access</h2>

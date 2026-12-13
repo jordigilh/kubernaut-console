@@ -33,9 +33,9 @@ import { PolicyContextScreen } from "./policy-context-page";
 import type { PolicyContextReadOutcome } from "./policy-context-read";
 import { PoliciesHubScreen } from "./policies-hub";
 import { AdministrationScreen } from "./administration-page";
-import { SettingsAccessScreen, SettingsConsoleScreen, SettingsPlatformScreen } from "./settings-screens";
+import { SettingsAccessScreen, SettingsConsoleScreen } from "./settings-screens";
 import { OverviewScreen } from "./overview-page";
-import type { AccessContextReadOutcome, PlatformSettingsReadOutcome } from "./settings-screens";
+import type { AccessContextReadOutcome } from "./settings-screens";
 import type { NavigationId, Topology } from "./registry";
 
 /**
@@ -97,8 +97,6 @@ export interface ConsoleScreenContext {
     theme?: "light" | "dark";
     /** Preview another theme (browser-local, in-memory only). */
     onPreviewTheme?: () => void;
-    /** Qualified sanitized platform-settings read; absent ⇒ honest unavailable. */
-    readPlatformSettings?: () => Promise<PlatformSettingsReadOutcome>;
     /** Trusted identity read from the verified auth contract; absent ⇒ honest unavailable. */
     readAccessContext?: () => Promise<AccessContextReadOutcome>;
   };
@@ -163,7 +161,8 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // read is absent — never a fixture fallback.
   "administration": (route, context) => context?.administration && <AdministrationScreen route={route} access={context.administration.access} navigate={context.administration.navigate} />,
   "settings.console": (route, context) => context?.administration && <SettingsConsoleScreen route={route} access={context.administration.access} navigate={context.administration.navigate} theme={context.administration.theme} onPreviewTheme={context.administration.onPreviewTheme} />,
-  "settings.platform": (route, context) => context?.administration && <SettingsPlatformScreen route={route} access={context.administration.access} navigate={context.administration.navigate} readPlatformSettings={context.administration.readPlatformSettings} />,
+  // settings.platform: retired by the #323 contract audit; no renderer and
+  // no route (the effective-config read is CLOSED NOT_PLANNED, kubernaut#2767).
   "settings.access": (route, context) => context?.administration && <SettingsAccessScreen route={route} access={context.administration.access} navigate={context.administration.navigate} readAccessContext={context.administration.readAccessContext} />,
   // #319: executions history + detail reading the kubernaut executions REST
   // contract; every read fails closed to its honest state. Without a
