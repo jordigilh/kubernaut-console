@@ -102,6 +102,11 @@ vi.mock("@kubernaut/ui-core", async () => {
       readCase: async () => ({ status: "unavailable" as const }),
       readWorkspace: async () => ({ status: "unavailable" as const }),
     }),
+    createExecutionsReadService: () => ({
+      readList: async () => ({ status: "unavailable" as const }),
+      readExecution: async () => ({ status: "unavailable" as const }),
+      readVerification: async () => ({ status: "unavailable" as const }),
+    }),
     fenceInvestigationsReadService: (service: unknown) => service,
   };
 });

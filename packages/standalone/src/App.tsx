@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, AuthContext, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, AuthContext, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService, createExecutionsReadService } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -83,6 +83,14 @@ const readAccessContext = createAccessContextReader(sharedAuthProvider);
 // honest forbidden state — never a fixture fallback. Related-record
 // projections remain tracked in the kubernaut#2565/#2589 follow-ups.
 const investigationsRead = fenceInvestigationsReadService(createInvestigationsReadService({ getToken: () => authProvider.getToken() }));
+
+// #319 (kubernaut#2763/#2825): live executions family reads through the
+// console REST seam (GET /api/v1/console/executions and its detail /
+// verification reads) and the same auth boundary. The screens fail closed
+// honestly where the endpoint or capability SAR is absent — never a fixture
+// fallback; the session gates are the shared layer-2 withdrawal and
+// generation remount in ConsoleApp.
+const executionsRead = createExecutionsReadService({ getToken: () => authProvider.getToken() });
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
@@ -212,6 +220,7 @@ function App() {
         policyContextRead={policyContextRead}
         readAccessContext={readAccessContext}
         investigationsRead={investigationsRead}
+        executionsRead={executionsRead}
         approvals={{
           snapshot,
           retry: () => session.retry(),

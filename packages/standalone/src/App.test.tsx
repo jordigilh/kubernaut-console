@@ -39,7 +39,7 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
   return {
     mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
     MockApprovalsSessionManager,
-    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, policyContext: undefined as unknown, investigations: undefined as unknown },
+    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, policyContext: undefined as unknown, investigations: undefined as unknown, executions: undefined as unknown },
   };
 });
 
@@ -107,6 +107,17 @@ vi.mock("@kubernaut/ui-core", async () => {
   // #171: the auth-lifecycle fence is a pass-through for these chat-gate
   // tests (no notification fires without a host auth transition).
   fenceInvestigationsReadService: (service: unknown) => service,
+  // #319: the executions read service is a pass-through no-op mock for
+  // these chat-gate tests (reads fail closed; no live data is expected
+  // here); it captures its construction options like the other readers.
+  createExecutionsReadService: (options: unknown) => {
+    wiringOptions.executions = options;
+    return {
+      readList: async () => ({ status: "unavailable" as const }),
+      readExecution: async () => ({ status: "unavailable" as const }),
+      readVerification: async () => ({ status: "unavailable" as const }),
+    };
+  },
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},
