@@ -198,39 +198,84 @@ async function mcpToolCall(response: Response): Promise<McpToolCall | null> {
   return { tool: body.params.name, args: body.params.arguments ?? {} };
 }
 
-/** The tool payload inside an MCP result frame (SSE-unwrapped), or null.
+/** One capture-outcome stage, so the wire diagnostics can distinguish the
+ * diverging layer (run 49135556696's lesson: a merged payloadParseFailures
+ * counter could not adjudicate body-read-timeout vs parse-throw). */
+type PayloadCaptureStage =
+  | "captured"
+  // The bounded read lost its race against the stream's closure:
+  | "bodyReadTimeout" // the body never completed within the bound
+  | "bodyReadError" // response.text() rejected (context/navigation teardown)
+  | "frameParseError" // the SSE/JSON-RPC frame could not be parsed
+  | "toolError" // a JSON-RPC error or result.isError tool failure
+  | "noToolText" // the frame carries no text content item
+  | "payloadParseError"; // the tool text is not parseable JSON
+
+/** The discriminated capture outcome: a "captured" stage always pairs a
+ * non-null payload; every other stage always pairs null. */
+type PayloadCapture =
+  | { stage: "captured"; payload: Record<string, unknown>; snippet: string }
+  | { stage: Exclude<PayloadCaptureStage, "captured">; payload: null; snippet: string };
+
+/**
+ * Reads the tool payload out of one MCP result frame (SSE-unwrapped), plus
+ * the capture's outcome stage and a bounded, redacted body snippet for
+ * diagnostics.
  *
- * The body read is BOUNDED: the live /mcp transport answers with SSE
- * responses, and a POST whose stream the server keeps open would leave
- * this fire-and-forget response handler pending forever — a wire-capture
- * listener must never depend on a server-side stream's lifetime. On a
- * bounded skip the read is simply not recorded (the recorded-reads
- * assertions fail loudly, but the test process never strands).
+ * The body read is BOUNDED at 60s: the live /mcp transport answers with
+ * SSE responses, and a POST whose stream the server keeps open would
+ * otherwise leave this fire-and-forget response handler pending forever —
+ * a wire-capture listener must never depend on a server-side stream's
+ * lifetime. The bound stays well inside the callers' 180s poll horizon,
+ * so a body that completes slowly but genuinely is still classified
+ * "captured" in time to satisfy the poll; only a stream that never stops
+ * or dies (timeout vs error, distinguished above) lands on the body-read
+ * stages. On a bounded skip the read is simply not recorded (the
+ * recorded-reads assertions fail loudly, but the test process never
+ * strands).
  */
-async function mcpToolPayload(response: Response): Promise<Record<string, unknown> | null> {
-  const bodyText: string | null = await Promise.race([
-    response.text().then(
-      (value: string) => value,
-      () => null,
-    ),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000)),
+async function mcpToolPayload(response: Response): Promise<PayloadCapture> {
+  const read = response.text().then(
+    (value: string): { ok: true; value: string } | { ok: false; value: string } => ({ ok: true, value }),
+    (): { ok: true; value: string } | { ok: false; value: string } => ({ ok: false, value: "" }),
+  );
+  const raced = await Promise.race([
+    read,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 60_000)),
   ]);
-  if (bodyText === null) return null;
+  if (raced === null) return { stage: "bodyReadTimeout", payload: null, snippet: "" };
+  if (!raced.ok) return { stage: "bodyReadError", payload: null, snippet: "" };
+  const bodyText = raced.value;
+  // Bounded diagnostic snippet with the decision-binding token redacted:
+  // the review_token is a server-issued single-use credential-shaped value
+  // and never belongs in a published artifact, even sanitized ones (the
+  // lane's credential scanner gates uploads on its absence). The payload
+  // travels as JSON inside the frame's content[].text JSON string, so the
+  // RAW frame encodes the token with escaped quotes (\"review_token\":
+  // \"…\") — the redaction matches both escaped and unescaped forms, and
+  // still redacts when the 200-char slice truncates the value mid-stream
+  // (the end-of-input alternative) or the value itself carries escapes.
+  const snippet = bodyText
+    .slice(0, 200)
+    .replace(/(\\?"review_token\\?"\s*:\s*\\?")((?:[^"\\]|\\.)*?)(?=\\"|"|$)/g, "$1[redacted]");
   let body: Awaited<ReturnType<typeof parseMcpResponseBody>>;
   try {
     body = await parseMcpResponseBody(bodyText);
   } catch {
-    return null;
+    return { stage: "frameParseError", payload: null, snippet };
   }
-  if (body.error) return null;
+  if (body.error) return { stage: "toolError", payload: null, snippet };
   const content = (body.result as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content;
   const text = content?.find((item) => item.type === "text")?.text;
-  if (!text) return null;
+  if (!text) return { stage: "noToolText", payload: null, snippet };
   try {
-    const payload = JSON.parse(text);
-    return typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : null;
+    const parsed = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null) {
+      return { stage: "payloadParseError", payload: null, snippet };
+    }
+    return { stage: "captured", payload: parsed as Record<string, unknown>, snippet };
   } catch {
-    return null;
+    return { stage: "payloadParseError", payload: null, snippet };
   }
 }
 
@@ -246,12 +291,22 @@ interface ReviewWire {
    * (postData) is synchronous and cannot hang, unlike a streaming SSE
    * response body. */
   calls: McpToolCall[];
-  /** Classification counters for the read-capture diagnostics. */
+  /** Classification counters for the read-capture diagnostics. Each
+   * kubernaut_get_approval_request response is classified into exactly one
+   * stage so a failing run adjudicates WHICH layer diverged (run
+   * 49135556696: with reads captured in fleet but not local, and
+   * payloadParseFailures conflated, the body-read-timeout vs parse-throw
+   * question stayed open — the stages close it). */
   diagnostics: {
     mcpResponses: number;
     responsesWithPostData: number;
     toolCallFrames: number;
-    payloadParseFailures: number;
+    /** Per-stage count of get_approval_request response-capture outcomes. */
+    captureStages: Partial<Record<PayloadCaptureStage, number>>;
+    /** Bounded body snippets of the responses whose capture did not reach
+     * "captured" (first 3, 200 chars each, review_token redacted) — the
+     * frame shape at the divergence point. */
+    snippets: string[];
   };
 }
 
@@ -269,15 +324,21 @@ interface ReviewWire {
  * on the lane's exact Playwright pin (1.65.2). The counters below are the
  * adjudication evidence for the next run: when a wire assertion fails, the
  * failure message reports how many /mcp responses were seen, how many had
- * readable postData, how many decoded as tools/call frames, and how many
- * response payload parses failed — naming the layer that diverges instead
- * of leaving another bare "Received: 0".
+ * readable postData, how many decoded as tools/call frames, and per-stage
+ * response-capture outcomes with bounded body snippets — naming the layer
+ * that diverges instead of leaving another bare "Received: 0".
  */
 function recordReviewReads(page: Page): ReviewWire {
   const wire: ReviewWire = {
     reads: [],
     calls: [],
-    diagnostics: { mcpResponses: 0, responsesWithPostData: 0, toolCallFrames: 0, payloadParseFailures: 0 },
+    diagnostics: {
+      mcpResponses: 0,
+      responsesWithPostData: 0,
+      toolCallFrames: 0,
+      captureStages: {},
+      snippets: [],
+    },
   };
   page.on("response", (response) => {
     void (async () => {
@@ -291,12 +352,15 @@ function recordReviewReads(page: Page): ReviewWire {
       // The request side is durable evidence even when the SSE response
       // body cannot be read or parsed: record the observed call first.
       wire.calls.push(call);
-      const payload = await mcpToolPayload(response);
-      if (!payload) {
-        wire.diagnostics.payloadParseFailures += 1;
+      const captured = await mcpToolPayload(response);
+      wire.diagnostics.captureStages[captured.stage] = (wire.diagnostics.captureStages[captured.stage] ?? 0) + 1;
+      if (captured.stage !== "captured") {
+        if (wire.diagnostics.snippets.length < 3 && captured.snippet) {
+          wire.diagnostics.snippets.push(captured.snippet);
+        }
         return;
       }
-      wire.reads.push({ args: call.args, payload });
+      wire.reads.push({ args: call.args, payload: captured.payload });
     })();
   });
   return wire;
