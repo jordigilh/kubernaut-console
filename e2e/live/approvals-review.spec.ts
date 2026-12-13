@@ -421,35 +421,33 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
 
       // Wire: the review read is the name-based contract, with the bounded
       // parent-evidence request, and returned the reviewed-content binding.
-      // The poll over observed CALLS (request args — the durable side) and
-      // READS (payloads) both count: the failure message carries the
-      // listener's classification counters so a future miss names the
-      // diverging layer instead of a bare zero (run 49115028325's lesson:
-      // AF log + console render proved the read fired while the listener
-      // recorded nothing, and a canonical-frame mock passes locally).
-      await expect
-        .poll(() => reviewWire.reads.length + reviewWire.calls.length, {
-          timeout: APPROVALS_READ_TIMEOUT_MS,
-          message: `no live review read observed for ${rarName}; wire-capture counters: ${JSON.stringify(reviewWire.diagnostics)}, observed calls: ${JSON.stringify(reviewWire.calls)}`,
-        })
-        .toBeGreaterThan(0);
+      // The poll waits for a COMPLETED capture — a parsed payload in reads —
+      // and the thrown diagnostic serializes the listener's classification
+      // counters AT FAILURE TIME (CodeRabbit: expect.poll's static message
+      // option is evaluated once at setup and would freeze all counters at
+      // their zero snapshot; a re-run function's thrown error carries the
+      // live values). It names the diverging layer instead of a bare zero
+      // (run 49115028325's lesson: AF log + console render proved the read
+      // fired while the listener recorded nothing, and a canonical-frame
+      // mock passes locally).
+      await expect(async () => {
+        if (reviewWire.reads.find((read) => asString(read.args.name) === rarName) === undefined) {
+          throw new Error(
+            `no live review read captured for ${rarName}; wire-capture counters: ${JSON.stringify(reviewWire.diagnostics)}, observed calls: ${JSON.stringify(reviewWire.calls)}`,
+          );
+        }
+      }).toPass({ timeout: APPROVALS_READ_TIMEOUT_MS });
       // The request-side evidence (recorded even when a SSE payload could
-      // not be read) pins the contract shape of the issued read.
+      // not be read) pins the contract shape of the issued read — kept as a
+      // separate assertion, never a way to satisfy the read poll above.
       const observedCall = reviewWire.calls.find((call) => asString(call.args.name) === rarName);
       expect(
         observedCall,
         `a kubernaut_get_approval_request for ${rarName} was issued and observed (diagnostics: ${JSON.stringify(reviewWire.diagnostics)})`,
       ).toBeDefined();
       expect(observedCall!.args).toMatchObject({ name: rarName, include_parent_evidence: true });
-      const reviewRead = reviewWire.reads.find((read) => asString(read.args.name) === rarName);
-      // The response payload (with the #2760 reviewed-content binding) is
-      // additionally captured; if the payload side diverges while the call
-      // side is proven, the diagnostics above name the layer.
-      expect(
-        reviewRead,
-        `the live review read's response payload must be captured for ${rarName} (diagnostics: ${JSON.stringify(reviewWire.diagnostics)})`,
-      ).toBeDefined();
-      const reviewToken = asString(reviewRead!.payload.review_token);
+      const reviewRead = reviewWire.reads.find((read) => asString(read.args.name) === rarName)!;
+      const reviewToken = asString(reviewRead.payload.review_token);
       // #2760's contract is presence + verbatim forwarding: the token is
       // opaque to the browser by design, so pin only that the live read
       // returned one (the approve-write assertion below pins the exact
