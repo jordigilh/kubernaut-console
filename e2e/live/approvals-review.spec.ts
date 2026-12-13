@@ -629,8 +629,14 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
       // the read, never a browser-synthesized actor. This is the reread's
       // OPERATOR-VISIBLE acceptance: the server-attributed decision result
       // names the reviewer through the authoritative reread the console
-      // performed above.
-      await expect(decisionResult(reviewer)).toContainText(/Approved by .*approver-user/);
+      // performed above. The reread poll above resolves on DISPATCH (the
+      // request event), not on the read's completion — the render assertion
+      // carries the read budget explicitly (CodeRabbit: the default 5s
+      // expect window would fail a reread that honestly completes slower
+      // than 5 seconds on a loaded lane).
+      await expect(decisionResult(reviewer)).toContainText(/Approved by .*approver-user/, {
+        timeout: APPROVALS_READ_TIMEOUT_MS,
+      });
 
       // The reader-facing URL stays the deep link; heading shows the decided view.
       await expect(reviewer).toHaveURL(new RegExp(`/approvals/review/${rarName}$`));
