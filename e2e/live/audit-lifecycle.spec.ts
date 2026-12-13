@@ -565,22 +565,31 @@ test.describe("Audit lifecycle live read (#214)", () => {
       .filter({ hasText: "Actor kind: human" })
       .first();
     await expect(humanApproval, "an approval decision renders with a human actor (AU-3: the decision is attributable to the acting human)").toBeVisible();
-    await expect(humanApproval.getByText(/^Actor: /)).not.toHaveText("Actor: Unknown");
-    await expect(humanApproval).toContainText(`Actor: ${expectedApprovingUsername}`);
+    // Exact text, never a substring accept: the actor field IS the acting
+    // identity the contract guarantees for a human-kind decision, so it
+    // must equal this lane's approving persona exactly (CodeRabbit #327:
+    // toContainText would accept any identity merely containing the
+    // username).
+    await expect(humanApproval.getByText(/^Actor: /)).toHaveText(`Actor: ${expectedApprovingUsername}`);
     // The acting-user lineage renders as its OWN field, never merged into
     // the actor identity: the delegated approval decision — a service
     // actor acting on the human's behalf — records the acting user the
-    // ratified contract promises. Scoped to the reconstructed record, not
-    // the Approval group: the phase vocabulary is frozen upstream and the
-    // delegated `approval_decided` event groups under "Other".
+    // ratified contract promises. The row is anchored to the approval
+    // DECISION itself (its wire action, per run 49036569198's settled
+    // record), not to any service event that happens to carry the
+    // persona; the field then has to equal the persona exactly.
+    // Scoped to the reconstructed record, not the Approval group: the
+    // phase vocabulary is frozen upstream and the delegated
+    // `approval_decided` event groups under "Other".
     const delegatedDecision = page.locator("[data-audit-screen='list'] li")
+      .filter({ hasText: "Action: approval_decided" })
       .filter({ hasText: "Actor kind: service" })
-      .filter({ hasText: `Acting user: ${expectedApprovingUsername}` })
       .first();
     await expect(
       delegatedDecision,
       "the delegated approval decision renders the recorded acting-user lineage as a separate field (AU-3)",
     ).toBeVisible();
+    await expect(delegatedDecision.getByText(/^Acting user: /)).toHaveText(`Acting user: ${expectedApprovingUsername}`);
 
     // AU-9: strictly read-only surface — no write/delete/edit/clear/export
     // affordance anywhere on the audit screens, and no raw event payload
