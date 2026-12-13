@@ -198,11 +198,27 @@ async function mcpToolCall(response: Response): Promise<McpToolCall | null> {
   return { tool: body.params.name, args: body.params.arguments ?? {} };
 }
 
-/** The tool payload inside an MCP result frame (SSE-unwrapped), or null. */
+/** The tool payload inside an MCP result frame (SSE-unwrapped), or null.
+ *
+ * The body read is BOUNDED: the live /mcp transport answers with SSE
+ * responses, and a POST whose stream the server keeps open would leave
+ * this fire-and-forget response handler pending forever — a wire-capture
+ * listener must never depend on a server-side stream's lifetime. On a
+ * bounded skip the read is simply not recorded (the recorded-reads
+ * assertions fail loudly, but the test process never strands).
+ */
 async function mcpToolPayload(response: Response): Promise<Record<string, unknown> | null> {
+  const bodyText: string | null = await Promise.race([
+    response.text().then(
+      (value: string) => value,
+      () => null,
+    ),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000)),
+  ]);
+  if (bodyText === null) return null;
   let body: Awaited<ReturnType<typeof parseMcpResponseBody>>;
   try {
-    body = await parseMcpResponseBody(await response.text());
+    body = await parseMcpResponseBody(bodyText);
   } catch {
     return null;
   }
@@ -223,25 +239,67 @@ interface ReviewRead {
   payload: Record<string, unknown>;
 }
 
+interface ReviewWire {
+  reads: ReviewRead[];
+  /** Observed kubernaut_get_approval_request CALLS (request args), recorded
+   * even when the response payload cannot be captured — the request side
+   * (postData) is synchronous and cannot hang, unlike a streaming SSE
+   * response body. */
+  calls: McpToolCall[];
+  /** Classification counters for the read-capture diagnostics. */
+  diagnostics: {
+    mcpResponses: number;
+    responsesWithPostData: number;
+    toolCallFrames: number;
+    payloadParseFailures: number;
+  };
+}
+
 /**
  * Records the reviewer context's kubernaut_get_approval_request reads
  * (request args + response payload) so wire assertions can run against every
  * observed read — the pre-decision read and the post-decision authoritative
  * reread — without consuming single-use waitForResponse handles (the
  * mocked-lane's #297 finding: one Response cannot be awaited twice).
+ *
+ * Diagnostics (run 49115028325's RCA): AF's server log proves the review
+ * read fires and succeeds, the console parses and renders it, yet this
+ * listener once classified NOTHING on the live lane within 180 s — and the
+ * identical mechanism passes against a canonical single-data-line SSE mock
+ * on the lane's exact Playwright pin (1.65.2). The counters below are the
+ * adjudication evidence for the next run: when a wire assertion fails, the
+ * failure message reports how many /mcp responses were seen, how many had
+ * readable postData, how many decoded as tools/call frames, and how many
+ * response payload parses failed — naming the layer that diverges instead
+ * of leaving another bare "Received: 0".
  */
-function recordReviewReads(page: Page): ReviewRead[] {
-  const reads: ReviewRead[] = [];
+function recordReviewReads(page: Page): ReviewWire {
+  const wire: ReviewWire = {
+    reads: [],
+    calls: [],
+    diagnostics: { mcpResponses: 0, responsesWithPostData: 0, toolCallFrames: 0, payloadParseFailures: 0 },
+  };
   page.on("response", (response) => {
     void (async () => {
+      if (!response.url().endsWith("/mcp")) return;
+      wire.diagnostics.mcpResponses += 1;
+      if (response.request().postData() !== null) wire.diagnostics.responsesWithPostData += 1;
       const call = await mcpToolCall(response);
-      if (!call || call.tool !== "kubernaut_get_approval_request") return;
+      if (!call) return;
+      wire.diagnostics.toolCallFrames += 1;
+      if (call.tool !== "kubernaut_get_approval_request") return;
+      // The request side is durable evidence even when the SSE response
+      // body cannot be read or parsed: record the observed call first.
+      wire.calls.push(call);
       const payload = await mcpToolPayload(response);
-      if (!payload) return;
-      reads.push({ args: call.args, payload });
+      if (!payload) {
+        wire.diagnostics.payloadParseFailures += 1;
+        return;
+      }
+      wire.reads.push({ args: call.args, payload });
     })();
   });
-  return reads;
+  return wire;
 }
 
 function asString(value: unknown): string {
@@ -318,7 +376,7 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
     const reviewerContext = await newReviewerContext(browser);
     try {
       const reviewer = await reviewerContext.newPage();
-      const reviewReads = recordReviewReads(reviewer);
+      const reviewWire = recordReviewReads(reviewer);
 
       await reviewer.goto("/approvals");
       await expect(
@@ -363,12 +421,34 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
 
       // Wire: the review read is the name-based contract, with the bounded
       // parent-evidence request, and returned the reviewed-content binding.
+      // The poll over observed CALLS (request args — the durable side) and
+      // READS (payloads) both count: the failure message carries the
+      // listener's classification counters so a future miss names the
+      // diverging layer instead of a bare zero (run 49115028325's lesson:
+      // AF log + console render proved the read fired while the listener
+      // recorded nothing, and a canonical-frame mock passes locally).
       await expect
-        .poll(() => reviewReads.length, { timeout: APPROVALS_READ_TIMEOUT_MS })
+        .poll(() => reviewWire.reads.length + reviewWire.calls.length, {
+          timeout: APPROVALS_READ_TIMEOUT_MS,
+          message: `no live review read observed for ${rarName}; wire-capture counters: ${JSON.stringify(reviewWire.diagnostics)}, observed calls: ${JSON.stringify(reviewWire.calls)}`,
+        })
         .toBeGreaterThan(0);
-      const reviewRead = reviewReads.find((read) => asString(read.args.name) === rarName);
-      expect(reviewRead, `no live review read observed for ${rarName}`).toBeDefined();
-      expect(reviewRead!.args).toMatchObject({ name: rarName, include_parent_evidence: true });
+      // The request-side evidence (recorded even when a SSE payload could
+      // not be read) pins the contract shape of the issued read.
+      const observedCall = reviewWire.calls.find((call) => asString(call.args.name) === rarName);
+      expect(
+        observedCall,
+        `a kubernaut_get_approval_request for ${rarName} was issued and observed (diagnostics: ${JSON.stringify(reviewWire.diagnostics)})`,
+      ).toBeDefined();
+      expect(observedCall!.args).toMatchObject({ name: rarName, include_parent_evidence: true });
+      const reviewRead = reviewWire.reads.find((read) => asString(read.args.name) === rarName);
+      // The response payload (with the #2760 reviewed-content binding) is
+      // additionally captured; if the payload side diverges while the call
+      // side is proven, the diagnostics above name the layer.
+      expect(
+        reviewRead,
+        `the live review read's response payload must be captured for ${rarName} (diagnostics: ${JSON.stringify(reviewWire.diagnostics)})`,
+      ).toBeDefined();
       const reviewToken = asString(reviewRead!.payload.review_token);
       // #2760's contract is presence + verbatim forwarding: the token is
       // opaque to the browser by design, so pin only that the live read
@@ -419,11 +499,11 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
       // post-decision read records the server attribution. (AU-3)
       await expect
         .poll(
-          () => reviewReads.some((read) => asString(read.payload.decision) === "Approved"),
+          () => reviewWire.reads.some((read) => asString(read.payload.decision) === "Approved"),
           { timeout: APPROVALS_READ_TIMEOUT_MS, intervals: [2_000] },
         )
         .toBe(true);
-      const decidedRead = reviewReads.find((read) => asString(read.payload.decision) === "Approved")!;
+      const decidedRead = reviewWire.reads.find((read) => asString(read.payload.decision) === "Approved")!;
       const decidedBy = asString(decidedRead.payload.decided_by);
       expect(decidedBy, "the authoritative reread must record who decided").not.toBe("");
       // The wire attribution is upstream's identity derivation (never this
