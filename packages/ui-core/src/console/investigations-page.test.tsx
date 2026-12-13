@@ -84,6 +84,72 @@ function service(overrides: {
   };
 }
 
+describe("UT-CONSOLE-334-001: malformed references never crash a screen render (#112 dot-segment values; crash safety / AC-6)", () => {
+  // parseConsoleRoute deliberately delivers dot-segment reference VALUES
+  // (e.g. /investigations/workspace/..) to the screen; formatConsoleRoute
+  // throws on them. The screen must render the read's honest fail-closed
+  // state, never throw (the #331 VerificationPage precedent).
+  const malformedWorkspaceRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
+
+  it("a dot-segment rrId on the workspace route renders the honest missing state and omits the Back-to-case link", async () => {
+    render(
+      <InvestigationsPage
+        route={malformedWorkspaceRoute("..")}
+        navigate={vi.fn()}
+        readInvestigations={service({ workspace: () => Promise.resolve({ status: "missing", message: "The requested recorded case reference is malformed." }) })}
+      />,
+    );
+    expect(await screen.findByText(/The requested recorded case reference is malformed/)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Missing or out of scope/);
+    expect(screen.queryByRole("link", { name: "Back to case .." })).toBeNull();
+  });
+
+  it("a whitespace-padded rrId keeps the Back-to-case link targeting the record the read resolves (the reads' trim semantics)", async () => {
+    const navigate = vi.fn();
+    render(
+      <InvestigationsPage
+        route={malformedWorkspaceRoute(" rr-1 ")}
+        navigate={navigate}
+        readInvestigations={service()}
+      />,
+    );
+    const back = await screen.findByRole("link", { name: "Back to case rr-1" });
+    expect(back).toHaveAttribute("href", "/investigations/case/rr-1");
+    fireEvent.click(back);
+    expect(navigate).toHaveBeenCalledWith("/investigations/case/rr-1");
+  });
+
+  it("a whitespace-padded served case id keeps its Open case affordance targeting the trimmed record", async () => {
+    const navigate = vi.fn();
+    const padded: InvestigationListRead = {
+      status: "ready",
+      rows: [{ id: "rr-1 ", name: "rr-1", namespace: "", alert: { signalName: "Padded identity" } }],
+      provenance: { source: "remediation-request", observedAt },
+      hasMore: false,
+    };
+    render(<InvestigationsPage route={listRoute} navigate={navigate} readInvestigations={service({ list: Promise.resolve(padded) })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open case rr-1" }));
+    expect(navigate).toHaveBeenCalledWith("/investigations/case/rr-1");
+  });
+
+  it("a served case row with a dot-segment id keeps its row but renders no Open case affordance", async () => {
+    // wireRow rejects only empty ids, so a ".." row id reaches the list; the
+    // exact-identity gate (the shared validCaseReference guard, the twin of
+    // the overview screen's AttentionLink) omits the affordance instead of
+    // letting the formatter throw.
+    const poisoned: InvestigationListRead = {
+      status: "ready",
+      rows: [{ id: "..", name: "x", namespace: "", alert: { signalName: "Malformed identity" } }],
+      provenance: { source: "remediation-request", observedAt },
+      hasMore: false,
+    };
+    render(<InvestigationsPage route={listRoute} navigate={vi.fn()} readInvestigations={service({ list: Promise.resolve(poisoned) })} />);
+    expect(await screen.findByText("Loaded cases: 1")).toBeVisible();
+    expect(screen.getByRole("row", { name: /\.\./ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open case .." })).toBeNull();
+  });
+});
+
 describe("UT-CONSOLE-171-110: live list presentation", () => {
   it("renders ready rows with alert summaries, provenance and loaded-count honesty", async () => {
     render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service()} />);

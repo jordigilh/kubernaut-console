@@ -30,6 +30,27 @@ const readyEventRead: AuditEventRead = {
 
 afterEach(() => cleanup());
 
+describe("UT-CONSOLE-334-002: a malformed event id keeps the trail honest (crash safety / #334)", () => {
+  it("an event with a dot-segment id renders its fields but omits the Open event link", () => {
+    // formatConsoleRoute throws on "." / ".." event ids; the screen renders
+    // the event's fields (React-escaped) and omits the affordance exactly
+    // when the /audit/events/:eventId address is not honestly composable
+    // (the #331 VerificationPage precedent, applied to the served id).
+    const poisoned: AuditListRead = {
+      ...readyListRead,
+      lifecycle: {
+        ...lifecycle,
+        events: lifecycle.events.map((event) => (event.id === "event-lc-approval" ? { ...event, id: ".." } : event)),
+      },
+    };
+    render(<AuditTrailScreen route={listRoute} read={poisoned} auditAccess />);
+    expect(screen.getAllByText("Event ID: ..").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: "Open event .." })).toBeNull();
+    // Events with honestly addressable ids keep their links.
+    expect(screen.getAllByRole("link", { name: /Open event event-lc-/ }).length).toBeGreaterThan(0);
+  });
+});
+
 describe("UT-CONSOLE-114-AUD1: audit screens fail closed without a qualified read", () => {
   it("renders the honest not-live-ready state with no injected read", () => {
     render(<AuditTrailScreen route={listRoute} />);

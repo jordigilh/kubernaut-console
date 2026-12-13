@@ -122,6 +122,38 @@ describe("UT-CONSOLE-114-LIVE1: adapter maps the frozen kubernaut#2749 contract"
   });
 });
 
+describe("UT-CONSOLE-334-003: adapter fails closed on an event id a route cannot address (#334 identity gate)", () => {
+  it("fails a served event whose id is a dot segment closed as unavailable, mirroring the executions row gate", async () => {
+    // A ".." event id can never compose its own /audit/events/:eventId
+    // address (formatConsoleRoute throws on it); the adapter treats it as a
+    // malformed event — the same fail-closed row validation executions-read
+    // carries — instead of letting a screen link crash on it later.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: ".." }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
+
+  it("one malformed dot-segment id withholds the whole page including its valid siblings (explicit whole-page contract; never a silent subset)", async () => {
+    // Arm (b) of the explicit contract (audit-adapter.ts validAuditEventReference
+    // doc): one unaddressable event id fails the WHOLE page closed as
+    // unavailable — the same whole-read row validation every sibling adapter
+    // applies (executions wireRow, investigations/resources/clusters/
+    // workflows/policy-context/policy-scope wire mappings). A valid sibling
+    // (evt-1) is intentionally withheld with the page, never served as a
+    // silent subset (AC-6 fail-closed).
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [apiEvent, { ...apiEvent, id: ".." }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+    expect(read.lifecycle).toBeUndefined();
+  });
+});
+
 describe("UT-CONSOLE-114-LIVE2: adapter fails closed on every ambiguity (AU-9/AC-6 honest states)", () => {
   it("maps 403 to forbidden (SAR denial on the narrow grant)", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ state: "forbidden" }, 403));
