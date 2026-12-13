@@ -478,10 +478,17 @@ test.describe("Workflows live catalog read (#217)", () => {
 
     // The seeded ActionType CR supplies the name and its description; the
     // row is anchored on its header cell so a future description that merely
-    // mentions the action type can never capture the wrong row.
+    // mentions the action type can never capture the wrong row. NOTE
+    // (Playwright locator mechanics, pinned by run 49036569198): the inner
+    // locator of filter({ has }) is matched within each OUTER row's
+    // subtree — an inner chain carrying its own section prefix
+    // (livePage(page) = section.kn-workflows-page) would demand a <section>
+    // INSIDE the <tr> and resolve to zero elements even though the row
+    // renders (verified against playwright 1.65.2: section-prefixed inner
+    // = 0 matches, relative inner = 1). The inner locator stays relative.
     const seedActionRow = livePage(page)
       .locator("tbody tr")
-      .filter({ has: livePage(page).locator("th", { hasText: new RegExp(`^${SEED_ACTION_TYPE}$`) }) });
+      .filter({ has: page.locator("th", { hasText: new RegExp(`^${SEED_ACTION_TYPE}$`) }) });
     await expect(seedActionRow).toBeVisible();
     await expect(seedActionRow.getByText(SEED_ACTION_TYPE, { exact: true })).toBeVisible();
     const description = await seedActionRow.locator("td:nth-child(2)").textContent();
