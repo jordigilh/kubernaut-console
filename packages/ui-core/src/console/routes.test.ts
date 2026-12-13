@@ -20,8 +20,8 @@ const detailParams: Record<string, Record<string, string>> = {
 };
 
 describe("UT-CONSOLE-169-001: every screen purpose has a stable production route", () => {
-  it("round-trips all 24 screens through format and parse", () => {
-    expect(screenIds).toHaveLength(24);
+  it("round-trips all 23 screens through format and parse", () => {
+    expect(screenIds).toHaveLength(23);
     for (const screenId of screenIds) {
       const params = detailParams[screenId] ?? {};
       const path = formatConsoleRoute(screenId, params);
@@ -160,8 +160,17 @@ describe("UT-CONSOLE-169-006: literal segments win over parameterized paths", ()
 
   it("prefers the literal settings screens over parameterized detail routes", () => {
     expect(parseConsoleRoute("/settings/console")?.screenId).toBe("settings.console");
-    expect(parseConsoleRoute("/settings/platform")?.screenId).toBe("settings.platform");
     expect(parseConsoleRoute("/settings/access")?.screenId).toBe("settings.access");
+  });
+
+  it("hard-404s the retired /settings/platform route (#323/kubernaut#2767: no silent redirect)", () => {
+    // The sanitized effective-configuration read this screen awaited is
+    // CLOSED NOT_PLANNED upstream (kubernaut#2767), so the route is retired
+    // exactly like #233's /policies/approval and N05's pre-N05 /overview
+    // path: no alias, no fallback — the unknown-route result drives the 404
+    // screen.
+    expect(parseConsoleRoute("/settings/platform")).toBeNull();
+    expect(() => formatConsoleRoute("settings.platform" as never)).toThrow();
   });
 });
 
@@ -198,7 +207,6 @@ describe("UT-CONSOLE-169-007: sections map to canonical screens", () => {
       "audit.event": "policies",
       "administration": "administration",
       "settings.console": "administration",
-      "settings.platform": "administration",
       "settings.access": "administration",
     };
     for (const screenId of screenIds) {

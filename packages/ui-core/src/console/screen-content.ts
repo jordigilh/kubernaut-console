@@ -27,7 +27,6 @@ export const screenHeadings: Readonly<Record<string, string>> = {
   "audit.event": "Audit event",
   "administration": "Settings",
   "settings.console": "Console settings",
-  "settings.platform": "Platform settings",
   "settings.access": "Access context",
 };
 
@@ -56,8 +55,7 @@ export const screenReadinessReasons: Readonly<Record<string, string>> = {
   "policies.scope": "The server-derived policy-scope read is deployed with kubernaut#2584; until the endpoint serves, the read fails closed.",
   "governance.audit": "Scoped, typed and redacted audit reads are not yet qualified (kubernaut#2565).",
   "audit.event": "Sanitized event attribution reads are not yet qualified.",
-  "administration": "The hub separates browser, platform and identity ownership; platform and access context reads fail closed until qualified.",
+  "administration": "The hub separates browser, platform and identity ownership; the platform-configuration read was declined upstream (kubernaut#2767) and the hub states that boundary; access context reads fail closed until qualified.",
   "settings.console": "Console settings are browser-local presentation only; persistence is a separate host contract.",
-  "settings.platform": "Authorized sanitized effective-configuration reads are not yet qualified; the screen fails closed honestly.",
   "settings.access": "Trusted identity comes from the host-verified session; a trusted capability source is not yet wired (#168).",
 };

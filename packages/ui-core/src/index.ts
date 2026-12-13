@@ -110,8 +110,8 @@ export { readPolicyContext, createPolicyContextRead, POLICY_CONTEXT_PATH } from 
 export type { PolicyContextData, PolicyContextReadOutcome, PolicyContextReadFactoryOptions, PolicyContextEvaluationRecord, PolicyContextThresholdRecord, PolicyEngineContextRecord, PolicyEngineHealthRecord } from "./console/policy-context-read";
 export { AdministrationScreen } from "./console/administration-page";
 export type { AdministrationPageProps } from "./console/administration-page";
-export { SettingsConsoleScreen, SettingsPlatformScreen, SettingsAccessScreen } from "./console/settings-screens";
-export type { SettingsConsoleScreenProps, SettingsPlatformScreenProps, SettingsAccessScreenProps, PlatformSettingRecord, PlatformSettingsData, PlatformSettingsReadOutcome, AccessContextRecord, AccessContextReadOutcome } from "./console/settings-screens";
+export { SettingsConsoleScreen, SettingsAccessScreen } from "./console/settings-screens";
+export type { SettingsConsoleScreenProps, SettingsAccessScreenProps, AccessContextRecord, AccessContextReadOutcome } from "./console/settings-screens";
 // #171 remaining scope: the operational Overview screen — the composition
 // design over the existing qualified per-surface reads.
 export { OverviewScreen } from "./console/overview-page";

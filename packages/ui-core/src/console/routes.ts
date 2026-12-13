@@ -61,7 +61,12 @@ const patterns: readonly RoutePattern[] = [
   P("audit.event", "/audit/events/:eventId"),
   P("administration", "/administration"),
   P("settings.console", "/settings/console"),
-  P("settings.platform", "/settings/platform"),
+  // settings.platform was retired by the #323 contract audit: the sanitized
+  // effective-configuration read it awaited is CLOSED NOT_PLANNED upstream
+  // (kubernaut#2767 — empty allow-list; retention already served by the
+  // #2749 audit-lifecycle read). /settings/platform hard-404s below exactly
+  // the way #233 retired /policies/approval and N05 retired the pre-N05
+  // /overview path: no alias, no redirect.
   P("settings.access", "/settings/access"),
 ];
 
@@ -211,7 +216,6 @@ export function sectionForScreen(screenId: ConsoleScreenId): NavigationId | unde
     case "audit.event":
       return "policies";
     case "settings.console":
-    case "settings.platform":
     case "settings.access":
       return "administration";
     default:

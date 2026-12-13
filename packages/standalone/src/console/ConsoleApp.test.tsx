@@ -697,8 +697,11 @@ describe("UT-CONSOLE-173-ADMIN-APP: ConsoleApp wires the administration and sett
     await act(async () => { screen.getByRole("button", { name: "Preview light theme" }).click(); });
     expect(document.querySelector(".kn-foundation")).toHaveAttribute("data-theme", "light");
     await act(async () => { screen.getByRole("link", { name: "Back to settings" }).click(); });
-    await act(async () => { screen.getByRole("link", { name: "Open platform settings" }).click(); });
-    expect(screen.getByText(/No authorized sanitized platform-configuration read exists yet/i)).toBeInTheDocument();
+    // settings.platform was retired by the #323 contract audit (kubernaut#2767
+    // closed the effective-configuration read as NOT_PLANNED): the hub states
+    // the boundary as a static note and links no platform destination.
+    expect(screen.getByText(/sanitized effective-configuration read is not planned upstream \(kubernaut#2767\)/i)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open platform settings" })).not.toBeInTheDocument();
   });
 
   it("hands the access-context read to the settings.access screen and renders its trusted outcome", async () => {

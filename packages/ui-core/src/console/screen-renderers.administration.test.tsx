@@ -27,7 +27,6 @@ describe("UT-CONSOLE-173-RENDERERS: #173 renderer registry entries", () => {
     for (const [screenId, path, heading] of [
       ["administration", "/administration", "Settings"],
       ["settings.console", "/settings/console", "Console settings"],
-      ["settings.platform", "/settings/platform", "Platform settings"],
       ["settings.access", "/settings/access", "Access context"],
     ] as const) {
       const node = consoleScreenRenderers[screenId]?.(route(path), { administration });
@@ -38,8 +37,8 @@ describe("UT-CONSOLE-173-RENDERERS: #173 renderer registry entries", () => {
   });
 
   it("returns undefined for the settings screens without the administration context (not-live-ready fallback)", () => {
-    for (const screenId of ["administration", "settings.console", "settings.platform", "settings.access"] as const) {
-      const path = { administration: "/administration", "settings.console": "/settings/console", "settings.platform": "/settings/platform", "settings.access": "/settings/access" }[screenId];
+    for (const screenId of ["administration", "settings.console", "settings.access"] as const) {
+      const path = { administration: "/administration", "settings.console": "/settings/console", "settings.access": "/settings/access" }[screenId];
       expect(consoleScreenRenderers[screenId]?.(route(path), {})).toBeUndefined();
     }
   });
