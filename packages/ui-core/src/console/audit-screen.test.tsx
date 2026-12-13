@@ -35,7 +35,8 @@ describe("UT-CONSOLE-114-AUD1: audit screens fail closed without a qualified rea
     render(<AuditTrailScreen route={listRoute} />);
     expect(screen.getByRole("heading", { name: "Audit trail", level: 1 })).toBeVisible();
     expect(screen.getByText(/Not live-ready/i)).toBeVisible();
-    expect(screen.getByText(/kubernaut#2565/)).toBeVisible();
+    expect(screen.getByText(/kubernaut#2749/)).toBeVisible();
+    expect(screen.queryByText(/kubernaut#2565/)).not.toBeInTheDocument();
     expect(screen.queryByText(/fixture-operator-b|corr-remediation-042/)).not.toBeInTheDocument();
   });
 
