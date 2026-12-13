@@ -33,6 +33,14 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * Hand-narrowing the generated types is deliberately NOT done: gen:oas
  * overwrites this file wholesale, so any hand override would be silently
  * destroyed by the next regeneration.
+ *
+ * Reassessment of both records is AUTOMATED (issue #317): oas/pin.json
+ * records the generator version these records were audited against;
+ * verify:oas fails and gen:oas refuses to regenerate on ANY version drift
+ * (up or down; override OAS_ALLOW_GENERATOR_DRIFT=1 only for the re-audit
+ * regeneration itself), and the scheduled
+ * .github/workflows/oas-generator-drift.yml probe flags newly published
+ * upstream versions weekly.
  * GENERATOR-LIMITATIONS END */
 `;
 
