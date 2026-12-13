@@ -183,11 +183,10 @@ interface McpToolCall {
   args: Record<string, unknown>;
 }
 
-/** The tools/call request on a /mcp response, or null for non-tool frames. */
-async function mcpToolCall(response: Response): Promise<McpToolCall | null> {
-  if (!response.url().endsWith("/mcp")) return null;
-  const raw = response.request().postData();
-  if (!raw) return null;
+/** The tools/call frame of a raw /mcp request body, or null. Shared by the
+ * request-event and response-event listeners so the two parsers cannot
+ * drift. */
+function parseToolCallFrame(raw: string): McpToolCall | null {
   let body: { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } };
   try {
     body = JSON.parse(raw);
@@ -196,6 +195,14 @@ async function mcpToolCall(response: Response): Promise<McpToolCall | null> {
   }
   if (body.method !== "tools/call" || !body.params?.name) return null;
   return { tool: body.params.name, args: body.params.arguments ?? {} };
+}
+
+/** The tools/call request on a /mcp response, or null for non-tool frames. */
+async function mcpToolCall(response: Response): Promise<McpToolCall | null> {
+  if (!response.url().endsWith("/mcp")) return null;
+  const raw = response.request().postData();
+  if (!raw) return null;
+  return parseToolCallFrame(raw);
 }
 
 /** One capture-outcome stage, so the wire diagnostics can distinguish the
@@ -366,6 +373,31 @@ function recordReviewReads(page: Page): ReviewWire {
   return wire;
 }
 
+/**
+ * Durably records every kubernaut_get_approval_request REQUEST (args only)
+ * from request events — the request side of /mcp (postData) is synchronous
+ * in Playwright (the event fires when the request ships and postData is
+ * immediately available), so this capture never depends on streamed
+ * response-body plumbing, which runs 49135556696 and 49148441456 proved
+ * flaky in composition while the wire itself (AF's tool log, the proxy's
+ * response completions, the console's own parser and render) was fully
+ * healthy on both. Those runs proved the postData side through the
+ * response-event path (7/7 readable in 49135556696); this request-event
+ * listener shares the same synchronous postData underneath.
+ */
+function recordApprovalReadRequests(page: Page): McpToolCall[] {
+  const requests: McpToolCall[] = [];
+  page.on("request", (request) => {
+    if (!request.url().endsWith("/mcp")) return;
+    const raw = request.postData();
+    if (!raw) return;
+    const call = parseToolCallFrame(raw);
+    if (!call || call.tool !== "kubernaut_get_approval_request") return;
+    requests.push(call);
+  });
+  return requests;
+}
+
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -441,6 +473,7 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
     try {
       const reviewer = await reviewerContext.newPage();
       const reviewWire = recordReviewReads(reviewer);
+      const readRequests = recordApprovalReadRequests(reviewer);
 
       await reviewer.goto("/approvals");
       await expect(
@@ -546,6 +579,13 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
       await expect(dialog).toContainText("before this decision is recorded");
       await expect(dialog).toContainText("This submits the recorded decision");
       await expect(dialog).toContainText(approverUsername);
+      // Snapshot the durable read-request count BEFORE the decision is
+      // submitted: no write (and therefore no reconcile reread) can exist
+      // before this click, so any get observed beyond this count is issued
+      // after the write — the exact property the reread proof below pins.
+      // (Snapshotting after the write poll instead would race the write's
+      // ~100ms response-to-reread window, jeopardizing the bound.)
+      const readsBeforeConfirm = readRequests.filter((call) => asString(call.args.name) === rarName).length;
       await reviewer.getByRole("button", { name: "Confirm Approved" }).click();
 
       // Wire: exactly one write, binding the reviewed content verbatim — the
@@ -558,27 +598,45 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
       expect(approveRequests[0]).toMatchObject({ rar_name: rarName, decision: "Approved", reason: decisionReason, review_token: reviewToken });
 
       // Acceptance is the authoritative reread, not the write's ack: a
-      // post-decision read records the server attribution. (AU-3)
-      await expect
-        .poll(
-          () => reviewWire.reads.some((read) => asString(read.payload.decision) === "Approved"),
-          { timeout: APPROVALS_READ_TIMEOUT_MS, intervals: [2_000] },
-        )
-        .toBe(true);
-      const decidedRead = reviewWire.reads.find((read) => asString(read.payload.decision) === "Approved")!;
-      const decidedBy = asString(decidedRead.payload.decided_by);
-      expect(decidedBy, "the authoritative reread must record who decided").not.toBe("");
-      // The wire attribution is upstream's identity derivation (never this
-      // console's principal key — approval-live.ts's own contract note), but
-      // every username-shaped derivation for this persona (local-part or
-      // email) contains "approver-user", so this stays strict deliberately:
-      // a derivation that does not identify the reviewer is a real
-      // integration failure to surface loudly, not noise.
-      expect(decidedBy).toContain(approverUsername);
+      // post-decision read re-reads the server record. (AU-3)
+      //
+      // Design ruling (PR #332's pre-reviewed option tree, taken on runs
+      // 49135556696 + 49148441456's evidence): the reread's WIRE proof is
+      // asserted from the durable REQUEST side — a
+      // kubernaut_get_approval_request for this RAR observed beyond the
+      // pre-confirm count, i.e. issued after the write — and the reread's
+      // OUTCOME from what the operator actually
+      // sees (the server-attributed decided render below) plus the RAR
+      // CRD's ground truth at the end of this journey. The response-
+      // payload equality (decided_by read off the wire) is waived to
+      // AF's own conformance suites: Playwright's streamed-SSE
+      // response-body capture is the one layer two runs proved flaky in
+      // composition — run 49148441456's reread was served in 72 ms with
+      // a 77 ms proxy completion yet was not payload-capturable within
+      // 180 s — while AF's tool log, the proxy durations, the console's
+      // parser and render are all proven, and the request side (postData)
+      // proved reliable on both runs — request events share that same
+      // synchronous postData. The ruled boundary is recorded on #225.
+      await expect(async () => {
+        if (readRequests.filter((call) => asString(call.args.name) === rarName).length <= readsBeforeConfirm) {
+          throw new Error(
+            `no post-decision reread observed for ${rarName}; durable read requests: ${JSON.stringify(readRequests)}, reads before confirm: ${readsBeforeConfirm}, response-capture diagnostics: ${JSON.stringify(reviewWire.diagnostics)}`,
+          );
+        }
+      }).toPass({ timeout: APPROVALS_READ_TIMEOUT_MS });
 
       // The decided review renders the server record — attribution comes from
-      // the read, never a browser-synthesized actor.
-      await expect(decisionResult(reviewer)).toContainText(/Approved by .*approver-user/);
+      // the read, never a browser-synthesized actor. This is the reread's
+      // OPERATOR-VISIBLE acceptance: the server-attributed decision result
+      // names the reviewer through the authoritative reread the console
+      // performed above. The reread poll above resolves on DISPATCH (the
+      // request event), not on the read's completion — the render assertion
+      // carries the read budget explicitly (CodeRabbit: the default 5s
+      // expect window would fail a reread that honestly completes slower
+      // than 5 seconds on a loaded lane).
+      await expect(decisionResult(reviewer)).toContainText(/Approved by .*approver-user/, {
+        timeout: APPROVALS_READ_TIMEOUT_MS,
+      });
 
       // The reader-facing URL stays the deep link; heading shows the decided view.
       await expect(reviewer).toHaveURL(new RegExp(`/approvals/review/${rarName}$`));
