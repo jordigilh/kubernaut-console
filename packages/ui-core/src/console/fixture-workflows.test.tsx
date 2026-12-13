@@ -31,7 +31,7 @@ describe("synthetic workflow identities", () => {
 });
 
 describe("fixture workflow presentation", () => {
-  const direct: FixtureWorkflowScreen = { screen: "outcomes.verification", assessmentId: "ea-fixture-01" };
+  const direct: FixtureWorkflowScreen = { screen: "outcomes.verification", executionId: "we-fixture-01" };
   it("shows exact workflow versions in a catalog table and places Back above the detail title", () => {
     render(<FixtureWorkflows embedded />);
     const table = screen.getByRole("table");
@@ -71,7 +71,7 @@ describe("fixture workflow presentation", () => {
   });
   it("rejects invalid IDs, versions, scopes and hides prior content on denial", () => {
     const { rerender } = render(<FixtureWorkflows initialScreen={direct} />);
-    for (const props of [{ scope: "other", initialScreen: direct }, { initialScreen: { screen: "workflows.detail", workflow: { ...workflow, version: "unknown" } } as FixtureWorkflowScreen }, { initialScreen: { screen: "executions.detail", executionId: "missing" } as FixtureWorkflowScreen }, { initialScreen: { screen: "outcomes.verification", assessmentId: "missing" } as FixtureWorkflowScreen }, { status: "forbidden" as const, initialScreen: direct }]) {
+    for (const props of [{ scope: "other", initialScreen: direct }, { initialScreen: { screen: "workflows.detail", workflow: { ...workflow, version: "unknown" } } as FixtureWorkflowScreen }, { initialScreen: { screen: "executions.detail", executionId: "missing" } as FixtureWorkflowScreen }, { initialScreen: { screen: "outcomes.verification", executionId: "missing" } as FixtureWorkflowScreen }, { status: "forbidden" as const, initialScreen: direct }]) {
       rerender(<FixtureWorkflows {...props} />);
       expect(screen.queryByText(/Recorded score: 0.00|Synthetic workflow fixture|Fixture source scope/)).not.toBeInTheDocument();
       expect(screen.getByRole("alert")).toBeInTheDocument();
@@ -85,7 +85,7 @@ describe("fixture workflow presentation", () => {
     expect(screen.getByText("Workflow version: 1.0.7")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "View recorded executions" }));
     fireEvent.click(screen.getByRole("button", { name: "Open execution we-fixture-01" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open recorded assessment ea-fixture-01" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open recorded verification for we-fixture-01" }));
     expect(screen.getByText("Recorded score: 0.00")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /run|select|retry|edit|delete|override|execute/i })).not.toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalled(); expect(storage).not.toHaveBeenCalled();

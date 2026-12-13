@@ -56,7 +56,9 @@ describe("UT-CONSOLE-169-020: not-live-ready screens are honest about readiness"
     const expectations: Array<[ConsoleRoute["screenId"], RegExp]> = [
       ["clusters.list", /api\/v1\/console\/clusters/],
       ["clusters.detail", /api\/v1\/console\/clusters\/\{clusterID\}/],
-      ["outcomes.verification", /#322/],
+      // #322 landed the execution-keyed wiring: the readiness copy cites the
+      // served contract (kubernaut#2766), not the resolved ruling.
+      ["outcomes.verification", /\{executionID\}\/verification, kubernaut#2766/],
       ["audit.event", /kubernaut#2749/],
     ];
     for (const [screenId, cite] of expectations) {
