@@ -138,9 +138,30 @@ export function startPeriodicScreenshots(page: Page, label: string, intervalMs =
   };
 }
 
+/**
+ * Parses one MCP over-HTTP response body into its JSON-RPC frame.
+ *
+ * The live /mcp transport answers tool calls with SSE-framed HTTP
+ * responses (Content-Type: text/event-stream), and an SSE event's data is
+ * the concatenation of ALL its `data:` field lines joined by "\n" (SSE
+ * spec) — a large tool payload (the approvals review read with
+ * include_parent_evidence is ~12 KB on the lane) is exactly the kind of
+ * frame a server may split across several `data:` lines. The previous
+ * first-data-line-only parse JSON.failed on every fragmented frame, which
+ * made the approvals-review wire-capture listener record ZERO reads for a
+ * read the server demonstrably served (run 49115028325: AF's own log shows
+ * kubernaut_get_approval_request succeeding for approver-user at
+ * 13:47:07.704 while recordReviewReads observed nothing — the spec-side
+ * capture bug behind the one residual lane failure). Keep frames intact:
+ * collect every data: line, strip the field prefix plus the one optional
+ * leading space the spec allows, join with "\n", then parse.
+ */
 export async function parseMcpResponseBody(text: string): Promise<{ error?: { code: number; message: string }; result?: unknown }> {
-  const dataLine = text.split("\n").find((line) => line.trim().startsWith("data:"));
-  const jsonStr = dataLine ? dataLine.trim().slice(5).trim() : text;
+  const dataLines = text
+    .split("\n")
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => (line[5] === " " ? line.slice(6) : line.slice(5)));
+  const jsonStr = dataLines.length > 0 ? dataLines.join("\n") : text;
   const body = JSON.parse(jsonStr) as { error?: { code: number; message: string }; result?: unknown };
 
   if (body.result && typeof body.result === "object" && (body.result as Record<string, unknown>).isError) {
