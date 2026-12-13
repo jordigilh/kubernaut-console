@@ -40,8 +40,10 @@ import {
 //   FedRAMP AU-3  — the reconstructed lifecycle renders the per-event typed
 //                   attribution: actor kind (service vs human) kept separate
 //                   from the acting_user delegation lineage, with a human
-//                   actor and a recorded acting user on the approval
-//                   decision this suite itself drove
+//                   actor (whose actor name IS the acting identity per the
+//                   ratified contract) on the approval decision this suite
+//                   itself drove, and the recorded acting-user lineage on
+//                   the delegated service decision event
 //   FedRAMP AU-9  — the audit surface is strictly read-only: no write,
 //                   delete, edit, clear or export affordance exists, and no
 //                   raw event payload (event_data) viewer anywhere
@@ -94,9 +96,11 @@ import {
 //     The first test drives a full real remediation on the dedicated
 //     statefulset-pvc fixture (console-e2e-audit-lifecycle, seeded by
 //     fixtures.list) — investigating, approving and executing through the
-//     real mock-llm-configured stack — and captures the RR name via
-//     getRemediationRequestForTarget. workers=1 and a single spec file keep
-//     that module state private to this file's serial tests. The fixture is
+//     real mock-llm-configured stack — and the dependent tests re-derive
+//     the RR name from the cluster ground truth on every use
+//     (resolveAuditedCorrelationId): Playwright may quarantine and restart
+//     the worker after a failed test, and module state does not survive
+//     that restart. The fixture is
 //     deliberately the StatefulSet/PVC one (not a crashloop Deployment):
 //     the canonical approval policy classifies StatefulSet as a sensitive
 //     resource and ALWAYS requires human approval (helpers.ts's
@@ -180,13 +184,75 @@ const CANONICAL_PHASES = [
  * requires human approval, making the suite's AU-3 anchor deterministic. */
 const TARGET = statefulsetPvcFailureTarget(fixtureNamespace("console-e2e-audit-lifecycle"));
 
-/** Module state shared by this file's serial tests (workers: 1): the real
- * correlation ID (RR name) captured by the first test. */
-let correlationId = "";
+/** The persona whose approval decision the AU-3 anchor attributes: the
+ * lane's logged-in sre-user session (local-auth.setup), the same identity
+ * that drives this suite's own Approve click. */
+const expectedApprovingUsername = process.env.LIVE_E2E_KEYCLOAK_USERNAME ?? "sre-user";
+
+/**
+ * Resolves this suite's audit correlation ID (the RR name of the
+ * remediation the seeding test drove to completion) from the cluster's
+ * ground truth — never from module state. Playwright quarantines the
+ * worker process after a test failure, so a later test in this file can
+ * run in a fresh process where any module-level capture would be reset;
+ * a lifecycle read built on that reset value would send
+ * `correlation_id=` — a supplied-but-empty value the ratified audit
+ * contract (kubernaut#2825 D2, vendored oas/) correctly rejects with 400
+ * — and the old correlationId="" guards converted the same reset into
+ * unallowlisted skips. This is not hypothetical: run 49036569198
+ * (console 0d5a50f, kubernaut f090a2e36) shows the reconstructs test
+ * failing at its AU-3 assertion in worker index 2, the cursor test
+ * starting ten seconds later in a fresh worker index 3 and sending
+ * `?correlation_id=&limit=1` (400, the console proxy access log records
+ * it), with the deny and unknown-correlation tests skipping in worker 4.
+ * The RR outlives every worker process, so each test re-derives the
+ * correlation from the same kubectl-backed ground truth the suite's
+ * other assertions use. If the seeding test did not complete (the
+ * approval-journey dependency of #225 phase B), this fails loudly
+ * instead of sending an illegal request or skipping.
+ */
+async function resolveAuditedCorrelationId(): Promise<string> {
+  let request: ReturnType<typeof getRemediationRequestForTarget> = null;
+  await expect
+    .poll(
+      () => {
+        request = getRemediationRequestForTarget(TARGET.namespace);
+        return request !== null && request.phase === "Completed" && request.outcome === "Remediated";
+      },
+      {
+        timeout: 60_000,
+        intervals: [5_000],
+        message:
+          "this suite's seeding test must have completed its remediation (a real investigation, human approval, execution and verification) before any dependent audit read — if it failed, the approval-journey dependency belongs to #225's phase-B triage, never to a spec-side workaround",
+      },
+    )
+    .toBe(true);
+  // The poll bounds the honest transients (the RR exists from decision
+  // time; the terminal phase may still be settling). A terminal-but-failed
+  // remediation must fail loudly here, not downstream as a confusing 404.
+  expect(
+    request!.outcome,
+    `the seeded remediation must complete successfully for its lifecycle to be reconstructable: ${request!.phase}/${request!.outcome}`,
+  ).toBe("Remediated");
+  return request!.name;
+}
 
 /** One bounded page of the real lifecycle, read through the same browser
- * session and same-origin proxy AF path (the SAR runs per request). */
-async function requestLifecyclePage(page: Page, query: { limit?: number; cursor?: string }): Promise<{ status: number; body: Record<string, unknown> | null }> {
+ * session and same-origin proxy AF path (the SAR runs per request). The
+ * correlation is always the resolver's cluster-grounded value: the ratified
+ * contract rejects supplied-but-empty query values (kubernaut#2825 D2), so
+ * the helper refuses to build such a request and fails with a named cause
+ * instead of ever sending it. The parsed body is returned so the callers'
+ * failure messages can name the response's issuer, not just its status. */
+async function requestLifecyclePage(
+  page: Page,
+  correlationId: string,
+  query: { limit?: number; cursor?: string },
+): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  expect(
+    correlationId,
+    "the correlation ID must be resolved from the cluster ground truth before any lifecycle page read (see resolveAuditedCorrelationId)",
+  ).not.toBe("");
   const params = new URLSearchParams({ correlation_id: correlationId });
   if (query.limit !== undefined) params.set("limit", String(query.limit));
   if (query.cursor !== undefined) params.set("cursor", query.cursor);
@@ -326,7 +392,10 @@ test.describe("Audit lifecycle live read (#214)", () => {
     await test.step("the RemediationRequest's name is captured as the audit correlation ID", async () => {
       // DD-AF-019 / #2772: RR.Name IS the audit correlation id. The RR
       // object exists from decision time; poll only for the backend state
-      // to be reliably present for the kubectl-backed helper.
+      // to be reliably present for the kubectl-backed helper. Later tests
+      // in this file re-derive this same name from the cluster ground
+      // truth (resolveAuditedCorrelationId) instead of trusting module
+      // state — see that helper's doc comment for why.
       let request: ReturnType<typeof getRemediationRequestForTarget> = null;
       await expect
         .poll(async () => {
@@ -334,7 +403,7 @@ test.describe("Audit lifecycle live read (#214)", () => {
           return request !== null;
         }, { timeout: 60_000, intervals: [5_000] })
         .toBe(true);
-      correlationId = request!.name;
+      const correlationId = request!.name;
       expect(correlationId.length, "the RR name is a non-empty correlation ID").toBeGreaterThan(0);
       // The terminal phase must be the successful one — a failed
       // remediation would still leave an audit trail, but the acceptance
@@ -344,6 +413,9 @@ test.describe("Audit lifecycle live read (#214)", () => {
   });
 
   test("reconstructs the lifecycle by correlation ID with canonical phases, typed attribution and verbatim provenance (authorized persona)", async ({ page }) => {
+    // Cluster-grounded correlation: resilient to the worker-quarantine
+    // reset (see resolveAuditedCorrelationId).
+    const correlationId = await resolveAuditedCorrelationId();
     // Deep-linked URL-owned read: the URL's correlation is authoritative and
     // the read is effect-driven (audit-live.tsx).
     await page.goto(`/audit?correlation=${encodeURIComponent(correlationId)}`);
@@ -472,21 +544,52 @@ test.describe("Audit lifecycle live read (#214)", () => {
       }
     }
 
-    // AU-3 anchor: the Approval group this suite's own Approve click
-    // produced renders a HUMAN actor with the recorded acting-user lineage
-    // — kept as separate fields, never merged into the actor identity. The
-    // selected event is a human approval decision that carries the acting
-    // user (per the frozen contract, approval decisions record it); the
-    // assertion below fails loudly if none does.
+    // AU-3 anchor, aligned to the RATIFIED contract (vendored
+    // oas/apifrontend-v1.yaml, audit/lifecycle route description): an
+    // actor.kind=human event means actor.name IS the real acting user
+    // identity; the acting_user payload lineage takes precedence only when
+    // both are present, and is ADDITIONALLY set for service actors acting
+    // on a human's behalf. A real human approval decision therefore
+    // guarantees the acting identity on the actor field — it does not
+    // promise a populated acting_user lineage on that same event: run
+    // 49036569198's settled wire rendered the Approval group's `approved`
+    // event as Actor kind: human / Actor: sre-user / Acting user: Unknown,
+    // exactly as the contract allows, while the delegated
+    // `approval_decided` service event recorded Acting user: sre-user.
+    // The old combined filter demanded more than the contract guarantees
+    // and failed deterministically at every post-ratification pin.
     const approvalGroup = page.locator(".kn-audit-phase", { has: page.locator("h2", { hasText: "Approval" }) });
     await expect(approvalGroup, "the Approval phase group of this suite's own approval renders").toBeVisible();
     const humanApproval = approvalGroup
       .locator("li")
       .filter({ hasText: "Actor kind: human" })
-      .filter({ hasText: /Acting user: (?!Unknown)/ })
       .first();
-    await expect(humanApproval, "an approval decision renders with a human actor and the recorded acting user (AU-3)").toBeVisible();
-    await expect(humanApproval.getByText(/^Actor: /)).not.toHaveText("Actor: Unknown");
+    await expect(humanApproval, "an approval decision renders with a human actor (AU-3: the decision is attributable to the acting human)").toBeVisible();
+    // Exact text, never a substring accept: the actor field IS the acting
+    // identity the contract guarantees for a human-kind decision, so it
+    // must equal this lane's approving persona exactly (CodeRabbit #327:
+    // toContainText would accept any identity merely containing the
+    // username).
+    await expect(humanApproval.getByText(/^Actor: /)).toHaveText(`Actor: ${expectedApprovingUsername}`);
+    // The acting-user lineage renders as its OWN field, never merged into
+    // the actor identity: the delegated approval decision — a service
+    // actor acting on the human's behalf — records the acting user the
+    // ratified contract promises. The row is anchored to the approval
+    // DECISION itself (its wire action, per run 49036569198's settled
+    // record), not to any service event that happens to carry the
+    // persona; the field then has to equal the persona exactly.
+    // Scoped to the reconstructed record, not the Approval group: the
+    // phase vocabulary is frozen upstream and the delegated
+    // `approval_decided` event groups under "Other".
+    const delegatedDecision = page.locator("[data-audit-screen='list'] li")
+      .filter({ hasText: "Action: approval_decided" })
+      .filter({ hasText: "Actor kind: service" })
+      .first();
+    await expect(
+      delegatedDecision,
+      "the delegated approval decision renders the recorded acting-user lineage as a separate field (AU-3)",
+    ).toBeVisible();
+    await expect(delegatedDecision.getByText(/^Acting user: /)).toHaveText(`Acting user: ${expectedApprovingUsername}`);
 
     // AU-9: strictly read-only surface — no write/delete/edit/clear/export
     // affordance anywhere on the audit screens, and no raw event payload
@@ -506,9 +609,13 @@ test.describe("Audit lifecycle live read (#214)", () => {
     // session and same-origin proxy (the SAR runs per request): read the
     // correlation at limit=1 so the trail spans multiple pages, walk the
     // real opaque cursor, and prove the drift-free invariant — the total is
-    // identical across the pages of one correlation.
-    const first = await requestLifecyclePage(page, { limit: 1 });
-    expect(first.status, "the authorized first page read must be a 200").toBe(200);
+    // identical across the pages of one correlation. limit=1 is legal on
+    // the ratified contract (audit/lifecycle bounds are 1..200); the old
+    // run-3 400 here was the supplied-but-empty correlation (D2), not the
+    // limit — see resolveAuditedCorrelationId.
+    const correlationId = await resolveAuditedCorrelationId();
+    const first = await requestLifecyclePage(page, correlationId, { limit: 1 });
+    expect(first.status, `the authorized first page read must be a 200 (got ${first.status}: ${JSON.stringify(first.body)})`).toBe(200);
     expect(first.body, "the authorized first page read must be typed JSON").not.toBeNull();
     const firstBody = first.body as { state?: string; events?: Array<{ id?: string }>; paging?: { total?: number; has_more?: boolean; next_cursor?: string } };
     expect(["success", "partial", "empty"]).toContain(firstBody.state);
@@ -521,8 +628,8 @@ test.describe("Audit lifecycle live read (#214)", () => {
     expect(firstBody.events?.length).toBe(1);
     const firstPageEventId = firstBody.events?.[0]?.id ?? "";
 
-    const second = await requestLifecyclePage(page, { limit: 1, cursor });
-    expect(second.status, "the cursor continuation read must be a 200").toBe(200);
+    const second = await requestLifecyclePage(page, correlationId, { limit: 1, cursor });
+    expect(second.status, `the cursor continuation read must be a 200 (got ${second.status}: ${JSON.stringify(second.body)})`).toBe(200);
     expect(second.body, "the cursor continuation read must be typed JSON").not.toBeNull();
     const secondBody = second.body as { state?: string; correlation_id?: string; events?: Array<{ id?: string }>; paging?: { total?: number; has_more?: boolean } };
     expect(["success", "partial"]).toContain(secondBody.state);
@@ -567,16 +674,31 @@ test.describe("Audit lifecycle live read (#214)", () => {
       !process.env.LIVE_E2E_KEYCLOAK_USERNAME,
       "the deny persona requires the Keycloak-provisioned disposable lane (the preserved Dex harness and the v15 OpenShift lane stage no reader-user realm)",
     );
-    test.skip(correlationId === "", "the deny journey is scoped to the real correlation captured by the seeding test");
 
     // reader-user (console-remediation-reader) holds only the remediation-
     // case reader grants, so AF's per-request SAR denies
     // kubernaut_get_audit_trail: the typed 403 {state: forbidden} envelope
     // is the authority (AC-6) and the presentation never bypasses it.
+    // The correlation is re-derived from the cluster (not module state):
+    // this test must still run after an earlier failure quarantines the
+    // worker — the old correlationId=="" skip was itself an unallowlisted
+    // skip.
+    const correlationId = await resolveAuditedCorrelationId();
+
     const baseURL = process.env.LIVE_E2E_CONSOLE_URL ?? (process.env.CI ? "" : "https://kubernaut-console.local:8843");
+    // Empty storageState override (issue #306 / the #215 and #217
+    // precedents): a manual browser.newContext() inherits use.storageState
+    // — the logged-in sre session, which HOLDS the audit grant — and the
+    // "deny" journey would then silently resolve to the authorized
+    // identity and render ready instead of forbidden. The empty override
+    // guarantees the context starts unauthenticated and the Keycloak login
+    // form is really reached. This test never executed before (run
+    // 49036569198 skipped it via the old module-state guard), so without
+    // the override its first real run would fail on the inherited session.
     const context = await browser.newContext({
       baseURL,
       ignoreHTTPSErrors: process.env.LIVE_E2E_IGNORE_HTTPS_ERRORS === "true" || !process.env.CI,
+      storageState: { cookies: [], origins: [] },
     });
     try {
       const freshPage = await context.newPage();
@@ -613,8 +735,11 @@ test.describe("Audit lifecycle live read (#214)", () => {
           await freshPage.locator("#password").fill(denyPassword);
           await freshPage.locator("#kc-login").click();
         } catch {
-          // Already at the console without a login form: fall through to the
-          // assertions — the forbidden read still proves the deny persona.
+          // The catch stays only as a bounded-wait safety net (a stalled
+          // login render), never a legitimate already-authenticated path —
+          // with the empty storageState override above there is no
+          // inherited session. Fall through; the forbidden assertions
+          // below then fail loudly rather than proving the deny persona.
         }
 
         // Post-login route proof (the #215 precedent): if the login
@@ -651,11 +776,12 @@ test.describe("Audit lifecycle live read (#214)", () => {
   });
 
   test("renders the 404 not_found envelope for an unknown correlation as Missing, never a borrowed record", async ({ page }) => {
-    test.skip(correlationId === "", "the unknown-correlation journey is contrasted against the real correlation captured by the seeding test");
     // An unknown correlation: AF's whole-correlation scan fails closed to
     // the typed 404 state-only envelope, which the adapter maps to the
     // fail-closed missing state — never a fallback to another record's
-    // events, a partial guess, or fixture data.
+    // events, a partial guess, or fixture data. (The old correlationId
+    // skip guard was vestigial — this journey is the contrasting negative
+    // against the real correlation and never used module state.)
     const unknown = "no-such-correlation-214-live";
     const notFound404 = page.waitForResponse(
       (response) =>

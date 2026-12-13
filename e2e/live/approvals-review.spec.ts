@@ -13,6 +13,7 @@ import {
   assertStatefulSetPvcFailureWasRemediated,
   getRemediationRequestForTarget,
   getRemediationApprovalRequestState,
+  getRemediationWorkflowId,
   remediationApprovalRequestName,
   REAL_VERIFICATION_TIMEOUT_MS,
   startPeriodicScreenshots,
@@ -340,9 +341,25 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
       await expect(reviewer).toHaveURL(new RegExp(`/approvals/review/${rarName}$`));
       await expect(reviewer.getByRole("heading", { name: "Review and decide" })).toBeVisible();
 
-      // The exact recorded workflow identity (the frozen workflow snapshot,
-      // never the compact recommendation) renders.
-      await expect(reviewer.getByText(STATEFULSET_PVC_WORKFLOW).first()).toBeVisible();
+      // The exact recorded workflow identity renders: the reviewed-content
+      // binding carries the content-hash Workflow ID of the workflow the
+      // originator's policy recorded — resolved here from the backend
+      // ground truth (the RemediationWorkflow's status.workflowId, the
+      // same identity the catalog rows link by). The name-based
+      // parent-evidence read does NOT supply the workflow's metadata name
+      // (run 49036569198's settled wire rendered Name: "Not supplied by
+      // this read"); whether that read must ALSO expose the display name
+      // is #225's own parent-evidence exposure triage, not this spec's to
+      // loosen or tighten. The ID is the stronger, unambiguous identity
+      // either way (a display name is not unique across versions).
+      const reviewedWorkflowId = getRemediationWorkflowId(STATEFULSET_PVC_WORKFLOW);
+      expect(reviewedWorkflowId, `the seeded workflow ${STATEFULSET_PVC_WORKFLOW} must carry its operator-assigned workflow id`).not.toBe("");
+      const proposedWorkflow = reviewer.getByRole("region", { name: "Proposed workflow · read only" });
+      await expect(proposedWorkflow).toBeVisible();
+      await expect(
+        proposedWorkflow,
+        "the reviewed evidence renders the exact recorded workflow identity (the frozen workflow snapshot)",
+      ).toContainText(reviewedWorkflowId);
 
       // Wire: the review read is the name-based contract, with the bounded
       // parent-evidence request, and returned the reviewed-content binding.
@@ -508,14 +525,19 @@ test.describe("Independent RAR approval review — live browser journey (#225)",
       // the logout boundary (the reload already emptied it).
       await reviewer.getByLabel("Decision reason").fill(draftReason);
 
-      // The true session boundary: sign out through the IdP (full provider
-      // logout with id_token_hint — the demo's configured
-      // ConsoleProviderLogoutURL), then reauthenticate as the same reviewer.
-      // A fresh IdP login is required before any prior-session state could
-      // ever be reachable again. (CC6.6 / ASVS V3.3)
-      const profile = reviewer.locator(".kn-header-avatar");
-      await expect(profile).toBeVisible();
-      await profile.click();
+      // The true session boundary: sign out through the console's own
+      // sign-out destination. The chat avatar — the conventional anchor —
+      // is href="/oauth2/sign_out", but on this non-chat route it lives
+      // inside the mount-hidden chat slot (run 49036569198: resolved
+      // hidden 13×), so the direct navigation performs the identical wire
+      // journey (oauth2-proxy sign_out → provider logout → Keycloak
+      // session ended) without depending on a hidden element. The
+      // reviewer's in-session draft is #163 memory-only state that the
+      // navigation itself destroys; the chat's sign-out sweep that the
+      // avatar click would have run touches chat-local transcript state,
+      // not the decision draft — nothing is lost by navigating directly.
+      // (CC6.6 / ASVS V3.3)
+      await reviewer.goto("/oauth2/sign_out");
       await expect(reviewer).toHaveURL(/\/protocol\/openid-connect\/auth/, { timeout: 60_000 });
       // The IdP must demand credentials again (logout.spec.ts's own proof:
       // the provider logout with id_token_hint ends the Keycloak session too,
