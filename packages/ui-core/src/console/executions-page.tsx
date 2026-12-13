@@ -53,15 +53,23 @@ export type { ExecutionsReadService } from "./executions-read";
  * fence from its initial state and renders the denied state.
  */
 const signoutFence = { latched: false };
-subscribeAuthLifecycleNotifications((notification) => {
-  if (notification?.action === "signout-started") {
-    signoutFence.latched = true;
-    return;
-  }
-  // A malformed cross-tab payload (undefined) is not a revalidate.
-  if (notification === undefined) return;
-  signoutFence.latched = false;
-});
+// Browser-only: the module-scope subscription must not open a
+// BroadcastChannel (a persistent handle in Node) when this module is
+// imported outside a browser document — e.g. via the index re-exports. In
+// jsdom and the browser alike, window exists at module-eval time, so the
+// fence subscription runs before the first mount; pure-Node contexts keep
+// the fence inert (no renders and no reads occur there).
+if (typeof window !== "undefined") {
+  subscribeAuthLifecycleNotifications((notification) => {
+    if (notification?.action === "signout-started") {
+      signoutFence.latched = true;
+      return;
+    }
+    // A malformed cross-tab payload (undefined) is not a revalidate.
+    if (notification === undefined) return;
+    signoutFence.latched = false;
+  });
+}
 
 export interface ExecutionsPageProps {
   route: ConsoleRoute;
@@ -243,9 +251,11 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
   // accepted rather than adding an effect-shaping special case.
 
   useEffect(() => {
-    if (!readExecutions) return;
-    // The handler captures the current request shape; the effect resubscribes
-    // on route change so it never stores an outcome for a stale route.
+    // Auth-lifecycle observation is NOT gated on the reader: while a host
+    // withholds readExecutions, a cross-tab signout still latches the
+    // module fence, and the component must keep its signoutDenied mirror
+    // current so a later-restored reader renders fresh results instead of
+    // a stale denied overlay. The READ effect below stays fully gated.
     return subscribeAuthLifecycleNotifications((notification) => {
       // The module-level subscription maintains the cross-mount fence;
       // this component handler mirrors the notification into its own
@@ -360,9 +370,12 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
             : {
                 ...previous.read,
                 status: stickyStatus,
-                // The most recent qualification message wins: it names the
-                // page that is actually partial.
-                ...(page.status === "partial" || page.status === "stale" ? { message: page.message } : {}),
+                // The most recent qualification message that a qualifying
+                // page actually CARRIES wins: a message-less stale/partial
+                // continuation must not clobber the earlier partial's
+                // explanation (the read stays labeled with WHY, not just
+                // that it is partial).
+                ...((page.status === "partial" || page.status === "stale") && page.message !== undefined ? { message: page.message } : {}),
               },
           // Continuation rows append, merged by execution id: the
           // contract's page drift may re-serve a row across pages, and a
@@ -561,7 +574,9 @@ function VerificationView({ verification }: { verification: ExecutionVerificatio
       {(record.signalTarget || record.remediationTarget) && (
         <section className="kn-exec-scope"><h3>Sanitized targets</h3>
           {record.signalTarget && <Field label="Signal target" value={[record.signalTarget.kind, record.signalTarget.name].filter(Boolean).join("/") || "Not recorded"} />}
+          {record.signalTarget?.namespace && <Field label="Signal target namespace" value={record.signalTarget.namespace} />}
           {record.remediationTarget && <Field label="Remediation target" value={[record.remediationTarget.kind, record.remediationTarget.name].filter(Boolean).join("/") || "Not recorded"} />}
+          {record.remediationTarget?.namespace && <Field label="Remediation target namespace" value={record.remediationTarget.namespace} />}
         </section>
       )}
       {verification.missingFields && verification.missingFields.length > 0 && (

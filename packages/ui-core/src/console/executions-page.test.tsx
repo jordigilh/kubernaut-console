@@ -96,18 +96,22 @@ describe("UT-CONSOLE-319-201: execution history list wiring", () => {
     const readList = vi.fn().mockResolvedValue(readyList());
     const first = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
     await first.findByText("Loaded executions: 2");
+    const readsBeforeSignout = readList.mock.calls.length;
     notifyAuthLifecycleChanged("signout-started");
     await first.findByText(/Authentication is required for execution reads/);
     first.unmount();
     // A remount after the signout is a fresh component instance, but the
-    // fence spans the family: the new instance starts denied and issues
-    // no read.
+    // fence spans the family: the new instance starts denied, and the read
+    // count stays FROZEN at its pre-unmount baseline (this asserts the
+    // read-START guard — an implementation that only voids completions
+    // would have issued an extra read at the remount's denied render).
     const second = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
     expect(await second.findByText(/Authentication is required for execution reads/)).toBeVisible();
-    const callsAfterRemount = readList.mock.calls.length;
+    expect(readList.mock.calls.length).toBe(readsBeforeSignout);
     notifyAuthLifecycleChanged();
     await second.findByText("Loaded executions: 2");
-    expect(readList.mock.calls.length).toBeGreaterThan(callsAfterRemount);
+    // Revalidate unlatches: reads resume beyond the frozen baseline.
+    expect(readList.mock.calls.length).toBeGreaterThan(readsBeforeSignout);
   });
 
   it("renders a ready page of authorized rows with provenance and the no-total note", async () => {
@@ -257,21 +261,66 @@ describe("UT-CONSOLE-319-202: SI-10 at the browser seam (filter presence semanti
     expect(document.querySelector(".kn-foundation-read")?.getAttribute("data-read-state")).toBe("partial");
   });
 
-  it("after a cross-tab signout a route or filter change issues no read until a revalidate unlatches", async () => {
+  it("a message-less stale continuation keeps the earlier partial's explanation (sticky message, not just sticky status)", async () => {
+    const readList = vi.fn()
+      .mockResolvedValueOnce(readyList({ hasMore: true, nextCursor: "v1:2" }))
+      .mockResolvedValueOnce(readyList({ status: "partial", message: "part of the history could not be projected", rows: [makeRow("we-p2-a")], hasMore: true, nextCursor: "v1:4" }))
+      .mockResolvedValueOnce(readyList({ status: "stale", rows: [makeRow("we-p3-a")], hasMore: false }));
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    await screen.findByText("Loaded executions: 2");
+    fireEvent.click(screen.getByRole("button", { name: "Load more executions" }));
+    await screen.findByText("Loaded executions: 3");
+    expect(screen.getByText("part of the history could not be projected")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Load more executions" }));
+    await screen.findByText("Loaded executions: 4");
+    // The partial qualification is sticky over the later stale page
+    // (partial > stale priority), AND the original why-it-is-partial
+    // message survives the message-less stale page.
+    expect(document.querySelector(".kn-foundation-read")?.getAttribute("data-read-state")).toBe("partial");
+    expect(screen.getByText("part of the history could not be projected")).toBeVisible();
+  });
+
+  it("after a cross-tab signout a route change AND a filter change issue no read until a revalidate unlatches", async () => {
     const readList = vi.fn().mockResolvedValue(readyList());
-    const view = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    const readExecution = vi.fn().mockResolvedValue(readyRecord);
+    const view = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList, readExecution })} />);
     await screen.findByText("Loaded executions: 2");
     notifyAuthLifecycleChanged("signout-started");
     expect(await screen.findByText(/Authentication is required for execution reads/)).toBeVisible();
-    // A filter change while latched issues no read (the latch clears only
-    // on a well-formed revalidate).
+    // A REAL route change re-runs the read effect with a different identity
+    // — the fence's read-start gate must suppress the read entirely (this
+    // asserts the START guard, not just the completion guard).
+    view.rerender(<ExecutionsPage route={detailRoute} navigate={vi.fn()} readExecutions={makeService({ readList, readExecution })} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(readExecution).not.toHaveBeenCalled();
+    expect(screen.getByText(/Authentication is required for execution reads/)).toBeVisible();
+    view.rerender(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList, readExecution })} />);
+    // A filter change while still latched issues no read either.
     fireEvent.change(screen.getByLabelText(/Filter by exact workflow catalog id/), { target: { value: "wf-hash-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply filter" }));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(readList).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/Authentication is required for execution reads/)).toBeVisible();
+    // Revalidation unlatches and permits a new read.
     notifyAuthLifecycleChanged();
-    await waitFor(() => expect(readList).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(readList.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("a revalidate that arrives while the reader is WITHDRAWN is still observed — a later-restored reader renders results, never a stale denied overlay", async () => {
+    const readList = vi.fn().mockResolvedValue(readyList());
+    // Reader absent (host withheld) across the signout + revalidate window.
+    const withoutReader = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} />);
+    expect(withoutReader.getByText("Execution history")).toBeVisible();
+    notifyAuthLifecycleChanged("signout-started");
+    await act(async () => { await Promise.resolve(); });
+    // The host restores a working reader after the revalidate: the fence
+    // unlatched via the always-on observation, so fresh reads are served
+    // and the stale forbidden mirror never masks them.
+    notifyAuthLifecycleChanged();
+    await act(async () => { await Promise.resolve(); });
+    withoutReader.rerender(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeService({ readList })} />);
+    expect(await withoutReader.findByText("Loaded executions: 2")).toBeVisible();
+    expect(withoutReader.queryByText(/Authentication is required for execution reads/)).toBeNull();
   });
 });
 
@@ -339,6 +388,10 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
     expect(screen.getByText("Spec hash: not computed")).toBeVisible();
     expect(screen.getByText(/Effectiveness: not supplied by this read/)).toBeVisible();
     expect(screen.getByText("Signal target: Deployment/api-server")).toBeVisible();
+    expect(screen.getByText("Remediation target namespace: apps")).toBeVisible();
+    // Explicit pin: the preserved namespace renders so the two same-named
+    // targets are distinguishable (the old unanchored regex alone would
+    // not prove the new format).
     expect(screen.getByText(/Remediation target: Deployment\/api-server/)).toBeVisible();
   });
 

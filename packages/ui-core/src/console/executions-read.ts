@@ -37,6 +37,23 @@
 //   echoed paging.limit is validated against that range (an echo outside it
 //   is a contract violation, never silently accepted).
 // - No retry, no cache, no fixture fallback inside this adapter.
+//
+// Pending upstream contract note (kubernaut#2833): an audit-sourced
+// execution-HISTORY family is tracked upstream and is NOT part of this
+// pinned contract. Two contract deltas are deliberate and load-bearing:
+// (1) this adapter's envelope validation hard-rejects any source other
+// than "workflow-execution", so a future history family (source
+// "workflow-execution-history") can never validate against this reader,
+// and this adapter's rows can never render as history — the two row
+// families stay separately qualified by construction; (2) this family's
+// provenance is observed-now: observed_at is the K8s observation time,
+// and even a stale READ state (kept for qualified backends per the
+// shared ConsoleReadState vocabulary) is current-observation staleness —
+// never the history family's time-of-reconstruction provenance. The
+// difference is a contract statement, not an incidental detail. When the
+// history contract ratifies upstream and re-pins here, it gets its own
+// adapter; nothing in this file should be shared beyond the projection
+// field validators.
 
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 import { AuthenticationUnavailableError } from "../providers/auth";
@@ -124,13 +141,24 @@ function strictOptionalString(value: unknown): string | undefined | null {
 }
 
 /** RFC 3339 validation beyond layout: the calendar date and time-of-day
- * must be real (2026-13-40T25:00:00Z matches the pattern but is not a
- * moment). Date.parse is delegated the calendar check on a normalized
- * form (the pattern is lenient on the T/Z case and a space separator, as
- * the investigations adapter precedent is). Valid values pass through
- * verbatim. */
+ * must be real. Spec-compliant engines (V8/JSC/modern SpiderMonkey)
+ * already return NaN for ISO-format overflow dates, so the explicit
+ * month/day checks below are defense-in-depth for determinism and legacy
+ * engines — they must not rely on Date.parse's legacy-format rollover
+ * behavior. Valid values pass through verbatim. */
 function isValidRfc3339(value: string): boolean {
   if (!RFC3339_PATTERN.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  // Explicit bounds: month 1..12 and day >= 1 (the pattern pins two
+  // digits but not their range), then the month's real day count with
+  // leap-year handling — 2026-02-30 and 2026-04-31 are not moments,
+  // 2028-02-29 is.
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day > daysInMonth) return false;
   const normalized = value.replace(" ", "T").replace("t", "T").replace("z", "Z");
   return !Number.isNaN(Date.parse(normalized));
 }
@@ -490,14 +518,16 @@ function hashComponent(value: unknown): ExecutionHashComponent | null {
   if (!isRecord(value)) return null;
   if (typeof value.computed !== "boolean") return null;
   const hash: ExecutionHashComponent = { computed: value.computed };
-  // Exposed verbatim per the contract; a present non-string fails closed,
-  // a present empty hash reads as not recorded.
+  // Exposed verbatim per the contract; the schema requires ONLY computed —
+  // both hash fields may be absent (the common `computed: false` body). A
+  // present non-string fails closed, a present empty hash reads as not
+  // recorded, an absent field stays absent.
   const post = strictOptionalString(value.post_remediation_spec_hash);
   if (post === null) return null;
-  if (post.length > 0) hash.postRemediationSpecHash = post;
+  if (post !== undefined && post.length > 0) hash.postRemediationSpecHash = post;
   const current = strictOptionalString(value.current_spec_hash);
   if (current === null) return null;
-  if (current.length > 0) hash.currentSpecHash = current;
+  if (current !== undefined && current.length > 0) hash.currentSpecHash = current;
   return hash;
 }
 
@@ -724,20 +754,27 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
                 signal: controller.signal,
               });
       const read = await Promise.race([issued, deadline]);
-      if (read === TIMEOUT) return TIMEOUT;
+      // Elapsed time, not only the timer flag, governs: a response can win
+      // the race at or past the deadline instant (the timer callback may be
+      // delayed behind sync work) — a late result is still the honest
+      // timeout, never accepted. Timer cleanup stays in finally; the guard
+      // only checks the clock (the clusters-read discipline).
+      if (read === TIMEOUT || Date.now() - startedAt >= budget) return TIMEOUT;
       const { response, errorBody } = read;
       let body: unknown = undefined;
       if (response.ok) {
         try {
           body = await Promise.race([response.json(), deadline]);
         } catch {
-          if (deadlineId.timedOut) return TIMEOUT;
+          // A failed body read past the deadline is the timeout, not an
+          // invalid response — the budget already expired.
+          if (deadlineId.timedOut || Date.now() - startedAt >= budget) return TIMEOUT;
           body = undefined;
         }
       } else {
         body = errorBody;
       }
-      if (body === TIMEOUT) return TIMEOUT;
+      if (body === TIMEOUT || Date.now() - startedAt >= budget) return TIMEOUT;
       return { ok: response.ok, status: response.status, body };
     } catch {
       if (deadlineId.timedOut) return TIMEOUT;
@@ -797,6 +834,13 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     for (const item of body.executions) {
       const row = wireRow(item);
       if (row === null) return { status: "unavailable", message: "The execution-history read returned an invalid response." };
+      // Filtered-population integrity (first and continuation pages alike):
+      // with a workflowId filter, the pinned contract scopes the population
+      // to records matching the exact id — a served row outside that scope
+      // is a contract violation, never rendered under the scoped heading.
+      if (filteredWorkflowId !== undefined && row.workflow.workflowId !== filteredWorkflowId) {
+        return { status: "unavailable", message: "The execution-history read returned an invalid response." };
+      }
       rows.push(row);
     }
     const paging = body.paging;
@@ -862,7 +906,12 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
   }
 
   async function readExecution(executionId: string): Promise<ExecutionRead> {
-    const id = executionId.trim();
+    // The reference is validated AS DECODED — never rewritten first. A
+    // padded id (` we-abc-123`, e.g. from /executions/%20we-abc-123) is
+    // malformed, not silently resolved to a different execution (the OAS
+    // path pattern permits no whitespace). NOTE: this deliberately
+    // diverges from investigations-read.ts:579, which still trims rr_id.
+    const id = executionId;
     if (!id || !validExecutionReference(id)) {
       return { status: "missing", message: "The requested execution reference is malformed." };
     }
@@ -878,22 +927,31 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     const stateOnlyStatus = stateOnly(envelope.state);
     if (stateOnlyStatus !== null) return { status: stateOnlyStatus, message: envelope.message };
     if (!completenessMatches(envelope)) return { status: "unavailable", message: "The execution read returned an invalid response." };
-    // A structurally invalid execution body fails closed as unavailable; a
-    // valid body carrying a different id is the honest missing (no substitution).
+    // Classification order (exact-identity binding, per the module doc):
+    // (1) the echoed id must be a string — a non-string or absent id is a
+    // malformed shape and fails closed as unavailable, never a missing
+    // record; (2) the record's shape (namespace, workflow ref, target,
+    // row fields) validates INDEPENDENTLY of the request id — via the
+    // same wireRecord used for projection, bound against the record's own
+    // echoed id — so a malformed body cannot hide behind an id mismatch;
+    // (3) only a shape-VALID record carrying a different id is the honest
+    // missing (no substitution); the equality check carries the request
+    // binding.
     const recordBody = envelope.body.execution;
     if (!isRecord(recordBody) || typeof recordBody.id !== "string") {
       return { status: "unavailable", message: "The execution read returned an invalid response." };
     }
+    const shaped = wireRecord(recordBody, recordBody.id);
+    if (shaped === null) return { status: "unavailable", message: "The execution read returned an invalid response." };
     if (recordBody.id !== id) {
       return { status: "missing", message: "The requested execution does not exist or is out of scope." };
     }
-    const record = wireRecord(recordBody, id);
-    if (record === null) return { status: "unavailable", message: "The execution read returned an invalid response." };
-    return { status: dataStatus(envelope.state), record, message: envelope.message, provenance: { source: "workflow-execution", observedAt: envelope.observedAt } };
+    return { status: dataStatus(envelope.state), record: shaped, message: envelope.message, provenance: { source: "workflow-execution", observedAt: envelope.observedAt } };
   }
 
   async function readVerification(executionId: string): Promise<ExecutionVerificationRead> {
-    const id = executionId.trim();
+    // As decoded, never rewritten (same rule as the detail read).
+    const id = executionId;
     if (!id || !validExecutionReference(id)) {
       return { status: "missing", message: "The requested execution reference is malformed." };
     }

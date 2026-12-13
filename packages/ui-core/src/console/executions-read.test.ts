@@ -165,6 +165,22 @@ describe("UT-CONSOLE-319-101: list wire mapping", () => {
     expect(result.rows).toHaveLength(2);
   });
 
+  it("a row outside the requested workflow scope fails the filtered page closed (first and continuation pages)", async () => {
+    // The pinned contract scopes the filtered population to exact matches;
+    // a well-shaped out-of-scope row is a contract violation, never
+    // rendered under "Scoped to workflow id ...".
+    const offScope = { ...listEnvelope().executions[0], workflow: { workflow_id: "wf-hash-other", workflow_name: "w", action_type: "a", version: "1" } };
+    const first = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [offScope] })))).readList({ workflowId: "wf-hash-1" });
+    expect(first.status).toBe("unavailable");
+    expect(first.rows).toBeUndefined();
+    // Same violation on a continuation page (filter re-issued with cursor).
+    const continuation = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [offScope], paging: { limit: 100, has_more: false } })))).readList({ workflowId: "wf-hash-1", cursor: "v1:2" });
+    expect(continuation.status).toBe("unavailable");
+    // The unfiltered path is unchanged: any recorded workflow id serves.
+    const unfiltered = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [offScope] })))).readList();
+    expect(unfiltered.status).toBe("ready");
+  });
+
   it("maps a partial data-bearing page (state partial, completeness partial) to partial", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "partial", completeness: "partial" })));
     const result = await makeRead(fetchImpl).readList();
@@ -188,6 +204,14 @@ describe("UT-CONSOLE-319-101: list wire mapping", () => {
     const result = await makeRead(fetchImpl).readList({ cursor: "v1:10" });
     expect(result.status).toBe("unavailable");
     expect(result.rows).toBeUndefined();
+  });
+
+  it("accepts a real leap day in a leap year (2028-02-29) and the last day of February in a non-leap year", async () => {
+    const leap = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at: "2028-02-29T00:00:00Z", freshness: { state: "fresh", as_of: "2028-02-29T00:00:00Z" } })))).readList();
+    expect(leap.status).toBe("ready");
+    expect(leap.provenance?.observedAt).toBe("2028-02-29T00:00:00Z");
+    const nonLeap = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at: "2026-02-28T23:59:59Z", freshness: { state: "fresh", as_of: "2026-02-28T23:59:59Z" } })))).readList();
+    expect(nonLeap.status).toBe("ready");
   });
 
   it("a conservative has_more without a cursor keeps the served rows with the more-may-exist note and no continuation (no token is synthesized)", async () => {
@@ -245,6 +269,13 @@ describe("UT-CONSOLE-319-101: list wire mapping", () => {
     ["missing observed_at", { observed_at: undefined }],
     ["malformed observed_at", { observed_at: "Dec 11 2026" }],
     ["impossible calendar date in observed_at", { observed_at: "2026-13-40T12:00:00Z" }],
+    // Hardening pins (spec-compliant engines already reject these via
+    // Date.parse; the explicit month/day bounds are defense-in-depth for
+    // determinism and legacy engines — these pin the behavior, they do
+    // not demonstrate a fix).
+    ["impossible day-of-month in observed_at (Feb 30)", { observed_at: "2026-02-30T12:00:00Z" }],
+    ["impossible day-of-month in observed_at (Apr 31)", { observed_at: "2026-04-31T00:00:00Z" }],
+    ["leap-day in a NON-leap year", { observed_at: "2026-02-29T00:00:00Z" }],
     ["impossible time-of-day in freshness as_of", { freshness: { state: "fresh", as_of: "2026-12-11T25:00:00Z" } }],
     ["missing freshness block", { freshness: undefined }],
     ["bad freshness state", { freshness: { state: "unknown", as_of: observedAt } }],
@@ -301,6 +332,19 @@ describe("UT-CONSOLE-319-102: SI-10 query-parameter presence semantics (ratified
 });
 
 describe("UT-CONSOLE-319-103: detail wire mapping and exact-identity binding", () => {
+  it("a padded reference is malformed AS DECODED — never trimmed into a request for a different execution", async () => {
+    // /executions/%20we-abc-123 decodes to " we-abc-123"; the OAS path
+    // pattern permits no whitespace, so the reference itself is malformed
+    // and reports missing without issuing a read. (Deliberate divergence
+    // from investigations-read, which still trims rr_id.)
+    const fetchImpl = vi.fn();
+    const trimmed = await makeRead(fetchImpl).readExecution(" we-abc-123");
+    expect(trimmed.status).toBe("missing");
+    const verification = await makeRead(fetchImpl).readVerification(" we-abc-123 ");
+    expect(verification.status).toBe("missing");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("maps a conformant detail to ready with the exact requested record", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ execution: executionRecord({ duration: "5m0s", failure: { reason: "TaskFailed", failed_task: "rollback", failed_step: "step-2", was_execution_failure: true } }) })));
     const result = await makeRead(fetchImpl).readExecution("we-abc-123");
@@ -347,7 +391,9 @@ describe("UT-CONSOLE-319-103: detail wire mapping and exact-identity binding", (
   it.each([
     ["missing execution block", { execution: undefined }],
     ["non-record execution block", { execution: 42 }],
-    ["missing id", { execution: { namespace: "n" } }],
+    ["non-string echoed id (malformed shape, unavailable — not a missing record)", { execution: { ...executionRecord(), id: 7 } }],
+    ["absent echoed id", { execution: { namespace: "n", workflow: { workflow_id: "w", workflow_name: "w", action_type: "a", version: "1" }, target: { resource: "R" } } }],
+    ["shape-INVALID record with a different id is unavailable, never missing", { execution: executionRecord({ id: "we-other-1", target: { resource: " " } }) }],
     ["completeness contradiction", { completeness: "partial" }],
     ["missing freshness", { freshness: undefined }],
     ["malformed failure reason", { execution: executionRecord({ failure: { reason: "Exploded", was_execution_failure: true } }) }],
@@ -362,6 +408,19 @@ describe("UT-CONSOLE-319-103: detail wire mapping and exact-identity binding", (
 });
 
 describe("UT-CONSOLE-319-104: verification wire mapping and identity binding", () => {
+  it("absent optional hash fields stay absent — the schema requires only `computed` (no throw, valid read)", async () => {
+    // Hardening pin: the strictOptionalString rewrite once read .length on
+    // undefined for a schema-legal `hash: { computed: ... }` body and
+    // failed the whole verification read with a TypeError. Both boundary
+    // bodies must map to valid reads.
+    for (const computed of [true, false]) {
+      const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, verificationEnvelope({ verification: { ...verificationEnvelope().verification, assessment: { components: { ...verificationEnvelope().verification.assessment.components, hash: { computed } } } } })));
+      const result = await makeRead(fetchImpl).readVerification("we-abc-123");
+      expect(result.status).toBe("ready");
+      expect(result.verification?.assessment.components.hash).toEqual({ computed });
+    }
+  });
+
   it("maps a conformant verification read to ready with the separately qualified projection", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, verificationEnvelope()));
     const result = await makeRead(fetchImpl).readVerification("we-abc-123");
@@ -525,23 +584,28 @@ describe("UT-CONSOLE-319-106: deadline honesty (whole-call budget, Symbol sentin
     expect(result.message).toBe("The execution-history read timed out.");
   });
 
-  it("one budget spans token acquisition and the read — fake-timer proof the deadline is the ORIGINAL budget, not a fresh one", async () => {
+  it("one budget spans token acquisition and the read — the read is still PENDING at 99ms and settles only at the original 100ms deadline", async () => {
     vi.useFakeTimers();
     try {
       const fetchImpl = vi.fn(() => new Promise(() => {}));
       const pending = createExecutionsRead({
         fetchImpl: fetchImpl as typeof fetch,
         timeoutMs: 100,
-        // The token resolves inside the budget (80ms); with a FRESH
-        // transport deadline the read would live to 180ms total.
+        // The token resolves inside the budget (80ms); a buggy fresh
+        // transport deadline would live to 180ms.
         getToken: () => new Promise<string>((resolve) => setTimeout(() => resolve("late-token"), 80)),
       }).readList();
+      // Settlement is OBSERVED, not awaited: the assertion at 99ms fails
+      // immediately if any implementation settles the read early (or
+      // starts a fresh deadline), and the 100ms assertion proves the
+      // single whole-call budget fired.
+      let settledAt: number | undefined;
+      pending.then(() => { settledAt = Date.now(); }).catch(() => { settledAt = Date.now(); });
       await vi.advanceTimersByTimeAsync(80);
-      // The read issued with ~20ms of the shared budget left...
       expect(fetchImpl).toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(21);
-      // ...and settled at the original 100ms deadline, before any fresh
-      // deadline could fire.
+      await vi.advanceTimersByTimeAsync(19);
+      expect(settledAt).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
       const result = await pending;
       expect(result.status).toBe("unavailable");
       expect(result.message).toBe("The execution-history read timed out.");
