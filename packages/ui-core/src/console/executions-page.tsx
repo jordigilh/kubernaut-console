@@ -103,6 +103,10 @@ function detailRoute(executionId: string, workflowId?: string): string {
   return formatConsoleRoute("executions.detail", { executionId }, workflowId !== undefined ? { workflowId } : {});
 }
 
+function verificationRoute(executionId: string, workflowId?: string): string {
+  return formatConsoleRoute("outcomes.verification", { executionId }, workflowId !== undefined ? { workflowId } : {});
+}
+
 function readState(read: { status: ReadStatus; message?: string; provenance?: { source: string; observedAt: string } } | null): ConsoleReadState {
   if (read === null) return { status: "loading" };
   return { status: read.status, message: read.message, provenance: read.provenance };
@@ -458,7 +462,7 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
       <ReadStatePanel state={state} label="Execution" onRetry={onRetry}>
         {isDetail ? (
           currentDetail && currentDetail.read && (currentDetail.read.status === "ready" || currentDetail.read.status === "partial" || currentDetail.read.status === "stale") ? (
-            <ExecutionDetailView record={currentDetail.read.record!} verification={currentDetail.verification} />
+            <ExecutionDetailView record={currentDetail.read.record!} verification={currentDetail.verification} verificationHref={verificationRoute(currentDetail.read.record!.id, appliedFilter)} onNavigate={navigate} />
           ) : null
         ) : (
           currentList && currentList.read && (currentList.read.status === "ready" || currentList.read.status === "partial" || currentList.read.status === "stale" || currentList.read.status === "empty") ? (
@@ -514,6 +518,154 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
 
 function Field({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Not recorded"}</p>;
+}
+
+export interface VerificationPageProps {
+  route: ConsoleRoute;
+  /** Host SPA navigation (useConsoleRoute.navigate). */
+  navigate: (path: string) => void;
+  /** Host-supplied live reads; absent means the honest not-live-ready state. */
+  readExecutions?: ExecutionsReadService;
+}
+
+/**
+ * The #322 execution-keyed verification screen at
+ * /executions/:executionId/verification. It renders the SEPARATELY QUALIFIED
+ * verification/outcome read only (the served projection of the recorded
+ * chain execution → RemediationRequest → EffectivenessAssessment, kubernaut
+ * #2766): lifecycle/application/assessment/effectiveness/signal/recovery
+ * states never merge into one status and never aggregate into a total, the
+ * browser computes no score and substitutes no confidence, nil-DS absence
+ * surfaces through missing_fields, and an unresolvable chain fails closed
+ * as missing — never another execution's verification data (AC-6). The
+ * same cross-mount signout fence and revalidate semantics as the sibling
+ * executions screens apply; without a host read the honest
+ * NotLiveReadyScreen renders.
+ */
+/** The verification screen's live request shape; read === null means the
+ * request's outcome has not settled yet (honest loading). */
+type VerificationRequestState = { request: { kind: "verification"; executionId: string }; read: ExecutionVerificationRead | null } | null;
+
+export function VerificationPage({ route, navigate, readExecutions }: VerificationPageProps) {
+  const executionId = route.params.executionId;
+  const workflowId = (route.query.workflowId ?? "").trim() || undefined;
+  // The outcome is bound to the request identity that produced it (the
+  // ExecutionsPage discipline): during the render between a route change and
+  // its effect, the previous request's outcome renders as loading — never as
+  // plausible verification data for the new execution.
+  const [live, setLive] = useState<VerificationRequestState>(null);
+  const [signoutDenied, setSignoutDenied] = useState(signoutFence.latched);
+  // Explicit retry for the unavailable state: a nonce refetch, never an
+  // automatic replay.
+  const [retryNonce, setRetryNonce] = useState(0);
+  const readGeneration = useRef(0);
+
+  useEffect(() => {
+    if (!readExecutions) return;
+    // While the cross-tab signout fence is latched, NO read issues and no
+    // in-flight outcome commits (the screen-family fence, shared with
+    // ExecutionsPage).
+    if (signoutFence.latched) return;
+    let cancelled = false;
+    // Read generation: bumped by the revalidate handler, so a read in flight
+    // from before a revalidate can never write back into the cleared state
+    // even in the window before this effect's cleanup cancels it.
+    const generation = readGeneration.current;
+    const currentGeneration = () => !cancelled && !signoutFence.latched && generation === readGeneration.current;
+    const request = { kind: "verification" as const, executionId: executionId ?? "" };
+    const apply = (read: ExecutionVerificationRead | null) => {
+      if (currentGeneration()) {
+        // A NEW request identity starts from loading; an unchanged request
+        // (the retry nonce) keeps its current outcome until the fresh read
+        // settles — never a stale verification under a new id.
+        setLive((previous) =>
+          previous !== null && previous.request.executionId === request.executionId && read === null
+            ? previous
+            : previous !== null && previous.request.executionId === request.executionId
+              ? { ...previous, read }
+              : { request, read });
+      }
+    };
+    apply(null);
+    readExecutions.readVerification(executionId ?? "").then((read) => {
+      apply(read);
+    }).catch(() => {
+      apply({ status: "unavailable", message: "The verification read failed." });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [readExecutions, executionId, retryNonce]);
+
+  useEffect(() => {
+    // Auth-lifecycle observation mirrors ExecutionsPage: the READ effect
+    // stays gated on the reader, but the signout latch and the revalidate
+    // refetch apply with or without one.
+    return subscribeAuthLifecycleNotifications((notification) => {
+      if (notification?.action === "signout-started") {
+        setSignoutDenied(true);
+        // A data-free denied outcome replaces the current request's data:
+        // prior-session verification never renders under the latch (AC-6).
+        const denied: ExecutionVerificationRead = { status: "forbidden", message: "Authentication is required for execution reads." };
+        setLive((previous) => ({
+          request: previous?.request ?? { kind: "verification" as const, executionId: executionId ?? "" },
+          read: denied,
+        }));
+        return;
+      }
+      if (notification === undefined) return;
+      setSignoutDenied(false);
+      readGeneration.current += 1;
+      setLive((previous) => (previous === null ? previous : { ...previous, read: null }));
+      setRetryNonce((nonce) => nonce + 1);
+    });
+  }, [readExecutions, executionId]);
+
+  if (!readExecutions) {
+    return <NotLiveReadyScreen route={route} />;
+  }
+
+  // An outcome is only usable for the request that produced it.
+  const sameRequest = live !== null && live.request.executionId === (executionId ?? "");
+  const current = sameRequest ? live.read : null;
+  const state = signoutDenied
+    ? { status: "forbidden" as const, message: "Authentication is required for execution reads." }
+    : readState(current);
+  const onRetry = !signoutDenied && state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
+
+  return (
+    <section className="kn-console-screen kn-executions-live" data-live="true" data-screen={route.screenId}>
+      <h1>{screenHeadings[route.screenId] ?? route.screenId}</h1>
+      <p>
+        <a href={detailRoute(executionId ?? "", workflowId)} onClick={linkClickHandler(navigate)}>Back to execution</a>
+      </p>
+      <p>Execution ID: {executionId}</p>
+      <ReadStatePanel state={state} label="Verification read" onRetry={onRetry}>
+        {current && (current.status === "ready" || current.status === "partial" || current.status === "stale") ? (
+          <>
+            {(current.status === "partial" || current.status === "stale") && (
+              // The verification read carries its own qualification: a
+              // DS-degraded (partial) or stale verification still serves the
+              // K8s-recorded states, qualified here — never coerced to
+              // ready, never merged into the execution record's status.
+              <p role="note">Verification read state: {current.status}{current.message ? ` — ${current.message}` : ""}; the supplied verification data is served as recorded.</p>
+            )}
+            {/* The panel renders the read's own provenance line (Source ·
+             * Observed) for every data-bearing state. */}
+            <VerificationView verification={current} />
+          </>
+        ) : null}
+      </ReadStatePanel>
+      {current && current.status === "missing" && !signoutDenied ? (
+        // The recorded verification chain did not resolve for this
+        // execution: the honest withheld line, never another record's
+        // verification data (AC-6). Rendered beside the panel's missing
+        // alert — the panel withholds children for data-free states by
+        // design.
+        <p role="note">No verification record resolves for this execution; no verification data is shown.</p>
+      ) : null}
+    </section>
+  );
 }
 
 /** A component score renders its recorded value only; unassessed or
@@ -586,7 +738,7 @@ function VerificationView({ verification }: { verification: ExecutionVerificatio
   );
 }
 
-function ExecutionDetailView({ record, verification }: { record: NonNullable<ExecutionRead["record"]>; verification: ExecutionVerificationRead | null }) {
+function ExecutionDetailView({ record, verification, verificationHref, onNavigate }: { record: NonNullable<ExecutionRead["record"]>; verification: ExecutionVerificationRead | null; verificationHref: string; onNavigate: (path: string) => void }) {
   return (
     <div className="kn-exec-detail">
       <p>Execution ID: {record.id}</p>
@@ -618,6 +770,11 @@ function ExecutionDetailView({ record, verification }: { record: NonNullable<Exe
       )}
       <section className="kn-exec-scope" aria-label="Verification and outcome">
         <h2>Verification &amp; outcome</h2>
+        {/* #322: the execution detail links to the execution-keyed
+         * verification screen (its own production route), in addition to the
+         * inline projection below — the two always carry the same recorded
+         * states, never merged into one status. */}
+        <p><a href={verificationHref} onClick={linkClickHandler(onNavigate)}>Open the verification screen for this execution</a></p>
         {verification === null ? (
           <p role="note">Verification read: loading.</p>
         ) : verification.status === "ready" || verification.status === "partial" || verification.status === "stale" ? (

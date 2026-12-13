@@ -21,7 +21,7 @@ import { WorkflowsPage } from "./workflows-page";
 import { ClustersPage } from "./clusters-page";
 import { InvestigationsPage } from "./investigations-page";
 import type { InvestigationsReadService } from "./investigations-page";
-import { ExecutionsPage } from "./executions-page";
+import { ExecutionsPage, VerificationPage } from "./executions-page";
 import type { ExecutionsReadService } from "./executions-page";
 import type { WorkspaceConversationHost } from "../components/chat-surface";
 import type { ClustersReadOutcome, FleetClustersRequest } from "./clusters-read";
@@ -172,6 +172,13 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
     : undefined,
   "executions.detail": (route, context) => context?.executions?.read
     ? <ExecutionsPage route={route} navigate={context.executions.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readExecutions={context.executions.read} />
+    : undefined,
+  // #322: the execution-keyed verification screen reads the delivered
+  // kubernaut verification contract; every read fails closed to its honest
+  // state. Without a host-injected read the honest not-live-ready fallback
+  // renders.
+  "outcomes.verification": (route, context) => context?.executions?.read
+    ? <VerificationPage route={route} navigate={context.executions.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readExecutions={context.executions.read} />
     : undefined,
   // #171: recorded investigations reading the landed kubernaut MCP reads;
   // without the host service the synthetic-labeled fallback mounts.

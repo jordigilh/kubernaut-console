@@ -13,7 +13,7 @@ const detailParams: Record<string, Record<string, string>> = {
   "investigations.workspace": { rrId: "rr-demo-02" },
   "workflows.detail": { workflowId: "wf-demo-01" },
   "executions.detail": { executionId: "we-demo-01" },
-  "outcomes.verification": { assessmentId: "ea-demo-01" },
+  "outcomes.verification": { executionId: "we-demo-01" },
   "resources.detail": { resourceId: "res-demo-01" },
   "clusters.detail": { clusterId: "spoke-a" },
   "audit.event": { eventId: "evt-demo-decision" },
@@ -136,6 +136,12 @@ describe("UT-CONSOLE-169-005: format is strict about required references", () =>
   it("rejects dot-segment references that would escape the route path", () => {
     expect(() => formatConsoleRoute("resources.detail", { resourceId: ".." })).toThrow(/\.\./);
     expect(() => formatConsoleRoute("clusters.detail", { clusterId: "." })).toThrow(/\.\./);
+    // Deliberate asymmetry (the #112 ruling): a dot-segment VALUE parses to
+    // its screen and fails closed at the record level as missing — the
+    // reference never resolves to a record (validExecutionReference and the
+    // screen's exact-identity read reject it); only whole retired PATHS
+    // fail closed at the router (#233 precedent).
+    expect(parseConsoleRoute("/clusters/..")?.screenId).toBe("clusters.detail");
   });
 });
 
@@ -171,6 +177,27 @@ describe("UT-CONSOLE-169-006: literal segments win over parameterized paths", ()
     // screen.
     expect(parseConsoleRoute("/settings/platform")).toBeNull();
     expect(() => formatConsoleRoute("settings.platform" as never)).toThrow();
+  });
+
+  it("hard-404s the retired /verifications/:assessmentId route (#322: no silent redirect)", () => {
+    // #322 re-keyed the verification surface to the execution key of the
+    // delivered contract (GET /api/v1/console/executions/{executionID}/verification,
+    // kubernaut#2766): the assessment-id path has no served resolution
+    // (neither the verification record nor the executions list exposes an
+    // assessment-id key), so it is retired exactly like #233's
+    // /policies/approval — no alias, no redirect, the unknown-route result
+    // drives the 404 screen.
+    expect(parseConsoleRoute("/verifications/ea-demo-01")).toBeNull();
+  });
+
+  it("resolves the verification screen at the execution-keyed route (#322: kubernaut#2766)", () => {
+    const path = formatConsoleRoute("outcomes.verification", { executionId: "we-demo-01" });
+    expect(path).toBe("/executions/we-demo-01/verification");
+    expect(parseConsoleRoute(path)).toEqual({ screenId: "outcomes.verification", params: { executionId: "we-demo-01" }, query: {} });
+    // The specificity sort keeps the execution detail route exact: a
+    // three-segment /executions/x address never resolves as a stub of the
+    // four-segment verification path.
+    expect(parseConsoleRoute("/executions/we-demo-01")?.screenId).toBe("executions.detail");
   });
 });
 

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **outcomes.verification route-key redesign (#322):** the verification/outcome
+  console surface is re-keyed from the assessment id
+  (`/verifications/:assessmentId`, retired with no alias and no redirect — it
+  hard-404s per the #233/N05 fail-closed precedent) to the execution key of the
+  delivered contract: `/executions/:executionId/verification`, mirroring
+  `GET /api/v1/console/executions/{executionID}/verification` (kubernaut#2766,
+  which resolves execution → RemediationRequest → EffectivenessAssessment by
+  recorded references only; neither the served record set nor the executions
+  list exposes an assessment-id key). The screen is live through the #319
+  executions context: it renders the separately qualified
+  lifecycle/application/assessment/effectiveness/signal/recovery states with
+  honest fail-closed states, exact-identity binding, the auth-lifecycle
+  signout fence and revalidate semantics, and the no-merge/no-aggregation rule
+  (nil-DS surfaces via missing_fields; a DS degradation reads partial and may
+  carry a non-null score; the browser computes no total); the execution detail
+  screen links to it and back. Screen inventory, screen contracts, readiness
+  copy and the fixture console are aligned to the execution key.
+
 ### Removed
 - **Legacy standalone chat path (#294, per
   [ADR-011](docs/adr/011-legacy-chat-path-deprecation.md)):** the deprecated

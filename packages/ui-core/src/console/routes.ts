@@ -49,7 +49,15 @@ const patterns: readonly RoutePattern[] = [
   P("workflows.detail", "/workflows/:workflowId"),
   P("workflows.executions", "/executions"),
   P("executions.detail", "/executions/:executionId"),
-  P("outcomes.verification", "/verifications/:assessmentId"),
+  // #322: the verification surface is execution-keyed, mirroring the served
+  // read (GET /api/v1/console/executions/{executionID}/verification — the
+  // delivered kubernaut#2766 contract resolves the chain execution →
+  // RemediationRequest → EffectivenessAssessment by recorded references
+  // only, and neither the served record set nor the executions list exposes
+  // an assessment-id key). The retired assessment-id path
+  // (/verifications/:assessmentId) is gone exactly the way #233 retired
+  // /policies/approval: no alias, no redirect — it hard-404s below.
+  P("outcomes.verification", "/executions/:executionId/verification"),
   P("resources.list", "/resources"),
   P("resources.detail", "/resources/:resourceId"),
   P("clusters.list", "/clusters"),

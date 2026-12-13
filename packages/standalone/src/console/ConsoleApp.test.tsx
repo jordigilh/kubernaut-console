@@ -1050,6 +1050,37 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     view.rerender(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active("gen-2"))} executionsRead={{ readList, readExecution, readVerification } as never} />);
     await waitFor(() => expect(readList).toHaveBeenCalledTimes(2));
   });
+
+  // #322: the execution-keyed verification route renders the live
+  // verification projection through the same host executions reader; only
+  // the verification read issues (detail/list reads stay untouched).
+  it("renders the live verification screen at /executions/:executionId/verification and reads only the verification route (#322)", async () => {
+    const readList = vi.fn(async () => ({ status: "ready" as const }));
+    const readExecution = vi.fn(async () => ({ status: "ready" as const }));
+    const readVerification = vi.fn(async () => ({
+      status: "ready" as const,
+      verification: {
+        executionId: "we-live-1",
+        correlationId: "rr-live-1",
+        lifecycle: { phase: "Completed" },
+        application: { outcome: "Remediated" },
+        assessment: { components: { health: { assessed: true, score: 1 }, hash: { computed: false }, alert: { assessed: false }, metrics: { assessed: false } } },
+        signal: { assessed: false },
+        recovery: { assessed: false },
+      },
+      provenance: { source: "workflow-execution", observedAt: "2026-12-11T12:00:00Z" },
+    }));
+    window.history.replaceState(null, "", "/executions/we-live-1/verification");
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} executionsRead={{ readList, readExecution, readVerification } as never} />);
+    expect(await screen.findByText("Execution ID: we-live-1")).toBeInTheDocument();
+    expect(screen.getByText(/never merged into one status or aggregated into a total/)).toBeInTheDocument();
+    expect(screen.getByText(/Source: workflow-execution · Observed: 2026-12-11T12:00:00Z/)).toBeInTheDocument();
+    // The verification screen issues exactly the verification read — the
+    // list and detail reads stay untouched at this route.
+    await waitFor(() => expect(readVerification).toHaveBeenCalledTimes(1));
+    expect(readList).not.toHaveBeenCalled();
+    expect(readExecution).not.toHaveBeenCalled();
+  });
 });
 
 describe("UT-CONSOLE-171-OVERVIEW-APP: ConsoleApp wires the Overview composition tile", () => {
