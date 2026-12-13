@@ -40,7 +40,9 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * (up or down; override OAS_ALLOW_GENERATOR_DRIFT=1 only for the re-audit
  * regeneration itself), and the scheduled
  * .github/workflows/oas-generator-drift.yml probe flags newly published
- * upstream versions weekly.
+ * upstream versions weekly. The records above are claims about generator
+ * CAPABILITY, so they must be re-audited when the generator landscape
+ * changes, not only when this repo upgrades.
  * GENERATOR-LIMITATIONS END */
 `;
 
