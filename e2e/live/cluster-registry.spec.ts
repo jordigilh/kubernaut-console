@@ -359,16 +359,27 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
 
       // The identity proof (the inheritance bug's lesson): a context that
       // silently carried another session's cookies would read as that user.
-      // logout.spec's header-title treatment asserts the login really is
-      // the deny persona, independent of the read's outcome.
-      await expect(freshPage.locator(".kn-header-avatar")).toHaveAttribute(
-        "title",
-        // Anchored substring: the title is formatUserIdentity(name, email),
-        // i.e. "reader-user (reader-user@kubernaut.ai)" or a bare username —
-        // never another identity merely containing these characters.
-        new RegExp(`^${denyUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: |$)`),
-        { timeout: 30_000 },
-      );
+      // reader-user holds no console/chat gate (KubernautChat's /a2a/access
+      // preflight is the RBAC-mediated mount gate), so the chat presenter —
+      // and with it the only page-mounted identity element,
+      // .kn-header-avatar — never mounts for this persona on ANY route
+      // (run 49036569198: "element(s) not found" while the forbidden read
+      // rendered). The identity authority for the session is therefore
+      // asserted at the wire: oauth2-proxy's /oauth2/userinfo serves the
+      // identity of the very session cookie this context holds (the proxy
+      // registers the route unconditionally, same origin as the console),
+      // so the deny persona's session is proven from the server's record —
+      // independent of the read's outcome, which matters in local mode
+      // where sre-user's cluster read is also forbidden, making identity
+      // the only persona discriminator. (AC-6 / ASVS V3.3.)
+      const userinfo = await freshPage.request.get("/oauth2/userinfo");
+      expect(userinfo.status(), "the proxy's identity endpoint must serve the fresh session").toBe(200);
+      const claims = (await userinfo.json().catch(() => null)) as { preferredUsername?: string } | null;
+      expect(claims, "the session identity must be typed JSON").not.toBeNull();
+      expect(
+        claims!.preferredUsername ?? "",
+        `the session the browser holds must be the deny persona (expected ${denyUsername}, got ${JSON.stringify(claims)})`,
+      ).toBe(denyUsername);
 
       await waitForClusterReadState(freshPage, "forbidden", { clickRetry: false });
       await expect(freshPage.getByText("Cluster registry read: Access denied")).toBeVisible();

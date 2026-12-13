@@ -845,6 +845,33 @@ export function getWorkflowExecutionPhase(rrName: string): string | null {
   }
 }
 
+/**
+ * The operator-assigned content-hash workflow id of a seeded RemediationWorkflow
+ * (status.workflowId — the exact identity the workflow catalog rows and the
+ * reviewed-content binding carry; the catalog link href and the review read's
+ * Workflow ID both resolve to this value). Ground truth for asserting that a
+ * rendered record binds to the exact recorded workflow identity without
+ * depending on a display name, which is not supplied by every read
+ * (approvals-review's parent-evidence read renders Name: "Not supplied by this
+ * read" — the metadata-name exposure question is #225's own triage).
+ */
+export function getRemediationWorkflowId(workflowName: string): string {
+  try {
+    const workflowId = execKube([
+      "get",
+      "remediationworkflow",
+      workflowName,
+      "-n",
+      PLATFORM_NS,
+      "-o",
+      "jsonpath={.status.workflowId}",
+    ]);
+    return workflowId.trim();
+  } catch {
+    return "";
+  }
+}
+
 /** Counts revisions in `kubectl rollout history` — a new one means a real rollback/patch actually landed. */
 export function getDeploymentRolloutRevisionCount(namespace: string, deploymentName: string): number {
   try {
