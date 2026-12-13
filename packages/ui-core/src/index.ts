@@ -79,6 +79,12 @@ export { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from 
 export type { InvestigationsReadFactoryOptions, InvestigationListRead, InvestigationCaseRead, InvestigationCaseRow, InvestigationCaseRecord, InvestigationTargetScope, InvestigationAlertScope, InvestigationAlertSummary, InvestigationWorkspaceRead } from "./console/investigations-read";
 export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";
+// #319: production Executions screens + live executions family reads
+// (the post-#315 adapter unfreeze's first candidate).
+export { ExecutionsPage } from "./console/executions-page";
+export type { ExecutionsPageProps } from "./console/executions-page";
+export { createExecutionsRead, createExecutionsReadService, EXECUTIONS_LIST_PATH, validExecutionReference } from "./console/executions-read";
+export type { ExecutionsReadFactoryOptions, ExecutionsReadService, ExecutionListRead, ExecutionRead, ExecutionRow, ExecutionRecord, ExecutionWorkflowRef, ExecutionTarget, ExecutionFailure, ExecutionVerificationRead, ExecutionVerificationRecord, ExecutionVerificationLifecycle, ExecutionApplication, ExecutionAssessment, ExecutionComponentScore, ExecutionHashComponent, ExecutionEffectiveness, VerificationTargetRef } from "./console/executions-read";
 // #113: production-route Workflows catalog presentation reading the
 // kubernaut#2751 REST contract.
 export { WorkflowsPage } from "./console/workflows-page";

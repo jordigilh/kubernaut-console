@@ -48,6 +48,7 @@ import {
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
 import type { InvestigationsReadService } from "@kubernaut/ui-core";
+import type { ExecutionsReadService } from "@kubernaut/ui-core";
 
 /**
  * Presentation visibility only — never authorization (N03). The per-user
@@ -85,6 +86,7 @@ export function ConsoleApp({
   readAccessContext,
   approvals,
   investigationsRead,
+  executionsRead,
   workspaceConversation,
 }: {
   /** Host-supplied chat node (plain slot form); absent in children-composition hosts (#238). */
@@ -109,6 +111,8 @@ export function ConsoleApp({
   approvals?: ApprovalsSessionProps;
   /** Host-supplied live investigation reads (#171); absent ⇒ the synthetic-labeled fallback. */
   investigationsRead?: InvestigationsReadService;
+  /** Host-supplied live executions reads (#319); absent ⇒ the honest not-live-ready state. */
+  executionsRead?: ExecutionsReadService;
   /** #238: host-owned qualified per-case conversation binding contract; absent ⇒ honest note. */
   workspaceConversation?: WorkspaceConversationHost;
 }) {
@@ -316,6 +320,7 @@ export function ConsoleApp({
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate, conversation: liveWorkspaceConversation } : undefined,
+                executions: authVerified && executionsRead ? { read: executionsRead, onNavigate: navigate } : undefined,
                 // #171 Overview (composition design): the recorded-work tile
                 // consumes the same host investigations service the
                 // /investigations screens use — including its service-level

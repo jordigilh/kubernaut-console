@@ -21,6 +21,8 @@ import { WorkflowsPage } from "./workflows-page";
 import { ClustersPage } from "./clusters-page";
 import { InvestigationsPage } from "./investigations-page";
 import type { InvestigationsReadService } from "./investigations-page";
+import { ExecutionsPage } from "./executions-page";
+import type { ExecutionsReadService } from "./executions-page";
 import type { WorkspaceConversationHost } from "../components/chat-surface";
 import type { ClustersReadOutcome, FleetClustersRequest } from "./clusters-read";
 import { ResourcesPage } from "./resources-page";
@@ -106,6 +108,12 @@ export interface ConsoleScreenContext {
     /** #238: host-owned qualified per-case conversation binding contract; absent ⇒ the honest note. */
     conversation?: WorkspaceConversationHost;
   };
+  /** #319 executions live reads; absent ⇒ the honest not-live-ready state. */
+  executions?: {
+    read: ExecutionsReadService;
+    /** Host SPA navigation (useConsoleRoute.navigate). */
+    onNavigate?: (path: string) => void;
+  };
   /** #171 Overview host services. The screen mounts with the context and
    * composes the existing qualified reads: the recorded-work tile consumes
    * the host investigations service (kubernaut#2763). Without a service the
@@ -156,6 +164,15 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // settings.platform: retired by the #323 contract audit; no renderer and
   // no route (the effective-config read is CLOSED NOT_PLANNED, kubernaut#2767).
   "settings.access": (route, context) => context?.administration && <SettingsAccessScreen route={route} access={context.administration.access} navigate={context.administration.navigate} readAccessContext={context.administration.readAccessContext} />,
+  // #319: executions history + detail reading the kubernaut executions REST
+  // contract; every read fails closed to its honest state. Without a
+  // host-injected read the honest not-live-ready fallback renders.
+  "workflows.executions": (route, context) => context?.executions?.read
+    ? <ExecutionsPage route={route} navigate={context.executions.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readExecutions={context.executions.read} />
+    : undefined,
+  "executions.detail": (route, context) => context?.executions?.read
+    ? <ExecutionsPage route={route} navigate={context.executions.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readExecutions={context.executions.read} />
+    : undefined,
   // #171: recorded investigations reading the landed kubernaut MCP reads;
   // without the host service the synthetic-labeled fallback mounts.
   "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
