@@ -9,7 +9,7 @@
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ExecutionsPage } from "./executions-page";
+import { ExecutionsPage, VerificationPage } from "./executions-page";
 import type { ExecutionsReadService } from "./executions-read";
 import type { ExecutionListRead, ExecutionRead, ExecutionVerificationRead } from "./executions-read";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
@@ -513,5 +513,172 @@ describe("UT-CONSOLE-319-204: host fallback and auth-lifecycle fence", () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(screen.queryByText("we-ghost-1")).toBeNull();
     expect(screen.queryByText(/Loaded executions/)).toBeNull();
+  });
+});
+
+// #322: the execution-keyed verification screen at
+// /executions/:executionId/verification. Control objectives: AC-6 (a
+// missing/unresolvable chain never renders another record's verification
+// data; a denied read withholds everything), SI-10 (exact-identity
+// binding — an outcome renders only for the execution whose route
+// produced it), AU-3 (honest state/message surfacing), and the screen
+// contract's no-merge/no-aggregation rule (separately qualified states,
+// no browser score computation; partial may carry a non-null score).
+describe("UT-CONSOLE-322-201: execution-keyed verification screen wiring", () => {
+  const verificationRoute: ConsoleRoute = { screenId: "outcomes.verification", params: { executionId: "we-abc-123" }, query: {} };
+  const otherVerificationRoute: ConsoleRoute = { screenId: "outcomes.verification", params: { executionId: "we-def-456" }, query: {} };
+
+  it("renders the separately qualified projection with provenance and the no-merge note, and links back to the execution", async () => {
+    const navigate = vi.fn();
+    render(<VerificationPage route={verificationRoute} navigate={navigate} readExecutions={makeService()} />);
+    expect(await screen.findByText(/never merged into one status or aggregated into a total/)).toBeVisible();
+    expect(screen.getByText(/Source: workflow-execution · Observed: 2026-12-11T12:00:00Z/)).toBeVisible();
+    expect(screen.getByText("EA phase: Completed")).toBeVisible();
+    expect(screen.getByText("Recorded outcome: Remediated")).toBeVisible();
+    expect(screen.getByText("DS effectiveness score: 0.9")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Verification & outcome", level: 1 })).toBeVisible();
+    const back = screen.getByRole("link", { name: "Back to execution" });
+    expect(back).toHaveAttribute("href", "/executions/we-abc-123");
+    fireEvent.click(back);
+    expect(navigate).toHaveBeenCalledWith("/executions/we-abc-123");
+    expect(document.querySelector('[data-live="true"]')).not.toBeNull();
+  });
+
+  it("an unresolvable chain renders the honest withheld line, never another record's data (AC-6)", async () => {
+    render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification: vi.fn().mockResolvedValue({ status: "missing" }) })} />);
+    expect(await screen.findByText(/No verification record resolves for this execution/)).toBeVisible();
+    expect(screen.queryByText(/Recorded outcome|EA phase|DS effectiveness score/)).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Missing or out of scope/);
+  });
+
+  it("a partial read serves the data with its own qualification — a non-null score rides a partial state, never upgrades it", async () => {
+    render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification: vi.fn().mockResolvedValue({ ...readyVerification, status: "partial", message: "the DS effectiveness enrichment degraded" }) })} />);
+    expect(await screen.findByText(/Verification read state: partial — the DS effectiveness enrichment degraded; the supplied verification data is served as recorded/)).toBeVisible();
+    // Partial may have a non-null score: the recorded effectiveness
+    // renders as recorded, and the browser computes nothing.
+    expect(screen.getByText("DS effectiveness score: 0.9")).toBeVisible();
+  });
+
+  it("a rejected read surfaces an honest unavailable state with an explicit retry, never an automatic replay", async () => {
+    const readVerification = vi.fn().mockRejectedValue(new Error("boom"));
+    render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification })} />);
+    expect(await screen.findByText(/The verification read failed/)).toBeVisible();
+    expect(readVerification).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: /Retry Verification read/i }));
+    await waitFor(() => expect(readVerification).toHaveBeenCalledTimes(2));
+  });
+
+  it("a stale read serves the data with its own qualification and no invented explanation (AU-3)", async () => {
+    render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification: vi.fn().mockResolvedValue({ ...readyVerification, status: "stale" }) })} />);
+    expect(await screen.findByText("Verification read state: stale; the supplied verification data is served as recorded.")).toBeVisible();
+    expect(screen.getByText("EA phase: Completed")).toBeVisible();
+  });
+
+  it("a signout in another tab BEFORE this screen mounts latches it: denied on arrival, zero reads issue (AC-6)", async () => {
+    notifyAuthLifecycleChanged("signout-started");
+    // Cross-tab delivery is asynchronous (BroadcastChannel): drain the
+    // queued notification so the module fence is latched before the mount,
+    // mirroring the real tab-arrival order.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const readVerification = vi.fn().mockResolvedValue(readyVerification);
+    render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification })} />);
+    expect(await screen.findByText(/Authentication is required for execution reads/)).toBeVisible();
+    expect(readVerification).not.toHaveBeenCalled();
+    expect(screen.queryByText(/DS effectiveness score|EA phase/)).toBeNull();
+    notifyAuthLifecycleChanged();
+  });
+
+  it("a revalidate while the verification read is in flight voids the pre-revalidate outcome — only the fresh read renders (SI-10)", async () => {
+    let resolveFirstRead: (value: ExecutionVerificationRead) => void = () => {};
+    const readVerification = vi.fn()
+      .mockImplementationOnce(() => new Promise<ExecutionVerificationRead>((resolve) => { resolveFirstRead = resolve; }))
+      .mockImplementationOnce(() => Promise.resolve({ ...readyVerification, verification: { ...readyVerification.verification!, lifecycle: { phase: "Failed", assessmentReason: "SpecDrift" } } }));
+    render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification })} />);
+    // A well-formed revalidate bumps the read generation and refetches.
+    notifyAuthLifecycleChanged();
+    expect(await act(async () => { resolveFirstRead(readyVerification); await Promise.resolve(); await Promise.resolve(); })).toBeUndefined();
+    // The pre-revalidate outcome never renders; the fresh read's own
+    // lifecycle phase does.
+    expect(await screen.findByText("EA phase: Failed")).toBeVisible();
+    expect(screen.queryByText("EA phase: Completed")).toBeNull();
+  });
+
+  it("an outcome renders only for the execution whose route produced it — a route change never shows the prior execution's verification (SI-10/AC-6)", async () => {
+    const readVerification = vi.fn().mockImplementation((id: string) => Promise.resolve(
+      id === "we-abc-123" ? readyVerification : { ...readyVerification, verification: { ...readyVerification.verification!, executionId: id, correlationId: "rr-2" } },
+    ));
+    const service = makeService({ readVerification });
+    const { rerender } = render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={service} />);
+    expect(await screen.findByText("Execution ID: we-abc-123")).toBeVisible();
+    expect(screen.getByText("DS effectiveness score: 0.9")).toBeVisible();
+    rerender(<VerificationPage route={otherVerificationRoute} navigate={vi.fn()} readExecutions={service} />);
+    // The prior id's projection never renders under the new route: the
+    // screen starts honest-loading until the new id's read settles.
+    await waitFor(() => expect(screen.getByText("Execution ID: we-def-456")).toBeVisible());
+    await screen.findByText(/never merged into one status or aggregated into a total/);
+  });
+
+  it("the cross-tab signout fence spans the verification screen, and a revalidate unlatches it", async () => {
+    const readVerification = vi.fn().mockResolvedValue(readyVerification);
+    const view = render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification })} />);
+    await view.findByText(/never merged into one status or aggregated into a total/);
+    const readsBeforeSignout = readVerification.mock.calls.length;
+    notifyAuthLifecycleChanged("signout-started");
+    expect(await view.findByText(/Authentication is required for execution reads/)).toBeVisible();
+    // No new read issues while latched.
+    expect(readVerification.mock.calls.length).toBe(readsBeforeSignout);
+    notifyAuthLifecycleChanged();
+    await view.findByText(/never merged into one status or aggregated into a total/);
+    expect(readVerification.mock.calls.length).toBeGreaterThan(readsBeforeSignout);
+  });
+
+  it("a signout while the verification read is in flight voids its outcome — no post-signout data (AC-6)", async () => {
+    let resolveRead: (value: ExecutionVerificationRead) => void = () => {};
+    const readVerification = vi.fn().mockImplementation(() => new Promise<ExecutionVerificationRead>((resolve) => { resolveRead = resolve; }));
+    render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={makeService({ readVerification })} />);
+    notifyAuthLifecycleChanged("signout-started");
+    expect(await screen.findByText(/Authentication is required for execution reads/)).toBeVisible();
+    resolveRead(readyVerification);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.queryByText(/DS effectiveness score/)).toBeNull();
+    expect(screen.queryByText(/EA phase/)).toBeNull();
+  });
+
+  it("renders the honest not-live-ready fallback without a host read", async () => {
+    render(<VerificationPage route={verificationRoute} navigate={vi.fn()} readExecutions={undefined} />);
+    expect(await screen.findByText(/never presented as live data/i)).toBeVisible();
+    expect(document.querySelector("[data-not-live='true']")).not.toBeNull();
+    expect(document.querySelector('[data-live="true"]')).toBeNull();
+  });
+
+  it("an invalid reference value (the #112 ruling delivers dot segments) never throws — no Back link, the missing state renders (crash safety / AC-6)", async () => {
+    // The router deliberately parses "/executions/../verification"-style
+    // references to this screen; the route FORMATTER throws on "." / "..".
+    // The screen must render the read's honest missing state, never throw.
+    const malformed: ConsoleRoute = { screenId: "outcomes.verification", params: { executionId: ".." }, query: {} };
+    render(<VerificationPage route={malformed} navigate={vi.fn()} readExecutions={makeService({ readVerification: vi.fn().mockResolvedValue({ status: "missing", message: "The requested execution reference is malformed." }) })} />);
+    expect(await screen.findByText(/The requested execution reference is malformed/)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Missing or out of scope/);
+    expect(screen.queryByRole("link", { name: "Back to execution" })).toBeNull();
+    // The requested reference still echoes honestly (React-escaped text).
+    expect(screen.getByText(/Execution ID: \.\./)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-322-202: execution detail links to the execution-keyed verification screen (and back)", () => {
+  it("the detail screen carries the verification route link with the applied workflow filter", async () => {
+    const navigate = vi.fn();
+    render(<ExecutionsPage route={{ screenId: "executions.detail", params: { executionId: "we-abc-123" }, query: { workflowId: "wf-hash-1" } }} navigate={navigate} readExecutions={makeService()} />);
+    expect(await screen.findByText("Execution ID: we-abc-123")).toBeVisible();
+    const link = screen.getByRole("link", { name: "Open the verification screen for this execution" });
+    expect(link).toHaveAttribute("href", "/executions/we-abc-123/verification?workflowId=wf-hash-1");
+    fireEvent.click(link);
+    expect(navigate).toHaveBeenCalledWith("/executions/we-abc-123/verification?workflowId=wf-hash-1");
+  });
+
+  it("the verification screen returns to the execution scoped by the same workflow filter", async () => {
+    render(<VerificationPage route={{ screenId: "outcomes.verification", params: { executionId: "we-abc-123" }, query: { workflowId: "wf-hash-1" } }} navigate={vi.fn()} readExecutions={makeService()} />);
+    expect(await screen.findByText(/never merged into one status or aggregated into a total/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Back to execution" })).toHaveAttribute("href", "/executions/we-abc-123?workflowId=wf-hash-1");
   });
 });
