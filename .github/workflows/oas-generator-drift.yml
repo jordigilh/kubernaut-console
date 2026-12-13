@@ -1,0 +1,35 @@
+name: oas-generator-drift
+
+# Reassessment trigger for the GENERATOR-LIMITATIONS records (issue #317):
+# weekly, checks whether npm has published an openapi-typescript version
+# other than the pin (packages/ui-core/oas/pin.json). The records'
+# reassessment triggers fire on a generator landscape change even when
+# nobody touches the repo; the probe fails the scheduled run with the
+# re-audit diagnostic so the drift is visible in Actions.
+#
+# NOTE: GitHub auto-disables schedule triggers after 60 days of repo
+# inactivity (any push re-enables them); workflow_dispatch remains usable
+# for manual probes.
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: oas-generator-drift
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Probe the npm registry for generator drift
+        run: node scripts/oas-drift-probe.mjs
