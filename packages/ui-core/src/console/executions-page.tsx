@@ -33,6 +33,7 @@ import type {
   ExecutionVerificationRead,
   ExecutionsReadService,
 } from "./executions-read";
+import { validExecutionReference } from "./executions-read";
 import type { ReadStatus } from "./foundation";
 
 export type { ExecutionsReadService } from "./executions-read";
@@ -632,13 +633,23 @@ export function VerificationPage({ route, navigate, readExecutions }: Verificati
     ? { status: "forbidden" as const, message: "Authentication is required for execution reads." }
     : readState(current);
   const onRetry = !signoutDenied && state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
+  // The #112 ruling sends dot-segment reference VALUES to the screen (they
+  // fail closed at the record level); the route FORMATTER rejects them
+  // (routes.ts throws on "." / ".."). The screen must never throw on a
+  // malformed reference — the adapter already fails it closed as missing,
+  // and the Back link is omitted when the same validity gate rejects it
+  // (the formatter's other throw sites — absence, empty — cannot occur for
+  // a parsed route parameter, which is always a non-empty string).
+  const backHref = executionId !== undefined && validExecutionReference(executionId) ? detailRoute(executionId, workflowId) : undefined;
 
   return (
     <section className="kn-console-screen kn-executions-live" data-live="true" data-screen={route.screenId}>
       <h1>{screenHeadings[route.screenId] ?? route.screenId}</h1>
-      <p>
-        <a href={detailRoute(executionId ?? "", workflowId)} onClick={linkClickHandler(navigate)}>Back to execution</a>
-      </p>
+      {backHref !== undefined && (
+        <p>
+          <a href={backHref} onClick={linkClickHandler(navigate)}>Back to execution</a>
+        </p>
+      )}
       <p>Execution ID: {executionId}</p>
       <ReadStatePanel state={state} label="Verification read" onRetry={onRetry}>
         {current && (current.status === "ready" || current.status === "partial" || current.status === "stale") ? (

@@ -650,6 +650,19 @@ describe("UT-CONSOLE-322-201: execution-keyed verification screen wiring", () =>
     expect(document.querySelector("[data-not-live='true']")).not.toBeNull();
     expect(document.querySelector('[data-live="true"]')).toBeNull();
   });
+
+  it("an invalid reference value (the #112 ruling delivers dot segments) never throws — no Back link, the missing state renders (crash safety / AC-6)", async () => {
+    // The router deliberately parses "/executions/../verification"-style
+    // references to this screen; the route FORMATTER throws on "." / "..".
+    // The screen must render the read's honest missing state, never throw.
+    const malformed: ConsoleRoute = { screenId: "outcomes.verification", params: { executionId: ".." }, query: {} };
+    render(<VerificationPage route={malformed} navigate={vi.fn()} readExecutions={makeService({ readVerification: vi.fn().mockResolvedValue({ status: "missing", message: "The requested execution reference is malformed." }) })} />);
+    expect(await screen.findByText(/The requested execution reference is malformed/)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Missing or out of scope/);
+    expect(screen.queryByRole("link", { name: "Back to execution" })).toBeNull();
+    // The requested reference still echoes honestly (React-escaped text).
+    expect(screen.getByText(/Execution ID: \.\./)).toBeVisible();
+  });
 });
 
 describe("UT-CONSOLE-322-202: execution detail links to the execution-keyed verification screen (and back)", () => {
