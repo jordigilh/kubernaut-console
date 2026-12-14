@@ -233,7 +233,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                 type="button"
                 className="kn-badge kn-badge--grey kn-badge--button"
                 onClick={() => navigator.clipboard.writeText(recommended.workflowId)}
-                aria-label={`Copy workflow ID ${recommended.workflowId}`}
+                aria-label={`ID: ${recommended.workflowId.slice(0, 8)} — copy full workflow ID ${recommended.workflowId}`}
               >
                 ID: {recommended.workflowId.slice(0, 8)}
               </button>
@@ -304,10 +304,14 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               className="kn-card-toggle kn-grow"
               onClick={() => handleRuledOutClick(opt.workflowId)}
               aria-expanded={confirmingId === opt.workflowId}
-              aria-label={`${opt.name} — ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
+              aria-label={`${opt.name} Ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
             >
               <KnTimesCircleIcon className="kn-icon--danger" data-testid="ruled-out-icon" />
-              <span>{opt.name}</span>
+              {/* #271 a11y: the accessible name must carry the visible text
+                  verbatim (WCAG 2.5.3 / axe label-content-name-mismatch), so
+                  the two spans keep a real space between them instead of
+                  relying on the flex gap. */}
+              <span>{`${opt.name} `}</span>
               <span className="kn-badge kn-badge--red">Ruled out</span>
             </button>
             <span className="kn-push-end">
@@ -315,7 +319,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                 type="button"
                 className="kn-badge kn-badge--grey kn-badge--button"
                 onClick={() => navigator.clipboard.writeText(opt.workflowId)}
-                aria-label={`Copy workflow ID ${opt.workflowId}`}
+                aria-label={`ID: ${opt.workflowId.slice(0, 8)} — copy full workflow ID ${opt.workflowId}`}
               >
                 ID: {opt.workflowId.slice(0, 8)}
               </button>

@@ -85,7 +85,7 @@ describe("WorkflowCards", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
     render(<WorkflowCards options={options} />);
-    fireEvent.click(screen.getByRole("button", { name: "Copy workflow ID patch-configuration-v1" }));
+    fireEvent.click(screen.getByRole("button", { name: /copy full workflow ID patch-configuration-v1/i }));
     expect(writeText).toHaveBeenCalledWith("patch-configuration-v1");
     // The copy control is a sibling of the toggle (not inside it), so the
     // copy click cannot open the confirm panel.
@@ -140,7 +140,7 @@ describe("WorkflowCards", () => {
 
   it("UT-CONSOLE-WF-013: SI-10 — clicking ruled-out card shows confirmation with reason", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
-    const toggle = screen.getByRole("button", { name: /patch-configuration-v1 — ruled out/i });
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
     fireEvent.click(toggle);
     expect(screen.getByText(/selfHeal:true will revert/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /proceed anyway/i })).toBeInTheDocument();
@@ -150,7 +150,7 @@ describe("WorkflowCards", () => {
     vi.useFakeTimers();
     const onExecute = vi.fn();
     render(<WorkflowCards options={options} onExecute={onExecute} />);
-    const toggle = screen.getByRole("button", { name: /patch-configuration-v1 — ruled out/i });
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
     fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: /proceed anyway/i }));
     expect(screen.getByText(/Proceeding in 10s/)).toBeInTheDocument();
@@ -165,7 +165,7 @@ describe("WorkflowCards", () => {
 
   it("UT-CONSOLE-WF-015: SI-10 — clicking ruled-out card again dismisses confirmation", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
-    const toggle = screen.getByRole("button", { name: /patch-configuration-v1 — ruled out/i });
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
     fireEvent.click(toggle);
     fireEvent.click(toggle);
     expect(screen.queryByRole("button", { name: /proceed anyway/i })).not.toBeInTheDocument();
@@ -177,7 +177,7 @@ describe("WorkflowCards", () => {
     // button carries Enter/Space activation by construction; the assertion
     // pins focusability and the expanded state semantics.
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
-    const toggle = screen.getByRole("button", { name: /patch-configuration-v1 — ruled out/i });
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
     toggle.focus();
     expect(toggle).toHaveFocus();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -436,7 +436,7 @@ describe("WorkflowCards", () => {
   it("UT-CONSOLE-WF-037: selectBlocked cancels the ruled-out countdown and blocks the auto-fire at zero", () => {
     const onExecute = vi.fn();
     const { rerender } = render(<WorkflowCards options={options} onExecute={onExecute} />);
-    fireEvent.click(screen.getByRole("button", { name: /patch-configuration-v1 — ruled out/i }));
+    fireEvent.click(screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }));
     fireEvent.click(screen.getByRole("button", { name: /proceed anyway/i }));
     expect(screen.getByText(/Proceeding in 10s/)).toBeInTheDocument();
 

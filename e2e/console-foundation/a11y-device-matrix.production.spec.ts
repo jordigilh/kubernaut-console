@@ -550,13 +550,13 @@ test.describe("contrast and color-vision across paired themes", () => {
       // serious/critical axe pass (not just color-contrast) over the
       // expanded card, since the new kn- markup has no PF a11y engine
       // behind it anymore.
-      await page.getByRole("button", { name: /patch-configuration-v1 — ruled out/i }).click();
+      await page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }).click();
       await expect(page.getByRole("button", { name: /proceed anyway/i })).toBeVisible();
       const chatResults = await new AxeBuilder({ page }).analyze();
       expect(chatResults.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
       // Collapse the panel again so the resting recommendation state (what
       // an operator leaves behind) is also measured.
-      await page.getByRole("button", { name: /patch-configuration-v1 — ruled out/i }).click();
+      await page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }).click();
       const chatResultsCollapsed = await new AxeBuilder({ page })
         .withRules(["color-contrast"])
         .analyze();

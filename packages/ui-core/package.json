@@ -18,6 +18,7 @@
       "types": "./dist/index.d.ts"
     },
     "./styles": "./src/index.css",
+    "./styles/document-base.css": "./src/styles/document-base.css",
     "./styles/kubernaut-chat.css": "./src/styles/kubernaut-chat.css",
     "./styles/approval-console.css": "./src/styles/approval-console.css",
     "./styles/console-foundation.css": "./src/console/foundation.css",
