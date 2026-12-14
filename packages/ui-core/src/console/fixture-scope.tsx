@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FixtureShell, ReadStatePanel, type ReadStatus } from "./foundation";
-import { findScopeCluster, findScopeResource, scopeFixtures, validAttention, type ScopeResource, type ScopeResourceKey } from "./scope-fixtures";
+import { findScopeCluster, findScopeResource, scopeFixtures, validAttention, type ScopeFixtureData, type ScopeResource, type ScopeResourceKey } from "./scope-fixtures";
 import type { NavigationId, Topology } from "./registry";
 import "./fixture-scope-visual.css";
 
