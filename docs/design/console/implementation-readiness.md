@@ -249,7 +249,8 @@ conversation-surface gap remains tracked in the stage-4 matrix gates.
 > (runbook and evidence record: `docs/tests/310/`): the programmatic flip
 > evidence landed 2026-12-14 (workspace presents the live conversation for
 > the server-verified case; G5 zero-send navigation; the cross-case
-> distinct honest line) against the helios08 snapshot; the owner's manual
+> distinct honest line) against the kept deployed-lane snapshot (the
+> issue-#310 handoff records host access and provenance); the owner's manual
 > acceptance pass (reload, cross-tab sign-out fencing, session rotation)
 > remains the issue's open half:
 > the console image for the deployed stack is produced by a **head-build
