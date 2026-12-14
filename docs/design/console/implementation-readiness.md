@@ -244,10 +244,14 @@ conversation-surface gap remains tracked in the stage-4 matrix gates.
 ### #238 Workspace conversation surface: scoped amendment (rev 4 — deployed flip track assigned to #310; mechanism record of revs 1–3 below)
 
 > **Rev 4 (2026-12-14): deployed flip + acceptance track assigned to #310.**
-> The deployed-lane flip and its acceptance evidence are in progress under
+> The deployed-lane flip is verified under
 > [issue #310](https://github.com/jordigilh/kubernaut-console/issues/310)
-> (runbook and evidence record: `docs/tests/310/`; this banner flips to the
-> completion record once the deployed evidence lands):
+> (runbook and evidence record: `docs/tests/310/`): the programmatic flip
+> evidence landed 2026-12-14 (workspace presents the live conversation for
+> the server-verified case; G5 zero-send navigation; the cross-case
+> distinct honest line) against the helios08 snapshot; the owner's manual
+> acceptance pass (reload, cross-tab sign-out fencing, session rotation)
+> remains the issue's open half:
 > the console image for the deployed stack is produced by a **head-build
 > spike** from main HEAD (`ccde7ea`, containing the PR #308 wiring) rather
 > than awaiting an RC — RCs are blocked on pending pre-RC issues, and the
