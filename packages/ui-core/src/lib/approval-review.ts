@@ -669,7 +669,11 @@ export function createApprovalFixtureAdapter(options: ApprovalFixtureAdapterOpti
       const items = FIXTURE_LIST.map((item) => {
         const reviewState = reviewStates.get(item.id);
         if (!reviewState || !isDataState(reviewState)) return item;
-        return { ...item, status: reviewState.data.decision.status, reviewer: undefined };
+        // #314: the list row mirrors only the decision status. It never
+        // carries a reviewer key: the list read is not an attribution
+        // surface (the live contract emits no list reviewer; attribution
+        // lives on the review read).
+        return { ...item, status: reviewState.data.decision.status };
       });
       return { status: "ready", data: items, observedAt: OBSERVED_AT };
     },

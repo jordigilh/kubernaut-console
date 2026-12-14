@@ -377,10 +377,13 @@ describe("approval fixture adapter residual arms (#199)", () => {
     const recorded = defaultList.data.find((item) => item.id === "rar-demo-02");
     expect(overridden).toEqual(recorded);
     expect(overridden?.status).toBe("pending");
+    // #314: the raw fallback row also never carries a reviewer key — the
+    // list read is not an attribution surface.
+    expect(overridden && "reviewer" in overridden).toBe(false);
   });
 
   it.each(["partial", "stale"] as const)(
-    "mirrors the recorded decision status for a %s review state and clears the list reviewer",
+    "mirrors the recorded decision status for a %s review state and emits no reviewer key on the list row",
     async (status) => {
       const base = createApprovalFixtureAdapter();
       const current = await base.read("rar-demo-02");
@@ -397,10 +400,10 @@ describe("approval fixture adapter residual arms (#199)", () => {
       if (list.status !== "ready") return;
       const item = list.data.find((entry) => entry.id === "rar-demo-02");
       expect(item?.status).toBe("rejected");
-      // The adapter clears the list reviewer for reviewable rows
-      // (createApprovalFixtureAdapter.list); the property is runtime-
-      // observable though absent from the ApprovalListItem type.
-      expect((item as { reviewer?: unknown }).reviewer).toBeUndefined();
+      // #314: the list row never carries a reviewer key — attribution lives
+      // on the review read, and the fixture adapter now matches the live
+      // contract (mapList emits no list reviewer).
+      expect(item && "reviewer" in item).toBe(false);
     },
   );
 
