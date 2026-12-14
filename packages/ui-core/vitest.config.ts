@@ -21,7 +21,6 @@ export default defineConfig({
         // literally by picomatch and silently matched nothing.
         "src/**/*.stories.tsx",
         "src/test/**",
-        "src/spikes/**",
       ],
       thresholds: {
         // Documented business-logic coverage floors (production-readiness
