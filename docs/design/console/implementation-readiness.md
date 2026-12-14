@@ -241,7 +241,28 @@ fixture-fallback amendment (rev 2) covers the list and case routes only and
 is not extended here. No new upstream surface is required or faked; the
 conversation-surface gap remains tracked in the stage-4 matrix gates.
 
-### #238 Workspace conversation surface: scoped amendment (rev 3 — gated early landing; standalone host wiring, live-owner derivation)
+### #238 Workspace conversation surface: scoped amendment (rev 4 — deployed flip track assigned to #310; mechanism record of revs 1–3 below)
+
+> **Rev 4 (2026-12-14): deployed flip + acceptance track assigned to #310.**
+> The deployed-lane flip and its acceptance evidence are in progress under
+> [issue #310](https://github.com/jordigilh/kubernaut-console/issues/310)
+> (runbook and evidence record: `docs/tests/310/`; this banner flips to the
+> completion record once the deployed evidence lands):
+> the console image for the deployed stack is produced by a **head-build
+> spike** from main HEAD (`ccde7ea`, containing the PR #308 wiring) rather
+> than awaiting an RC — RCs are blocked on pending pre-RC issues, and the
+> spike validates the exact path a future RC takes (decision record:
+> issues/310#issuecomment-7711599415). The spike is a build-path
+> validation, not the CI artifact: the runtime stage's `dnf -y upgrade
+> --refresh` makes it non-byte-identical to a CI build of the same commit.
+> The upstream stack images are fetched as upstream CI prebuilts
+> (kubernaut main run 49369782014; provenance in the #310 evidence doc).
+> Deployed acceptance evidence (same-principal reload, cross-tab sign-out
+> fencing, session rotation, G5 no-replay) is claimable only from the
+> deployed lane; mock/local-dev/live-e2e lanes keep the honest not-live
+> note unchanged (AC-3 of #310). Formal release pending: until a console
+> release containing PR #308 ships, non-spike deployments keep the honest
+> not-live note. Rev 3 text below is the mechanism record.
 
 The conversation surface of `investigations.workspace` lands **behind a
 runtime gate** (owner direction, this issue's open scope decision): the
@@ -322,7 +343,7 @@ owner-confirmed 2026-12-11: https://github.com/jordigilh/kubernaut-console/issue
 the
 shared owner/presenter code landed; the standalone host's wiring of the
 `workspaceConversation` seam was open per §#238 at deletion time — it
-lands under §#238 rev 3): the public `ChatContainer`
+lands under §#238 (rev 3 mechanism record; the section is now rev 4): the public `ChatContainer`
 standalone entry and its legacy `ChatOwnerProvider` (no-session,
 tab-global `sessionStorage` persistence), the public no-argument
 `useChat` with `loadMessages`/`saveMessages`, the five tab-global keys
