@@ -55,7 +55,7 @@ export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Pro
     <div className="kn-card" data-testid="verification-timer" aria-label="Verification progress">
       <div className="kn-card-body">
         <div className="kn-row">
-          <span className={`kn-badge kn-badge--blue`}>
+          <span className="kn-badge kn-badge--blue">
             <KnInProgressIcon className="kn-icon--inline" /> Verifying stability
           </span>
           <small className="kn-push-end">{formatTime(remaining)}</small>

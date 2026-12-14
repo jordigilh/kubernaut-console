@@ -4,7 +4,7 @@ import { WorkflowCards } from "./WorkflowCards";
 
 const meta: Meta<typeof WorkflowCards> = {
   component: WorkflowCards,
-  decorators: [(Story) => <div style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
+  decorators: [(Story) => <div className="kn-chat" style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
   args: {
     onExecute: fn(),
     onDismiss: fn(),

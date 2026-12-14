@@ -1251,7 +1251,7 @@
    ~9:1, orange #FDBA74/#3A2410 ~8.5:1, teal #5EEAD4/#0E3A38 ~8.9:1,
    info #C9E7FA/#10324B ~10:1, red #FF9A9A/#2A1518 ~8.5:1,
    yellow #FCD34D/#3B2F14 ~9.1:1. Buttons: primary light #FFFFFF on
-   --kn-chat-accent-strong #00838F ~4.6:1, dark #0A2B29 on #4DD0CD ~8.5:1;
+   --kn-chat-accent-strong #00838F ~4.52:1, dark #0A2B29 on #4DD0CD ~8.5:1;
    danger light #FFFFFF on #B91C1C ~5.9:1, dark #2A1518 on #FF9A9A ~7:1.
    Control objectives: FedRAMP AC-6/AC-12 presentation adjuncts (Section
    508), SOC 2 CC6.1, OWASP ASVS V14.1. */
@@ -1261,10 +1261,15 @@
   border: 1px solid var(--kn-border);
   border-radius: 8px;
   padding: 0.75rem;
-  margin-top: 0.5rem;
+  /* #271 review: no top margin here — RCACard sits inside the agent
+     bubble's rcaAnchorRef wrapper, which already owns the sibling spacing
+     (.kn-agent-content > * + *); stacking inside the workflow group is
+     handled by the adjacent-sibling rules below. */
+  margin-top: 0;
 }
 
-.kn-chat .kn-card .kn-card {
+.kn-chat .kn-card + .kn-card,
+.kn-chat .kn-alert + .kn-card {
   margin-top: 0.5rem;
 }
 
@@ -1275,6 +1280,26 @@
 
 .kn-chat .kn-card--selectable {
   cursor: pointer;
+}
+
+/* #271 review: the ruled-out card's toggle — a real button for keyboard
+   operability (WCAG 2.1.1); the card chrome stays on the wrapping div so
+   the selected outline spans the whole card. */
+.kn-chat .kn-card-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--kn-text-primary);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
 }
 
 .kn-chat .kn-card-title {

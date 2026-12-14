@@ -145,7 +145,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   if (alignmentVerdict) {
     return (
       <div role="group" aria-label="Security findings">
-        <div className="kn-alert kn-alert--danger">
+        <div className="kn-alert kn-alert--danger" role="alert">
           <strong>Shadow agent detected suspicious activity — remediation blocked</strong>
         </div>
 
@@ -180,18 +180,18 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   return (
     <div role="group" aria-label="Remediation options">
       {recoverySignal === "problem_resolved" && (
-        <div className="kn-alert kn-alert--success">
+        <div className="kn-alert kn-alert--success" role="status">
           <strong>Alert appears to have self-resolved. No remediation may be needed.</strong>
         </div>
       )}
       {recoverySignal === "alignment_check_failed" && (
-        <div className="kn-alert kn-alert--warning">
+        <div className="kn-alert kn-alert--warning" role="alert">
           <strong>Security concern detected during investigation. Manual review recommended.</strong>
         </div>
       )}
 
       {showDivergence && options.length > 0 && (
-        <div className="kn-alert kn-alert--info" aria-label="Target divergence note">
+        <div className="kn-alert kn-alert--info" aria-label="Target divergence note" role="status">
           <strong>RCA target differs from signal</strong>
           <p>
             Signal: {targetDivergence.signalTarget.kind}/{targetDivergence.signalTarget.name}
@@ -205,7 +205,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       )}
 
       {showDivergence && options.length === 0 && (
-        <div className="kn-alert kn-alert--warning" aria-label="Target divergence explanation">
+        <div className="kn-alert kn-alert--warning" aria-label="Target divergence explanation" role="alert">
           <strong>No remediation workflows found</strong>
           <p>
             Signal: {targetDivergence.signalTarget.kind}/{targetDivergence.signalTarget.name}
@@ -292,14 +292,24 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
           key={opt.workflowId}
           className={`kn-card kn-card--selectable${confirmingId === opt.workflowId ? " kn-card--selected" : ""}`}
           data-testid={`workflow-card-${opt.workflowId}`}
-          onClick={() => handleRuledOutClick(opt.workflowId)}
-          aria-expanded={confirmingId === opt.workflowId}
-          aria-label={`${opt.name} — ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
         >
           <div className="kn-card-title">
-            <KnTimesCircleIcon className="kn-icon--danger" data-testid="ruled-out-icon" />
-            <span>{opt.name}</span>
-            <span className="kn-badge kn-badge--red">Ruled out</span>
+            {/* #271 review: the toggle is a real button (the PF selectable
+                card's keyboard activation was a PF feature; a plain div
+                with onClick would strand keyboard operators — WCAG 2.1.1).
+                The copy-ID button sits outside it so no interactive element
+                nests inside another. */}
+            <button
+              type="button"
+              className="kn-card-toggle kn-grow"
+              onClick={() => handleRuledOutClick(opt.workflowId)}
+              aria-expanded={confirmingId === opt.workflowId}
+              aria-label={`${opt.name} — ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
+            >
+              <KnTimesCircleIcon className="kn-icon--danger" data-testid="ruled-out-icon" />
+              <span>{opt.name}</span>
+              <span className="kn-badge kn-badge--red">Ruled out</span>
+            </button>
             <span className="kn-push-end">
               <button
                 type="button"
@@ -318,7 +328,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               )}
               {confirmingId === opt.workflowId && (
                 <div onClick={(e) => e.stopPropagation()}>
-                  <div className="kn-alert kn-alert--warning">
+                  <div className="kn-alert kn-alert--warning" role="alert">
                     <strong>{opt.ruledOutReason || "Not recommended by the Agent for this scenario"}</strong>
                   </div>
                   <p>Are you sure you want to proceed?</p>
