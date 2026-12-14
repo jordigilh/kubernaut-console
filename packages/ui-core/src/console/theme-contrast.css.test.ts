@@ -125,17 +125,30 @@ describe("chat surface paired-theme tokens (#270)", () => {
     expect(chat).toMatch(/\.kn-markdown td\s*\{[^}]*color: var\(--kn-text-primary\);/);
   });
 
-  it("activates PatternFly's dark token palette inside the dark chat so in-chat cards follow the shell theme", () => {
-    // PF only enables its dark theme via a class on <html>, which CSS cannot
-    // set; the chat re-declares PF's own dark globals scoped to the dark
-    // chat. Without them the RCA/workflow cards keep light surfaces under
-    // dark-theme text. PF's Content component also declares its tokens on
-    // :root (frozen against the light globals before inheritance), so those
-    // are re-declared inside the scope too. #271 removes this with the
-    // PatternFly components themselves.
-    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-t--global--background--color--primary--default:\s*var\(--pf-t--global--dark--background--color--200\);/);
-    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-t--global--text--color--regular:\s*var\(--pf-t--global--dark--text--color--100\);/);
-    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-v6-c-content--Color:\s*var\(--pf-t--global--text--color--regular\);/);
+  it("themes the #271 card primitives through the paired tokens instead of any PatternFly base.css fallthrough", () => {
+    // #271 removed @patternfly/react-core (components + base.css import)
+    // from the chat: the RCA/workflow/verification/approval cards now
+    // render kn- primitives whose every color resolves through the paired
+    // tokens, so the dark theme needs no vendored PF palette. The pins
+    // assert (a) the vendored PF dark block is gone entirely, (b) the
+    // primitives reference the tokens (not literals) so both themes stay
+    // paired, and (c) the new primitive tokens exist in every paired
+    // block — the same per-block typo guard as the #293 tokens.
+    expect(chat).not.toMatch(/--pf-t--|--pf-v6/);
+    expect(chat).toMatch(/\.kn-chat \.kn-card\s*\{[^}]*background: var\(--kn-surface\);/);
+    expect(chat).toMatch(/\.kn-chat \.kn-badge--red\s*\{[^}]*background: var\(--kn-chat-danger-bg\);[^}]*color: var\(--kn-chat-danger\);/);
+    expect(chat).toMatch(/\.kn-chat \.kn-btn--primary\s*\{[^}]*background: var\(--kn-chat-accent-strong\);[^}]*color: var\(--kn-chat-btn-primary-fg\);/);
+    expect(chat).toMatch(/\.kn-chat \.kn-text-input\s*\{[^}]*background: var\(--kn-surface\);[^}]*color: var\(--kn-text-primary\);/);
+    expect(chat).toMatch(/\.kn-chat \.kn-progress__bar\s*\{[^}]*background: var\(--kn-chat-accent-strong\);/);
+    // New primitive tokens pinned in every one of the five blocks.
+    expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-success-fg:\s*#15803D/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-success-fg:\s*#15803D/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-success-fg:\s*#86EFAC/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-success-fg:\s*#15803D/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-success-fg:\s*#86EFAC/);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-btn-primary-fg:\s*#FFFFFF/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-btn-primary-fg:\s*#0A2B29/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-btn-danger-fg:\s*#2A1518/);
   });
 });
 

@@ -85,7 +85,7 @@ describe("WorkflowCards", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
     render(<WorkflowCards options={options} />);
-    fireEvent.click(screen.getByRole("button", { name: "ID: patch-co" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy workflow ID patch-configuration-v1" }));
     expect(writeText).toHaveBeenCalledWith("patch-configuration-v1");
     // stopPropagation: the card's confirm flow must not have opened.
     expect(screen.queryByText(/Are you sure you want to proceed\?/)).not.toBeInTheDocument();
@@ -170,10 +170,10 @@ describe("WorkflowCards", () => {
     expect(screen.queryByRole("button", { name: /proceed anyway/i })).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-WF-016: ruled-out cards are clickable PF6 cards", () => {
+  it("UT-CONSOLE-WF-016: ruled-out cards are selectable kn- cards", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
     const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    expect(card.className).toContain("pf-m-clickable");
+    expect(card.className).toContain("kn-card--selectable");
   });
 
   // --- Escape hatches (AC-6: structural LLM bypass for operator decisions) ---
@@ -273,7 +273,7 @@ describe("WorkflowCards", () => {
   it("UT-CONSOLE-WF-023: IR-5 — Dismiss button is visually emphasized when recoverySignal='problem_resolved'", () => {
     render(<WorkflowCards options={options} recoverySignal="problem_resolved" onDismiss={vi.fn()} />);
     const dismissBtn = screen.getByRole("button", { name: /no action needed/i });
-    expect(dismissBtn.className).toContain("pf-m-primary");
+    expect(dismissBtn.className).toContain("kn-btn--primary");
   });
 
   // --- Alignment verdict inline findings (SI-4: security findings display) ---

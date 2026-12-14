@@ -1,10 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
-import {
-  Alert, Button, Card, CardBody, CardHeader, CardTitle,
-  Content, ContentVariants, Flex, FlexItem, Label, Split, SplitItem, TextInput,
-} from "@patternfly/react-core";
-import { CheckCircleIcon, ExclamationTriangleIcon, TimesCircleIcon } from "@patternfly/react-icons";
 import type { WorkflowOption, AlignmentVerdict, TargetDivergence } from "../hooks/useChat";
+import { KnCheckCircleIcon, KnTimesCircleIcon } from "./chat-icons";
 
 interface Props {
   options: WorkflowOption[];
@@ -149,39 +145,33 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   if (alignmentVerdict) {
     return (
       <div role="group" aria-label="Security findings">
-        <Alert variant="danger" title="Shadow agent detected suspicious activity — remediation blocked" isInline />
+        <div className="kn-alert kn-alert--danger">
+          <strong>Shadow agent detected suspicious activity — remediation blocked</strong>
+        </div>
 
-        <Card isCompact style={{ marginTop: "var(--pf-t--global--spacer--sm)" }}>
-          <CardHeader>
-            <CardTitle>
-              <Flex spaceItems={{ default: "spaceItemsSm" }} alignItems={{ default: "alignItemsCenter" }}>
-                <FlexItem>Alignment Verdict: {alignmentVerdict.result}</FlexItem>
-                <FlexItem align={{ default: "alignRight" }}>
-                  <Label color="red" isCompact>{alignmentVerdict.flagged} of {alignmentVerdict.total} steps flagged</Label>
-                </FlexItem>
-              </Flex>
-            </CardTitle>
-          </CardHeader>
-          <CardBody>
-            <Content component={ContentVariants.p}>{alignmentVerdict.summary}</Content>
-          </CardBody>
-        </Card>
+        <div className="kn-card">
+          <div className="kn-card-title">
+            <span>Alignment Verdict: {alignmentVerdict.result}</span>
+            <span className="kn-push-end">
+              <span className="kn-badge kn-badge--red">{alignmentVerdict.flagged} of {alignmentVerdict.total} steps flagged</span>
+            </span>
+          </div>
+          <div className="kn-card-body">
+            <p>{alignmentVerdict.summary}</p>
+          </div>
+        </div>
 
         {alignmentVerdict.findings.map((finding, i) => (
-          <Card key={i} isCompact style={{ marginTop: "var(--pf-t--global--spacer--sm)" }}>
-            <CardHeader>
-              <CardTitle>
-                <Flex spaceItems={{ default: "spaceItemsSm" }}>
-                  <FlexItem><Label color="yellow" isCompact>Step {finding.step_index}</Label></FlexItem>
-                  <FlexItem><Label color="yellow" isCompact>{finding.step_kind}</Label></FlexItem>
-                  {finding.tool && <FlexItem><code>{finding.tool}</code></FlexItem>}
-                </Flex>
-              </CardTitle>
-            </CardHeader>
-            <CardBody>
-              <Content component={ContentVariants.p}>{finding.explanation}</Content>
-            </CardBody>
-          </Card>
+          <div key={i} className="kn-card">
+            <div className="kn-card-title">
+              <span className="kn-badge kn-badge--yellow">Step {finding.step_index}</span>
+              <span className="kn-badge kn-badge--yellow">{finding.step_kind}</span>
+              {finding.tool && <code>{finding.tool}</code>}
+            </div>
+            <div className="kn-card-body">
+              <p>{finding.explanation}</p>
+            </div>
+          </div>
         ))}
       </div>
     );
@@ -190,295 +180,257 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   return (
     <div role="group" aria-label="Remediation options">
       {recoverySignal === "problem_resolved" && (
-        <Alert variant="success" title="Alert appears to have self-resolved. No remediation may be needed." isInline isPlain />
+        <div className="kn-alert kn-alert--success">
+          <strong>Alert appears to have self-resolved. No remediation may be needed.</strong>
+        </div>
       )}
       {recoverySignal === "alignment_check_failed" && (
-        <Alert variant="warning" title="Security concern detected during investigation. Manual review recommended." isInline isPlain />
+        <div className="kn-alert kn-alert--warning">
+          <strong>Security concern detected during investigation. Manual review recommended.</strong>
+        </div>
       )}
 
       {showDivergence && options.length > 0 && (
-        <Alert variant="info" title={`RCA target differs from signal`} isInline aria-label="Target divergence note" style={{ marginBottom: "var(--pf-t--global--spacer--sm)" }}>
-          <Content component={ContentVariants.p}>
+        <div className="kn-alert kn-alert--info" aria-label="Target divergence note">
+          <strong>RCA target differs from signal</strong>
+          <p>
             Signal: {targetDivergence.signalTarget.kind}/{targetDivergence.signalTarget.name}
             {targetDivergence.signalTarget.namespace && ` (${targetDivergence.signalTarget.namespace})`}
-          </Content>
-          <Content component={ContentVariants.p}>
+          </p>
+          <p>
             Root cause: <strong>{targetDivergence.discoveryTarget.kind}/{targetDivergence.discoveryTarget.name}</strong>
             {targetDivergence.discoveryTarget.namespace && ` (${targetDivergence.discoveryTarget.namespace})`}
-          </Content>
-        </Alert>
+          </p>
+        </div>
       )}
 
       {showDivergence && options.length === 0 && (
-        <Alert variant="warning" title="No remediation workflows found" isInline aria-label="Target divergence explanation">
-          <Content component={ContentVariants.p}>
+        <div className="kn-alert kn-alert--warning" aria-label="Target divergence explanation">
+          <strong>No remediation workflows found</strong>
+          <p>
             Signal: {targetDivergence.signalTarget.kind}/{targetDivergence.signalTarget.name}
             {targetDivergence.signalTarget.namespace && ` (${targetDivergence.signalTarget.namespace})`}
-          </Content>
-          <Content component={ContentVariants.p}>
+          </p>
+          <p>
             Root cause: <strong>{targetDivergence.discoveryTarget.kind}/{targetDivergence.discoveryTarget.name}</strong>
             {targetDivergence.discoveryTarget.namespace && ` (${targetDivergence.discoveryTarget.namespace})`}
-          </Content>
-          <Content component={ContentVariants.small}>
+          </p>
+          <small>
             The agent traced the root cause to a different resource than the alerting target.
             No workflows in the catalog match the root cause resource type.
-          </Content>
-        </Alert>
+          </small>
+        </div>
       )}
 
       {recommended && (
-        <Card isCompact data-testid={`workflow-card-${recommended.workflowId}`} isSelected style={{ marginTop: "var(--pf-t--global--spacer--sm)" }}>
-          <CardHeader>
-            <CardTitle>
-              <Flex spaceItems={{ default: "spaceItemsSm" }} alignItems={{ default: "alignItemsCenter" }}>
-                <FlexItem><CheckCircleIcon color="var(--pf-t--global--color--status--success--default)" data-testid="checkmark-icon" /></FlexItem>
-                <FlexItem>{recommended.name}</FlexItem>
-                <FlexItem><Label color="teal" isCompact>Recommended</Label></FlexItem>
-                <FlexItem align={{ default: "alignRight" }}>
-                  <Label
-                    color="grey"
-                    isCompact
-                    onClick={() => navigator.clipboard.writeText(recommended.workflowId)}
-                    style={{ cursor: "pointer" }}
-                    aria-label={`Copy workflow ID ${recommended.workflowId}`}
-                  >
-                    ID: {recommended.workflowId.slice(0, 8)}
-                  </Label>
-                </FlexItem>
-              </Flex>
-            </CardTitle>
-          </CardHeader>
-          <CardBody>
+        <div className="kn-card kn-card--selected" data-testid={`workflow-card-${recommended.workflowId}`}>
+          <div className="kn-card-title">
+            <KnCheckCircleIcon className="kn-icon--success" data-testid="checkmark-icon" />
+            <span>{recommended.name}</span>
+            <span className="kn-badge kn-badge--teal">Recommended</span>
+            <span className="kn-push-end">
+              <button
+                type="button"
+                className="kn-badge kn-badge--grey kn-badge--button"
+                onClick={() => navigator.clipboard.writeText(recommended.workflowId)}
+                aria-label={`Copy workflow ID ${recommended.workflowId}`}
+              >
+                ID: {recommended.workflowId.slice(0, 8)}
+              </button>
+            </span>
+          </div>
+          <div className="kn-card-body">
             {recommended.description && (
-              <Content component={ContentVariants.p}>{recommended.description}</Content>
+              <p>{recommended.description}</p>
             )}
 
             {recommended.parameters && (
-              <Content component="pre" style={{ fontSize: "var(--pf-t--global--font--size--xs)" }}>
+              <pre className="kn-params">
                 {Object.entries(recommended.parameters).map(([k, v]) => `${k}=${v}`).join("  ")}
-              </Content>
+              </pre>
             )}
 
-            <Split hasGutter style={{ marginTop: "var(--pf-t--global--spacer--sm)" }}>
+            <div className="kn-row--actions">
               {countdown === null ? (
-                <SplitItem isFilled>
-                  <Button
-                    variant="primary"
-                    isBlock
-                    onClick={handleExecute}
-                    isDisabled={executed || selectBlocked}
-                    aria-label={executed ? "Workflow executed" : `Execute ${recommended.name}`}
-                  >
-                    {executed ? "Executed" : "Execute"}
-                  </Button>
-                </SplitItem>
+                <button
+                  type="button"
+                  className="kn-btn kn-btn--primary kn-btn--block"
+                  onClick={handleExecute}
+                  disabled={executed || selectBlocked}
+                  aria-label={executed ? "Workflow executed" : `Execute ${recommended.name}`}
+                >
+                  {executed ? "Executed" : "Execute"}
+                </button>
               ) : (
                 <>
-                  <SplitItem isFilled>
-                    <Button
-                      variant="primary"
-                      isBlock
-                      onClick={() => {
-                        if (selectBlockedRef.current) return;
-                        setCountdown(null);
-                        setExecuted(true);
-                        if (recommended) onExecuteRef.current?.(recommended.workflowId);
-                      }}
-                      isDisabled={selectBlocked}
-                      aria-label={`Execute now (${countdown}s remaining)`}
-                    >
-                      Executing in {countdown}s...
-                    </Button>
-                  </SplitItem>
-                  <SplitItem isFilled>
-                    <Button variant="secondary" isBlock onClick={handleCancel} aria-label="Cancel execution">
-                      Cancel
-                    </Button>
-                  </SplitItem>
+                  <button
+                    type="button"
+                    className="kn-btn kn-btn--primary kn-btn--block"
+                    onClick={() => {
+                      if (selectBlockedRef.current) return;
+                      setCountdown(null);
+                      setExecuted(true);
+                      if (recommended) onExecuteRef.current?.(recommended.workflowId);
+                    }}
+                    disabled={selectBlocked}
+                    aria-label={`Execute now (${countdown}s remaining)`}
+                  >
+                    Executing in {countdown}s...
+                  </button>
+                  <button type="button" className="kn-btn kn-btn--secondary kn-btn--block" onClick={handleCancel} aria-label="Cancel execution">
+                    Cancel
+                  </button>
                 </>
               )}
-            </Split>
-          </CardBody>
-        </Card>
+            </div>
+          </div>
+        </div>
       )}
 
       {ruledOut.map((opt) => (
-        <Card
+        <div
           key={opt.workflowId}
-          isCompact
-          isClickable
-          isSelectable
-          isSelected={confirmingId === opt.workflowId}
+          className={`kn-card kn-card--selectable${confirmingId === opt.workflowId ? " kn-card--selected" : ""}`}
           data-testid={`workflow-card-${opt.workflowId}`}
           onClick={() => handleRuledOutClick(opt.workflowId)}
           aria-expanded={confirmingId === opt.workflowId}
           aria-label={`${opt.name} — ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
-          style={{ marginTop: "var(--pf-t--global--spacer--sm)", border: "1px solid var(--pf-t--global--border--color--default)" }}
         >
-          <CardHeader
-            selectableActions={{
-              // Card renders its own onClick handler for the visible click
-              // target already (above) — this hidden input exists only to
-              // satisfy PF6's requirement that isSelectable Cards expose an
-              // accessible name for the selection state (CardHeader.js logs
-              // a console.error otherwise), not to add a second visible
-              // control.
-              isHidden: true,
-              selectableActionAriaLabel: `${opt.name} — ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`,
-              onChange: () => handleRuledOutClick(opt.workflowId),
-              isChecked: confirmingId === opt.workflowId,
-            }}
-          >
-            <CardTitle>
-              <Flex spaceItems={{ default: "spaceItemsSm" }} alignItems={{ default: "alignItemsCenter" }}>
-                <FlexItem><TimesCircleIcon color="var(--pf-t--global--color--status--danger--default)" data-testid="ruled-out-icon" /></FlexItem>
-                <FlexItem>{opt.name}</FlexItem>
-                <FlexItem><Label color="red" isCompact>Ruled out</Label></FlexItem>
-                <FlexItem align={{ default: "alignRight" }}>
-                  <Label
-                    color="grey"
-                    isCompact
-                    onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(opt.workflowId); }}
-                    style={{ cursor: "pointer" }}
-                    aria-label={`Copy workflow ID ${opt.workflowId}`}
-                  >
-                    ID: {opt.workflowId.slice(0, 8)}
-                  </Label>
-                </FlexItem>
-              </Flex>
-            </CardTitle>
-          </CardHeader>
+          <div className="kn-card-title">
+            <KnTimesCircleIcon className="kn-icon--danger" data-testid="ruled-out-icon" />
+            <span>{opt.name}</span>
+            <span className="kn-badge kn-badge--red">Ruled out</span>
+            <span className="kn-push-end">
+              <button
+                type="button"
+                className="kn-badge kn-badge--grey kn-badge--button"
+                onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(opt.workflowId); }}
+                aria-label={`Copy workflow ID ${opt.workflowId}`}
+              >
+                ID: {opt.workflowId.slice(0, 8)}
+              </button>
+            </span>
+          </div>
           {(opt.description || confirmingId === opt.workflowId) && (
-            <CardBody>
+            <div className="kn-card-body">
               {opt.description && (
-                <Content component={ContentVariants.p}>{opt.description}</Content>
+                <p>{opt.description}</p>
               )}
               {confirmingId === opt.workflowId && (
                 <div onClick={(e) => e.stopPropagation()}>
-                  <Alert variant="warning" title={opt.ruledOutReason || "Not recommended by the Agent for this scenario"} isInline isPlain />
-                  <Content component={ContentVariants.p}>Are you sure you want to proceed?</Content>
-                  <Split hasGutter>
+                  <div className="kn-alert kn-alert--warning">
+                    <strong>{opt.ruledOutReason || "Not recommended by the Agent for this scenario"}</strong>
+                  </div>
+                  <p>Are you sure you want to proceed?</p>
+                  <div className="kn-row--actions">
                     {ruledOutCountdown === null ? (
-                      <SplitItem isFilled>
-                        <Button variant="warning" isBlock onClick={handleConfirmRuledOut} isDisabled={executed || selectBlocked} aria-label="Proceed anyway">
-                          Proceed anyway
-                        </Button>
-                      </SplitItem>
+                      <button type="button" className="kn-btn kn-btn--warning kn-btn--block" onClick={handleConfirmRuledOut} disabled={executed || selectBlocked} aria-label="Proceed anyway">
+                        Proceed anyway
+                      </button>
                     ) : (
                       <>
-                        <SplitItem isFilled>
-                          <Button
-                            variant="warning"
-                            isBlock
-                            onClick={() => {
-                              if (selectBlockedRef.current) return;
-                              setRuledOutCountdown(null);
-                              setExecuted(true);
-                              if (confirmingId) onExecuteRef.current?.(confirmingId);
-                              setConfirmingId(null);
-                            }}
-                            isDisabled={selectBlocked}
-                            aria-label={`Proceed now (${ruledOutCountdown}s remaining)`}
-                          >
-                            Proceeding in {ruledOutCountdown}s...
-                          </Button>
-                        </SplitItem>
-                        <SplitItem isFilled>
-                          <Button variant="secondary" isBlock onClick={handleCancelRuledOut} aria-label="Cancel">
-                            Cancel
-                          </Button>
-                        </SplitItem>
+                        <button
+                          type="button"
+                          className="kn-btn kn-btn--warning kn-btn--block"
+                          onClick={() => {
+                            if (selectBlockedRef.current) return;
+                            setRuledOutCountdown(null);
+                            setExecuted(true);
+                            if (confirmingId) onExecuteRef.current?.(confirmingId);
+                            setConfirmingId(null);
+                          }}
+                          disabled={selectBlocked}
+                          aria-label={`Proceed now (${ruledOutCountdown}s remaining)`}
+                        >
+                          Proceeding in {ruledOutCountdown}s...
+                        </button>
+                        <button type="button" className="kn-btn kn-btn--secondary kn-btn--block" onClick={handleCancelRuledOut} aria-label="Cancel">
+                          Cancel
+                        </button>
                       </>
                     )}
-                  </Split>
+                  </div>
                 </div>
               )}
-            </CardBody>
+            </div>
           )}
-        </Card>
+        </div>
       ))}
 
       {!escalating && (
-        <Split hasGutter style={{ marginTop: "var(--pf-t--global--spacer--md)" }}>
+        <div className="kn-row--actions kn-row--escape-hatches">
           {onDismiss && (
-            <SplitItem isFilled>
-              <Button
-                variant={highlightDismiss ? "primary" : "secondary"}
-                isBlock
-                onClick={() => { setExecuted(true); onDismiss(); }}
-                isDisabled={executed || countdown !== null || ruledOutCountdown !== null}
-                aria-label="No action needed"
-              >
-                No action needed
-              </Button>
-            </SplitItem>
+            <button
+              type="button"
+              className={`kn-btn kn-btn--block ${highlightDismiss ? "kn-btn--primary" : "kn-btn--secondary"}`}
+              onClick={() => { setExecuted(true); onDismiss(); }}
+              disabled={executed || countdown !== null || ruledOutCountdown !== null}
+              aria-label="No action needed"
+            >
+              No action needed
+            </button>
           )}
           {onEscalate && (
-            <SplitItem isFilled>
-              <Button
-                variant={highlightEscalate ? "danger" : "secondary"}
-                isBlock
-                onClick={() => setEscalating(true)}
-                isDisabled={executed || countdown !== null || ruledOutCountdown !== null}
-                aria-label="Escalate to team"
-              >
-                Escalate to team
-              </Button>
-            </SplitItem>
+            <button
+              type="button"
+              className={`kn-btn kn-btn--block ${highlightEscalate ? "kn-btn--danger" : "kn-btn--secondary"}`}
+              onClick={() => setEscalating(true)}
+              disabled={executed || countdown !== null || ruledOutCountdown !== null}
+              aria-label="Escalate to team"
+            >
+              Escalate to team
+            </button>
           )}
-        </Split>
+        </div>
       )}
 
       {escalating && (
-        <Flex spaceItems={{ default: "spaceItemsSm" }} alignItems={{ default: "alignItemsCenter" }} style={{ marginTop: "var(--pf-t--global--spacer--md)" }}>
-          <FlexItem grow={{ default: "grow" }}>
-            <TextInput
-              ref={escalateInputRef}
-              value={escalateReason}
-              onChange={(_e, val) => setEscalateReason(val)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && escalateReason.trim()) {
-                  onEscalate?.(escalateReason.trim());
-                  setEscalating(false);
-                  setEscalateReason("");
-                  setExecuted(true);
-                }
-                if (e.key === "Escape") {
-                  setEscalating(false);
-                  setEscalateReason("");
-                }
-              }}
-              placeholder="Why is this being escalated?"
-              aria-label="Escalation reason"
-            />
-          </FlexItem>
-          <FlexItem>
-            <Button
-              variant="danger"
-              onClick={() => {
-                if (escalateReason.trim()) {
-                  onEscalate?.(escalateReason.trim());
-                  setEscalating(false);
-                  setEscalateReason("");
-                  setExecuted(true);
-                }
-              }}
-              isDisabled={!escalateReason.trim()}
-              aria-label="Submit escalation"
-            >
-              Send
-            </Button>
-          </FlexItem>
-          <FlexItem>
-            <Button
-              variant="secondary"
-              onClick={() => { setEscalating(false); setEscalateReason(""); }}
-              aria-label="Cancel escalation"
-            >
-              Cancel
-            </Button>
-          </FlexItem>
-        </Flex>
+        <div className="kn-row kn-row--escalate">
+          <input
+            ref={escalateInputRef}
+            className="kn-text-input kn-grow"
+            value={escalateReason}
+            onChange={(e) => setEscalateReason(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && escalateReason.trim()) {
+                onEscalate?.(escalateReason.trim());
+                setEscalating(false);
+                setEscalateReason("");
+                setExecuted(true);
+              }
+              if (e.key === "Escape") {
+                setEscalating(false);
+                setEscalateReason("");
+              }
+            }}
+            placeholder="Why is this being escalated?"
+            aria-label="Escalation reason"
+          />
+          <button
+            type="button"
+            className="kn-btn kn-btn--danger"
+            onClick={() => {
+              if (escalateReason.trim()) {
+                onEscalate?.(escalateReason.trim());
+                setEscalating(false);
+                setEscalateReason("");
+                setExecuted(true);
+              }
+            }}
+            disabled={!escalateReason.trim()}
+            aria-label="Submit escalation"
+          >
+            Send
+          </button>
+          <button
+            type="button"
+            className="kn-btn kn-btn--secondary"
+            onClick={() => { setEscalating(false); setEscalateReason(""); }}
+            aria-label="Cancel escalation"
+          >
+            Cancel
+          </button>
+        </div>
       )}
     </div>
   );

@@ -1,10 +1,4 @@
 import { useState, useEffect } from "react";
-import {
-  Card, CardBody, CardHeader, CardTitle,
-  Button, Content, ContentVariants, Divider,
-  Flex, FlexItem, Label, List, ListItem,
-  TextInput,
-} from "@patternfly/react-core";
 import type { ApprovalRequest, ApprovalResolution } from "../hooks/useChat";
 import {
   formatConfidenceLevel,
@@ -71,140 +65,125 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   const confidencePercent = `${Math.round(request.confidence * 100)}%`;
 
   return (
-    <Card isCompact>
-      <CardHeader>
-        <CardTitle>
-          <Flex spaceItems={{ default: "spaceItemsSm" }} alignItems={{ default: "alignItemsCenter" }}>
-            <FlexItem>Approval Required</FlexItem>
-            {confidenceBreakdown ? (
-              <>
-                <FlexItem>
-                  <Label
-                    color={CONFIDENCE_COLORS[formatConfidenceLevel(confidenceBreakdown.level)] ?? "grey"}
-                    isCompact
-                    title="Qualifies workflow-selection confidence"
-                  >
-                    {formatConfidenceLevel(confidenceBreakdown.level)}<span className="kn-approval-visually-hidden"> (workflow selection)</span>
-                  </Label>
-                </FlexItem>
-                <FlexItem>
-                  <Label color="grey" isCompact>RCA: {formatConfidenceScore(confidenceBreakdown.rcaConfidence)}</Label>
-                </FlexItem>
-                <FlexItem>
-                  <Label color="grey" isCompact>Workflow: {formatConfidenceScore(confidenceBreakdown.workflowConfidence)}</Label>
-                </FlexItem>
-              </>
-            ) : (
-              <>
-                <FlexItem>
-                  <Label color={confidenceColor} isCompact>{request.confidenceLevel}</Label>
-                </FlexItem>
-                <FlexItem>
-                  <Label color="grey" isCompact>{confidencePercent}</Label>
-                </FlexItem>
-              </>
-            )}
-          </Flex>
-        </CardTitle>
-      </CardHeader>
-      <CardBody>
-        <Content component={ContentVariants.p}>{request.reason}</Content>
+    <div className="kn-card">
+      <div className="kn-card-title">
+        <span>Approval Required</span>
+        {confidenceBreakdown ? (
+          <>
+            <span>
+              <span
+                className={`kn-badge kn-badge--${CONFIDENCE_COLORS[formatConfidenceLevel(confidenceBreakdown.level)] ?? "grey"}`}
+                title="Qualifies workflow-selection confidence"
+              >
+                {formatConfidenceLevel(confidenceBreakdown.level)}<span className="kn-approval-visually-hidden"> (workflow selection)</span>
+              </span>
+            </span>
+            <span>
+              <span className="kn-badge kn-badge--grey">RCA: {formatConfidenceScore(confidenceBreakdown.rcaConfidence)}</span>
+            </span>
+            <span>
+              <span className="kn-badge kn-badge--grey">Workflow: {formatConfidenceScore(confidenceBreakdown.workflowConfidence)}</span>
+            </span>
+          </>
+        ) : (
+          <>
+            <span>
+              <span className={`kn-badge kn-badge--${confidenceColor}`}>{request.confidenceLevel}</span>
+            </span>
+            <span>
+              <span className="kn-badge kn-badge--grey">{confidencePercent}</span>
+            </span>
+          </>
+        )}
+      </div>
+      <div className="kn-card-body">
+        <p>{request.reason}</p>
 
         {request.investigationSummary && (
-          <Content component={ContentVariants.blockquote}>
+          <blockquote>
             {request.investigationSummary}
-          </Content>
+          </blockquote>
         )}
 
         {Array.isArray(request.evidenceCollected) && request.evidenceCollected.length > 0 && (
           <>
-            <Content component={ContentVariants.small}>Evidence:</Content>
-            <List isPlain>
+            <small>Evidence:</small>
+            <ul className="kn-plain-list">
               {request.evidenceCollected.map((item, idx) => (
-                <ListItem key={idx}>{item}</ListItem>
+                <li key={idx}>{item}</li>
               ))}
-            </List>
+            </ul>
           </>
         )}
 
         {request.policyEvaluation && (
           <>
-            <Content component={ContentVariants.small}>
+            <small>
               Policy: {request.policyEvaluation.policyName}
-            </Content>
+            </small>
             {request.policyEvaluation.matchedRules && request.policyEvaluation.matchedRules.length > 0 && (
-              <Flex spaceItems={{ default: "spaceItemsXs" }}>
+              <div className="kn-row">
                 {request.policyEvaluation.matchedRules.map((rule, idx) => (
-                  <FlexItem key={idx}>
-                    <Label color="yellow" isCompact>{rule}</Label>
-                  </FlexItem>
+                  <span key={idx} className="kn-badge kn-badge--yellow">{rule}</span>
                 ))}
-              </Flex>
+              </div>
             )}
           </>
         )}
 
-        <Divider />
+        <hr className="kn-divider" />
 
-        <Flex
-          spaceItems={{ default: "spaceItemsSm" }}
-          alignItems={{ default: "alignItemsCenter" }}
-          style={{ marginTop: "var(--pf-t--global--spacer--sm)", marginBottom: "var(--pf-t--global--spacer--md)" }}
-        >
+        <div className="kn-row kn-row--approval-meta">
           {!isResolved && !submitted && (
-            <FlexItem>
-              <Label
+            <span>
+              <span
                 data-testid="approval-countdown"
-                color={isExpired ? "red" : "grey"}
-                isCompact
+                className={`kn-badge kn-badge--${isExpired ? "red" : "grey"}`}
               >
                 {formatTimeRemaining(timeRemaining)}
-              </Label>
-            </FlexItem>
+              </span>
+            </span>
           )}
           {isResolved && (
-            <FlexItem align={{ default: "alignRight" }}>
-              <Content component={ContentVariants.small}>
+            <span className="kn-push-end">
+              <small>
                 {resolution.decision} by {resolution.decidedBy}
-              </Content>
-            </FlexItem>
+              </small>
+            </span>
           )}
-        </Flex>
+        </div>
 
         {!isResolved && (
-          <TextInput
+          <input
             id="approval-reason"
+            className="kn-text-input"
             value={reason}
-            onChange={(_e, val) => setReason(val)}
-            isDisabled={isDisabled}
+            onChange={(e) => setReason(e.target.value)}
+            disabled={isDisabled}
             aria-label="Reason"
             placeholder="Reason for decision"
           />
         )}
 
-        <Flex spaceItems={{ default: "spaceItemsMd" }} style={{ marginTop: "var(--pf-t--global--spacer--md)" }}>
-          <FlexItem grow={{ default: "grow" }}>
-            <Button
-              variant="primary"
-              isBlock
-              onClick={() => { setSubmitted(true); onApprove(reason); }}
-              isDisabled={isDisabled}
-            >
-              Approve
-            </Button>
-          </FlexItem>
-          <FlexItem grow={{ default: "grow" }}>
-            <Button
-              variant="secondary"
-              isBlock
-              onClick={() => { setSubmitted(true); onDecline(reason); }}
-              isDisabled={isDisabled}
-            >
-              Decline
-            </Button>
-          </FlexItem>
-        </Flex>
-      </CardBody>
-    </Card>
+        <div className="kn-row--actions kn-row--approval-actions">
+          <button
+            type="button"
+            className="kn-btn kn-btn--primary kn-btn--block"
+            onClick={() => { setSubmitted(true); onApprove(reason); }}
+            disabled={isDisabled}
+          >
+            Approve
+          </button>
+          <button
+            type="button"
+            className="kn-btn kn-btn--secondary kn-btn--block"
+            onClick={() => { setSubmitted(true); onDecline(reason); }}
+            disabled={isDisabled}
+          >
+            Decline
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

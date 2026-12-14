@@ -33,6 +33,33 @@
 .kn-investigation-fixture dd { margin: 0 0 .5rem; }
 .kn-investigation-fixture dt { font-weight: 700; }
 .kn-foundation :focus-visible { outline: 2px solid var(--kn-focus); outline-offset: 2px; }
+
+/* #271: ErrorBoundary's crash surface, previously PatternFly's EmptyState
+ * (base.css fallthrough). Themed through the foundation tokens so both
+ * themes keep WCAG 1.4.3 contrast; red is the danger accent, ink is
+ * --kn-text (AC-6/AC-12 presentation adjunct, SOC 2 CC6.1). */
+.kn-foundation .kn-error-boundary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  padding: 2rem 1.5rem;
+  text-align: center;
+}
+.kn-foundation .kn-error-boundary__icon { color: var(--kn-primary); width: 2rem; height: 2rem; }
+.kn-foundation .kn-error-boundary h2 { margin: 0; font-size: 1.15rem; color: var(--kn-text); }
+.kn-foundation .kn-error-boundary p { margin: 0; color: var(--kn-muted); max-width: 48rem; overflow-wrap: anywhere; }
+.kn-foundation .kn-error-boundary__retry {
+  font: inherit;
+  min-height: 44px;
+  padding: 0 1rem;
+  border-radius: 5px;
+  border: 1px solid var(--kn-link);
+  color: var(--kn-surface);
+  background: var(--kn-link);
+  cursor: pointer;
+}
 /* #175 dark-theme contrast qualification: controls without component-level
    color rules fall back to UA/PatternFly light palettes (blue links, black
    button text on gray chrome) and become unreadable on the paired dark

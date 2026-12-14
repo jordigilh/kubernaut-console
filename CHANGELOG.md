@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **PatternFly chat stack (#271, after the production-parity gate closed):**
+  the last PatternFly surface in the app is gone. Stage 1 ruled the parity
+  gate closed on #271: the `investigations.workspace` conversation and the
+  `/chat` slot mount the **same** shared `ChatPresenter` over the same
+  single conversation (#238/#292, #308), so every displayed interaction has
+  an accepted replacement by identity; `screen-inventory.json` now records
+  the closed gate. Removed: `@patternfly/chatbot` (production usage was
+  already zero — only the pf6 spike tests imported it, and those are
+  deleted), `@patternfly/react-core`, `@patternfly/react-icons`,
+  `@patternfly/react-styles` from `packages/ui-core` and the root, the
+  app-wide `base.css` imports (`packages/ui-core/src/index.css`,
+  `packages/standalone/src/index.css`), the vendored PF dark-theme token
+  block in `kubernaut-chat.css`, and the `@patternfly` vite extern. The
+  in-chat cards (`RCACard`, `WorkflowCards`, `VerificationTimer`,
+  `ApprovalCard`) and `ErrorBoundary` now render `kn-` primitives themed
+  through the paired `--kn-chat-*`/foundation tokens in both shell themes —
+  DOM semantics, ARIA, data-testids, countdown/latch/guard logic and all
+  `UT-CONSOLE-*` contracts unchanged; the bare-control audit the issue
+  asked for is covered by the existing `theme-contrast.css.test.ts` pins
+  plus the `E2E-CONSOLE-175` qualification matrix (keyboard/zoom/VKB/axe
+  contrast in both themes), rerun against the replacement chat. No PF
+  default is one regression away from reappearing: a control without an
+  explicit rule now falls back to the UA palette inside `color-scheme`
+  scopes, and every operator-read control carries a token rule.
+
 ### Changed
 - **outcomes.verification route-key redesign (#322):** the verification/outcome
   console surface is re-keyed from the assessment id
