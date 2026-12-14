@@ -64,6 +64,14 @@ jobs:
           test -f packages/ui-core/dist/index.js
           test -f packages/ui-core/dist/index.d.ts
 
+      - name: Consumer type-check published declarations (console#318)
+        # Strict, skipLibCheck:false type-check of the built dist entry —
+        # the way an external consumer type-checks the package. The package
+        # build itself uses skipLibCheck:true and cannot see broken
+        # declarations; this makes them fail CI instead of shipping
+        # (SA-11 / ASVS V1.14.4 build verification).
+        run: pnpm --filter @kubernaut/ui-core run verify:declarations
+
       - name: Verify standalone output
         run: test -d packages/standalone/dist
 
