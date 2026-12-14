@@ -1278,13 +1278,10 @@
   box-shadow: inset 2px 0 0 var(--kn-chat-accent-strong);
 }
 
-.kn-chat .kn-card--selectable {
-  cursor: pointer;
-}
-
 /* #271 review: the ruled-out card's toggle — a real button for keyboard
    operability (WCAG 2.1.1); the card chrome stays on the wrapping div so
-   the selected outline spans the whole card. */
+   the selected outline spans the whole card. The wrapping div itself is
+   NOT interactive — only the toggle is (no pointer cursor on the card). */
 .kn-chat .kn-card-toggle {
   display: inline-flex;
   align-items: center;
@@ -1400,7 +1397,8 @@
   min-width: 0;
 }
 
-.kn-chat .kn-row .kn-push-end {
+.kn-chat .kn-row .kn-push-end,
+.kn-chat .kn-card-title .kn-push-end {
   margin-left: auto;
 }
 

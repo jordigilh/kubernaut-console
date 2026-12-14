@@ -87,7 +87,8 @@ describe("WorkflowCards", () => {
     render(<WorkflowCards options={options} />);
     fireEvent.click(screen.getByRole("button", { name: "Copy workflow ID patch-configuration-v1" }));
     expect(writeText).toHaveBeenCalledWith("patch-configuration-v1");
-    // stopPropagation: the card's confirm flow must not have opened.
+    // The copy control is a sibling of the toggle (not inside it), so the
+    // copy click cannot open the confirm panel.
     expect(screen.queryByText(/Are you sure you want to proceed\?/)).not.toBeInTheDocument();
   });
 

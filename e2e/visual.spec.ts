@@ -86,7 +86,7 @@ for (const { story, name } of COMPONENTS) {
     await root.waitFor({ state: "visible", timeout: 15000 });
     await expect(root).not.toBeEmpty({ timeout: 10000 });
 
-    // Brief settle time for PatternFly layout computations
+    // Brief settle time for entrance animations and layout
     await page.waitForTimeout(500);
 
     await expect(root).toHaveScreenshot(`${name}.png`, {

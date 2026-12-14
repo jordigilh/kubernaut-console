@@ -314,7 +314,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               <button
                 type="button"
                 className="kn-badge kn-badge--grey kn-badge--button"
-                onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(opt.workflowId); }}
+                onClick={() => navigator.clipboard.writeText(opt.workflowId)}
                 aria-label={`Copy workflow ID ${opt.workflowId}`}
               >
                 ID: {opt.workflowId.slice(0, 8)}
@@ -327,7 +327,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                 <p>{opt.description}</p>
               )}
               {confirmingId === opt.workflowId && (
-                <div onClick={(e) => e.stopPropagation()}>
+                <div>
                   <div className="kn-alert kn-alert--warning" role="alert">
                     <strong>{opt.ruledOutReason || "Not recommended by the Agent for this scenario"}</strong>
                   </div>
