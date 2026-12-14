@@ -379,3 +379,49 @@ describe("UT-CONSOLE-199-RES: scope, error-prose and degradation arms", () => {
     }
   });
 });
+
+describe("UT-CONSOLE-337-001: adapter fails closed on a resource id a route cannot address (#337 identity gate; AC-6 fail-closed, ASVS V5)", () => {
+  it("fails a served row whose id is a dot segment closed as a whole-read unavailable, mirroring the executions row gate", async () => {
+    // A "." / ".." resource id can never compose its own
+    // /resources/:resourceId address (formatConsoleRoute throws on it); the
+    // adapter treats it as a malformed row — the same fail-closed row
+    // validation executions-read's wireRow carries — instead of letting a
+    // screen link crash on it later. The frozen envelopes carry no
+    // malformed-row exclusion vocabulary, so this is whole-read, never a
+    // silent row drop (AC-6 fail-closed).
+    for (const id of [".", ".."]) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [contractResource({ id })] })));
+      const outcome = await readManagedResources({ kind: "list" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.message).toBe("Managed-resource read returned an invalid response.");
+      expect(outcome.data).toBeUndefined();
+    }
+    // The detail read fails the same row closed.
+    const detailFn = vi.fn().mockResolvedValue(jsonResponse(200, contractResource({ id: ".." })));
+    const detail = await readManagedResources({ kind: "detail", resourceId: ".." }, { fetchFn: detailFn });
+    expect(detail.status).toBe("unavailable");
+    expect(detail.data).toBeUndefined();
+  });
+
+  it("one malformed dot-segment id withholds the whole page including its valid siblings (never a silent subset)", async () => {
+    // AC-6 fail-closed: one unaddressable id fails the WHOLE page closed as
+    // unavailable; a valid sibling (res-e2e-a) is intentionally withheld with
+    // the page, never served as a silent subset.
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [contractResource(), contractResource({ id: ".." })] })));
+    const outcome = await readManagedResources({ kind: "list" }, { fetchFn });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.data).toBeUndefined();
+  });
+
+  it("keeps a padded dot id addressable — the gate is exact-match on the raw value, the formatter's own test", async () => {
+    // Gate/format semantics pinned (#337): wireResource stores the raw id and
+    // rejects exactly the values formatConsoleRoute throws on. A padded
+    // " .." encodes to one literal segment ("%20.."), round-trips through
+    // parseConsoleRoute, and stays addressable — withholding it would fail a
+    // read the console can honestly render.
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [contractResource({ id: " .." })] })));
+    const outcome = await readManagedResources({ kind: "list" }, { fetchFn });
+    expect(outcome.status).toBe("ready");
+    expect(wireResource(contractResource({ id: " .." }))).toMatchObject({ id: " .." });
+  });
+});

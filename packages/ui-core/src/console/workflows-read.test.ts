@@ -294,3 +294,30 @@ describe("UT-CONSOLE-113-031: host wiring factory (createWorkflowsRead)", () => 
     }
   });
 });
+
+describe("UT-CONSOLE-337-003: adapter fails closed on a workflow id a route cannot address (#337 identity gate; AC-6 fail-closed, ASVS V5)", () => {
+  it("fails a served record whose id is a dot segment closed as a whole-read unavailable, mirroring the executions row gate", async () => {
+    // A "." / ".." workflow id can never compose its own
+    // /workflows/:workflowId address (formatConsoleRoute throws on it); the
+    // catalog's whitelist projection treats it as a contract mismatch — the
+    // whole read goes unavailable, never a silent row drop (AC-6).
+    for (const id of [".", ".."]) {
+      const { read } = adapterWith(200, { state: "ready", observedAt: "t", items: [{ ...record, id }] });
+      const result = await read.list();
+      expect(result).toEqual({ status: "unavailable", message: "The workflow catalog response did not match the expected contract." });
+    }
+    // The detail read fails the same record closed.
+    const { read } = adapterWith(200, { state: "ready", observedAt: "t", workflow: { ...record, id: ".." } });
+    expect(await read.get("..")).toEqual({ status: "unavailable", message: "The workflow catalog response did not match the expected contract." });
+  });
+
+  it("one malformed dot-segment id withholds the whole page including its valid siblings (never a silent subset)", async () => {
+    // AC-6 fail-closed: one unaddressable id fails the WHOLE loaded page
+    // closed as unavailable; a valid sibling record is intentionally
+    // withheld with the page, never served as a silent subset.
+    const { read } = adapterWith(200, { state: "ready", observedAt: "t", items: [record, { ...record, id: "." }] });
+    const result = await read.list();
+    expect(result.status).toBe("unavailable");
+    if (result.status === "unavailable") expect(result.message).toBe("The workflow catalog response did not match the expected contract.");
+  });
+});

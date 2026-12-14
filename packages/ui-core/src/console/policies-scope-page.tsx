@@ -19,7 +19,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
-import { formatConsoleRoute, type ConsoleRoute } from "./routes";
+import { formatConsoleRoute, validRouteParameter, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord } from "./resources-read";
 import type { PolicyScopeReadOutcome, PolicyScopeRequest, PolicyScopeItemRecord } from "./policy-scope-read";
@@ -253,7 +253,16 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
               </li>)}</ul>}
             <p>Historical evaluation is recorded evidence, not the deployed policy.</p>
           </section>
-          <a href={inventoryHref(item)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(inventoryHref(item)); } }}>Open inventory record {item.resource.name}</a>
+          {/* The #337 gate: an item whose resource id cannot compose a route
+           * segment keeps its fields but renders no affordance. The adapter
+           * already fails such rows closed whole-read (wireResource is
+           * re-validated per item); this guards the host-composed
+           * readPolicyScope prop seam the adapter cannot see (audit-screen's
+           * #334 precedent). The item's own id is a React key, never a route
+           * parameter, so it needs no gate. */}
+          {validRouteParameter(item.resource.id) ? (
+            <a href={inventoryHref(item)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(inventoryHref(item)); } }}>Open inventory record {item.resource.name}</a>
+          ) : null}
           <p>Authorized inventory link: {item.inventoryLink}</p>
         </li>)}
       </ul>}

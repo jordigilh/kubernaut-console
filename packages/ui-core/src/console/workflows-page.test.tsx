@@ -283,3 +283,24 @@ describe("UT-CONSOLE-113-013: catalog list read states", () => {
     expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2);
   });
 });
+
+describe("UT-CONSOLE-337-007: a malformed workflow id keeps the catalog honest (crash safety / #337; ASVS V5)", () => {
+  afterEach(cleanup);
+
+  it("a host-composed record with a dot-segment id renders its fields but omits the Open workflow link", async () => {
+    // formatConsoleRoute throws on "." / ".." workflow ids. The adapter
+    // already fails such rows closed whole-read; this screen-level gate
+    // guards the host-composed read prop seam the adapter cannot see
+    // (audit-screen's #334 precedent): the row renders, the affordance is
+    // omitted exactly when the /workflows/:workflowId address is not
+    // honestly composable, and addressable siblings keep their links.
+    const poisoned: WorkflowRecord[] = [...records, { ...records[0], id: ".." }];
+    render(<WorkflowsPage route={catalogRoute} read={readyAdapter({ list: { status: "ready", provenance: PROVENANCE, records: poisoned } })} />);
+    await waitFor(() => expect(screen.getByRole("table")).toBeInTheDocument());
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(poisoned.length + 1);
+    expect(screen.getByText(".. · version 2.3.1")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open workflow .. version 2.3.1" })).toBeNull();
+    // Workflows with honestly addressable ids keep their links.
+    expect(screen.getByRole("link", { name: "Open workflow wf-a version 2.3.1" })).toBeInTheDocument();
+  });
+});

@@ -382,3 +382,36 @@ describe("UT-CONSOLE-199-SCOPE: item, envelope and paging arms", () => {
     }
   });
 });
+
+describe("UT-CONSOLE-337-002: adapter fails closed on a resource id a route cannot address (#337 identity gate; AC-6 fail-closed, ASVS V5)", () => {
+  it("fails a served item whose resource id is a dot segment closed as a whole-read unavailable, mirroring the executions row gate", async () => {
+    // The scope item's inventory link composes the embedded resource id into
+    // /resources/:resourceId; wireResource (re-validated per item) rejects
+    // the id a route cannot address, and the list maps the null to the
+    // whole-read unavailable state — never a silent row drop (AC-6).
+    for (const id of [".", ".."]) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ resource: { ...wireResource, id } })] })));
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.message).toBe("Policy-scope read returned an invalid response.");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("one malformed resource id withholds the whole page including its valid siblings (never a silent subset)", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem(), policyScopeItem({ id: "scope-item-2", resource: { ...wireResource, id: ".." } })] })));
+    const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+    expect(outcome.status).toBe("unavailable");
+    expect(outcome.data).toBeUndefined();
+  });
+
+  it("keeps a dot-segment item id: it is a React key, never a route parameter", async () => {
+    // Pinned decision (#337): only the embedded resource id composes a
+    // route; the item's own id never reaches formatConsoleRoute, so a dot
+    // item id renders honestly instead of failing the read closed.
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ items: [policyScopeItem({ id: ".." })] })));
+    const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+    expect(outcome.status).toBe("ready");
+    expect(outcome.data?.items[0]?.id).toBe("..");
+  });
+});

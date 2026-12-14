@@ -276,6 +276,33 @@ describe("UT-CONSOLE-173-020: scope-policy live read", () => {
   });
 });
 
+describe("UT-CONSOLE-337-006: a malformed resource id keeps the scope list honest (crash safety / #337; ASVS V5)", () => {
+  it("a host-composed item whose resource id is a dot segment renders its fields but omits the inventory link", async () => {
+    // formatConsoleRoute throws on "." / ".." resource ids. The adapter
+    // already fails such rows closed whole-read (wireResource is
+    // re-validated per item); this screen-level gate guards the
+    // host-composed readPolicyScope prop seam the adapter cannot see
+    // (audit-screen's #334 precedent). The item's own id is a React key,
+    // never a route parameter, so only the resource id gates the link.
+    const poisoned = readyScope({
+      data: {
+        items: [
+          readyScope().data!.items[0],
+          { ...readyScope().data!.items[0], id: "scope-item-2", resource: { ...readyScope().data!.items[0].resource, id: "..", name: "worker" } },
+        ],
+        observedAt: "2026-12-02T12:00:00Z",
+        freshness: { state: "fresh", asOf: "2026-12-02T12:00:00Z" },
+        completeness: "complete",
+      },
+    });
+    const readPolicyScope = vi.fn().mockResolvedValue(poisoned);
+    renderScopePage("/policies/scope", { readPolicyScope });
+    await waitFor(() => expect(screen.getByText(/Resource ID: \.\./)).toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: "Open inventory record worker" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open inventory record api" })).toBeInTheDocument();
+  });
+});
+
 // Hub coverage (links, honesty, access-denied, read-only) lives in
 // policies-hub.test.tsx (plan §2 item 12).
 

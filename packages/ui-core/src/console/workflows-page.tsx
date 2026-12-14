@@ -11,7 +11,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ReadStatePanel } from "./foundation";
-import { formatConsoleRoute, type ConsoleRoute } from "./routes";
+import { formatConsoleRoute, validRouteParameter, type ConsoleRoute } from "./routes";
 import { actionTypeSummaries, catalogRows, filterCatalogRows, type WorkflowCatalogRow } from "./workflows-catalog";
 import { NotLiveReadyScreen } from "./console-screens";
 import { type WorkflowsReadAdapter, type WorkflowDetailResult, type WorkflowListResult, type WorkflowReadProvenance, type WorkflowRecord } from "./workflows-read";
@@ -144,7 +144,15 @@ function CatalogTable({ rows, onNavigate, detailHref }: { rows: readonly Workflo
               <td>{row.status || "Not recorded"}</td>
               <td>{row.actionType ? row.actionType.name : "Not recorded"}</td>
               <td>{row.createdAt || "Not recorded"}</td>
-              <td><a href={detailHref(row)} onClick={linkClickHandler(onNavigate)}>Open workflow {row.id} version {row.version}</a></td>
+              {/* The #337 gate: a workflow whose id cannot compose a route
+               * segment (dot segments and the empty string — the values
+               * formatConsoleRoute throws on) keeps its fields but renders
+               * no affordance. The adapter already fails such rows closed
+               * whole-read; this guards the host-composed read prop seam
+               * the adapter cannot see (audit-screen's #334 precedent). */}
+              <td>{validRouteParameter(row.id)
+                ? <a href={detailHref(row)} onClick={linkClickHandler(onNavigate)}>Open workflow {row.id} version {row.version}</a>
+                : null}</td>
             </tr>
           ))}
         </tbody>

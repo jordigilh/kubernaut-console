@@ -23,7 +23,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
-import { formatConsoleRoute, type ConsoleRoute } from "./routes";
+import { formatConsoleRoute, validRouteParameter, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord, ManagedScopeRecord, ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
 
@@ -280,7 +280,15 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
         {(resources ?? []).map((item) => <li key={item.id}>
           <h2>{item.name}</h2>
           <ScopeFields resource={item} />
-          <a href={resourceHref(item, request.clusterId)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(resourceHref(item, request.clusterId)); } }}>Open resource {item.name}</a>
+          {/* The #337 gate: a resource whose id cannot compose a route
+           * segment (dot segments and the empty string — the values
+           * formatConsoleRoute throws on) keeps its fields but renders no
+           * affordance. The adapter already fails such rows closed
+           * whole-read; this guards the host-composed readResources prop
+           * seam the adapter cannot see (audit-screen's #334 precedent). */}
+          {validRouteParameter(item.id) ? (
+            <a href={resourceHref(item, request.clusterId)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(resourceHref(item, request.clusterId)); } }}>Open resource {item.name}</a>
+          ) : null}
         </li>)}
       </ul>}
       {record !== undefined && <section><h2>Resource identity and scope</h2><ScopeFields resource={record} /></section>}

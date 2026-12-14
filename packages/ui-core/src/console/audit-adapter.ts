@@ -12,6 +12,7 @@
 // as unavailable rather than "correlation not found".
 
 import type { AuditEventRecord, AuditListRead } from "./audit-screen";
+import { validRouteParameter } from "./routes";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
@@ -105,7 +106,9 @@ const optionalString = (value: unknown): string | undefined => (typeof value ===
  * host-composed read cannot crash the render either.
  */
 export function validAuditEventReference(id: string): boolean {
-  return id !== "" && id !== "." && id !== "..";
+  // The route-composition identity gate, generalized as validRouteParameter
+  // (#337) so every adapter row gate shares the formatter's exact throw set.
+  return validRouteParameter(id);
 }
 
 function unavailable(message: string): AuditLifecyclePageRead {
