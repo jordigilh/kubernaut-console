@@ -1,8 +1,10 @@
-# Deployed Runbook — #310 helios08 LOCAL-mode lane (fetch-and-pin + head-build spike)
+# Deployed Runbook — #310 LOCAL-mode lane (fetch-and-pin + head-build spike)
 
 > Operational companion to [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 > Executes the plan's §4 run sequence as concrete commands. Everything runs
-> on `helios08` unless a step says *workstation*. **The environment is KEPT**
+> on the deployment host unless a step says *workstation*. The host address,
+> port-forwards, and credentials live in the working session — not here
+> (public-content policy). **The environment is KEPT**
 > (no teardown) — it is the owner's manual-validation stack, a snapshot at
 > the recorded revisions; do not use it as a test bed for later work.
 >
@@ -12,7 +14,7 @@
 ## 0. Constants (export once per shell)
 
 ```bash
-# All shells on helios08:
+# All shells on the deployment host:
 export KUBERNAUT_SHA=0086417375052d098cbadc967bf7924bb30adaeb   # upstream kubernaut main HEAD (run 49369782014)
 export UPSTREAM_RUN_ID=49369782014
 export CONSOLE_SHA=ccde7eacadfb1fb187d49aacf2e26afd1a004c80     # kubernaut-console main HEAD (PR #308 wiring)
@@ -33,7 +35,7 @@ Console URL contract (from the lane, e2e-live.yml:1158-1160):
 Keycloak `https://keycloak:8443/realms/kubernaut-demo`, browser persona
 `sre-user` / `password` (disposable demo realm only).
 
-## 1. Fetch upstream prebuilts (workstation → helios08)
+## 1. Fetch upstream prebuilts (workstation → deployment host)
 
 `gh` is authenticated on the workstation only. Artifacts auto-expire **2
 days after upload** — do this promptly after run 49369782014's build jobs
@@ -53,14 +55,14 @@ done
 gh run download "${UPSTREAM_RUN_ID}" --repo jordigilh/kubernaut \
   -n "operator-qualification-${UPSTREAM_RUN_ID}" -D operator-qualification
 cat operator-qualification/operator-provenance.json   # resolved operator SHA + digests → record
-scp -r . helios08:"keep-310-images/"                  # pre-create ~/keep-310-images or adjust
+scp -r . the deployment host:"keep-310-images/"                  # pre-create ~/keep-310-images or adjust
 ```
 
 Record into the evidence manifest (§6): each tar's sha256, the upstream run
 URL, the job names, `operator-provenance.json` contents, and the full
 40-char SHAs (`KUBERNAUT_SHA`, `CONSOLE_SHA`, scenarios SHA from step 2).
 
-## 2. Checkouts on helios08
+## 2. Checkouts on the deployment host
 
 ```bash
 cd "${RUN_ROOT}"
@@ -227,7 +229,7 @@ internet-exposed, not a test bed for later work.
 From the owner's workstation:
 
 ```bash
-ssh -N helios08 \
+ssh -N <deploy-host> \
   -L 8843:127.0.0.1:8843 \
   -L 18443:127.0.0.1:18443 \
   -L 8443:127.0.0.1:8443

@@ -1,15 +1,15 @@
-# Deployed Evidence — #310 (helios08, LOCAL mode)
+# Deployed Evidence — #310 (deployed LOCAL-mode lane)
 
 > **STATUS: programmatic evidence recorded (2026-12-14).** The owner's
 > manual acceptance pass (§4) remains the claimable evidence for AC-2 and
 > is pending. Mocked/component lanes do not count; every fact below is from
-> the deployed lane on helios08.
+> the deployed lane (host specifics live in the working session, not here).
 
 ## 1. Decision record
 
 - Head-build spike decision (AC-1 supersession):
   issues/310#issuecomment-7711599415 — RCs blocked on pending pre-RC issues;
-  flip evidence produced by a console built from main HEAD on helios08;
+  flip evidence produced by a console built from main HEAD on the deployment host;
   formal release pending. AC-1 closed as "flip proven by a head-build
   spike; formal release pending."
 - Runbook: `DEPLOYED_RUNBOOK.md` (executed 2026-12-14, zero deviations
@@ -22,7 +22,7 @@
 | kubernaut | `0086417375052d098cbadc967bf7924bb30adaeb` | upstream CI run [49369782014](https://github.com/jordigilh/kubernaut/actions/runs/49369782014) `image-<service>-amd64` tars (12 services + db-migrate, must-gather) | 15/15 tar sha256 verified pre/post-scp (0 mismatches); loaded tags `localhost/<service>:main-0086417375…` |
 | mock-llm | same run | `image-mock-llm-amd64` | tar sha256 verified; `podman load` OK |
 | kubernaut-operator | `aca5b216743f33bfb79dac29a8ac32a7ee1126f3` | `operator-qualification-49369782014` (image tar + charts.tar.gz) | `kubernaut-operator-amd64.tar.sha256` verified; digest `sha256:669376f01de…` per operator-provenance.json |
-| kubernaut-console | `ccde7eacadfb1fb187d49aacf2e26afd1a004c80` | **head-build spike** on helios08 (`podman build -f packages/standalone/Containerfile .` from repo root; no `VITE_LIVE_E2E_TOKEN`/`VITE_MOCK_A2A` build-args) | image ID `49b7fd4583fb5b9d0eeda6d4c332cacb2ea9633208c25c9f978091d170e3dcda`; build-path validation, NOT the CI artifact (runtime `dnf -y upgrade --refresh`) |
+| kubernaut-console | `ccde7eacadfb1fb187d49aacf2e26afd1a004c80` | **head-build spike** on the deployment host (`podman build -f packages/standalone/Containerfile .` from repo root; no `VITE_LIVE_E2E_TOKEN`/`VITE_MOCK_A2A` build-args) | image ID `49b7fd4583fb5b9d0eeda6d4c332cacb2ea9633208c25c9f978091d170e3dcda`; build-path validation, NOT the CI artifact (runtime `dnf -y upgrade --refresh`) |
 | kubernaut-demo-scenarios | `0f58764893e25269b80a6a69ac0a796c0c1b28c4` | git clone at HEAD | SHA recorded |
 | oauth2-proxy | pinned digest `sha256:8498b0d0…` (lane pin) | deployed by the operator stack | preflight 27/27 passed incl. Keycloak realm + console deployment |
 
@@ -84,7 +84,7 @@ pass). Live-lane greenness references the nightly main run, not the PR.
 
 ## 6. Drift caveat
 
-The kept helios08 environment is a snapshot at the revisions in §2. It
+The kept the deployment host environment is a snapshot at the revisions in §2. It
 carries the disposable demo realm's credentials (`sre-user`/`password`),
 must not be internet-exposed, and must not be used as a test bed for
 later work. The console image is a head-build spike — a formal console

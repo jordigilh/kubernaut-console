@@ -1,7 +1,7 @@
 # Implementation Plan: #310 — deployed flip + acceptance evidence for the workspace conversation surface
 
 > Ephemeral plan for a DEPLOYED-LANE + HUMAN-ACCEPTANCE task on the owner's
-> server `helios08` (ssh `helios08`), local mode only. No production console
+> server `the deployment host` (the owner's deployment host; address held in the working session), local mode only. No production console
 > code changes are in scope; the deliverables are the runbook, the evidence
 > record, and the readiness-register update. Upstream references verified
 > before drafting: kubernaut#2812 (mock-LLM consumable entrypoint) CLOSED,
@@ -11,7 +11,7 @@
 
 ## 0. Bounding (owner directive)
 
-- Preflight is a checklist; no helios08 infrastructure debugging.
+- Preflight is a checklist; no deployment-host infrastructure debugging.
 - LOCAL mode only; fleet/thanos/registry machinery untouched.
 - Evidence scope is exactly #310's four ACs, mapped 1:1 in §2; nothing else
   re-qualifies.
@@ -29,7 +29,7 @@ Issue #310 AC-1 as written requires "a console **release** containing PR #308
 ships." The owner's confirmed direction (2026-12-14): RCs are blocked on
 pending issues, so the flip evidence is produced by a **head-build spike** —
 the console image is built from main HEAD (`ccde7ea`, containing #308) on
-helios08, validating the exact path a future RC takes. Per the #294
+the deployment host, validating the exact path a future RC takes. Per the #294
 decision-record pattern
 (implementation-readiness.md:320-321), this supersession must be recorded as
 a decision on issue #310 before closure — the owner confirms the wording
@@ -37,7 +37,7 @@ a decision on issue #310 before closure — the owner confirms the wording
 actually ships, AC-1 is delivered as "flip proven by a head-build spike;
 formal release pending the pre-RC issues" — stated, never papered over.
 
-### 1.1 helios08 — all clear
+### 1.1 Deployment host — all clear
 
 | Check | Result |
 |---|---|
@@ -46,7 +46,7 @@ formal release pending the pre-RC issues" — stated, never papered over.
 | Runtime | podman 5.8.8; lane runs kind with `KIND_EXPERIMENTAL_PROVIDER=podman` (e2e-live.yml:999). Rootless podman networking drives the kind port mappings (8843/18443/8443) — verified working via the host's existing kind clusters |
 | Host | x86_64, 40 cores, 251 GB RAM (89 GB available), 2.0 TB free on `/` |
 | git | 2.56.0, github egress OK |
-| gh | 2.87.3 present but **not authenticated** — artifacts are downloaded on the workstation (authenticated) and scp'd to helios08 |
+| gh | 2.87.3 present but **not authenticated** — artifacts are downloaded on the workstation (authenticated) and scp'd to the deployment host |
 | Go / node / pnpm | **VERIFIED 2026-12-14**: go1.26.9, node v22.22.2, pnpm 11.7.0. Go runs `hack/setup-demo-infra` (kubernaut go.mod toolchain); node/pnpm are needed for the Playwright verification pass (`pnpm install --frozen-lockfile` + `playwright install chromium`) — the console bundle itself builds inside the Containerfile (corepack/pnpm@11.7.0, Containerfile:11-18) |
 | Red Hat registry/repo egress | **To verify before the spike build**: `podman pull` of the Containerfile's digest-pinned base images at `registry.access.redhat.com` (ubi9/nodejs-22-minimal, Containerfile:2; ubi10/nginx-126, Containerfile:23) and the runtime stage's `dnf -y upgrade --refresh` against UBI repos (Containerfile:30). Missing ⇒ report, not debug |
 | Root access | Required for the sysctl and /etc/hosts steps below; the owner's account has it |
@@ -62,11 +62,11 @@ formal release pending the pre-RC issues" — stated, never papered over.
 
 | Component | Source | Status |
 |---|---|---|
-| Console | **Head-build spike (owner decision, confirmed 2026-12-14): built on helios08 from main HEAD `ccde7ea`** via the repo's own `packages/standalone/Containerfile` (self-contained: corepack/pnpm build in-container), tagged `localhost/kubernaut-console:${IMAGE_TAG}`. Validates the exact path a future RC takes, ahead of RCs (pending pre-RC issues). Build provenance (checkout SHA, build command, image ID) recorded in the evidence manifest | not yet executed — runbook step |
+| Console | **Head-build spike (owner decision, confirmed 2026-12-14): built on the deployment host from main HEAD `ccde7ea`** via the repo's own `packages/standalone/Containerfile` (self-contained: corepack/pnpm build in-container), tagged `localhost/kubernaut-console:${IMAGE_TAG}`. Validates the exact path a future RC takes, ahead of RCs (pending pre-RC issues). Build provenance (checkout SHA, build command, image ID) recorded in the evidence manifest | not yet executed — runbook step |
 | 12 kubernaut services + mock-llm, db-migrate, must-gather | Upstream ci-pipeline tar artifacts `image-<name>-amd64` from main-push run **49369782014** (head `0086417375052d098cbadc967bf7924bb30adaeb`, post-#2837): tag inside each tar is `localhost/<service>:main-<sha>`; raw tars, no sha256 sidecars; retention 2 days from upload | all Build jobs incl. `workflowexecution/amd64` verified SUCCESS (the previous main run's workflowexecution build failure is resolved) |
 | Operator + charts | `operator-qualification-49369782014` artifact: `kubernaut-operator-amd64.tar` + sha256, `charts.tar.gz` (charts/kubernaut-operator + charts/kubernaut-development-dependencies + v1alpha2 sample), `operator-provenance.json` (resolved operator SHA, digests) | verified SUCCESS |
 | oauth2-proxy | Pinned digest already recorded by the lane (`quay.io/oauth2-proxy/oauth2-proxy@sha256:8498b0d0…`) | verified |
-| demo-scenarios | `git clone jordigilh/kubernaut-demo-scenarios` at default-branch HEAD on helios08; SHA recorded in the provenance manifest (the lane resolves it the same way, e2e-live.yml resolve-pins) | clone at run time |
+| demo-scenarios | `git clone jordigilh/kubernaut-demo-scenarios` at default-branch HEAD on the deployment host; SHA recorded in the provenance manifest (the lane resolves it the same way, e2e-live.yml resolve-pins) | clone at run time |
 
 ### 1.4 Artifact verification contract (replaces the lane's verify-live-artifacts.py)
 
@@ -76,7 +76,7 @@ The lane's `verify-live-artifacts.py` hard-rejects this layout (it expects
 defines its own equivalent, recorded in the evidence manifest:
 
 1. For every downloaded artifact: `sha256sum` captured locally on download,
-   re-verified after scp to helios08; digests recorded in the provenance
+   re-verified after scp to the deployment host; digests recorded in the provenance
    manifest together with the run URL
    (`https://github.com/jordigilh/kubernaut/actions/runs/49369782014`), the
    upstream job names, and the source SHAs (`operator-provenance.json`
@@ -91,7 +91,7 @@ defines its own equivalent, recorded in the evidence manifest:
    bundle carries digests (upstream service tars ship no image-digest
    sidecars).
 3. Console (head-build spike, owner decision): checkout kubernaut-console
-   at `ccde7ea` on helios08 and build **from the repo root** (the context
+   at `ccde7ea` on the deployment host and build **from the repo root** (the context
    root carries `pnpm-lock.yaml`/`package.json`/`packages/ui-core/` the
    Containerfile copies — building from `packages/standalone/` fails at the
    first COPY; Makefile:22's own target is
@@ -133,7 +133,7 @@ deployed lane's evidence is claimable, per the issue.
 
 ## 3. Deliverables (the PR — docs only)
 
-1. `docs/tests/310/DEPLOYED_RUNBOOK.md` — the fetch-and-pin helios08 runbook:
+1. `docs/tests/310/DEPLOYED_RUNBOOK.md` — the fetch-and-pin the deployment host runbook:
    §1.2 host prerequisites, §1.3/§1.4 artifact fetch + verification, the full
    provisioning invocation (`setup-demo-infra -mode=local -cluster-name
    kubernaut-live-310 -kubeconfig <path> -image-repository=localhost
@@ -164,7 +164,7 @@ deployed lane's evidence is claimable, per the issue.
    owner-handoff block.
 3. `docs/design/console/implementation-readiness.md` §#238 — rev 4: deployed
    flip evidence recorded against the head-build spike (console `ccde7ea`,
-   built on helios08 — build-path validation, not the CI artifact);
+   built on the deployment host — build-path validation, not the CI artifact);
    release-tag supersession cited via the issue-#310 decision record (§1.0);
    pointer to #310's closure state.
 4. This plan (with review-loop records appended).
@@ -178,8 +178,8 @@ session deliverable and mirrored in the evidence doc.
 
 1. Owner confirms the §1.0 decision-record wording (§7).
 2. Download artifacts on the workstation (gh authenticated; run 49369782014),
-   verify + scp to helios08; clone kubernaut @ `0086417375052d098cbadc967bf7924bb30adaeb` and
-   kubernaut-demo-scenarios on helios08.
+   verify + scp to the deployment host; clone kubernaut @ `0086417375052d098cbadc967bf7924bb30adaeb` and
+   kubernaut-demo-scenarios on the deployment host.
 3. Apply §1.2 host prerequisites; verify Go/node/pnpm presence.
 4. Execute the runbook: build the console image per §1.4.3 (the run's
    newest, never-executed step), then provision `kubernaut-live-310`
@@ -195,7 +195,7 @@ session deliverable and mirrored in the evidence doc.
    real-LLM manual pass remains an owner option, never wired into anything
    persistent or committed.
 5. Programmatic flip verification: an ad-hoc, **session-local (not
-   committed)** Playwright script run from the console checkout on helios08
+   committed)** Playwright script run from the console checkout on the deployment host
    with the lane's env block — asserts the workspace conversation presents
    for a server-verified relationship (seeded case), zero sends on
    navigation, and the distinct honest line for a different case.
@@ -260,7 +260,7 @@ against source.
 
 The owner reconsidered the console image sourcing (in-session, 2026-12-14):
 RCs are blocked on pending pre-RC issues, so the deployed run's console
-image is **built from HEAD** (`ccde7ea`) on helios08 as a spike — validating
+image is **built from HEAD** (`ccde7ea`) on the deployment host as a spike — validating
 the exact path a future RC takes — replacing the fetch of the CI merge
 image (same commit). §1.0, §1.1, §1.3, §1.4.3, §2 and §7.1 were updated;
 node/pnpm moved from optional to required preflight. The release decision
@@ -323,7 +323,7 @@ owner-browser claims by design (the runbook pre-checks, the owner attests).
    owner's head-build decision (2026-12-14): *"Per in-session direction
    (2026-12-14): RCs are blocked on pending issues, so #310's flip evidence
    is produced by a head-build spike — the console image is built from main
-   HEAD (`ccde7ea`, containing PR #308) on helios08, validating the exact
+   HEAD (`ccde7ea`, containing PR #308) on the deployment host, validating the exact
    path a future RC takes. Cutting the formal release remains a separate
    owner action once the pre-RC issues land. AC-1 is closed as 'flip proven
    by a head-build spike; formal release pending.'"*
