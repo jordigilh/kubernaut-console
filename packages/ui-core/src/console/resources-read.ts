@@ -27,6 +27,7 @@
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
+import { validRouteParameter } from "./routes";
 
 export const MANAGED_RESOURCES_PATH = "/api/v1/console/inventory/managed-resources";
 
@@ -129,11 +130,18 @@ function wireScope(value: unknown): ManagedScopeRecord | null {
  * `cluster_id` — the hub has no name. An empty value maps to
  * `clusterId: undefined` (hub record); a non-empty value is a fleet cluster
  * name. An absent or non-string value is not this contract and fails closed.
+ *
+ * #337 identity gate: a served id that cannot compose its own detail route
+ * segment ("." / ".." — the values formatConsoleRoute throws on) fails the
+ * row closed, mirroring executions-read's wireRow; the list/detail callers
+ * map the null to the whole-read unavailable state, never a silent row drop.
+ * Exact-match on the raw id (the formatter's own test): a padded " .."
+ * encodes to one literal segment, round-trips, and stays addressable.
  */
 export function wireResource(item: unknown): ManagedResourceRecord | null {
   if (!isRecord(item)) return null;
   const { id, cluster_id, group, version, kind, name, namespace, scope } = item;
-  if (typeof id !== "string" || id.trim() === "") return null;
+  if (typeof id !== "string" || id.trim() === "" || !validRouteParameter(id)) return null;
   if (typeof cluster_id !== "string") return null;
   const clusterId = cluster_id.trim() === "" ? undefined : cluster_id;
   if (typeof group !== "string" || typeof version !== "string" || typeof kind !== "string" || typeof name !== "string") return null;

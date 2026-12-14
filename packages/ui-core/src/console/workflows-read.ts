@@ -12,6 +12,7 @@
 // and one deadline across token acquisition and the read.
 
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
+import { validRouteParameter } from "./routes";
 
 export interface WorkflowActionType {
   name: string;
@@ -90,7 +91,12 @@ const CONTRACT_MISMATCH = "The workflow catalog response did not match the expec
 function isRecord(value: unknown): value is WorkflowRecord {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
-  return typeof record.id === "string" && record.id !== ""
+  // #337 identity gate: an id that cannot compose a workflows.detail route
+  // segment ("." / ".." — the values formatConsoleRoute throws on) fails the
+  // row closed; sanitizeRecord's null maps to the whole-read unavailable
+  // state (list and detail), never a silent row drop. Exact-match on the raw
+  // id, mirroring executions-read's wireRow and the audit event gate.
+  return typeof record.id === "string" && validRouteParameter(record.id)
     && typeof record.version === "string" && record.version !== ""
     && typeof record.name === "string" && record.name !== "";
 }

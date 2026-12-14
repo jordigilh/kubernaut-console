@@ -3,7 +3,7 @@
 // Data/functions only — no components — so component files can share this
 // without breaking fast refresh (same pattern as screen-content.ts).
 
-import { formatConsoleRoute } from "./routes";
+import { formatConsoleRoute, validRouteParameter } from "./routes";
 import type { FixtureScopeScreen } from "./fixture-scope";
 
 /**
@@ -15,7 +15,16 @@ import type { FixtureScopeScreen } from "./fixture-scope";
  */
 export function clustersRouteFor(target: FixtureScopeScreen): string | null {
   if (target.screen === "clusters.list") return formatConsoleRoute("clusters.list");
-  if (target.screen === "clusters.detail") return formatConsoleRoute("clusters.detail", { clusterId: target.cluster });
+  if (target.screen === "clusters.detail") {
+    // #337 gate: a cluster id that cannot compose a route segment ("." /
+    // ".." — the values formatConsoleRoute throws on) is treated as an
+    // unmapped target: the navigator warns and stays put, the same closed
+    // fail-closed semantics as any other unmapped target, instead of
+    // throwing on a host-composed or served id.
+    const cluster = target.cluster;
+    if (!validRouteParameter(cluster)) return null;
+    return formatConsoleRoute("clusters.detail", { clusterId: cluster });
+  }
   if (target.screen === "resources.list") {
     // A blank cluster filter would format to an unfiltered (widened)
     // destination; treat it as unmapped so it warns and stays put.

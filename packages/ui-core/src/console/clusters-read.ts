@@ -22,6 +22,7 @@ import type { FetchFn } from "../providers/config";
 import type { ScopeCluster, ScopeFixtureData } from "./scope-fixtures";
 import type { ReadStatus } from "./foundation";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
+import { validRouteParameter } from "./routes";
 
 export const CLUSTERS_LIST_PATH = "/api/v1/console/clusters";
 
@@ -52,7 +53,12 @@ function wireCluster(item: unknown, source: string): ScopeCluster | null {
   if (!isRecord(item)) return null;
   const id = item.cluster_id;
   const classification = item.classification;
-  if (typeof id !== "string" || id.trim() === "") return null;
+  // #337 identity gate: a served cluster id that cannot compose a
+  // clusters.detail route segment ("." / ".." — the values formatConsoleRoute
+  // throws on, reached through clustersRouteFor on the detail button) fails
+  // the row closed, mirroring executions-read's wireRow; the callers map the
+  // null to the whole-read unavailable state, never a silent row drop.
+  if (typeof id !== "string" || id.trim() === "" || !validRouteParameter(id)) return null;
   // classification is nullable by contract; null stays absent, never coerced.
   if (classification !== null && classification !== undefined && typeof classification !== "string") return null;
   return { id, sourceScope: source, classification: classification ?? undefined };

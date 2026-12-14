@@ -186,6 +186,25 @@ export function formatConsoleRoute(
   return queryString ? `${path}?${queryString}` : path;
 }
 
+/**
+ * True for a path-parameter value formatConsoleRoute can compose into an
+ * addressable route segment: the throw set expressible for a string value —
+ * empty and the "." / ".." dot segments the browser normalizes away
+ * (#112/#331); the formatter's undefined arm is prevented by the
+ * string-typed callers.
+ *
+ * The adapter row gates and screen link gates share this predicate so a
+ * served or host-composed reference the formatter would throw on fails
+ * closed before it can crash a render (the #334/#337 dot-segment family),
+ * exactly the way validAuditEventReference does for audit event ids.
+ * Exact-match on the raw value, mirroring the formatter: a padded value
+ * like " .." encodes to one literal segment and round-trips honestly, so
+ * it stays addressable.
+ */
+export function validRouteParameter(value: string): boolean {
+  return value !== "" && value !== "." && value !== "..";
+}
+
 /** Section-level navigation destination for each sidebar entry. */
 export const sectionScreens: Readonly<Record<NavigationId, ScreenId>> = {
   approvals: "approvals.inbox",

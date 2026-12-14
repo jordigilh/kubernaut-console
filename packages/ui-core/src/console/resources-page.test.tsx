@@ -346,3 +346,34 @@ describe("UT-CONSOLE-172-022: detail navigation and read-only surface", () => {
     expect(screen.queryByText("stale-bleed")).not.toBeInTheDocument();
   });
 });
+
+describe("UT-CONSOLE-337-005: a malformed resource id keeps the list honest (crash safety / #337; ASVS V5)", () => {
+  it("a host-composed row with a dot-segment id renders its fields but omits the Open resource link", async () => {
+    // formatConsoleRoute throws on "." / ".." resource ids. The adapter
+    // already fails such rows closed whole-read; this screen-level gate
+    // guards the host-composed readResources prop seam the adapter cannot
+    // see (audit-screen's #334 precedent): fields render, the affordance is
+    // omitted exactly when the /resources/:resourceId address is not
+    // honestly composable, and addressable siblings keep their links.
+    const readResources = vi.fn().mockResolvedValue(readyList({
+      data: {
+        kind: "list",
+        // The full predicate at the seam: a dot-segment id and an empty id
+        // (the formatter's other throw arm) both omit the link.
+        resources: [listRecord("res-1", "api"), listRecord("..", "worker"), listRecord("", "orphan")],
+        observedAt: "2026-12-02T12:00:00Z",
+        freshness: { state: "fresh", asOf: "2026-12-02T12:00:00Z" },
+        completeness: "complete",
+      },
+    }));
+    renderPage("/resources", { readResources });
+    await waitFor(() => expect(screen.getByText(/Resource ID: \.\./)).toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: "Open resource worker" })).toBeNull();
+    // Anchor the empty-id row's render before asserting its omitted link, so
+    // the omission is verified rather than passing vacuously.
+    expect(screen.getByText("orphan")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open resource orphan" })).toBeNull();
+    // Resources with honestly addressable ids keep their links.
+    expect(screen.getByRole("link", { name: "Open resource api" })).toBeInTheDocument();
+  });
+});

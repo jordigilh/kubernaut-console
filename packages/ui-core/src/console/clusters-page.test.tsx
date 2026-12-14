@@ -148,6 +148,23 @@ describe("UT-CONSOLE-112-063: closed fail-closed navigation mapping", () => {
     expect(clustersRouteFor({ screen: "resources.list", cluster: "cluster-fixture-a" })).toBe("/resources?cluster=cluster-fixture-a");
   });
 
+  it("UT-CONSOLE-337-008 treats a cluster id a route cannot compose as unmapped: warns and stays put (#337 identity gate; ASVS V5)", () => {
+    // formatConsoleRoute throws on "." / ".." cluster ids; the closed
+    // mapping routes them through its own unmapped-target semantics (warn
+    // and stay put) instead of throwing on a served or host-composed id the
+    // wireCluster gate cannot see (fixture data, host props).
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const navigate = vi.fn();
+    const onNavigate = clustersNavigator(navigate);
+    for (const id of [".", ".."]) {
+      onNavigate({ screen: "clusters.detail", cluster: id });
+      expect(clustersRouteFor({ screen: "clusters.detail", cluster: id })).toBeNull();
+    }
+    expect(navigate).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    warnSpy.mockRestore();
+  });
+
   it("does not remount when the access prop changes identity but not content", () => {
     const { container, rerender } = render(<ClustersPage route={parseConsoleRoute("/clusters")!} topology="fleet" access={["clusters", "resources"]} navigate={() => {}} />);
     const first = container.querySelector(".kn-scope-visual");

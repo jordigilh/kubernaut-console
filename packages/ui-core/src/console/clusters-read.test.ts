@@ -351,3 +351,36 @@ describe("UT-CONSOLE-313-BUDGET: whole-call deadline covers the error-body read"
     expect(outcome.message).toBe("Fleet registry read timed out.");
   });
 });
+
+describe("UT-CONSOLE-337-004: adapter fails closed on a cluster id a route cannot address (#337 identity gate; AC-6 fail-closed, ASVS V5)", () => {
+  it("fails a served cluster whose id is a dot segment closed as a whole-read unavailable, mirroring the executions row gate", async () => {
+    // Sweep finding (#337): the registry page composes served cluster ids
+    // into clusters.detail through clustersRouteFor, so a "." / ".."
+    // cluster_id would otherwise throw at the format call. The adapter row
+    // gate fails it closed whole-read — never a silent row drop (AC-6);
+    // the detail record fails the same row closed as the honest missing.
+    for (const id of [".", ".."]) {
+      const fetchFn = vi.fn().mockResolvedValue(ok({ ...listEnvelope, items: [{ cluster_id: id }] }));
+      const result = await readFleetClusters({ kind: "list" }, { fetchFn });
+      expect(result.status).toBe("unavailable");
+      expect(result.data).toBeUndefined();
+    }
+    const detailFn = vi.fn().mockResolvedValue(ok({ ...detailEnvelope, cluster: { ...detailEnvelope.cluster, cluster_id: ".." } }));
+    const detail = await readFleetClusters({ kind: "detail", clusterId: ".." }, { fetchFn: detailFn });
+    // Pinned pre-existing cluster-detail semantics: any malformed detail
+    // body (not only a dot id) maps to the honest missing — "Cluster not
+    // found or out of scope." — so this arm intentionally differs from the
+    // resources/workflows detail arms (unavailable). The requested
+    // reference is withheld either way; the list arm carries the
+    // whole-read unavailable the contract requires.
+    expect(detail.status).toBe("missing");
+    expect(detail.data).toBeUndefined();
+  });
+
+  it("one malformed dot-segment id withholds the whole page including its valid siblings (never a silent subset)", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(ok({ ...listEnvelope, items: [...listEnvelope.items, { cluster_id: ".." }] }));
+    const result = await readFleetClusters({ kind: "list" }, { fetchFn });
+    expect(result.status).toBe("unavailable");
+    expect(result.data).toBeUndefined();
+  });
+});
