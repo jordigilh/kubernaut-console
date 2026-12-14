@@ -19,6 +19,7 @@
 // decisions.
 
 import { useId, useState } from "react";
+import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
@@ -139,9 +140,18 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
                   {group.events.map((event) => (
                     <li key={event.id}>
                       <AuditEventFields event={event} />
-                      <a href={formatConsoleRoute("audit.event", { eventId: event.id }, route.query)}>
-                        Open event {event.id}
-                      </a>
+                      {/* The #334 gate: an event whose id cannot compose a
+                       * route segment (dot segments and the empty string —
+                       * the values formatConsoleRoute throws on) keeps its
+                       * fields but renders no affordance; the link renders
+                       * exactly when the /audit/events/:eventId address the
+                       * resolution would match is honestly addressable.
+                       * Omission follows the no-nearest-match precedent. */}
+                      {validAuditEventReference(event.id) ? (
+                        <a href={formatConsoleRoute("audit.event", { eventId: event.id }, route.query)}>
+                          Open event {event.id}
+                        </a>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
