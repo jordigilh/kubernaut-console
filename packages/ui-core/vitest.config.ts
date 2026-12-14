@@ -35,9 +35,11 @@ export default defineConfig({
         // (ChatContainer, ApprovalReviewPage, KubernautChat) stay
         // advisory per audit round 2.
         //
-        // Branch-cushion budgeting note (#314, refreshed at the #338 head):
-        // package branches measured 90.23% (8183/9069) — a ~20-branch
-        // cushion over this floor (8183 covered vs 8163 required), down
+        // Branch-cushion budgeting note (#314; measured at the #338 head,
+        // re-verified unchanged at the #314 branch head): package branches
+        // measured 90.23% (8183/9069) against this 90% floor — a ~20-branch
+        // cushion (vitest gates the ratio covered/total ≥ 90%, i.e. 8162.1
+        // required, so ~20 more uncovered branches tip the gate), down
         // from the ~59-branch cushion #199 recorded at PR #311 (90.74%,
         // 7271/8013): the measured corpus grew ~1050 branches since
         // without the cushion following it. The floor is a ratchet —
