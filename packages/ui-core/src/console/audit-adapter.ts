@@ -85,6 +85,29 @@ const STATE_MAP: Record<string, AuditListRead["status"]> = {
 const string = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
 const optionalString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
+/**
+ * True for an event reference that composes into the /audit/events/:eventId
+ * route segment. The lifecycle read carries no other event-id grammar (the
+ * audit-event resolution is exact string matching), so the identity gate for
+ * route composition is the formatter's own: the values formatConsoleRoute
+ * throws on — "", "." and ".." — are exactly the values a route cannot
+ * honestly address (the #112/#331 dot-segment crash family; #334).
+ *
+ * Explicit contract: mapEvent throws on a failing id and mapPage maps that
+ * to the WHOLE-PAGE unavailable ("malformed event") — a row drop, never an
+ * option — so one unaddressable event withholds the entire page's records
+ * (AC-6 fail-closed), exactly the whole-read row validation the same
+ * codebase decided for executions-read's wireRow. The paged event
+ * resolution in audit-live consumes the same read and therefore propagates
+ * that honest unavailable state; it can never silently skip the malformed
+ * event and later report a "missing" that was really a malformed read.
+ * Screens additionally gate the "Open event" link on this predicate so a
+ * host-composed read cannot crash the render either.
+ */
+export function validAuditEventReference(id: string): boolean {
+  return id !== "" && id !== "." && id !== "..";
+}
+
 function unavailable(message: string): AuditLifecyclePageRead {
   return { status: "unavailable", message };
 }
@@ -95,7 +118,7 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   const time = string(api.time);
   const action = string(api.action);
   const outcome = string(api.outcome);
-  if (!id || !time || !action || !outcome) throw new Error("malformed event");
+  if (!id || !validAuditEventReference(id) || !time || !action || !outcome) throw new Error("malformed event");
   // Frozen contract: actor.kind "human" ⟺ actor_type=user and actor.name IS
   // the acting user identity. acting_user is payload lineage (acting_user/
   // created_by/delegated_user) and is additionally set for service actors

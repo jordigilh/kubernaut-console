@@ -46,6 +46,7 @@ import {
 } from "../components/chat-surface";
 import {
   INVESTIGATIONS_UPSTREAM_ISSUE,
+  validCaseReference,
   type InvestigationCaseRead,
   type InvestigationCaseRow,
   type InvestigationListRead,
@@ -314,6 +315,18 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
   const currentWorkspace = isWorkspaceState(current) ? current : null;
   const state = readState(currentList?.read ?? currentCase?.read ?? currentWorkspace?.read ?? null);
   const onRetry = state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
+  // The #112 ruling sends dot-segment reference VALUES to the screen (they
+  // fail closed at the record level); the route FORMATTER throws on them
+  // (routes.ts rejects "." / ".."). The screen must never throw on a
+  // malformed reference — readWorkspace already fails it closed as missing,
+  // and the Back-to-case link is omitted when the same validity gate
+  // (validCaseReference, the predicate readWorkspace uses) rejects it. The
+  // reads trim a reference before that gate, so the link keys on the trimmed
+  // id and renders exactly when the destination read would be attempted; the
+  // formatter's other throw sites cannot occur for a parsed route parameter,
+  // which is always a non-empty string (#331 pattern, #334).
+  const workspaceCaseId = rrId?.trim();
+  const workspaceBackHref = workspaceCaseId !== undefined && validCaseReference(workspaceCaseId) ? caseRoute(workspaceCaseId) : undefined;
 
   const loadMore = async () => {
     if (!readInvestigations || currentList === null) return;
@@ -395,18 +408,24 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
           </a>
         </p>
       )}
-      {isWorkspace && rrId && (
+      {isWorkspace && workspaceBackHref !== undefined && (
+        // Computed above from the SAME validity gate readWorkspace fails the
+        // reference closed as missing on (keyed on the trimmed id, the read's
+        // own reference semantics): the link renders exactly when the
+        // destination read would be attempted, so the formatter never sees a
+        // value it throws on (the #112 ruling delivers dot-segment VALUES to
+        // this screen; omission follows the no-nearest-match precedent).
         <p>
           <a
-            href={caseRoute(rrId)}
+            href={workspaceBackHref}
             onClick={(event) => {
               if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
                 event.preventDefault();
-                navigate(caseRoute(rrId));
+                navigate(workspaceBackHref);
               }
             }}
           >
-            Back to case {rrId}
+            Back to case {workspaceCaseId}
           </a>
         </p>
       )}
@@ -444,7 +463,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
                         <td><span className="kn-inv-phase"><PhaseValue phase={row.phase} /></span></td>
                         <td>
                           <div className="kn-inv-actions">
-                            <button type="button" onClick={() => navigate(caseRoute(row.id))}>Open case {row.id}</button>
+                            <CaseOpenButton row={row} navigate={navigate} />
                           </div>
                         </td>
                       </tr>
@@ -521,6 +540,21 @@ function CaseView({ record, caseRead, workspace, navigate }: {
   );
 }
 
+/** The shared #334 exact-identity gate, the twin of the overview screen's
+ * AttentionLink: a case id outside the remediation-case identifier shape —
+ * including a dot-segment value the route formatter throws on, which wireRow
+ * does not reject — renders no affordance rather than a route to some other
+ * record. The read's reference semantics decide: readCase trims before the
+ * same validCaseReference gate (a padded id the read would still resolve is
+ * addressed by its trimmed form), so the gate and the formatted route both
+ * key on the trimmed id.
+ */
+function CaseOpenButton({ row, navigate }: { row: InvestigationCaseRow; navigate: (path: string) => void }) {
+  const caseId = row.id.trim();
+  if (!validCaseReference(caseId)) return null;
+  return <button type="button" onClick={() => navigate(caseRoute(caseId))}>Open case {caseId}</button>;
+}
+
 function WorkspaceRelationship({ caseId, workspace, caseStatus, navigate }: {
   caseId: string;
   workspace: InvestigationWorkspaceRead | null;
@@ -536,6 +570,11 @@ function WorkspaceRelationship({ caseId, workspace, caseStatus, navigate }: {
         <p role="note" className="kn-inv-workspace">
           Verified existing workspace: {workspace.workspace.sessionName}
           {workspace.workspace.phase ? ` (${workspace.workspace.phase})` : ""}.
+          {/* record.id is provably a valid case reference here: readCase fails
+           * any reference validCaseReference rejects closed as missing (so no
+           * record exists for it), and wireRecord binds the record's id to the
+           * requested one exactly — the formatter never sees a dot segment
+           * (the #334 sweep note). */}
           <button type="button" onClick={() => navigate(workspaceRoute(caseId))}>Open existing workspace {caseId}</button>
         </p>
       );

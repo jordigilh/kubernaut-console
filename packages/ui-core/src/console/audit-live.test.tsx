@@ -134,6 +134,19 @@ describe("UT-CONSOLE-114-LIVE4: live audit event detail container", () => {
     expect(screen.queryByText(/not among the records/)).not.toBeInTheDocument();
   });
 
+  it("propagates a malformed-event page as unavailable instead of converting it to missing (no silent drop)", async () => {
+    // #334 whole-page contract: a lifecycle page carrying one dot-segment
+    // event id fails the whole read closed as unavailable; the detail
+    // resolution surfaces that honest state — it can neither serve the
+    // valid sibling event (withheld with the page) nor misreport "missing"
+    // for what was really a malformed read.
+    const adapter = adapterWith(async () => ({ status: "unavailable" as const, message: "The audit lifecycle read returned a malformed event." }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-1", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/The audit lifecycle read returned a malformed event/)).toBeVisible());
+    expect(screen.queryByText(/not among the records/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Actor: operator-b/)).not.toBeInTheDocument();
+  });
+
   it("fails closed when the supplied case filter does not match the resolved case (detail)", async () => {
     const adapter = adapterWith(async () => page());
     render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-1", "?correlation=corr-1&case=case-other")!} adapter={adapter} />);
