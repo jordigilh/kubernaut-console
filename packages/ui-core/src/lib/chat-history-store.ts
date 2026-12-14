@@ -199,6 +199,14 @@ export interface RestoredChatHistory {
   interruptedAtSave: boolean;
   /** rrIds present only in restored (not live-observed) content — D10. */
   restoredRrIds: Set<string>;
+  /**
+   * #340 M-6: rr_ids whose investigation had a cancellation REQUESTED on
+   * page abandonment (kubernaut#2370 contract; best-effort delivery, server
+   * is the source of truth). Presentation honesty only — a restored
+   * transcript carrying one of these renders the cancellation-request
+   * notice and never attempts the session_replay handback for it.
+   */
+  abandonmentCancelledRrIds: string[];
 }
 
 interface StoredSnapshot {
@@ -209,6 +217,10 @@ interface StoredSnapshot {
   draft: string;
   phase: ChatMessage["phase"] | null;
   interruptedAtSave: boolean;
+  /** Optional since #340; malformed content is ignored, never fatal (a
+   * tampered marker must not destroy an otherwise valid transcript — it can
+   * only influence one notice sentence). */
+  abandonmentCancelledRrIds?: readonly string[];
 }
 
 /** Fields persisted per message — the exhaustive D7 allowlist. */
@@ -500,11 +512,30 @@ export interface ChatHistorySaveInput {
   messages: ChatMessage[];
   draft: string;
   phase: ChatMessage["phase"] | undefined;
+  /**
+   * #340 M-6: the abandonment-cancellation record. `undefined` carries
+   * forward the record currently stored for the SAME conversation (the
+   * #167 automatic saves omit it); an explicit array — even empty — sets
+   * or clears it, so a cleared conversation keeps its fresh start.
+   */
+  abandonmentCancelledRrIds?: readonly string[];
 }
 
 export interface ChatHistoryStore {
   load(): RestoredChatHistory | null;
   save(input: ChatHistorySaveInput): boolean;
+  /**
+   * #340 M-6: records that rr_id's investigation had a cancellation
+   * requested on abandonment, appending `abandonmentCancelledRrIds` to the
+   * currently stored snapshot. Called from the unload handler (after the
+   * draft-flush save when that ran first), so it re-reads the store's own storage,
+   * refuses when closed or tombstoned, bounds the serialized size, and
+   * refreshes savedAt — the same write discipline as save() (one exception:
+   * a storage-denial or unparsable read returns false WITHOUT degrade(),
+   * because the unload context cannot usefully notify and the next live
+   * save()/load() degrades). Best-effort: returns false without throwing.
+   */
+  recordAbandonmentCancelled(rrId: string): boolean;
   /** False when storage denied the removal (callers must not report a
    * successful reset). */
   clearConversationSnapshot(): boolean;
@@ -531,6 +562,33 @@ export function createChatHistoryStore(options: {
     if (!degradedNotified) {
       degradedNotified = true;
       onDegrade?.();
+    }
+  };
+
+  /**
+   * #340 M-6 carry-forward read for save(): the abandonment-cancellation
+   * record stored for THIS conversation, or undefined when there is nothing
+   * to carry (absent snapshot, oversized/unparsable raw, foreign
+   * conversationId, empty or malformed record). Best-effort by design: it
+   * must never throw, degrade, or fail the save that called it.
+   */
+  const carriedAbandonmentCancelledRrIds = (conversationId: string): readonly string[] | undefined => {
+    try {
+      const raw = storage.getItem(keys.snapshot);
+      if (raw === null) return undefined;
+      if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) return undefined;
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+      const snapshot = parsed as StoredSnapshot;
+      // Same-conversation guard: a failed clear (denied removal) or a second
+      // tab's snapshot must not bleed a marker into this conversation's save.
+      if (snapshot.version !== CHAT_HISTORY_VERSION || snapshot.conversationId !== conversationId) return undefined;
+      const wire = snapshot.abandonmentCancelledRrIds;
+      if (!Array.isArray(wire)) return undefined;
+      const ids = wire.filter((id): id is string => typeof id === "string");
+      return ids.length > 0 ? ids : undefined;
+    } catch {
+      return undefined;
     }
   };
 
@@ -609,6 +667,12 @@ export function createChatHistoryStore(options: {
       if (message.rrId) restoredRrIds.add(message.rrId);
       if (message.rca?.rrId) restoredRrIds.add(message.rca.rrId);
     }
+    // #340 M-6: the abandonment-cancellation record. Malformed content is
+    // ignored (never fatal — see StoredSnapshot.abandonmentCancelledRrIds).
+    const cancelledWire = snapshot.abandonmentCancelledRrIds;
+    const abandonmentCancelledRrIds = Array.isArray(cancelledWire)
+      ? cancelledWire.filter((id): id is string => typeof id === "string")
+      : [];
     return {
       conversationId: snapshot.conversationId,
       messages: projected,
@@ -616,6 +680,7 @@ export function createChatHistoryStore(options: {
       phase: snapshot.phase ?? undefined,
       interruptedAtSave: snapshot.interruptedAtSave,
       restoredRrIds,
+      abandonmentCancelledRrIds,
     };
   };
 
@@ -628,6 +693,19 @@ export function createChatHistoryStore(options: {
     const interruptedAtSave = input.messages.some((m) => m.isStreaming === true);
     let messages = input.messages.slice(-CHAT_HISTORY_MAX_MESSAGES).map(toSnapshotMessage);
     let draft = input.draft;
+    // #340 M-6 (CodeRabbit final pass): the #167 automatic saves
+    // (useChatWithSession's message-change effect) omit the marker, so an
+    // OMITTED input carries forward the currently stored record — but only
+    // for the SAME conversation, and best-effort: an absent, unparsable,
+    // oversized, or foreign-conversation stored value preserves nothing and
+    // never fails or degrades the save. An EXPLICIT array (even empty) sets
+    // or clears the record, which is how a cleared conversation keeps its
+    // fresh start. Resolved ONCE here so the size-cap re-serialization
+    // loops below serialize a stable field.
+    let abandonmentCancelledRrIds: readonly string[] | undefined = input.abandonmentCancelledRrIds;
+    if (abandonmentCancelledRrIds === undefined) {
+      abandonmentCancelledRrIds = carriedAbandonmentCancelledRrIds(input.conversationId);
+    }
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
       conversationId: input.conversationId,
@@ -636,6 +714,9 @@ export function createChatHistoryStore(options: {
       draft,
       phase: input.phase ?? null,
       interruptedAtSave,
+      ...(abandonmentCancelledRrIds && abandonmentCancelledRrIds.length > 0
+        ? { abandonmentCancelledRrIds }
+        : {}),
     } satisfies StoredSnapshot);
     try {
       let serialized = serialize();
@@ -686,6 +767,53 @@ export function createChatHistoryStore(options: {
     }
   };
 
+  const recordAbandonmentCancelled = (rrId: string): boolean => {
+    if (closed || !rrId) return false;
+    if (hasChatHistoryTombstone(storage, keys.snapshot)) {
+      closed = true;
+      return false;
+    }
+    try {
+      const raw = storage.getItem(keys.snapshot);
+      if (raw === null) return false; // nothing to record against
+      // Same oversized-raw guard as load(): a tampered multi-megabyte entry
+      // under this key must not be parsed and re-serialized synchronously
+      // inside the unload handler.
+      if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) {
+        degrade();
+        return false;
+      }
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+      const snapshot = parsed as StoredSnapshot & { abandonmentCancelledRrIds?: unknown };
+      // Minimal identity guard: only the store's own shape is amended.
+      if (snapshot.version !== CHAT_HISTORY_VERSION || typeof snapshot.conversationId !== "string") return false;
+      const existing = Array.isArray(snapshot.abandonmentCancelledRrIds)
+        ? snapshot.abandonmentCancelledRrIds.filter((id): id is string => typeof id === "string")
+        : [];
+      if (existing.includes(rrId)) return true;
+      snapshot.abandonmentCancelledRrIds = [...existing, rrId];
+      // The record counts as a save: refresh savedAt so the marker cannot
+      // ride an expiring timestamp, and bound the serialized size.
+      snapshot.savedAt = now();
+      const serialized = JSON.stringify(parsed);
+      if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES) {
+        degrade();
+        return false;
+      }
+      storage.setItem(keys.snapshot, serialized);
+      // Post-write fence re-check, same as save().
+      if (hasChatHistoryTombstone(storage, keys.snapshot)) {
+        try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
+        closed = true;
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   /** Deletes the conversation snapshot; false when storage denied the
    * removal (the caller must not report a successful reset). */
   const clearConversationSnapshot = (): boolean => {
@@ -702,6 +830,7 @@ export function createChatHistoryStore(options: {
   return {
     load,
     save,
+    recordAbandonmentCancelled,
     clearConversationSnapshot,
     close() { closed = true; },
     reopen() { closed = false; },
