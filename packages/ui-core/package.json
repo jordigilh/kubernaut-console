@@ -29,7 +29,8 @@
     "test:watch": "vitest",
     "lint": "eslint .",
     "gen:oas": "node ../../scripts/gen-oas.mjs",
-    "verify:oas": "node ../../scripts/verify-oas.mjs"
+    "verify:oas": "node ../../scripts/verify-oas.mjs",
+    "verify:declarations": "tsc -p typecheck-dist"
   },
   "dependencies": {
     "@patternfly/chatbot": "^6.9.0",

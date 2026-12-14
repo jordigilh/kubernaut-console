@@ -51,18 +51,19 @@ import {
   type InvestigationCaseRow,
   type InvestigationListRead,
   type InvestigationWorkspaceRead,
+  type InvestigationsReadService,
 } from "./investigations-read";
 import type { ReadStatus } from "./foundation";
 
 /** The only valid fixture scope; any other value renders missing (fail closed). */
 const INVESTIGATIONS_FALLBACK_SCOPE = "fixture-scope-a";
 
-export interface InvestigationsReadService {
-  /** Referentially stable live reads; a changed identity refetches. */
-  readList: (request?: { cursor?: string }) => Promise<InvestigationListRead>;
-  readCase: (rrId: string) => Promise<InvestigationCaseRead>;
-  readWorkspace: (rrId: string) => Promise<InvestigationWorkspaceRead>;
-}
+// Re-exported for existing import sites — the public entry (index.ts
+// re-exports the service type from here) and the auth fence
+// (lib/investigations-auth-fence.ts), plus screen-renderers and tests.
+// The declaration itself lives next to its factory in
+// investigations-read.ts (console#318).
+export type { InvestigationsReadService };
 
 export interface InvestigationsPageProps {
   route: ConsoleRoute;

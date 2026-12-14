@@ -671,12 +671,22 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
   return { readList, readCase, readWorkspace };
 }
 
-/** Host wiring: the adapter's reads as the page's read service. */
-export function createInvestigationsReadService(options: InvestigationsReadFactoryOptions): {
+/**
+ * The host-facing read service for the /investigations screens and the
+ * Overview recorded-work tile (#171, kubernaut#2763). Declared here — next
+ * to {@link createInvestigationsReadService}, whose return type it is — so
+ * strict consumers of the published declarations resolve it from this
+ * module (console#318).
+ */
+export interface InvestigationsReadService {
+  /** Referentially stable live reads; a changed identity refetches. */
   readList: (request?: { cursor?: string }) => Promise<InvestigationListRead>;
   readCase: (rrId: string) => Promise<InvestigationCaseRead>;
   readWorkspace: (rrId: string) => Promise<InvestigationWorkspaceRead>;
-} {
+}
+
+/** Host wiring: the adapter's reads as the page's read service. */
+export function createInvestigationsReadService(options: InvestigationsReadFactoryOptions): InvestigationsReadService {
   const read = createInvestigationsRead(options);
   return { readList: read.readList, readCase: read.readCase, readWorkspace: read.readWorkspace };
 }
