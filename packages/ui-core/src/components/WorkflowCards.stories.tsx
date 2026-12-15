@@ -52,6 +52,13 @@ export const LongName: Story = {
         description: "Long-name fixture for the overflow guard.",
         recommended: true,
       },
+      {
+        workflowId: "long-unbreakable-ruled-out",
+        name: UNBREAKABLE_NAME,
+        description: "Same id on the ruled-out path, whose toggle is the tighter container.",
+        recommended: false,
+        ruledOutReason: "Causes service interruption in production environment",
+      },
     ],
   },
 };

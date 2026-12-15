@@ -224,12 +224,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standalone Helm chart (`chart/`) — redundant with, and had drifted from, kubernaut-operator's and kubernaut's own chart's console deployment (#62). Production deploys use one of those two paths instead; see `docs/deployment.md`.
 
 ### Fixed
+- Approval decisions forward the server-issued reviewed-content `review_token` verbatim; a missing binding is never sent and a stale/missing-token denial now surfaces as a required re-read instead of an unresolved decision (kubernaut#2760, #2783)
 - Crash fallback styles moved to `styles/error-boundary.css` so the public `@kubernaut/ui-core/styles` entry and the documented `console-foundation.css` entry both reach them (#271 review)
 - Crash fallback paints its themed surface, restores the app font and stays in flow inside the shell instead of a `100dvh` overflow (#271 review)
 - Verification countdown, `aria-valuenow` and progress width clamp to their declared range under backward clock skew (#271 review)
 - Approval and escalation reason fields and the composer carry a 3:1 input border in both themes (`--kn-chat-input-border`) instead of the 1.19:1/1.75:1 frame border (#271 review)
 - Long unbreakable workflow names wrap inside the card title instead of overflowing (#271 review)
-- Chat surfaces declare the `border-box` model the stylesheet assumes, so Storybook and bare embedders match production geometry (#271 review)
+- Chat surfaces declare the `border-box` model the stylesheet assumes, so Storybook and bare embedders match production geometry — embedder buttons render 36px instead of 50px, which is what production already did (#271 review)
 - Investigation timer not clearing on new session start
 - Phase indicator regression from stale status stream data
 - Status stream reconnection flashing before initial connection

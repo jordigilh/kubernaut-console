@@ -38,12 +38,47 @@ for (const colorScheme of ["light", "dark"] as const) {
 test("in-shell crash fallback stays inside its slot and keeps the shell", async ({ page }) => {
   // Production mounts the boundary inside .kn-console-route (ConsoleApp.tsx),
   // so the fallback replaces a slot, not the window. The 100dvh surface above
-  // must be reset here or the chat slot overflows its calc(100vh - 4.75rem)
-  // box. The header assertion also proves the boundary sits INSIDE the shell:
-  // a boundary wrapping ConsoleShell would have unmounted it.
+  // must be reset here or the shell layout scrolls the page. The header
+  // assertion also proves the boundary sits INSIDE the shell: a boundary
+  // wrapping ConsoleShell would have unmounted it.
   await page.goto("/e2e/console-foundation/fixture.html?view=crash&inShell=1");
   await expect(page.getByRole("heading", { name: /something went wrong/i })).toBeVisible();
   await expect(page.locator(".kn-foundation-header")).toBeVisible();
   await expect(page.locator(".kn-error-boundary")).toHaveCSS("min-height", "0px");
   await expect(page.locator(".kn-error-boundary")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  // The regression F7 measured: header 4.75rem + main padding + 100dvh put
+  // ~124px of scroll into the shell slot, where production crashes actually
+  // render. min-height alone does not prove the page is not scrolling.
+  const scroll = await page.evaluate(
+    () => document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  );
+  expect(scroll).toBeLessThanOrEqual(1);
+});
+
+test("in-shell crash fallback follows the shell's explicit theme", async ({ page }) => {
+  // F3 claims per-theme palettes; the shell's data-theme must win over the OS
+  // preference. The heading colour alone is not the oracle: `--knb-text` is
+  // `var(--kn-text, ...)`, so it inherits the shell's value either way. Only
+  // `color-scheme` distinguishes the override block from the media query, so
+  // both are asserted. OS light is emulated so a dark result can only come
+  // from the `[data-theme="dark"]` override.
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/e2e/console-foundation/fixture.html?view=crash&inShell=1&theme=dark");
+  const boundary = page.locator(".kn-error-boundary");
+  await expect(page.locator(".kn-error-boundary h2")).toBeVisible();
+  await expect(page.locator(".kn-error-boundary h2")).toHaveCSS("color", "rgb(232, 240, 249)");
+  await expect(boundary).toHaveCSS("color-scheme", "dark");
+  await expect(boundary).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});
+
+test("in-shell crash fallback ignores an OS dark preference under the light shell", async ({ page }) => {
+  // The mirror direction: with the OS in dark, only the `[data-theme="light"]`
+  // override can produce the light ink and scheme, so this arm fails if that
+  // block is dropped.
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/e2e/console-foundation/fixture.html?view=crash&inShell=1&theme=light");
+  const boundary = page.locator(".kn-error-boundary");
+  await expect(page.locator(".kn-error-boundary h2")).toBeVisible();
+  await expect(page.locator(".kn-error-boundary h2")).toHaveCSS("color", "rgb(23, 43, 58)");
+  await expect(boundary).toHaveCSS("color-scheme", "light");
 });

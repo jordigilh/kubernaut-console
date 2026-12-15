@@ -103,10 +103,16 @@ for (const { story, name } of COMPONENTS) {
 // the pixels), so this measures the layout instead. It runs only for the
 // long-name story: the title row in the other stories is short by design, and
 // `.kn-params` is deliberately `overflow-x: auto`.
-test("visual: WorkflowCards-long-name keeps the title row inside the card", async ({ page }) => {
+test("visual: WorkflowCards-long-name keeps the title rows inside the card", async ({ page }) => {
   await page.goto(`${STORYBOOK_URL}/iframe.html?id=components-workflowcards--long-name&viewMode=story`);
   await page.waitForLoadState("networkidle");
-  const title = page.locator(".kn-card--selected .kn-card-title");
-  await expect(title).toHaveCount(1);
-  expect(await title.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  // Both spans carry kn-card-name; the recommended card's title row is the
+  // flex container, while the ruled-out name lives inside its toggle (the
+  // tighter container, min-width: 0), so both paths are measured.
+  const recommended = page.locator(".kn-card--selected .kn-card-title");
+  await expect(recommended).toHaveCount(1);
+  expect(await recommended.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  const ruledOutToggle = page.locator(".kn-card--selectable .kn-card-toggle");
+  await expect(ruledOutToggle).toHaveCount(1);
+  expect(await ruledOutToggle.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });

@@ -63,6 +63,14 @@ describe("VerificationTimer", () => {
     expect(screen.getByText("Alert decay check")).toBeInTheDocument();
   });
 
+  it("UT-CONSOLE-VERIFY-009: displays elapsed time for each step", () => {
+    const steps: VerificationStep[] = [
+      { step: "stabilization_elapsed", status: "completed", elapsedSeconds: 45, updatedAt: Date.now() },
+    ];
+    render(<VerificationTimer stabilizationWindow={120} steps={steps} />);
+    expect(screen.getByText("+45s")).toBeInTheDocument();
+  });
+
   it("UT-CONSOLE-VERIFY-010: a future startedAt (backward clock skew) clamps the countdown, aria and bar", () => {
     // #271 CodeRabbit F2: `remaining` used to overshoot the window, so the
     // countdown announced more time than exists and the bar width went

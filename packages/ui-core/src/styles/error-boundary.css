@@ -6,13 +6,15 @@
  * colour or button sizing. That was the exact defect this file fixes.
  *
  * Loaded by:
- *   - packages/ui-core/src/index.css               (public ./styles umbrella)
- *   - packages/ui-core/src/console/foundation.css  (documented shell entry)
- *   - packages/standalone/src/index.css            (the app)
- *   - packages/ui-core/src/test/console-foundation-browser.tsx (fixture)
- * The duplicate loads are order-identical. Keep all four: dropping the
- * foundation.css import re-creates the reachability bug for the entry the
- * docs actually name.
+ *   - packages/ui-core/src/index.css               (public ./styles umbrella,
+ *                                                   which Storybook imports)
+ *   - packages/ui-core/src/console/foundation.css  (documented shell entry;
+ *                                                   the standalone app and the
+ *                                                   source-only fixture both
+ *                                                   reach it through this one)
+ * Keep both: dropping the umbrella import hides the fallback from Storybook
+ * and bare embedders; dropping the foundation import re-creates the bug for
+ * the entry the docs actually name.
  *
  * Light values are the defaults; the media block restores dark-canvas
  * readability outside the shell, and .kn-foundation data-theme overrides

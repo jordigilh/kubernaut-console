@@ -15,7 +15,6 @@ import { parseConsoleRoute, formatConsoleRoute } from "../console/routes";
 import type { Topology } from "../console/registry";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import "../console/foundation.css";
-import "../styles/error-boundary.css";
 import "../styles/approval-console.css";
 
 const params = new URLSearchParams(location.search);
