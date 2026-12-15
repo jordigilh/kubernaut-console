@@ -38,7 +38,10 @@
   text-align: center;
   /* The page canvas in a full-app crash: document-base.css only zeroes the
      margin, and this PR removed PF's base.css, so nothing else supplies a
-     document font. */
+     document font. border-box is required because `.kn-foundation *` (the
+     usual reset) has no say outside the shell: without it the 100dvh minimum
+     would exclude the vertical padding below and add 64px of dead scroll. */
+  box-sizing: border-box;
   min-height: 100dvh;
   background: var(--knb-surface);
   color: var(--knb-text);

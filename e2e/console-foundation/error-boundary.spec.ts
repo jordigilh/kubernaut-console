@@ -24,9 +24,14 @@ for (const colorScheme of ["light", "dark"] as const) {
     const boundary = page.locator(".kn-error-boundary");
     await expect(page.getByRole("heading", { name: /something went wrong/i })).toBeVisible();
     await expect(boundary).toHaveCSS("background-color", surface[colorScheme]);
-    // Full-viewport crash page: the fallback is the document, so it covers it.
+    // Exactly the viewport: border-box keeps the padding inside the minimum,
+    // so a short fallback neither leaves a gap nor adds dead scroll.
     const viewport = page.viewportSize()!;
-    expect((await boundary.boundingBox())!.height).toBeGreaterThanOrEqual(viewport.height - 1);
+    const height = (await boundary.boundingBox())!.height;
+    expect(height).toBeGreaterThanOrEqual(viewport.height - 1);
+    expect(height).toBeLessThanOrEqual(viewport.height + 1);
+    const scrolls = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
+    expect(scrolls).toBeLessThanOrEqual(1);
   });
 }
 
