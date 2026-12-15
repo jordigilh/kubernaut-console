@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
-import { InvestigationDockProvider } from "./InvestigationDock";
+import { InvestigationDockProvider, useInvestigationDock } from "./InvestigationDock";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -738,4 +738,50 @@ it("IT-CONSOLE-DOCK-019: closing one of several minimized panes keeps focus on a
     expect(document.activeElement).toBe(remainingMain);
     expect(document.activeElement).not.toBe(document.body);
   });
+});
+
+// CodeRabbit #360 round 3 (r4938697289): two opens batched in ONE host
+// event each implicitly minimize a DIFFERENT pane (pane-2 minimizes pane-1,
+// pane-3 minimizes pane-2) — a single-slot pending mark kept only the last
+// one, so reactivating the first pane presented retained content as live.
+// Every implicitly minimized pane must carry its cached-until-new-content
+// mark. ASVS V5.1 / D10: provenance is per-pane, never last-writer-wins.
+it("IT-CONSOLE-DOCK-020: two opens batched in one host event mark BOTH implicitly minimized panes", async () => {
+  function BatchProbe() {
+    const dock = useInvestigationDock();
+    return (
+      <button
+        type="button"
+        data-testid="batch-open"
+        onClick={() => { void dock?.openNewPane("second investigation"); void dock?.openNewPane("third investigation"); }}
+      >
+        batch open
+      </button>
+    );
+  }
+  render(
+    <InvestigationDockProvider>
+      <BatchProbe />
+    </InvestigationDockProvider>,
+  );
+  await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+  // Pane 1 opens through the FAB first — it becomes the active pane whose
+  // mark the batch must not lose.
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "first investigation" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("first investigation"), { timeout: 5000 });
+
+  // Two opens in ONE host event: both updaters run in the same batch.
+  fireEvent.click(screen.getByTestId("batch-open"));
+  await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(3));
+
+  // Reactivating pane-1 and pane-2 in turn: each presents its retained
+  // content as cached — the batched second open can no longer erase the
+  // first pane's mark.
+  const snippets = () => Array.from(document.querySelectorAll(".kn-dock-entry-snippet"));
+  fireEvent.click(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main")[0]);
+  await waitFor(() => expect(snippets()[0].getAttribute("data-provenance")).toBe("cached"));
+  fireEvent.click(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main")[1]);
+  await waitFor(() => expect(snippets()[1].getAttribute("data-provenance")).toBe("cached"));
 });

@@ -117,10 +117,14 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
   // CodeRabbit #360 round 3 (1190): closing the LAST pane focuses the FAB
   // once the empty shell re-renders.
   const fabFocusAfterCloseRef = useRef(false);
-  // CodeRabbit #360 round 3 (r4937342935): openNewPane's updater captures the
-  // pane it implicitly minimizes (kept out of the updater — setState during
-  // the transition); a flush effect sets its mark once the registry commits.
-  const pendingMinimizeMarkRef = useRef<string | null>(null);
+  // CodeRabbit #360 round 3 (r4937342935 + r4938697289): openPane updaters
+  // capture the panes they implicitly minimize (kept out of the updaters —
+  // setState during the transition); a flush effect sets each mark once the
+  // registry commits. A LIST, not a single id: two batched opens each
+  // minimize a different pane, and the second must never erase the first's
+  // mark (updater double-invocation only appends a duplicate, which the
+  // keyed flush collapses).
+  const pendingMinimizeMarksRef = useRef<string[]>([]);
   // CodeRabbit #360 round 3 (1196): panes whose retained content must stay
   // CACHED until a NEW live observation — set when a live pane is minimized,
   // cleared when the pane's handle reports new content after reactivation.
@@ -219,7 +223,7 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
             // a FAB pane opened inside the restore window — it must get the
             // cached-until-new-content mark like an explicit minimize.
             if (prev.registry.activeId && prev.registry.activeId !== paneId) {
-              pendingMinimizeMarkRef.current = prev.registry.activeId;
+              pendingMinimizeMarksRef.current.push(prev.registry.activeId);
             }
             return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
           });
@@ -303,7 +307,7 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
       // currently active pane — record it for the mark flush below so its
       // retained snippet stays cached until NEW live content.
       if (prev.registry.activeId && prev.registry.activeId !== paneId) {
-        pendingMinimizeMarkRef.current = prev.registry.activeId;
+        pendingMinimizeMarksRef.current.push(prev.registry.activeId);
       }
       return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
     });
@@ -318,17 +322,21 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     setBlockedMessage(message);
   }, [dockState.registry]);
 
-  // Flush the minimize-mark captured by an openPane updater (r4937342935):
-  // the implicitly minimized pane's content is cached from now until a NEW
-  // live observation arrives after reactivation.
+  // Flush the minimize-marks captured by openPane updaters (r4937342935 /
+  // r4938697289): every implicitly minimized pane's content is cached from
+  // now until a NEW live observation arrives after reactivation — a batched
+  // double open marks BOTH minimized panes, not just the last one.
   useEffect(() => {
-    if (pendingMinimizeMarkRef.current === null) return;
-    const minimizedPaneId = pendingMinimizeMarkRef.current;
-    pendingMinimizeMarkRef.current = null;
-    setStaleSinceMinimize((prev) => ({
-      ...prev,
-      [minimizedPaneId]: handlesRef.current[minimizedPaneId]?.lastAgentText ?? "",
-    }));
+    if (pendingMinimizeMarksRef.current.length === 0) return;
+    const minimized = pendingMinimizeMarksRef.current;
+    pendingMinimizeMarksRef.current = [];
+    setStaleSinceMinimize((prev) => {
+      const next = { ...prev };
+      for (const paneId of minimized) {
+        next[paneId] = handlesRef.current[paneId]?.lastAgentText ?? "";
+      }
+      return next;
+    });
   }, [dockState.registry]);
 
   const activate = useCallback((paneId: string) => {
