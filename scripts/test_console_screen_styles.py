@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Business-level regression tests for the screen-style hook-contract check.
+
+Each test exercises one failure mode the checker exists to catch (the
+#353 class), plus the pending-shrink anti-regression rule. Run with:
+python3 scripts/test_console_screen_styles.py
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("check-console-screen-styles.py")
+SPEC = importlib.util.spec_from_file_location("check_console_screen_styles", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+CHECK = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CHECK)
+
+GREEN_CSS = """.kn-console-screen{padding:1rem}
+.kn-overview{display:grid}
+.kn-approval-console{display:flex}
+.kn-approval-panel{border:1px solid}
+.kn-workflows-page table{width:100%}
+.kn-chat{color:red}
+"""
+# Every screen's hooks plus the shared token; used as the all-green baseline.
+FULL_CSS = GREEN_CSS + "".join(
+    ".%s{display:block}\n" % h
+    for hs in ["kn-approval-console", "kn-investigations-live", "kn-inv-case", "kn-inv-workspace-view",
+               "kn-executions-live", "kn-exec-verification", "kn-console-resources", "kn-scope-visual",
+               "kn-console-policies-hub", "kn-console-policy-context", "kn-console-policy-scope",
+               "kn-audit-query", "kn-console-administration", "kn-console-settings"]
+    for h in [hs]
+)
+
+REGISTRY_IDS = ["overview", "approvals.inbox", "approvals.review", "investigations.list",
+                "investigations.case", "investigations.workspace", "workflows.catalog", "workflows.detail",
+                "workflows.executions", "executions.detail", "outcomes.verification", "resources.list",
+                "resources.detail", "clusters.list", "clusters.detail", "governance.policies",
+                "policies.context", "policies.scope", "governance.audit", "audit.event", "administration",
+                "settings.console", "settings.access"]
+
+SOURCES = {
+    "overview-page.tsx": '<section className="kn-console-screen kn-overview">',
+    "ApprovalsPage.tsx": '<div className="kn-approval-panel">',
+    "ApprovalConsole.tsx": '<div className="kn-approval-console" data-fixture="true">',
+    "investigations-page.tsx": 'kn-investigations-live" data-live kn-inv-case kn-inv-workspace-view',
+    "workflows-page.tsx": '<section className="kn-console-screen kn-workflows-page">',
+    "executions-page.tsx": 'kn-executions-live kn-exec-verification',
+    "resources-page.tsx": '<div className="kn-console-resources">',
+    "fixture-scope.tsx": '<div className="kn-scope-visual">',
+    "policies-hub.tsx": '<div className="kn-console-policies-hub">',
+    "policy-context-page.tsx": '<div className="kn-console-policy-context">',
+    "policies-scope-page.tsx": '<div className="kn-console-policy-scope">',
+    "audit-live.tsx": '<form className="kn-audit-query">',
+    "administration-page.tsx": '<div className="kn-console-administration">',
+    "settings-screens.tsx": '<div className="kn-console-settings">',
+    "ChatContainer.tsx": '<div className="kn-chat">',
+}
+
+
+def manifest_with(pending_overrides=None, drop_pending=(), unbundled=None, drop_hooks=()):
+    manifest = json.loads((Path(__file__).resolve().parents[1] / "docs/design/console/screen-style-hooks.json").read_text())
+    hooks = {k: v for k, v in manifest["hooks"].items() if k not in drop_hooks}
+    pending = {k: v for k, v in manifest["pending"].items() if k not in drop_pending}
+    pending.update(pending_overrides or {})
+    return {"hooks": hooks, "shared": manifest["shared"], "pending": pending,
+            "unbundled": unbundled if unbundled is not None else manifest["unbundled"],
+            "scope": manifest["scope"], "notes": manifest.get("notes", {})}
+
+
+def _entry_without(entry_text, import_specifier):
+    """The entry text with exactly the one @import statement removed."""
+    return re.sub(r'@import\s+(?:url\(\s*)?["\']' + re.escape(import_specifier) + r'["\']\s*;?', '', entry_text, count=1)
+
+
+def ui_core_css():
+    root = Path(__file__).resolve().parents[1] / "packages/ui-core/src"
+    return {str(p.relative_to(root)) for p in list(root.glob("console/*.css")) + list(root.glob("styles/*.css"))}
+
+
+def evaluate(manifest, css, sources=None, screen_ids=None, css_files=None, reachable=None):
+    if reachable is None:
+        # The real reachability of the real entry -- repo drift (e.g. new
+        # stylesheets landing on main) updates this automatically instead of
+        # failing against a stale synthetic set.
+        repo = Path(__file__).resolve().parents[1]
+        reachable = CHECK.reachable_css(
+            repo / "packages/standalone/src/index.css",
+            (repo / "packages/ui-core/src").resolve(),
+            CHECK.exports_map(json.loads((repo / "packages/ui-core/package.json").read_text())))
+    return CHECK.evaluate(
+        manifest,
+        screen_ids if screen_ids is not None else REGISTRY_IDS,
+        css,
+        sources if sources is not None else SOURCES,
+        css_files if css_files is not None else ui_core_css(),
+        reachable,
+    )
+
+
+class GreenPathTests(unittest.TestCase):
+    def test_current_manifest_and_partial_bundle_pass_landing_green(self) -> None:
+        """Today's reality: 19 screens have no CSS yet; pending keeps CI green."""
+        self.assertEqual(evaluate(manifest_with(), GREEN_CSS), [])
+
+    def test_fully_shipped_bundle_passes_without_pending(self) -> None:
+        self.assertEqual(evaluate(manifest_with(pending_overrides={}, drop_pending=set(manifest_with()["pending"])), FULL_CSS), [])
+
+
+class HookContractTests(unittest.TestCase):
+    def test_new_screen_without_hook_contract_fails(self) -> None:
+        ids = REGISTRY_IDS + ["settings.platform"]
+        errors = evaluate(manifest_with(), GREEN_CSS, screen_ids=ids)
+        self.assertTrue(any("missing: ['settings.platform']" in e for e in errors), errors)
+
+    def test_hook_vanished_from_source_fails_even_while_pending(self) -> None:
+        sources = {k: v.replace("kn-investigations-live", "") for k, v in SOURCES.items()}
+        errors = evaluate(manifest_with(), GREEN_CSS, sources=sources)
+        self.assertTrue(any("kn-investigations-live" in e and "not mounted" in e for e in errors), errors)
+
+    def test_prefixed_selector_does_not_count_as_a_rule(self) -> None:
+        """`.kn-overview` must not be satisfied by `.kn-overview-explore`."""
+        self.assertEqual(CHECK.selector_rules(".kn-overview-explore{display:grid}", "kn-overview"), 0)
+        self.assertEqual(CHECK.selector_rules(".kn-overview{display:grid}", "kn-overview"), 1)
+        self.assertEqual(CHECK.selector_rules(".kn-overview .card{display:grid}", "kn-overview"), 1)
+
+    def test_hook_borrowing_does_not_green_light_a_zero_css_screen(self) -> None:
+        """Appending an already-shipped hook (kn-chat) to a pending screen's
+        list must NOT let its pending entry be deleted while its own hook
+        still has zero rules (review finding 2)."""
+        manifest = manifest_with(drop_pending={"overview"})
+        manifest["hooks"]["overview"] = ["kn-overview", "kn-chat"]
+        css_without_overview = GREEN_CSS.replace(".kn-overview{display:grid}\n", "")
+        errors = evaluate(manifest, css_without_overview)
+        self.assertTrue(any("overview" in e and "no rules" in e for e in errors), errors)
+
+    def test_test_only_mount_is_not_a_live_mount(self) -> None:
+        """A hook that appears only in a *.test.tsx file must fail the
+        mounted check (review finding 1): live_sources() excludes
+        test/spec/spike files."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "packages/ui-core/src").mkdir(parents=True)
+            (root / "packages/standalone/src").mkdir(parents=True)
+            (root / "packages/ui-core/src/Some.test.tsx").write_text(
+                '<div className="kn-investigations-live">')
+            CHECK.UI_CORE_SRC = root / "packages/ui-core/src"
+            CHECK.STANDALONE_SRC = root / "packages/standalone/src"
+            try:
+                sources = CHECK.live_sources()
+                self.assertEqual(sources, {})
+                self.assertFalse(CHECK.mounted("kn-investigations-live", sources))
+            finally:
+                CHECK.UI_CORE_SRC = SCRIPT.parents[1] / "packages/ui-core/src"
+                CHECK.STANDALONE_SRC = SCRIPT.parents[1] / "packages/standalone/src"
+
+    def test_commented_out_selector_does_not_count_as_a_rule(self) -> None:
+        """CSS comments are stripped before scanning (review finding 4)."""
+        self.assertEqual(CHECK.selector_rules(CHECK.strip_css_comments("/* .kn-overview {} */"), "kn-overview"), 0)
+
+    def test_boolean_pending_entry_fails(self) -> None:
+        """`true` in JSON is not a tracking issue number (review finding 3)."""
+        errors = evaluate(manifest_with(pending_overrides={"administration": True}), GREEN_CSS)
+        self.assertTrue(any("administration" in e and "tracking issue number" in e for e in errors), errors)
+
+    def test_missing_exports_entry_raises_a_clean_error(self) -> None:
+        """A ui-core styles import with no exports entry must raise a
+        readable ValueError, not a KeyError (review finding 5)."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "entry.css").write_text('@import "@kubernaut/ui-core/styles/missing.css";\n')
+            with self.assertRaises(ValueError) as ctx:
+                CHECK.reachable_css(root / "entry.css", (root / "src").resolve(), {})
+            self.assertIn("missing.css", str(ctx.exception))
+
+
+class PendingShrinkTests(unittest.TestCase):
+    def test_pending_entry_removed_without_css_fails(self) -> None:
+        errors = evaluate(manifest_with(drop_pending={"administration"}), GREEN_CSS)
+        self.assertTrue(any("administration" in e and "no rules" in e for e in errors), errors)
+
+    def test_pending_entry_without_issue_number_fails(self) -> None:
+        errors = evaluate(manifest_with(pending_overrides={"administration": "later"}), GREEN_CSS)
+        self.assertTrue(any("administration" in e and "tracking issue number" in e for e in errors), errors)
+
+    def test_pending_may_shrink_once_css_lands(self) -> None:
+        errors = evaluate(manifest_with(drop_pending={"administration"}), FULL_CSS)
+        self.assertFalse(any("administration" in e for e in errors), errors)
+
+
+class ReachabilityTests(unittest.TestCase):
+    def test_unreachable_unallowlisted_css_fails(self) -> None:
+        css_files = ui_core_css() | {"console/screen-x.css"}
+        errors = evaluate(manifest_with(), GREEN_CSS, css_files=css_files)
+        self.assertTrue(any("screen-x.css" in e for e in errors), errors)
+
+    def test_stale_unbundled_entry_for_a_bundled_file_fails(self) -> None:
+        reachable = {"console/foundation.css", "console/workflows-page.css", "styles/approval-console.css",
+                     "styles/kubernaut-chat.css", "console/fixture-scope-visual.css"}
+        errors = evaluate(manifest_with(), GREEN_CSS, reachable=reachable)
+        self.assertTrue(any("actually bundled" in e and "fixture-scope-visual.css" in e for e in errors), errors)
+
+    def test_unbundled_entry_for_missing_file_fails(self) -> None:
+        css_files = ui_core_css() - {"console/fixture-workflows.css"}
+        errors = evaluate(manifest_with(), GREEN_CSS, css_files=css_files)
+        self.assertTrue(any("fixture-workflows.css" in e and "do not exist" in e for e in errors), errors)
+
+
+class ImportChainTests(unittest.TestCase):
+    def test_reachable_css_follows_exports_and_nested_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            exports = {"styles/page.css": "./src/console/page.css"}
+            (root / "src/console").mkdir(parents=True)
+            (root / "src/console/page.css").write_text('@import "../styles/nested.css";\n')
+            (root / "src/styles").mkdir(parents=True)
+            (root / "src/styles/nested.css").write_text("body{margin:0}\n")
+            (root / "src/styles/unused.css").write_text("body{margin:1px}\n")
+            (root / "entry.css").write_text('@import "@kubernaut/ui-core/styles/page.css";\n')
+            reachable = CHECK.reachable_css(root / "entry.css", (root / "src").resolve(), exports)
+            self.assertEqual(reachable, {"console/page.css", "styles/nested.css"})
+            self.assertNotIn("styles/unused.css", reachable)
+
+    def test_dropped_import_makes_previously_reachable_css_unreachable(self) -> None:
+        """The issue's 'dropped @import' catch, against the REAL entry file:
+        remove one ui-core import statement from
+        packages/standalone/src/index.css and its resolved file must fall
+        out of the reachable set. Robust to multi-importer files: a file
+        imported twice (e.g. document-base.css, also imported by
+        console/foundation.css) stays reachable, so the test picks an
+        import whose removal genuinely shrinks the set."""
+        repo = Path(__file__).resolve().parents[1]
+        entry = repo / "packages/standalone/src/index.css"
+        entry_text = entry.read_text()
+        imports = CHECK.IMPORT_RE.findall(entry_text)
+        exports = CHECK.exports_map(json.loads((repo / "packages/ui-core/package.json").read_text()))
+        ui_core_src = (repo / "packages/ui-core/src").resolve()
+        baseline = CHECK.reachable_css(entry, ui_core_src, exports)
+        candidates = [i for i in imports if i.startswith("@kubernaut/ui-core/")]
+        self.assertGreaterEqual(len(candidates), 2, "expected the real entry to import >= 2 ui-core stylesheets")
+        dropped = None
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            probe = root / "entry.css"
+            for candidate in candidates:
+                probe.write_text(_entry_without(entry_text, candidate))
+                reachable_probe = CHECK.reachable_css(probe, ui_core_src, exports)
+                resolved_probe = next(p.lstrip('./').removeprefix('src/') for s, p in exports.items()
+                                      if candidate.endswith(s))
+                if resolved_probe in baseline and resolved_probe not in reachable_probe:
+                    dropped = candidate
+                    break
+        self.assertIsNotNone(dropped, "no single ui-core import in the real entry reduces the reachable set")
+        reduced = _entry_without(entry_text, dropped)
+        self.assertNotIn(dropped, reduced)
+        self.assertEqual(len(CHECK.IMPORT_RE.findall(reduced)), len(imports) - 1)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "entry.css").write_text(reduced)
+            reachable = CHECK.reachable_css(root / "entry.css", ui_core_src, exports)
+            resolved = next(p.lstrip('./').removeprefix('src/') for s, p in exports.items() if dropped.endswith(s))
+            self.assertIn(resolved, baseline)
+            self.assertNotIn(resolved, reachable)
+
+    def test_parse_screen_ids_extracts_the_registry_tuple(self) -> None:
+        text = Path(__file__).resolve().parents[1] / "packages/ui-core/src/console/registry.ts"
+        self.assertEqual(CHECK.parse_screen_ids(text.read_text()), REGISTRY_IDS)
+
+
+if __name__ == "__main__":
+    unittest.main()

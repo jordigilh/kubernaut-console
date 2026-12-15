@@ -17,6 +17,12 @@ jobs:
       - name: Verify console design references
         run: python3 scripts/check-console-design.py
 
+      - name: Self-test the screen-style hook checker
+        # Regression-proof the #357 guard itself: each failure mode it
+        # exists to catch (missing CSS, pending-shrink, unreachable
+        # authored CSS, prefix-selector trap) must keep failing.
+        run: python3 scripts/test_console_screen_styles.py
+
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -74,6 +80,15 @@ jobs:
 
       - name: Verify standalone output
         run: test -d packages/standalone/dist
+
+      - name: Verify screen-style hook contract in the built bundle
+        # The #357 guard against the #353 failure class: every console
+        # screen's mount hooks must have rules in the *built* stylesheet,
+        # not merely in authored ui-core CSS (which the bundle can drop,
+        # #355). Screens whose CSS has not landed yet stay green through
+        # the manifest's pending map and can only leave it by shipping
+        # their CSS (#353/#354/#356).
+        run: python3 scripts/check-console-screen-styles.py
 
   live-lane-scripts:
     # SA-11 / ASVS V1.7: the live lane's shell tooling (mock-llm selector

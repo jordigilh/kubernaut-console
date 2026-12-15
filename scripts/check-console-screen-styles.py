@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Build-artifact screen-style hook-contract check (issue #357).
+
+Fails CI when a console screen's live mount hooks have no rules in the
+*built* stylesheet -- the #353 failure class (screens shipping without
+their CSS). A source-level test cannot catch it: the CSS can exist under
+packages/ui-core yet be dropped by the standalone bundle (#355), so this
+check runs against packages/standalone/dist after `pnpm build`.
+
+The contract lives in docs/design/console/screen-style-hooks.json:
+
+- `hooks`: screenId -> 1-3 live mount class names. Keys must equal the
+  registry `screenIds` (packages/ui-core/src/console/registry.ts) plus
+  "chat": adding a screen without a hook contract fails.
+- `shared`: selector tokens every screen relies on (currently
+  `.kn-console-screen`), held to the same rules as screen hooks.
+- `pending`: token -> tracking issue number for tokens whose CSS has not
+  landed yet (#353 / #354 / #356).
+- `unbundled`: packages/ui-core/src/{console,styles}/*.css files that no
+  @import chain from packages/standalone/src/index.css reaches, each with
+  the tracking issue for bundling it (#355).
+
+Pending semantics (the anti-regression rule):
+
+1. Every hook must still be a live mount class: its name appears as a
+   className in packages/ui-core/src or packages/standalone/src source,
+   EXCLUDING test/spec/spike files (a hook kept alive only by a test is
+   not a live mount). A pending screen whose hooks vanish from source
+   FAILS -- pending suspends the CSS requirement, never the hook contract.
+2. A token (screen or shared) is SHIPPED only when EVERY one of its hooks
+   has >= 1 rule in the built bundle -- a rule is a selector token
+   `.kn-<hook>` followed by `{ , : . [` or whitespace; `.kn-overview`
+   does not match `.kn-overview-explore`. Per-hook accounting closes the
+   hook-borrowing hole: appending an already-shipped hook (e.g. kn-chat)
+   to a zero-CSS screen's list does not green-light it, because its own
+   hook still has zero rules. CSS comments are stripped before scanning;
+   string literals are assumed not to contain selector-shaped content
+   (true of the minified production bundle).
+3. A token with ANY zero-rule hook passes ONLY while it is listed in
+   `pending` with an integer issue number (`type(x) is int`). Therefore
+   `pending` can shrink only by actually landing CSS: deleting a pending
+   entry while any hook still has zero rules fails, and once every hook
+   has rules, dropping the pending entry graduates the token to the hard
+   contract.
+4. Every packages/ui-core/src/{console,styles}/*.css must be reachable
+   via @import chains from the standalone entry, or be listed in
+   `unbundled` with a tracking issue. A file moving out of the allowlist
+   without becoming reachable fails; a listed file that is actually
+   reachable (stale entry) also fails. Reachability follows CSS @import
+   chains only; CSS imported from JS (e.g. fixture-scope.tsx) is treated
+   as unreachable -- the fail-safe direction (it can flag a bundled file,
+   never let unstyled CSS slip through).
+"""
+from pathlib import Path
+import json, re, sys
+
+ROOT = Path(__file__).resolve().parents[1]
+DOC = ROOT / 'docs/design/console'
+UI_CORE_SRC = ROOT / 'packages/ui-core/src'
+STANDALONE_SRC = ROOT / 'packages/standalone/src'
+DIST_ASSETS = ROOT / 'packages/standalone/dist/assets'
+CHAT = 'chat'
+
+IMPORT_RE = re.compile(r'@import\s+(?:url\(\s*)?["\']([^"\')]+)')
+HOOK_RE = re.compile(r'^kn-[a-z0-9-]+$')
+
+def parse_screen_ids(registry_text):
+    """Extract the screenIds tuple from registry.ts textually.
+
+    Robust against the `as const` suffix and quoting style: pull the
+    bracketed array after the `screenIds =` assignment and take every
+    double-quoted token inside it. Note: a commented-out id inside the
+    block would be picked up; the pinning self-test
+    (test_parse_screen_ids_extracts_the_registry_tuple) fails loudly if
+    the real registry ever drifts from the expected set.
+    """
+    block = re.search(r'export const screenIds\s*=\s*\[(.*?)\]', registry_text, re.S)
+    assert block, 'screenIds array not found in registry.ts'
+    return re.findall(r'"([^"]+)"', block.group(1))
+
+def selector_rules(css, hook):
+    """Count rules whose selectors contain the hook as a whole token.
+
+    The lookahead ({ , : . [ or whitespace) prevents `.kn-overview` from
+    matching `.kn-overview-explore` while still counting scoped and
+    pseudo-class selectors that genuinely target the hook.
+    """
+    return len(re.findall(r'\.' + re.escape(hook) + r'(?=[{,:.\[\s])', css))
+
+def strip_css_comments(css):
+    """Remove /* ... */ blocks so commented-out selectors never count."""
+    return re.sub(r'/\*.*?\*/', '', css, flags=re.S)
+
+def live_sources():
+    """className-bearing source files: every ui-core/standalone [jt]sx
+    EXCEPT test/spec/spike files -- a hook kept alive only by a test is
+    not a live mount."""
+    def is_live(p):
+        name = p.name.lower()
+        return not ('.test.' in name or '.spec.' in name or '.spike.' in name)
+    roots = [UI_CORE_SRC, STANDALONE_SRC]
+    return {str(p): p.read_text() for root in roots
+            for p in root.rglob('*.[jt]sx') if is_live(p)}
+
+def mounted(hook, sources):
+    """True when the class name appears as a className in source."""
+    pattern = re.compile(r'(?<![\w-])' + re.escape(hook) + r'(?![\w-])')
+    return any(pattern.search(text) for text in sources.values())
+
+def exports_map(package_json):
+    """Map `@kubernaut/ui-core/styles/<name>.css` specifiers to src paths."""
+    return {k.lstrip('./'): v.lstrip('./') for k, v in package_json['exports'].items() if k.endswith('.css')}
+
+def reachable_css(entry, ui_core_src, exports):
+    """CSS files under ui_core_src reached by @import chains from entry.
+
+    Specifiers are either package subpath imports (`@kubernaut/ui-core/
+    styles/...`, resolved through the exports map) or repo-relative
+    paths; anything else (node_modules such as PatternFly) is ignored.
+    Returns paths relative to ui_core_src, posix-style.
+    """
+    seen, queue = set(), [entry.resolve()]
+    while queue:
+        path = queue.pop()
+        if path in seen: continue
+        seen.add(path)
+        for spec in IMPORT_RE.findall(path.read_text()):
+            if spec.startswith('@kubernaut/ui-core/'):
+                subpath = spec.removeprefix('@kubernaut/ui-core/')
+                if subpath not in exports:
+                    raise ValueError('no exports entry for @kubernaut/ui-core/' + subpath +
+                                     ' -- check packages/ui-core/package.json exports')
+                target = ui_core_src.parent / exports[subpath]
+            elif not spec.startswith('/') and spec.endswith('.css'):
+                target = (path.parent / spec).resolve()
+            else:
+                continue
+            if target.is_file(): queue.append(target)
+    return {str(p.relative_to(ui_core_src)) for p in seen if p.is_file() and ui_core_src in p.parents}
+
+def evaluate(manifest, screen_ids, css, sources, ui_core_css, reachable):
+    """Return a list of violation strings for the parsed inputs."""
+    errors = []
+    hooks, shared = manifest['hooks'], manifest.get('shared', [])
+    pending, unbundled = manifest['pending'], manifest['unbundled']
+    tokens = {**hooks, **{t: [t] for t in shared}}
+
+    expected = set(screen_ids) | {CHAT}
+    if set(hooks) != expected:
+        errors.append('hooks keys must equal registry screenIds plus "chat"; missing: %s; unexpected: %s' % (
+            sorted(expected - set(hooks)), sorted(set(hooks) - expected)))
+    if not set(pending) <= set(tokens):
+        errors.append('pending names unknown tokens: %s' % sorted(set(pending) - set(tokens)))
+    if not set(unbundled) <= ui_core_css:
+        errors.append('unbundled lists files that do not exist under ui-core src: %s' % sorted(set(unbundled) - ui_core_css))
+    if set(unbundled) & reachable:
+        errors.append('unbundled entries are actually bundled (remove them): %s' % sorted(set(unbundled) & reachable))
+
+    for token, token_hooks in tokens.items():
+        if not 1 <= len(token_hooks) <= 3 or any(not HOOK_RE.match(h) for h in token_hooks):
+            errors.append('%s: expected 1-3 kn-* mount hooks, got %r' % (token, token_hooks)); continue
+        for hook in token_hooks:
+            if not mounted(hook, sources):
+                errors.append('%s: mount hook .%s is not mounted in ui-core/standalone source' % (token, hook))
+        # Per-hook accounting: appending an already-shipped hook must not
+        # green-light a zero-CSS screen (the hook-borrowing hole).
+        zero_rule_hooks = [h for h in token_hooks if selector_rules(css, h) == 0]
+        if zero_rule_hooks and token not in pending:
+            errors.append('%s: no rules for %s in the built bundle and no pending issue -- add the CSS or a pending entry' % (token, zero_rule_hooks))
+        if zero_rule_hooks and token in pending and type(pending[token]) is not int:
+            errors.append('%s: pending entry must be a tracking issue number' % token)
+
+    unreachable = ui_core_css - reachable - set(unbundled)
+    if unreachable:
+        errors.append('ui-core CSS not reachable from the standalone entry and not unbundled (see #355): %s' % sorted(unreachable))
+    return errors
+
+def check():
+    manifest = json.loads((DOC / 'screen-style-hooks.json').read_text())
+    screen_ids = parse_screen_ids((UI_CORE_SRC / 'console/registry.ts').read_text())
+    bundles = sorted(DIST_ASSETS.glob('index-*.css'))
+    if len(bundles) != 1:
+        print('ERROR: expected exactly one packages/standalone/dist/assets/index-*.css, found %d -- run pnpm build' % len(bundles), file=sys.stderr)
+        sys.exit(1)
+    sources = live_sources()
+    ui_core_src = UI_CORE_SRC.resolve()
+    ui_core_css = {str(p.relative_to(ui_core_src)) for p in ui_core_src.glob('console/*.css')} | {str(p.relative_to(ui_core_src)) for p in ui_core_src.glob('styles/*.css')}
+    exports = exports_map(json.loads((UI_CORE_SRC.parent / 'package.json').read_text()))
+    reachable = reachable_css(STANDALONE_SRC / 'index.css', ui_core_src, exports)
+    errors = evaluate(manifest, screen_ids, strip_css_comments(bundles[0].read_text()), sources, ui_core_css, reachable)
+    if errors:
+        for e in errors: print('ERROR: ' + e, file=sys.stderr)
+        sys.exit(1)
+    css = strip_css_comments(bundles[0].read_text())
+    tokens = {**manifest['hooks'], **{t: [t] for t in manifest.get('shared', [])}}
+    green = [t for t, hs in tokens.items() if all(selector_rules(css, h) > 0 for h in hs)]
+    print(json.dumps({'passed': True, 'hookTokens': len(tokens), 'shipped': len(green), 'pending': len(manifest['pending']),
+                      'unbundled': len(manifest['unbundled']), 'bundle': bundles[0].name}, indent=2))
+
+if __name__ == '__main__':
+    check()
