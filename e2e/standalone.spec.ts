@@ -8,12 +8,20 @@ import { test, expect } from "@playwright/test";
 async function openInvestigationPane(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: /new investigation/i }).first().click();
   await page.getByRole("button", { name: /start investigation/i }).click();
-  await page.locator("textarea").first().waitFor({ state: "visible" });
+  // ADR-014 §4 + CodeRabbit #360 finding 1: at viewport widths of 699px or
+  // less the pane collapses (display:none) — the ENTRY STRIP is the visible
+  // surface. Wait for whichever the viewport shows, never a hidden composer.
+  await page.locator(".kn-dock-entry, textarea").first().waitFor({ state: "visible" });
   // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
   // animation mid-flight composites translucent text against the backdrop
   // and reports phantom contrast failures (the retired /chat page had
   // finished animating before axe ran). Wait for mount animations to finish.
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+  // The popover's Start button unmounts on click; Chromium continues
+  // sequential tab navigation from that removed position (next Tab lands on
+  // the FAB, then wraps to <body> and stalls). Reset focus so any traversal
+  // that follows starts from the document's first tabbable.
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
 }
 test.describe("Standalone Mode E2E", () => {
   // console#48 / console#168: KubernautChat gates rendering behind the

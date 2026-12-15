@@ -1183,16 +1183,23 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       setError(FRESH_CONTEXT_ERROR);
       return false;
     }
-    // #358 (ADR-014 §2): the rotated conversation must not keep writing the
-    // predecessor's drawer — re-key the store to the NEW conversation id
-    // (retargetKeys). Best-effort and async (digest): a save racing the
-    // re-key writes the old drawer once with the new conversationId, which
-    // the store's same-conversation guards treat as foreign — never the
-    // reverse. Skipped entirely for page-memory owners (no scope).
+    // #358 (ADR-014 §2) + CodeRabbit #360 finding 6: the rotated
+    // conversation must not keep writing the predecessor's drawer —
+    // re-key the store to the NEW conversation id (retargetKeys, which
+    // also clears any race-window artifact from the predecessor drawer).
+    // Best-effort and async (digest): a save racing the re-key writes the
+    // old drawer once with the new conversationId, which the store's
+    // same-conversation guards treat as foreign — never the reverse.
+    // Skipped entirely for page-memory owners (no scope). The rotation
+    // EPOCH (the existing conversation generation counter) rejects stale
+    // derivations: a newer "New conversation" before this callback settles
+    // must never retarget the store to an outdated id.
     if (history?.scope && history.store) {
+      const rotationEpoch = conversationGenerationRef.current;
       const nextConversationId = contextIdRef.current;
       const store = history.store;
       void deriveChatHistoryKeys(history.scope, nextConversationId).then((keys) => {
+        if (conversationGenerationRef.current !== rotationEpoch) return; // a newer rotation won
         if (keys && !store.isClosed()) store.retargetKeys(keys, nextConversationId);
       }).catch(() => { /* page-memory degradation; TTL sweep covers */ });
     }

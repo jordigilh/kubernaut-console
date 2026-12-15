@@ -228,6 +228,28 @@ describe("retargetKeys (ADR-014 §2: New conversation re-keys the drawer)", () =
     expect(storage.getItem(nextKeys!.snapshot)).toBeNull();
   });
 
+  // CodeRabbit #360 finding 6 (f1): the predecessor drawer must not survive
+  // a rotation — clearHistory already removed it, and any save that raced
+  // the async re-key (writing the SUCCESSOR's draft through the OLD key)
+  // must be discarded at retarget so it cannot be rediscovered on reload.
+  it("retargetKeys clears the predecessor drawer, discarding race-window artifacts", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // The race artifact: B's draft written through A's key after clear.
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: 1, conversationId: CONVERSATION_B, savedAt: now, messages: [], draft: "raced draft", phase: null, interruptedAtSave: false,
+    }));
+    const nextKeys = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    store.retargetKeys(nextKeys!, CONVERSATION_B);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    // The successor drawer is untouched by the cleanup.
+    expect(storage.getItem(nextKeys!.snapshot)).toBeNull();
+    store.save({ conversationId: CONVERSATION_B, messages: [message()], draft: "fresh draft", phase: undefined });
+    expect(JSON.parse(String(storage.getItem(nextKeys!.snapshot))).draft).toBe("fresh draft");
+    // Retarget to the SAME key is a no-op (no spurious removal).
+    store.retargetKeys(nextKeys!, CONVERSATION_B);
+    expect(storage.getItem(nextKeys!.snapshot)).not.toBeNull();
+  });
+
   it("ADR-014 §2 (review finding 1b): recordAbandonmentCancelled refuses a FOREIGN conversation's snapshot in this drawer", async () => {
     // The clear-path race: the successor conversation briefly shares the
     // predecessor's drawer. With expectedConversationId set, the marker

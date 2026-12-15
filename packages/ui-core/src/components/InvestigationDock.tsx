@@ -75,7 +75,15 @@ export interface InvestigationDockProps {
 const PANE_MIN_VH = 24;
 const PANE_MAX_VH = 75;
 const PANE_DEFAULT_VH = 40;
+/** Short-viewport floor (E2E-175-011, 200% zoom at 720x360): the chat's
+ * usable minimum (header + composer + a sliver of transcript) is ~260px —
+ * 40vh of a 360px viewport is 144px, which would clip the composer below
+ * the pane. The floor respects the 75vh cap. */
+const PANE_MIN_PX = 260;
+/** The pane height expression shared by the pane and the FAB offset. */
+const paneHeightExpr = (paneHeightVh: number) => `min(max(${paneHeightVh}vh, ${PANE_MIN_PX}px), ${PANE_MAX_VH}vh)`;
 const RESIZE_STEP_VH = 5;
+const DEGRADED_STORAGE_NOTICE = "Browser storage is unavailable: this conversation is not being saved and will not restore on reload.";
 
 export function InvestigationDockProvider({ scope, maxPanes = null, children }: InvestigationDockProps) {
   // Review finding 3: ONE atomic state object — the registry transition and
@@ -93,6 +101,9 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
   const descriptors = dockState.descriptors;
   const [handles, setHandles] = useState<Record<string, PaneOwnerHandle>>({});
   const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
+  // CodeRabbit #360 finding 3: storage degradation is a PERSISTENT honest
+  // notice, not a toast — the operator must know persistence is off.
+  const [degradedNotice, setDegradedNotice] = useState<string | null>(null);
   const [initialPrepared, setInitialPrepared] = useState(!scope);
   const [paneHeightVh, setPaneHeightVh] = useState(PANE_DEFAULT_VH);
   const paneIdRef = useRef(0);
@@ -138,47 +149,55 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
         /* best-effort mount sweeps; TTL covers */
       }
       if (cancelled) return;
-      const discovered = discoverMostRecentDrawer(localStorage, scopeKeys);
-      const conversationId = discovered?.conversationId ?? generateConversationId();
-      const keys = discovered
-        ? { ...scopeKeys, snapshot: discovered.key }
-        : await deriveChatHistoryKeys(scope, conversationId);
-      if (cancelled || !keys) {
-        setInitialPrepared(true);
-        return;
-      }
+      // CodeRabbit #360 finding 3: a storage ACCESS exception anywhere in
+      // drawer preparation must never strand the dock unprepared — fail
+      // closed for the data (no restore), fail open for the operator (the
+      // FAB keeps opening page-memory panes).
       try {
-        clearChatHistoryTombstone(localStorage, keys.snapshot);
-      } catch { /* advisory */ }
-      const store = createChatHistoryStore({ keys, conversationId });
-      const restored = store.load();
-      if (cancelled) { store.close(); return; }
-      if (restored || discovered) {
-        paneIdRef.current += 1;
-        const paneId = `pane-${paneIdRef.current}`;
-        const label = restoredLabel(restored);
-        const history: ChatOwnerHistory = {
-          store,
-          restored,
-          keys,
-          conversationId,
-          scope,
-          degraded: false,
-          sweepOnSignOut: () => {
-            sweepScopedChatHistory(localStorage, { mode: "all" });
-            addChatHistoryFence(localStorage, keys.snapshot, Date.now());
-          },
-        };
-        // Review round-2 finding 1: APPEND, never replace — a pane opened
-        // via the FAB inside this async window must survive the restore
-        // (replacing descriptors would unmount its owner without the
-        // abandonment dispatch and erase its dock entry).
-        setDockState((prev) => {
-          if (prev.descriptors.some((d) => d.paneId === paneId)) return prev;
-          const result = openPane({ ...prev.registry, maxPanes }, { id: paneId, label });
-          if (result.status !== "opened") return prev;
-          return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
-        });
+        const discovered = discoverMostRecentDrawer(localStorage, scopeKeys);
+        const conversationId = discovered?.conversationId ?? generateConversationId();
+        const keys = discovered
+          ? { ...scopeKeys, snapshot: discovered.key }
+          : await deriveChatHistoryKeys(scope, conversationId);
+        if (cancelled || !keys) {
+          setInitialPrepared(true);
+          return;
+        }
+        try {
+          clearChatHistoryTombstone(localStorage, keys.snapshot);
+        } catch { /* advisory */ }
+        const store = createChatHistoryStore({ keys, conversationId, onDegrade: () => { setDegradedNotice(DEGRADED_STORAGE_NOTICE); } });
+        const restored = store.load();
+        if (cancelled) { store.close(); return; }
+        if (restored || discovered) {
+          paneIdRef.current += 1;
+          const paneId = `pane-${paneIdRef.current}`;
+          const label = restoredLabel(restored);
+          const history: ChatOwnerHistory = {
+            store,
+            restored,
+            keys,
+            conversationId,
+            scope,
+            degraded: false,
+            sweepOnSignOut: () => {
+              sweepScopedChatHistory(localStorage, { mode: "all" });
+              addChatHistoryFence(localStorage, keys.snapshot, Date.now());
+            },
+          };
+          // Review round-2 finding 1: APPEND, never replace — a pane opened
+          // via the FAB inside this async window must survive the restore
+          // (replacing descriptors would unmount its owner without the
+          // abandonment dispatch and erase its dock entry).
+          setDockState((prev) => {
+            if (prev.descriptors.some((d) => d.paneId === paneId)) return prev;
+            const result = openPane({ ...prev.registry, maxPanes }, { id: paneId, label });
+            if (result.status !== "opened") return prev;
+            return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
+          });
+        }
+      } catch {
+        /* Storage access denied mid-preparation: no restore, dock proceeds. */
       }
       setInitialPrepared(true);
     })();
@@ -198,8 +217,21 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     const conversationId = generateConversationId();
     // D2 fail-open for the operator, fail-closed for the data: a storage
     // denial degrades this pane to page-memory — the open is never blocked
-    // by storage problems (only the registry cap refuses, §6).
-    const keys = scope ? await deriveChatHistoryKeys(scope, conversationId) : null;
+    // by storage problems (only the registry cap refuses, §6). CodeRabbit
+    // #360 finding 3: derivation succeeding is NOT storage proof — probe
+    // access explicitly so a denied localStorage also lands in the honest
+    // page-memory degradation path.
+    let keys = scope ? await deriveChatHistoryKeys(scope, conversationId) : null;
+    let storageDenied = false;
+    if (keys) {
+      try {
+        localStorage.setItem("__kn-dock-probe__", "1");
+        localStorage.removeItem("__kn-dock-probe__");
+      } catch {
+        keys = null;
+        storageDenied = true;
+      }
+    }
     paneIdRef.current += 1;
     const paneId = `pane-${paneIdRef.current}`;
     // Honest-refusal pre-check against the latest committed state; the
@@ -210,7 +242,7 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
       return;
     }
     const history: ChatOwnerHistory = {
-      store: keys ? createChatHistoryStore({ keys, conversationId }) : undefined,
+      store: keys ? createChatHistoryStore({ keys, conversationId, onDegrade: () => { setDegradedNotice(DEGRADED_STORAGE_NOTICE); } }) : undefined,
       restored: null,
       keys: keys ?? undefined,
       conversationId,
@@ -227,6 +259,7 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     // below is atomic and idempotent per paneId (no `opened` flag read
     // across the deferred updater).
     setBlockedMessage(null);
+    if (storageDenied) setDegradedNotice(DEGRADED_STORAGE_NOTICE);
     setDockState((prev) => {
       if (prev.descriptors.some((d) => d.paneId === paneId)) return prev;
       const result = openPane({ ...prev.registry, maxPanes }, { id: paneId, label });
@@ -323,7 +356,7 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
       <div
         className="kn-dock-overlay"
         data-prepared={initialPrepared ? "true" : "false"}
-        style={{ "--kn-dock-pane-height": `${paneHeightVh}vh` } as React.CSSProperties}
+        style={{ "--kn-dock-pane-height": paneHeightExpr(paneHeightVh) } as React.CSSProperties}
       >
         {/* §6: the honest blocked-open refusal is dock-discoverable, not
          * buried in a dismissed popover. */}
@@ -391,13 +424,30 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
             </div>
           ))}
         </div>
-        <div className="kn-dock-pane" style={{ height: `${paneHeightVh}vh` }}>
+        {/* CodeRabbit #360 finding 3: the degradation notice is persistent
+         * and dock-discoverable, like the cap refusal. */}
+        {degradedNotice && (
+          <div className="kn-dock-cap-notice" role="status">
+            {degradedNotice}
+            <button type="button" className="kn-dock-fab-btn" onClick={() => setDegradedNotice(null)}>Dismiss</button>
+          </div>
+        )}
+        <div
+          className="kn-dock-pane"
+          data-empty={registry.activeId === null ? "true" : undefined}
+          style={{ height: "var(--kn-dock-pane-height)" }}
+        >
           <div className="kn-dock-pane-toolbar">
             <button type="button" className="kn-dock-pane-btn" onClick={minimize} disabled={registry.activeId === null}>Minimize</button>
             {registry.activeId && (
               <button type="button" className="kn-dock-pane-btn" onClick={() => close(registry.activeId!)}>Close</button>
             )}
           </div>
+          {/* The hosts stay MOUNTED in the empty state (CodeRabbit #360
+           * finding 4): CSS display:none does not unmount React — minimized
+           * owners keep their status subscriptions, gates, pagehide
+           * abandonment and drawer persistence while no shell covers the
+           * console screen. */}
           {descriptors.map((descriptor) => (
             <PaneChatOwnerHost
               key={descriptor.paneId}
@@ -410,8 +460,15 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
             </PaneChatOwnerHost>
           ))}
         </div>
-        <DockResizeHandle paneHeightVh={paneHeightVh} setPaneHeightVh={setPaneHeightVh} />
-        <DockFab blockedMessage={blockedMessage} onOpen={openNewPane} onDismissBlocked={() => setBlockedMessage(null)} />
+        {registry.activeId !== null && (
+          <DockResizeHandle paneHeightVh={paneHeightVh} setPaneHeightVh={setPaneHeightVh} />
+        )}
+        <DockFab
+          blockedMessage={blockedMessage}
+          onOpen={openNewPane}
+          onDismissBlocked={() => setBlockedMessage(null)}
+          dockEmpty={registry.activeId === null}
+        />
       </div>
     </InvestigationDockContext.Provider>
   );
@@ -422,7 +479,14 @@ function restoredLabel(restored: RestoredChatHistory | null): string {
   return restored.messages.find((m) => m.role === "user")?.text.slice(0, 48) ?? "Restored conversation";
 }
 
-/** Keyboard + pointer vertical resize with the ADR-014 §4 height cap. */
+/** Keyboard + pointer vertical resize with the ADR-014 §4 height cap.
+ * v1 note (review round 2): the clamp operates in vh (24–75) while the
+ * rendered height carries a 260px floor capped at 75vh — below ~361px of
+ * viewport height every clamp value renders as the same floored height, so
+ * arrow-key resize is a no-op there. Accepted v1 behavior (the 200%-zoom
+ * cell's assertion is the composer's visibility, which the floor
+ * guarantees); revisit with a px-aware clamp if short-viewport operators
+ * need resize. */
 function DockResizeHandle({ paneHeightVh, setPaneHeightVh }: { paneHeightVh: number; setPaneHeightVh: (value: number) => void }) {
   const draggingRef = useRef(false);
   const clamp = (value: number) => Math.min(PANE_MAX_VH, Math.max(PANE_MIN_VH, value));
@@ -461,17 +525,19 @@ function DockResizeHandle({ paneHeightVh, setPaneHeightVh }: { paneHeightVh: num
 }
 
 /** §6 entry point: Gmail-style FAB co-located with the dock, bottom-right. */
-function DockFab({ blockedMessage, onOpen, onDismissBlocked }: {
+function DockFab({ blockedMessage, onOpen, onDismissBlocked, dockEmpty }: {
   blockedMessage: string | null;
   onOpen: (prompt: string) => void;
   onDismissBlocked: () => void;
+  /** Empty dock: the FAB rides the entry strip, not the pane height. */
+  dockEmpty: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const blocked = blockedMessage !== null;
   return (
-    <div className="kn-dock-fab-host">
+    <div className="kn-dock-fab-host" data-empty={dockEmpty ? "true" : undefined}>
       {open && (
         <div className="kn-dock-fab-popover" role="dialog" aria-labelledby="kn-dock-fab-title">
           <h3 id="kn-dock-fab-title">New investigation</h3>

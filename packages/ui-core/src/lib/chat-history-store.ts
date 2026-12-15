@@ -570,33 +570,40 @@ export interface DiscoveredDrawer {
  */
 export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: ChatHistoryScopeKeys, now: number = Date.now()): DiscoveredDrawer | null {
   let best: DiscoveredDrawer | null = null;
-  for (let i = 0; i < storage.length; i += 1) {
-    const key = storage.key(i);
-    if (!key || !key.startsWith(keys.drawerPrefix)) continue;
-    let raw: string | null;
-    try {
-      raw = storage.getItem(key);
-    } catch {
-      return null; // denied read: discovery unavailable — never guess
+  try {
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(keys.drawerPrefix)) continue;
+      let raw: string | null;
+      try {
+        raw = storage.getItem(key);
+      } catch {
+        return null; // denied read: discovery unavailable — never guess
+      }
+      if (raw === null) continue;
+      // Same oversized-raw guard as load(): a tampered multi-megabyte entry is
+      // never parsed synchronously here.
+      if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      const snapshot = parsed as StoredSnapshot;
+      if (typeof snapshot.conversationId !== "string" || !UUID_V4.test(snapshot.conversationId)) continue;
+      if (typeof snapshot.savedAt !== "number" || !Number.isFinite(snapshot.savedAt)) continue;
+      if (now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS) continue;
+      if (!best || snapshot.savedAt > best.savedAt) {
+        best = { key, conversationId: snapshot.conversationId, savedAt: snapshot.savedAt };
+      }
     }
-    if (raw === null) continue;
-    // Same oversized-raw guard as load(): a tampered multi-megabyte entry is
-    // never parsed synchronously here.
-    if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
-    const snapshot = parsed as StoredSnapshot;
-    if (typeof snapshot.conversationId !== "string" || !UUID_V4.test(snapshot.conversationId)) continue;
-    if (typeof snapshot.savedAt !== "number" || !Number.isFinite(snapshot.savedAt)) continue;
-    if (now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS) continue;
-    if (!best || snapshot.savedAt > best.savedAt) {
-      best = { key, conversationId: snapshot.conversationId, savedAt: snapshot.savedAt };
-    }
+  } catch {
+    // ENUMERATION denied (storage.length/key throwing — CodeRabbit #360):
+    // discovery is unavailable, fail closed. The caller proceeds to a fresh
+    // page-memory pane; the operator loses nothing already rendered.
+    return null;
   }
   return best;
 }
@@ -605,14 +612,22 @@ export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: Chat
  * Best-effort removal of EVERY drawer under a session's segment
  * (auth-session-replaced path): fence first, then delete — the same
  * D8 discipline as the single-snapshot removal, generalized to N drawers.
- * Storage denials never throw; the TTL sweep remains the backstop.
+ * Storage denials never throw (CodeRabbit #360 round: the ENUMERATION is
+ * guarded too, so an access exception cannot interrupt the caller's
+ * lifecycle transition); the TTL sweep remains the backstop.
  */
 export function removeSessionDrawers(storage: ChatHistoryStorage, drawerPrefix: string, now: number = Date.now()): void {
   const doomed: string[] = [];
-  for (let i = 0; i < storage.length; i += 1) {
-    const key = storage.key(i);
-    if (!key || !key.startsWith(drawerPrefix)) continue;
-    doomed.push(key);
+  try {
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(drawerPrefix)) continue;
+      doomed.push(key);
+    }
+  } catch {
+    // Enumeration denied: nothing was deleted, nothing throws — the TTL
+    // sweep covers; the caller's lifecycle transition must proceed.
+    return;
   }
   if (doomed.length === 0) return;
   try {
@@ -992,6 +1007,15 @@ export function createChatHistoryStore(options: {
     isClosed: () => closed,
     retargetKeys(next: ChatHistoryKeys, conversationId?: string) {
       if (closed) return;
+      // CodeRabbit #360 (finding 6): a save racing the asynchronous
+      // rotation can write the SUCCESSOR conversation's draft through the
+      // PREDECESSOR's drawer. The predecessor was already cleared by the
+      // caller's clearHistory; any content that re-landed there in the race
+      // window is an artifact that must not survive the rotation (it would
+      // be rediscovered as the most-recent drawer on reload).
+      if (next.snapshot !== keys.snapshot) {
+        try { storage.removeItem(keys.snapshot); } catch { /* best-effort; TTL sweep covers */ }
+      }
       keys = next;
       if (conversationId !== undefined) expectedConversationId = conversationId;
     },

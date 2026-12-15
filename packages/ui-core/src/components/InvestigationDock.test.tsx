@@ -256,6 +256,73 @@ it("IT-CONSOLE-DOCK-015: keyboard roving traverses main+close affordances, clamp
   });
 });
 
+// CodeRabbit #360 finding 4 (regression): with NO active pane the shell
+// collapses — no full-height empty panel covers the console, no focusable
+// resize handle exists, and the always-mounted minimized owners keep
+// running behind the collapsed pane (the shell element persists with
+// data-empty; CSS display:none collapses it).
+it("IT-CONSOLE-DOCK-016: minimize and last-close collapse the pane shell — no empty overlay covers the console", async () => {
+  renderDock();
+  await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+  // First load with no drawer: the shell exists but is collapsed.
+  expect(document.querySelector(".kn-dock-pane")).toHaveAttribute("data-empty", "true");
+  expect(screen.queryByRole("separator", { name: /resize investigation pane/i })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "pane one" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => {
+    expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("pane one");
+    expect(document.querySelector(".kn-dock-pane")).not.toHaveAttribute("data-empty");
+  });
+
+  // Minimize: the pane collapses (data-empty) but the entry stays and the
+  // resize handle is gone.
+  fireEvent.click(screen.getByRole("button", { name: /minimize/i }));
+  await waitFor(() => expect(document.querySelector(".kn-dock-pane")).toHaveAttribute("data-empty", "true"));
+  expect(screen.queryByRole("separator", { name: /resize investigation pane/i })).not.toBeInTheDocument();
+  expect(document.querySelector(".kn-dock-entry")).not.toBeNull();
+
+  // Last close: still collapsed, the entry gone, the FAB remains.
+  fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
+  await waitFor(() => expect(document.querySelector(".kn-dock-entry")).toBeNull());
+  expect(document.querySelector(".kn-dock-pane")).toHaveAttribute("data-empty", "true");
+  expect(screen.getByRole("button", { name: /^new investigation$/i })).toBeInTheDocument();
+});
+
+// CodeRabbit #360 finding 3 (regression): a storage ACCESS exception (not
+// absence) during restore must never strand the dock unprepared — fail
+// closed for the data (no restore), fail open for the operator (the FAB
+// opens a page-memory pane).
+it("IT-CONSOLE-DOCK-017: a storage access denial leaves the dock prepared and the FAB functional (page-memory pane)", async () => {
+  await seedDrawer();
+  const original = window.localStorage;
+  const throwing = new Proxy(original, {
+    get(target, prop) {
+      if (prop === "length" || prop === "key" || prop === "getItem" || prop === "setItem" || prop === "removeItem") {
+        throw new DOMException("denied", "SecurityError");
+      }
+      return Reflect.get(target, prop);
+    },
+  });
+  vi.stubGlobal("localStorage", throwing);
+  try {
+    renderDock();
+    await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+    // Fail closed for the data: nothing restored.
+    expect(document.querySelector(".kn-dock-entry")).toBeNull();
+    // Fail open for the operator: the FAB opens a pane.
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "denied storage pane" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("denied storage pane"));
+    // The honest degradation notice is dock-discoverable.
+    await waitFor(() => expect(screen.getByText(/browser storage is unavailable/i)).toBeInTheDocument());
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 // Review round-2 finding 2 (regression): after a cap refusal, the blocked
 // FAB's own click dismisses the notice, and the subsequent successful open
 // leaves no stale refusal behind.

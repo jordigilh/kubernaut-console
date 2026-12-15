@@ -138,6 +138,19 @@
   flex-direction: column;
   min-height: 0;
   border-top: 1px solid var(--kn-gray-200, #D9E2EE);
+  /* Short viewports (e.g. 200% zoom at 720x360): the welcome state is
+   * taller than a 40vh pane — the pane CLIPS its content instead of
+   * letting it spill past the overlay's bottom edge (CodeRabbit #360 /
+   * E2E-CONSOLE-175-011). */
+  overflow: hidden;
+}
+
+/* CodeRabbit #360 finding 4: with NO active pane the shell collapses —
+ * CSS display:none (not React unmounting) so the always-mounted
+ * minimized owners keep running behind it. The overlay never covers the
+ * console with an unusable empty panel. */
+.kn-dock-pane[data-empty="true"] {
+  display: none;
 }
 
 .kn-dock-pane-toolbar {
@@ -170,6 +183,14 @@
   border: none;
 }
 
+/* Short-pane shrink discipline (E2E-CONSOLE-175-011): the messages area is
+ * flex:1 without min-height:0, so a welcome state taller than a short pane
+ * would push the composer past the overlay's bottom edge. Let it shrink
+ * and scroll inside the pane instead. */
+.kn-dock-pane .kn-messages {
+  min-height: 0;
+}
+
 /* Vertical resize handle (pointer + keyboard; 24–75vh cap in JS). */
 .kn-dock-resize {
   height: 8px;
@@ -189,12 +210,22 @@
 .kn-dock-fab-host {
   position: fixed;
   right: 18px;
-  bottom: calc(var(--kn-dock-pane-height, 40vh) + 96px);
+  /* Review round 2, finding 1: the offset tracks the pane height but is
+   * CAPPED so the pane's 260px short-viewport floor cannot push the FAB
+   * (the only new-pane affordance) above the fold — at 720x360 the
+   * uncapped offset put its bottom edge at y≈4. */
+  bottom: min(calc(var(--kn-dock-pane-height, 40vh) + 96px), calc(100vh - 68px));
   z-index: 61;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
+}
+
+/* Empty dock: the FAB rides just above the entry strip (finding 4's
+ * collapse leaves no pane height to track). */
+.kn-dock-fab-host[data-empty="true"] {
+  bottom: 56px;
 }
 
 .kn-dock-fab {
