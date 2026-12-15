@@ -42,7 +42,9 @@ days after upload** — do this promptly after run 49369782014's build jobs
 completed (2026-12-14).
 
 ```bash
-# Workstation:
+# Workstation (gh is authenticated here only; UPSTREAM_RUN_ID is not
+# exported by §0, which covers the deployment host):
+export UPSTREAM_RUN_ID=49369782014
 cd /tmp && mkdir -p 310-images && cd 310-images
 SERVICES="aianalysis apifrontend authwebhook datastorage effectivenessmonitor \
 fleetmetadatacache gateway kubernautagent notification remediationorchestrator \
@@ -55,7 +57,11 @@ done
 gh run download "${UPSTREAM_RUN_ID}" --repo jordigilh/kubernaut \
   -n "operator-qualification-${UPSTREAM_RUN_ID}" -D operator-qualification
 cat operator-qualification/operator-provenance.json   # resolved operator SHA + digests → record
-scp -r . the deployment host:"keep-310-images/"                  # pre-create ~/keep-310-images or adjust
+# checksum the operator bundle files too, so the post-transfer
+# `sha256sum -c` covers everything before extraction:
+sha256sum operator-qualification/charts.tar.gz \
+  operator-qualification/operator-provenance.json >> sha256.txt
+scp -r . <deploy-host>:keep-310-images/                   # pre-create ~/keep-310-images or adjust
 ```
 
 Record into the evidence manifest (§6): each tar's sha256, the upstream run
@@ -81,7 +87,9 @@ sudo sysctl -w fs.inotify.max_user_watches=1048576
 sudo sysctl -w kernel.keys.maxkeys=100000 kernel.keys.maxbytes=10000000 \
   kernel.keys.root_maxkeys=2000000 kernel.keys.root_maxbytes=100000000
 grep -q "kubernaut-console.local" /etc/hosts || \
-  echo "127.0.0.1 keycloak kubernaut-console.local" | sudo tee -a /etc/hosts
+  echo "127.0.0.1 kubernaut-console.local" | sudo tee -a /etc/hosts
+grep -q "keycloak" /etc/hosts || \
+  echo "127.0.0.1 keycloak" | sudo tee -a /etc/hosts
 export KIND_EXPERIMENTAL_PROVIDER=podman
 ```
 
@@ -181,6 +189,18 @@ the pinned `quay.io/oauth2-proxy/oauth2-proxy@sha256:8498b0d0…` digest into
 the node if the pull is blocked).
 
 ## 6. Flip verification (session-local, NOT committed)
+
+Install Playwright first — from the console checkout on the deployment
+host (Playwright and its browser resolve from that checkout). The host
+does not otherwise need Node: the console image builds via podman. This
+flip-check step does, so install Node 22 + pnpm first if the host lacks
+them, then:
+
+```bash
+cd "${RUN_ROOT}/kubernaut-console"
+pnpm install --frozen-lockfile
+pnpm exec playwright install --with-deps chromium   # --with-deps: system libs on a bare host
+```
 
 From `kubernaut-console/` with the lane's env contract
 (e2e-live.yml:1140-1167): `LIVE_E2E_CONSOLE_URL=https://kubernaut-console.local:8843`,
