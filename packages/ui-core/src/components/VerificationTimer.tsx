@@ -27,14 +27,18 @@ export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Pro
 
   useEffect(() => {
     startRef.current = startedAt ?? Date.now();
-    const elapsed = Math.floor((Date.now() - startRef.current) / 1000);
-    setRemaining(Math.max(0, stabilizationWindow - elapsed));
+    // #271 CodeRabbit F2: a local clock that moves backwards makes the delta
+    // negative. Clamp it at zero (PhaseIndicator.tsx does the same) and cap
+    // `remaining` at the window, so the announced countdown, `aria-valuenow`
+    // and the bar width all stay inside their declared range.
+    const elapsed = Math.max(0, Math.floor((Date.now() - startRef.current) / 1000));
+    setRemaining(Math.min(stabilizationWindow, Math.max(0, stabilizationWindow - elapsed)));
   }, [startedAt, stabilizationWindow]);
 
   useEffect(() => {
     const interval = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - startRef.current) / 1000);
-      setRemaining(Math.max(0, stabilizationWindow - elapsed));
+      const elapsed = Math.max(0, Math.floor((Date.now() - startRef.current) / 1000));
+      setRemaining(Math.min(stabilizationWindow, Math.max(0, stabilizationWindow - elapsed)));
     }, 1000);
     return () => clearInterval(interval);
   }, [stabilizationWindow]);
