@@ -301,6 +301,35 @@ export interface ChatHistoryIntegration {
   scope?: ChatHistoryScope;
 }
 
+/**
+ * CodeRabbit #360 round 3: the shared drawer-rekey for every path that
+ * rotates the conversation id (clearHistory AND the terminal-status
+ * resetContext). Epoch-guarded: a newer rotation rejects this completion.
+ * Digest failure closes the store (CodeRabbit finding: never keep writing
+ * the successor's conversation id through the predecessor's key) — the
+ * operator's draft stays in memory; persistence is simply off.
+ */
+function rekeyStoreAfterRotation(
+  history: ChatHistoryIntegration,
+  nextConversationId: string,
+  generationRef: { current: number },
+): void {
+  const store = history.store!;
+  const rotationEpoch = generationRef.current;
+  void deriveChatHistoryKeys(history.scope!, nextConversationId).then((keys) => {
+    if (generationRef.current !== rotationEpoch) return; // a newer rotation won
+    if (keys) {
+      if (!store.isClosed()) store.retargetKeys(keys, nextConversationId);
+    } else {
+      // Digest unavailable (non-secure context / failure): stop writing
+      // through the predecessor's key entirely.
+      store.close();
+    }
+  }).catch(() => {
+    if (generationRef.current === rotationEpoch) store.close();
+  });
+}
+
 export function useChatWithSession(session: PageChatSession, history?: ChatHistoryIntegration) {
   const authCtx = useContext(AuthContext);
   const configCtx = useContext(ConfigContext);
@@ -401,7 +430,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const resetContext = useCallback(() => {
     contextIdRef.current = session.rotateContext();
     if (!contextIdRef.current) setError(FRESH_CONTEXT_ERROR);
-  }, [session]);
+    // CodeRabbit #360 round 3 (terminal-status alignment): rotateContext is
+    // the OTHER path that changes the conversation id. The retained
+    // transcript survives, but the drawer must follow the identity — the
+    // same rekey as clearHistory (shared helper below) so the saved
+    // conversation id and its drawer key always agree. The generation bump
+    // is the same invalidation clearHistory applies: a context reset
+    // retires in-flight operations and pending rekeys alike.
+    conversationGenerationRef.current += 1;
+    if (history?.scope && history.store && contextIdRef.current) {
+      rekeyStoreAfterRotation(history, contextIdRef.current, conversationGenerationRef);
+    }
+  }, [session, history]);
 
   const addPendingContext = useCallback((text: string) => {
     pendingContextRef.current = [...pendingContextRef.current, text];
@@ -1187,21 +1227,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // conversation must not keep writing the predecessor's drawer —
     // re-key the store to the NEW conversation id (retargetKeys, which
     // also clears any race-window artifact from the predecessor drawer).
-    // Best-effort and async (digest): a save racing the re-key writes the
-    // old drawer once with the new conversationId, which the store's
-    // same-conversation guards treat as foreign — never the reverse.
-    // Skipped entirely for page-memory owners (no scope). The rotation
-    // EPOCH (the existing conversation generation counter) rejects stale
-    // derivations: a newer "New conversation" before this callback settles
-    // must never retarget the store to an outdated id.
+    // Shared with the terminal-status resetContext path; epoch-guarded
+    // against newer rotations; digest failure closes the store (no
+    // predecessor writes). Skipped for page-memory owners (no scope).
     if (history?.scope && history.store) {
-      const rotationEpoch = conversationGenerationRef.current;
-      const nextConversationId = contextIdRef.current;
-      const store = history.store;
-      void deriveChatHistoryKeys(history.scope, nextConversationId).then((keys) => {
-        if (conversationGenerationRef.current !== rotationEpoch) return; // a newer rotation won
-        if (keys && !store.isClosed()) store.retargetKeys(keys, nextConversationId);
-      }).catch(() => { /* page-memory degradation; TTL sweep covers */ });
+      rekeyStoreAfterRotation(history, contextIdRef.current, conversationGenerationRef);
     }
     return true;
   }, [session, history, storage]);

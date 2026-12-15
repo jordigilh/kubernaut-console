@@ -112,6 +112,21 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
   // button and its close affordance.
   const [roving, setRoving] = useState<{ paneId: string; sub: "main" | "close" } | null>(null);
   const focusAfterCloseRef = useRef(false);
+  // CodeRabbit #360 round 3 (1169): an authoritative cap refusal recorded by
+  // a state updater, flushed by an effect (updaters stay pure).
+  const pendingRefusalRef = useRef<string | null>(null);
+  // CodeRabbit #360 round 3 (1190): closing the LAST pane focuses the FAB
+  // once the empty shell re-renders.
+  const fabFocusAfterCloseRef = useRef(false);
+  // CodeRabbit #360 round 3 (1196): panes whose retained content must stay
+  // CACHED until a NEW live observation — set when a live pane is minimized,
+  // cleared when the pane's handle reports new content after reactivation.
+  const [staleSinceMinimize, setStaleSinceMinimize] = useState<Record<string, string>>({});
+  const lastObservedTextRef = useRef<Record<string, string | undefined>>({});
+  // Mirror of handles for the minimize callback (the latest committed state
+  // without re-creating the callback on every handle report).
+  const handlesRef = useRef<Record<string, PaneOwnerHandle>>({});
+  useEffect(() => { handlesRef.current = handles; }, [handles]);
 
   const reportHandle = useCallback((paneId: string, handle: PaneOwnerHandle) => {
     setHandles((prev) => {
@@ -163,13 +178,17 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
           setInitialPrepared(true);
           return;
         }
-        try {
-          clearChatHistoryTombstone(localStorage, keys.snapshot);
-        } catch { /* advisory */ }
+        // CodeRabbit #360 round 3: NO fence clear here. A same-session fence
+        // means the drawer was discarded (close) or swept — discovery skips
+        // fenced keys, and the store's own load() refuses them, so clearing
+        // the fence before load would resurrect a discarded conversation.
         const store = createChatHistoryStore({ keys, conversationId, onDegrade: () => { setDegradedNotice(DEGRADED_STORAGE_NOTICE); } });
         const restored = store.load();
         if (cancelled) { store.close(); return; }
-        if (restored || discovered) {
+        // CodeRabbit #360 round 3 (round 1 finding: seed a restored owner
+        // only from a successful load): a discovered-but-rejected drawer
+        // (fenced by load) opens NO pane — it was discarded by design.
+        if (restored) {
           paneIdRef.current += 1;
           const paneId = `pane-${paneIdRef.current}`;
           const label = restoredLabel(restored);
@@ -256,42 +275,70 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     };
     // Review round-2 finding 2: the precheck passed, so any prior refusal
     // is stale — clear it unconditionally. The authoritative transition
-    // below is atomic and idempotent per paneId (no `opened` flag read
-    // across the deferred updater).
+    // below is atomic and idempotent per paneId.
     setBlockedMessage(null);
     if (storageDenied) setDegradedNotice(DEGRADED_STORAGE_NOTICE);
+    // CodeRabbit #360 round 3: the authoritative cap check inside the
+    // updater must also publish the refusal — two opens in one host event
+    // both pass the precheck against the empty registry; the second's
+    // silent drop left no notice. A ref + effect flush keeps the updater
+    // pure (no setState-in-updater under React 19 double-invocation).
     setDockState((prev) => {
       if (prev.descriptors.some((d) => d.paneId === paneId)) return prev;
       const result = openPane({ ...prev.registry, maxPanes }, { id: paneId, label });
-      if (result.status !== "opened") return prev;
+      if (result.status !== "opened") {
+        if (result.message) pendingRefusalRef.current = result.message;
+        return prev;
+      }
       return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
     });
   }, [scope, maxPanes]);
+
+  // Flush an authoritative refusal recorded by an updater (the double-open
+  // cell): the notice must appear even though the precheck had passed.
+  useEffect(() => {
+    if (pendingRefusalRef.current === null) return;
+    const message = pendingRefusalRef.current;
+    pendingRefusalRef.current = null;
+    setBlockedMessage(message);
+  }, [dockState.registry]);
 
   const activate = useCallback((paneId: string) => {
     setDockState((prev) => ({ ...prev, registry: activatePane(prev.registry, paneId) }));
   }, []);
 
+  // Minimize keeps every owner mounted (only the presenter unmounts); focus
+  // follows the minimized pane's entry (CodeRabbit #360 round 3: the pane
+  // shell collapses — focus must land in the strip, never on <body>).
   const minimize = useCallback(() => {
+    const active = dockStateRef.current.registry.activeId;
     setDockState((prev) => ({ ...prev, registry: minimizeActivePane(prev.registry) }));
+    if (active) {
+      setRoving({ paneId: active, sub: "main" });
+      focusAfterCloseRef.current = true;
+      // CodeRabbit #360 round 3 (1196): the retained content is cached from
+      // now until a NEW live observation arrives after reactivation.
+      setStaleSinceMinimize((prev) => ({ ...prev, [active]: handlesRef.current[active]?.lastAgentText ?? "" }));
+    }
   }, []);
 
   // §3: closing a pane is NOT Stop and NOT Cancel — the pane's own
   // abandonment gate (identical to the pagehide path) dispatches the
-  // keepalive cancellation, then the conversation is discarded: the drawer
-  // is cleared AND fenced so it cannot resurrect on reload or be
-  // re-persisted by a stale tab (review finding 2).
+  // keepalive cancellation, then the conversation is discarded: the CURRENT
+  // drawer is cleared AND fenced in one store operation (CodeRabbit #360
+  // round 3: fence what the store writes NOW — a rotated pane's original key
+  // is stale) so it cannot resurrect on reload or be re-persisted by a
+  // stale tab. A failed discard surfaces — never silently.
   const close = useCallback((paneId: string) => {
     handles[paneId]?.abandon();
     const descriptor = dockStateRef.current.descriptors.find((d) => d.paneId === paneId);
-    if (descriptor?.history.keys && descriptor.history.store) {
-      try {
-        descriptor.history.store.clearConversationSnapshot();
-        addChatHistoryFence(localStorage, descriptor.history.keys.snapshot, Date.now());
-      } catch { /* best-effort; TTL sweep covers */ }
+    if (descriptor?.history.store) {
+      const discarded = descriptor.history.store.clearAndFenceCurrent();
+      if (!discarded) setDegradedNotice("Unable to discard this conversation from browser storage. It may reappear on reload.");
     }
-    // Focus succession (review round-2 finding 5d): the pane the registry
-    // will activate next becomes the roving target once the strip re-renders.
+    // Focus succession (review round-2 finding 5d + round 3): the pane the
+    // registry will activate next becomes the roving target once the strip
+    // re-renders; with no pane left, focus the FAB (the only entry point).
     const remaining = dockStateRef.current.descriptors.filter((d) => d.paneId !== paneId);
     const activeId = dockStateRef.current.registry.activeId;
     const successor = activeId === paneId
@@ -302,6 +349,7 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
       focusAfterCloseRef.current = true;
     } else {
       setRoving(null);
+      fabFocusAfterCloseRef.current = true;
     }
     setDockState((prev) => ({
       registry: closePane(prev.registry, paneId),
@@ -330,25 +378,59 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     document.querySelector<HTMLButtonElement>(`[data-pane-id="${target.paneId}"][data-sub="${target.sub}"]`)?.focus();
   }, []);
   // Closing the active pane must not strand focus on <body>: move it to the
-  // successor entry once the strip re-renders (review round-2 finding 5d).
+  // successor entry once the strip re-renders (review round-2 finding 5d),
+  // or to the FAB when no pane remains (CodeRabbit #360 round 3).
   useEffect(() => {
-    if (!focusAfterCloseRef.current) return;
-    focusAfterCloseRef.current = false;
-    if (!rovingTarget) return;
-    document.querySelector<HTMLButtonElement>(`[data-pane-id="${rovingTarget.paneId}"][data-sub="${rovingTarget.sub}"]`)?.focus();
+    if (focusAfterCloseRef.current) {
+      focusAfterCloseRef.current = false;
+      if (rovingTarget) {
+        document.querySelector<HTMLButtonElement>(`[data-pane-id="${rovingTarget.paneId}"][data-sub="${rovingTarget.sub}"]`)?.focus();
+        return;
+      }
+    }
+    if (fabFocusAfterCloseRef.current) {
+      fabFocusAfterCloseRef.current = false;
+      if (!rovingTarget) {
+        document.querySelector<HTMLButtonElement>(".kn-dock-fab")?.focus();
+      }
+    }
   }, [rovingTarget]);
   const snippets = useMemo<PaneSnippet[]>(() => descriptors.map((descriptor) => {
     const handle = handles[descriptor.paneId];
+    const active = registry.activeId === descriptor.paneId;
+    // CodeRabbit #360 round 3 (1196): a pane minimized while live keeps its
+    // retained content labeled CACHED until a NEW live observation arrives —
+    // reactivating alone must not present retained content as live (the
+    // ADR's restore-from-minimized discipline). The mark is cleared by the
+    // pruning effect below the moment the pane's content advances.
+    const retainedSinceMinimize = staleSinceMinimize[descriptor.paneId] !== undefined;
     return projectPaneSnippet(descriptor.paneId, {
       label: descriptor.label,
       rrId: handle?.rrId,
       phase: handle?.phase,
       streaming: handle?.streaming ?? false,
       lastAgentText: handle?.lastAgentText,
-      active: registry.activeId === descriptor.paneId,
-      restored: handle?.restored ?? false,
+      active,
+      restored: (handle?.restored ?? false) || retainedSinceMinimize,
     });
-  }), [descriptors, handles, registry.activeId]);
+  }), [descriptors, handles, registry.activeId, staleSinceMinimize]);
+
+  // Prune minimize-marks whose pane has observed NEW live content (a stream
+  // or a changed agent excerpt): the pane returns to live provenance. Kept
+  // OUTSIDE the memo — memos stay pure.
+  useEffect(() => {
+    const stale = Object.keys(staleSinceMinimize).filter((paneId) => {
+      const handle = handles[paneId];
+      const markedAt = staleSinceMinimize[paneId];
+      return handle?.streaming || (handle && handle.lastAgentText !== markedAt);
+    });
+    if (stale.length === 0) return;
+    setStaleSinceMinimize((prev) => {
+      const next = { ...prev };
+      for (const paneId of stale) delete next[paneId];
+      return next;
+    });
+  }, [handles, staleSinceMinimize]);
 
   return (
     <InvestigationDockContext.Provider value={{ openNewPane, blockedMessage, setBlockedMessage }}>
@@ -401,7 +483,6 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
                 data-sub="main"
                 tabIndex={rovingTarget?.paneId === snippet.paneId && rovingTarget.sub === "main" ? 0 : -1}
                 onClick={() => activate(snippet.paneId)}
-                aria-label={`Open investigation ${snippet.rrId ?? snippet.title} in the active pane`}
               >
                 <span className="kn-dock-entry-title">
                   {snippet.rrId ?? snippet.title}
@@ -409,6 +490,11 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
                   {snippet.streaming && <span className="kn-dock-phase-pill" data-phase="streaming">Streaming</span>}
                 </span>
                 <span className="kn-dock-entry-snippet" data-provenance={snippet.provenance}>{snippet.excerpt}</span>
+                {/* CodeRabbit #360 round 3 (WCAG 2.5.3): no overriding
+                 * aria-label — the accessible name IS the visible content,
+                 * with this visually hidden qualifier completing the
+                 * action's meaning. */}
+                <span className="kn-sr-only"> — open in the active pane</span>
               </button>
               <button
                 type="button"
@@ -417,9 +503,9 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
                 data-sub="close"
                 tabIndex={rovingTarget?.paneId === snippet.paneId && rovingTarget.sub === "close" ? 0 : -1}
                 onClick={() => close(snippet.paneId)}
-                aria-label={`Close docked investigation ${snippet.rrId ?? snippet.title} (state discarded)`}
+                aria-label={`Close docked investigation ${snippet.rrId ?? snippet.title} (state discarded) ✕`}
               >
-                ✕
+                <span aria-hidden="true">✕</span>
               </button>
             </div>
           ))}
@@ -489,6 +575,11 @@ function restoredLabel(restored: RestoredChatHistory | null): string {
  * need resize. */
 function DockResizeHandle({ paneHeightVh, setPaneHeightVh }: { paneHeightVh: number; setPaneHeightVh: (value: number) => void }) {
   const draggingRef = useRef(false);
+  // CodeRabbit #360 round 3: pointer drags apply a DELTA from the drag's
+  // starting position — deriving height from the pointer's absolute Y made
+  // a small upward drag from the bottom CLAMP DOWN (the separator starts
+  // near the viewport bottom, so its absolute height is near zero).
+  const dragStartRef = useRef<{ pointerY: number; startVh: number } | null>(null);
   const clamp = (value: number) => Math.min(PANE_MAX_VH, Math.max(PANE_MIN_VH, value));
   return (
     <div
@@ -509,19 +600,34 @@ function DockResizeHandle({ paneHeightVh, setPaneHeightVh }: { paneHeightVh: num
       }}
       onPointerDown={(event) => {
         draggingRef.current = true;
+        dragStartRef.current = { pointerY: event.clientY, startVh: paneHeightVh };
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={(event) => {
-        if (!draggingRef.current) return;
-        const vh = ((window.innerHeight - event.clientY) / window.innerHeight) * 100;
-        setPaneHeightVh(clamp(vh));
+        if (!draggingRef.current || !dragStartStartSafe(dragStartRef.current)) return;
+        const start = dragStartRef.current!;
+        // Delta from the drag start: upward movement GROWS the pane.
+        const deltaVh = ((start.pointerY - event.clientY) / window.innerHeight) * 100;
+        setPaneHeightVh(clamp(start.startVh + deltaVh));
       }}
       onPointerUp={(event) => {
         draggingRef.current = false;
+        dragStartRef.current = null;
         event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      // CodeRabbit #360 round 3: a cancelled touch (pointercancel, never
+      // pointerup) must disarm the drag — otherwise a later hover-move
+      // resizes without a press.
+      onPointerCancel={() => {
+        draggingRef.current = false;
+        dragStartRef.current = null;
       }}
     />
   );
+}
+
+function dragStartStartSafe(start: { pointerY: number; startVh: number } | null): start is { pointerY: number; startVh: number } {
+  return start !== null;
 }
 
 /** §6 entry point: Gmail-style FAB co-located with the dock, bottom-right. */

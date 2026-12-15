@@ -178,9 +178,13 @@ describe("IT-CONSOLE-238-130: dock pane lifecycle keeps the shared owner (F7 / n
       const restoredComposer = await screen.findByLabelText("Type your message");
       expect(restoredComposer).toHaveValue("typing a question");
       // A presenter remount with no new content fires no programmatic
-      // scrolling and steals no focus.
+      // scrolling and steals no focus. CodeRabbit #360 round 3 (finding
+      // 1190): minimize moves focus INTO the strip (the minimized pane's
+      // entry), never to <body> — and the remounted presenter leaves the
+      // operator's focus where the dock put it.
       expect(scrollIntoView).not.toHaveBeenCalled();
-      expect(document.activeElement).toBe(document.body);
+      expect(document.activeElement).toBeInstanceOf(HTMLElement);
+      expect(document.activeElement?.className).toContain("kn-dock-entry-main");
       expect(restoredComposer).not.toHaveFocus();
     } finally {
       delete (Element.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView;

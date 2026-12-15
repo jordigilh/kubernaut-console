@@ -574,6 +574,12 @@ export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: Chat
     for (let i = 0; i < storage.length; i += 1) {
       const key = storage.key(i);
       if (!key || !key.startsWith(keys.drawerPrefix)) continue;
+      // CodeRabbit #360 round 3 (finding: rank only drawers that can be
+      // RESTORED): a fenced drawer (closed by this or another tab) must
+      // never be a candidate — clearing its fence at activation would
+      // resurrect a discarded conversation, and ranking it would mask a
+      // valid older sibling that load() would accept.
+      if (hasChatHistoryTombstone(storage, key)) continue;
       let raw: string | null;
       try {
         raw = storage.getItem(key);
@@ -592,6 +598,11 @@ export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: Chat
       }
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
       const snapshot = parsed as StoredSnapshot;
+      // Same validation load() applies: a candidate the store would REJECT
+      // (wrong version, malformed conversation id) is skipped BEFORE
+      // ranking instead of winning as the newest and then poisoning the
+      // restore with an empty pane.
+      if (snapshot.version !== CHAT_HISTORY_VERSION) continue;
       if (typeof snapshot.conversationId !== "string" || !UUID_V4.test(snapshot.conversationId)) continue;
       if (typeof snapshot.savedAt !== "number" || !Number.isFinite(snapshot.savedAt)) continue;
       if (now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS) continue;
@@ -692,6 +703,14 @@ export interface ChatHistoryStore {
   /** Re-opens after StrictMode's simulated cleanup remounts the effect. */
   reopen(): void;
   isClosed(): boolean;
+  /**
+   * CodeRabbit #360 round 3: discard the CURRENT drawer — remove + fence in
+   * ONE store operation, so the fenced key always matches the key the store
+   * is actually writing (a pane that rotated via "New conversation" or the
+   * terminal reset must not fence its ORIGINAL key while writing the
+   * rotated one). Returns false on denial (the caller surfaces it).
+   */
+  clearAndFenceCurrent(): boolean;
   /**
    * ADR-014 §2: re-target this store instance to a NEW conversation's
    * drawer. The "New conversation" clear path rotates the conversation id,
@@ -1018,6 +1037,23 @@ export function createChatHistoryStore(options: {
       }
       keys = next;
       if (conversationId !== undefined) expectedConversationId = conversationId;
+    },
+    clearAndFenceCurrent() {
+      if (closed) return false;
+      // Fence FIRST (a fence-write failure means a stale tab could
+      // re-persist the drawer — the caller reports the failure); then
+      // remove. Both target the CURRENT keys, whatever rotation set.
+      try {
+        writeTombstonesStrict(storage, [{ hash: keys.snapshot, at: now() }]);
+      } catch {
+        return false;
+      }
+      try {
+        storage.removeItem(keys.snapshot);
+      } catch {
+        return false;
+      }
+      return true;
     },
   };
 }

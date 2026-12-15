@@ -134,23 +134,58 @@ describe("discoverMostRecentDrawer (ADR-014 §2 dock-restore rule)", () => {
     expect(discovered!.savedAt).toBe(now - 10);
   });
 
-  it("skips malformed/oversized drawers, ignores legacy and foreign-scope keys, and returns null when none qualify", () => {
+  it("skips malformed/oversized/fenced drawers, ignores legacy and foreign-scope keys, ranks only loadable snapshots, and returns null when none qualify", async () => {
+    // CodeRabbit #360 round 3: fixtures DISTINGUISH the checks — the legacy
+    // and foreign keys hold VALID newer snapshots (so a discovery that
+    // stopped checking the session prefix FAILS), a valid sibling exists in
+    // the denied-read case (so a discovery that wrongly continues scanning
+    // FAILS), and an oversized drawer exercises the byte cap.
+    const foreignDrawer = await deriveChatHistoryKeys(OTHER_PRINCIPAL, CONVERSATION_A);
     // Malformed JSON and a non-UUID conversationId are skipped.
     storage.setItem(`${keys.drawerPrefix}deadbeef`, "{not json");
     storage.setItem(`${keys.drawerPrefix}cafebabe`, JSON.stringify({ version: 1, conversationId: "not-a-uuid", savedAt: now }));
-    // A legacy pre-drawer key and another principal's key are not candidates.
-    storage.setItem(`${CHAT_HISTORY_PREFIX}${keys.tombstone}:sessionhash-only`, "{}");
-    storage.setItem(otherKeys.snapshot, "{}");
+    // A legacy pre-drawer key holds a VALID newer snapshot — only the
+    // session-prefix check keeps it out.
+    storage.setItem(`${CHAT_HISTORY_PREFIX}${keys.tombstone}:sessionhash-only`, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt: now }));
+    // Another principal's key also holds a VALID newer snapshot.
+    seedDrawer(foreignDrawer!.snapshot, CONVERSATION_A, now);
     expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
     // An expired or future-tampered drawer is never a restore candidate.
     const expired = CHAT_HISTORY_TTL_MS + 1000;
     storage.setItem(keys.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt: now - expired }));
     storage.setItem(`${keys.drawerPrefix}ffff`, JSON.stringify({ version: 1, conversationId: CONVERSATION_B, savedAt: now + 10 * 60 * 1000 + 1 }));
     expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
-    // A denied read aborts discovery (fail closed), never guesses.
+    // An oversized snapshot is skipped by the byte cap (a valid shape under
+    // it still restores).
+    const oversized = `${keys.drawerPrefix}aaaa`;
+    storage.setItem(oversized, JSON.stringify({
+      version: 1, conversationId: CONVERSATION_A, savedAt: now,
+      messages: [{ id: "m1", role: "user", text: "x".repeat(CHAT_HISTORY_MAX_BYTES), timestamp: 1 }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
     storage.setItem(keys.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt: now }));
-    storage.failRead = (key) => key === keys.snapshot;
+    const discoveredWithSibling = discoverMostRecentDrawer(storage, keys, now);
+    expect(discoveredWithSibling).not.toBeNull();
+    expect(discoveredWithSibling!.key).toBe(keys.snapshot);
+    // A FENCED drawer is never a candidate (CodeRabbit #360 round 3): it
+    // was discarded by close — and a fenced NEWER drawer must not mask a
+    // valid older sibling.
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
+    const older = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    seedDrawer(older!.snapshot, CONVERSATION_B, now - 5000);
+    const discoveredPastFence = discoverMostRecentDrawer(storage, keys, now);
+    expect(discoveredPastFence).not.toBeNull();
+    expect(discoveredPastFence!.key).toBe(older!.snapshot);
+    // A denied read aborts discovery (fail closed), never guesses — with a
+    // VALID sibling present, so a scan that wrongly continued would find it.
+    storage.failRead = (key) => key === older!.snapshot;
     expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
+    storage.failRead = undefined;
+    // A WRONG-VERSION newer drawer must not mask a valid older sibling.
+    storage.setItem(keys.snapshot, JSON.stringify({ version: 2, conversationId: CONVERSATION_A, savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+    writeChatHistoryTombstone(storage, older!.snapshot, now);
+    const discoveredPastVersion = discoverMostRecentDrawer(storage, keys, now);
+    expect(discoveredPastVersion).toBeNull();
   });
 });
 

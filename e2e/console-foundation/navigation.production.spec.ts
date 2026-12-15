@@ -161,8 +161,13 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
       .poll(async () => page.evaluate(() => window.scrollY), { timeout: 5_000 })
       .toBe(0);
     // The heading the operator reads first is on screen (below the shell
-    // header, inside the first fold at this width).
-    const heading = await page.getByRole("heading", { name: "Approvals", level: 1 }).boundingBox();
+    // header, inside the first fold at this width). Wait for stable
+    // visibility first — the route remounts on its session fence, and a
+    // mid-remount query returns a detached (null) box.
+    const headingLocator = page.getByRole("heading", { name: "Approvals", level: 1 });
+    await expect(headingLocator).toBeVisible();
+    const heading = await headingLocator.boundingBox();
+    expect(heading).not.toBeNull();
     expect(heading!.y).toBeGreaterThanOrEqual(0);
     expect(heading!.y).toBeLessThan(300);
   });

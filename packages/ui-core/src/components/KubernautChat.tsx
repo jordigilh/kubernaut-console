@@ -115,7 +115,13 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       // fence then delete each (best-effort; the TTL sweep remains the
       // backstop).
       const removeOwnDrawers = (keys: ChatHistoryScopeKeys) => {
-        removeSessionDrawers(localStorage, keys.drawerPrefix, Date.now());
+        // CodeRabbit #360 round 3: accessing window.localStorage ITSELF can
+        // throw in sandboxed contexts (before removeSessionDrawers' internal
+        // guards ever run). Best-effort by design: the lifecycle transition
+        // must complete either way; the TTL sweep covers the leftovers.
+        try {
+          removeSessionDrawers(localStorage, keys.drawerPrefix, Date.now());
+        } catch { /* best-effort; TTL sweep covers */ }
       };
       if (ownScopeKeys) {
         removeOwnDrawers(ownScopeKeys);

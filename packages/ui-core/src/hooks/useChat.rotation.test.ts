@@ -1,11 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useState } from "react";
-import { useChatWithSession } from "./useChat";
+import { useChatWithSession, type ChatHistoryIntegration } from "./useChat";
 import {
   createChatHistoryStore,
   deriveChatHistoryKeys,
-  type ChatHistoryIntegration,
   type ChatHistoryKeys,
   type ChatHistoryScope,
 } from "../lib/chat-history-store";
