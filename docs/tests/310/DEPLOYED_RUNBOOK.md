@@ -343,14 +343,22 @@ test("deployed flip focused check", async ({ page }) => {
 
   // 6. G5 no-replay: the counter starts AFTER the deliberate sends
   //    complete; the SPA navigations below must perform zero /a2a/invoke
-  //    sends (the presenter swap is render-only).
+  //    sends (the presenter swap is render-only). Chat lives at /chat
+  //    ("/" is the overview route); wait for each destination to render
+  //    before moving on so the journey genuinely covers
+  //    chat → workspace → chat.
   let invokeCount = 0;
   page.on("request", (req) => {
     if (req.url().endsWith("/a2a/invoke")) invokeCount++;
   });
-  await spaGoto(page, "/");                                    // chat
-  await spaGoto(page, `/investigations/workspace/${rrId}`);    // workspace
-  await spaGoto(page, "/");                                    // chat
+  await spaGoto(page, "/chat");                                    // chat
+  await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
+  await spaGoto(page, `/investigations/workspace/${rrId}`);        // workspace
+  await expect(
+    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
+  ).toBeVisible();
+  await spaGoto(page, "/chat");                                    // chat
+  await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
   expect(invokeCount).toBe(0);
 
   // 7. Reload pre-check (separate from the SPA-scoped checks above): a
