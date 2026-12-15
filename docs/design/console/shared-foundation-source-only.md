@@ -8,10 +8,12 @@ application and existing `ApprovalConsole` remain unchanged and unmounted.
 `navigationFor`, `ReadStatePanel`, and `FixtureApprovalWorkspace`. Import
 `@kubernaut/ui-core/styles/console-foundation.css` for the shell and
 `@kubernaut/ui-core/styles/approval-console.css` for the fixture pages. The
-shell entry re-exports the crash fallback; a host that composes its own entry
-must also load `@kubernaut/ui-core/styles/error-boundary.css` (with
-`@kubernaut/ui-core/styles/document-base.css`) or the `ErrorBoundary` fallback
-renders without layout, colour or button sizing. A host
+shell entry also loads the document reset and the crash fallback, so the
+`ErrorBoundary` styles itself and a full-app crash page covers the viewport
+without scrolling. A host that composes its own entry must load
+`@kubernaut/ui-core/styles/document-base.css` and
+`@kubernaut/ui-core/styles/error-boundary.css` itself, or the fallback renders
+without layout, colour or button sizing. A host
 must supply the unchanged `/logo.svg` asset and explicitly supply visibility,
 topology, URLs and already-authorized content. Visibility is not authorization;
 no URL scheme, router, auth context or protected read is invented here.

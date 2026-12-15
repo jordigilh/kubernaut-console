@@ -188,6 +188,9 @@ describe("chat surface paired-theme tokens (#270)", () => {
     // production's 36px and the composer wrapper 66px instead of 54px.
     // (`button` is already border-box via the UA sheet — it is not the case.)
     expect(chat).toMatch(/\.kn-chat,\s*\.kn-chat \*,\s*\.kn-chat \*::before,\s*\.kn-chat \*::after\s*\{[^}]*box-sizing:\s*border-box/);
+    // Badges carry unbounded content (policy rule ids), so the box needs to
+    // break them rather than let max-width clip and overflow.
+    expect(chat).toMatch(/\.kn-chat \.kn-badge\s*\{[^}]*overflow-wrap:\s*anywhere;/);
   });
 });
 

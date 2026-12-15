@@ -45,6 +45,11 @@ describe("crash fallback stylesheet reachability (#271 F1)", () => {
     const boundaryAt = foundation.indexOf('@import "../styles/error-boundary.css";');
     expect(boundaryAt).toBeGreaterThan(-1);
     expect(boundaryAt).toBeLessThan(foundation.indexOf(".kn-foundation {"));
+    // The fallback claims 100dvh, so the documented entry must carry the
+    // document reset too — otherwise the UA body margin scrolls the page.
+    const resetAt = foundation.indexOf('@import "../styles/document-base.css";');
+    expect(resetAt).toBeGreaterThan(-1);
+    expect(resetAt).toBeLessThan(boundaryAt);
   });
 
   it("reaches the standalone app through the shell entry it already loads", () => {

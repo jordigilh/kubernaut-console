@@ -1471,6 +1471,11 @@
   line-height: 1.4;
   border: 1px solid transparent;
   max-width: 100%;
+  /* #271 review: a policy rule id can arrive as a 100-character unbroken token
+     (ApprovalCard's matchedRules). max-width bounds the badge box but does not
+     break the text, so it overflowed the card and scrolled the message pane.
+     Short labels are unaffected. */
+  overflow-wrap: anywhere;
 }
 
 .kn-chat .kn-badge--red {

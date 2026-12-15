@@ -1,7 +1,13 @@
 /* #271 review (F1): the crash fallback styles moved to styles/error-boundary.css
  * so the public styles entry can reach them. This import keeps the documented
  * shell entry (@kubernaut/ui-core/styles/console-foundation.css) serving them
- * too — a host following docs/design/console gets the styled fallback. */
+ * too — a host following docs/design/console gets the styled fallback.
+ *
+ * The document reset is loaded here as well: the fallback claims `100dvh`, and
+ * without the reset the UA's 8px body margin turns that into a scrolling page
+ * for a host whose ErrorBoundary wraps this shell. Both imports stay before
+ * the first rule; an @import after a rule is silently dropped. */
+@import "../styles/document-base.css";
 @import "../styles/error-boundary.css";
 
 .kn-foundation {
