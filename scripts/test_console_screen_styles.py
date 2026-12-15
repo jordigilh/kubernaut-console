@@ -49,9 +49,9 @@ SOURCES = {
     "overview-page.tsx": '<section className="kn-console-screen kn-overview">',
     "ApprovalsPage.tsx": '<div className="kn-approval-panel">',
     "ApprovalConsole.tsx": '<div className="kn-approval-console" data-fixture="true">',
-    "investigations-page.tsx": 'kn-investigations-live" data-live kn-inv-case kn-inv-workspace-view',
+    "investigations-page.tsx": '<section className="kn-console-screen kn-investigations-live" data-live="true"><div className="kn-inv-case"></div><div className="kn-inv-workspace-view"></div>',
     "workflows-page.tsx": '<section className="kn-console-screen kn-workflows-page">',
-    "executions-page.tsx": 'kn-executions-live kn-exec-verification',
+    "executions-page.tsx": '<section className="kn-console-screen kn-executions-live" data-live="true"><div className="kn-exec-verification"></div>',
     "resources-page.tsx": '<div className="kn-console-resources">',
     "fixture-scope.tsx": '<div className="kn-scope-visual">',
     "policies-hub.tsx": '<div className="kn-console-policies-hub">',
@@ -129,6 +129,55 @@ class HookContractTests(unittest.TestCase):
         self.assertEqual(CHECK.selector_rules(".kn-overview-explore{display:grid}", "kn-overview"), 0)
         self.assertEqual(CHECK.selector_rules(".kn-overview{display:grid}", "kn-overview"), 1)
         self.assertEqual(CHECK.selector_rules(".kn-overview .card{display:grid}", "kn-overview"), 1)
+
+    def test_combinator_and_functional_pseudo_selectors_count(self) -> None:
+        """Review comment 4934361635: minified combinators, id selectors and
+        functional pseudo-classes must count once a screen leaves pending."""
+        for css in (".kn-overview>.child{}", ".kn-overview+.x{}", ".kn-overview~.y{}",
+                    ":is(.kn-overview){}", ":where(.kn-overview){}", ".kn-overview#main{}"):
+            self.assertEqual(CHECK.selector_rules(css, "kn-overview"), 1, css)
+        self.assertEqual(CHECK.selector_rules(".kn-overview-explore{display:grid}", "kn-overview"), 0)
+
+    def test_data_testid_comment_and_aria_label_do_not_mount(self) -> None:
+        """Review comment 4934361657: a hook named outside a className
+        value (data-testid, aria-label, comment) is not a live mount."""
+        sources = {
+            "a.tsx": '<div data-testid="kn-x">kn-x</div>',
+            "b.tsx": "// kn-x mentioned in a comment\nexport const x = 1;\n",
+            "c.tsx": '<div aria-label="kn-x">',
+        }
+        self.assertFalse(CHECK.mounted("kn-x", sources))
+
+    def test_expression_classnames_do_not_mount(self) -> None:
+        """clsx/ternary/&&/identifier classNames are fail-loud rejections:
+        they must not silently keep a dead hook green."""
+        sources = {
+            "a.tsx": '<div className={cond ? "kn-x" : "kn-y"}>',
+            "b.tsx": '<div className={clsx("kn-x")}>',
+            "c.tsx": '<div className={cond && "kn-x"}>',
+            "d.tsx": "<div className={styles.foo}>",
+        }
+        self.assertFalse(CHECK.mounted("kn-x", sources))
+        self.assertFalse(CHECK.mounted("kn-y", sources))
+
+    def test_string_template_and_braced_classnames_mount(self) -> None:
+        sources = {
+            "a.tsx": '<section\n  className="kn-console-screen kn-x"\n>',
+            "b.tsx": '<div className={"kn-x"}>',
+            "c.tsx": "<div className={`kn-x\nkn-y`}>",
+            "d.tsx": '<div className={\n  "kn-x"\n}>',
+        }
+        for hook in ("kn-x", "kn-y"):
+            self.assertTrue(CHECK.mounted(hook, sources), hook)
+
+    def test_every_manifest_hook_is_mounted_in_real_source(self) -> None:
+        """Landing-green pin: the className-scoped matcher still finds every
+        hook of the real manifest in the real (non-test/spec/spike) sources."""
+        manifest = json.loads((Path(__file__).resolve().parents[1] / "docs/design/console/screen-style-hooks.json").read_text())
+        hooks = {h for hs in manifest["hooks"].values() for h in hs} | set(manifest["shared"])
+        sources = CHECK.live_sources()
+        for hook in sorted(hooks):
+            self.assertTrue(CHECK.mounted(hook, sources), hook)
 
     def test_hook_borrowing_does_not_green_light_a_zero_css_screen(self) -> None:
         """Appending an already-shipped hook (kn-chat) to a pending screen's
@@ -212,6 +261,22 @@ class ReachabilityTests(unittest.TestCase):
         errors = evaluate(manifest_with(), GREEN_CSS, css_files=css_files)
         self.assertTrue(any("fixture-workflows.css" in e and "do not exist" in e for e in errors), errors)
 
+    def test_unbundled_entry_without_issue_number_fails(self) -> None:
+        """Review comment 4934361686: non-int unbundled values lose the
+        exemption -- strings, null and booleans all fail."""
+        for bad in ("later", None, True):
+            manifest = manifest_with()
+            manifest["unbundled"] = {**manifest["unbundled"], "console/fixture-workflows.css": bad}
+            errors = evaluate(manifest, GREEN_CSS)
+            self.assertTrue(any("fixture-workflows.css" in e and "tracking issue" in e for e in errors),
+                            (bad, errors))
+
+    def test_integer_unbundled_entry_keeps_the_exemption(self) -> None:
+        manifest = manifest_with()
+        manifest["unbundled"] = {**manifest["unbundled"], "console/fixture-workflows.css": 355}
+        errors = evaluate(manifest, GREEN_CSS)
+        self.assertFalse(any("fixture-workflows.css" in e for e in errors), errors)
+
 
 class ImportChainTests(unittest.TestCase):
     def test_reachable_css_follows_exports_and_nested_imports(self) -> None:
@@ -271,6 +336,20 @@ class ImportChainTests(unittest.TestCase):
             resolved = next(p.lstrip('./').removeprefix('src/') for s, p in exports.items() if dropped.endswith(s))
             self.assertIn(resolved, baseline)
             self.assertNotIn(resolved, reachable)
+
+    def test_commented_out_import_does_not_make_css_reachable(self) -> None:
+        """Review comment 4934361672: a commented-out @import must not mark
+        its file reachable (comments are stripped before extraction)."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/styles").mkdir(parents=True)
+            (root / "src/styles/nested.css").write_text("body{margin:0}\n")
+            entry = root / "src" / "entry.css"
+            entry.write_text('/* @import "styles/nested.css"; */\n')
+            self.assertNotIn("styles/nested.css", CHECK.reachable_css(entry, (root / "src").resolve(), {}))
+            entry.write_text('@import "styles/nested.css";\n')
+            self.assertIn("styles/nested.css", CHECK.reachable_css(entry, (root / "src").resolve(), {}))
 
     def test_parse_screen_ids_extracts_the_registry_tuple(self) -> None:
         text = Path(__file__).resolve().parents[1] / "packages/ui-core/src/console/registry.ts"

@@ -22,15 +22,24 @@ The contract lives in docs/design/console/screen-style-hooks.json:
 
 Pending semantics (the anti-regression rule):
 
-1. Every hook must still be a live mount class: its name appears as a
-   className in packages/ui-core/src or packages/standalone/src source,
+1. Every hook must still be a live mount class: its name appears inside
+   a className attribute value -- a string literal ("..."), template
+   literal (`...`), or the same braced in an expression (interpolations
+   inside a template count) -- in
+   packages/ui-core/src or packages/standalone/src source,
    EXCLUDING test/spec/spike files (a hook kept alive only by a test is
-   not a live mount). A pending screen whose hooks vanish from source
+   not a live mount). Braced non-literal classNames (clsx(...),
+   ternaries, &&) and single-quoted values are NOT recognized and fail
+   loud as "not mounted" -- the fail-safe direction; a data-testid,
+   aria-label or comment mention is not a mount. A pending screen whose hooks vanish from source
    FAILS -- pending suspends the CSS requirement, never the hook contract.
 2. A token (screen or shared) is SHIPPED only when EVERY one of its hooks
    has >= 1 rule in the built bundle -- a rule is a selector token
-   `.kn-<hook>` followed by `{ , : . [` or whitespace; `.kn-overview`
-   does not match `.kn-overview-explore`. Per-hook accounting closes the
+   `.kn-<hook>` followed by `{ , : . [ #`, whitespace, or a
+   combinator/functional-pseudo boundary (`> + ~ )`), so
+   `.kn-overview>.child{}`, `.kn-overview#main{}` and `:is(.kn-overview){}`
+   all count, while `.kn-overview` does not match `.kn-overview-explore`.
+   Per-hook accounting closes the
    hook-borrowing hole: appending an already-shipped hook (e.g. kn-chat)
    to a zero-CSS screen's list does not green-light it, because its own
    hook still has zero rules. CSS comments are stripped before scanning;
@@ -43,8 +52,10 @@ Pending semantics (the anti-regression rule):
    has rules, dropping the pending entry graduates the token to the hard
    contract.
 4. Every packages/ui-core/src/{console,styles}/*.css must be reachable
-   via @import chains from the standalone entry, or be listed in
-   `unbundled` with a tracking issue. A file moving out of the allowlist
+   via @import chains from the standalone entry (comments stripped
+   before extracting imports), or be listed in `unbundled` with an
+   integer tracking issue (`type(x) is int`, the same rule as
+   `pending`). A file moving out of the allowlist
    without becoming reachable fails; a listed file that is actually
    reachable (stale entry) also fails. Reachability follows CSS @import
    chains only; CSS imported from JS (e.g. fixture-scope.tsx) is treated
@@ -81,11 +92,16 @@ def parse_screen_ids(registry_text):
 def selector_rules(css, hook):
     """Count rules whose selectors contain the hook as a whole token.
 
-    The lookahead ({ , : . [ or whitespace) prevents `.kn-overview` from
-    matching `.kn-overview-explore` while still counting scoped and
-    pseudo-class selectors that genuinely target the hook.
+    The lookahead -- { , : . [ #, whitespace, or a combinator/functional-
+    pseudo boundary (> + ~ )) -- prevents `.kn-overview` from matching
+    `.kn-overview-explore` while still counting scoped, compound,
+    combinator (`.kn-overview>.child{}`), id (`.kn-overview#main{}`) and
+    functional-pseudo (`:is(.kn-overview){}`) selectors that genuinely
+    target the hook. `:not(.kn-hook)` counts too: a mild false positive
+    (a negation still proves the hook's selector shipped), accepted to
+    keep the boundary charset simple.
     """
-    return len(re.findall(r'\.' + re.escape(hook) + r'(?=[{,:.\[\s])', css))
+    return len(re.findall(r'\.' + re.escape(hook) + r'(?=[{,:.\[\s>+~)#])', css))
 
 def strip_css_comments(css):
     """Remove /* ... */ blocks so commented-out selectors never count."""
@@ -102,10 +118,28 @@ def live_sources():
     return {str(p): p.read_text() for root in roots
             for p in root.rglob('*.[jt]sx') if is_live(p)}
 
+CLASSNAME_ATTR_RE = re.compile(
+    r'(?<![\w.-])className\s*=\s*(?:\{\s*)?'
+    r'(?P<val>"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)', re.S)
+
 def mounted(hook, sources):
-    """True when the class name appears as a className in source."""
+    """True when the class name appears inside a className attribute value.
+
+    Only string literals ("..."), template literals (`...`) and those same
+    literals braced in an expression ({"..."}, `{...}`) count as mounts; a
+    template captures its whole body, so interpolated expressions inside
+    it (e.g. `kn-${cond ? "x" : ""}`) count when the class genuinely
+    lands on the element. Deliberately NOT recognized -- each fails loud
+    as "not mounted", never a silent green: braced non-literal
+    expressions (clsx(...), ternaries, &&, identifiers) and
+    single-quoted values; a template truncates only at a nested
+    backtick. data-testid, aria-label or comment mentions are not
+    mounts.
+    """
     pattern = re.compile(r'(?<![\w-])' + re.escape(hook) + r'(?![\w-])')
-    return any(pattern.search(text) for text in sources.values())
+    return any(pattern.search(m.group('val'))
+               for text in sources.values()
+               for m in CLASSNAME_ATTR_RE.finditer(text))
 
 def exports_map(package_json):
     """Map `@kubernaut/ui-core/styles/<name>.css` specifiers to src paths."""
@@ -124,7 +158,7 @@ def reachable_css(entry, ui_core_src, exports):
         path = queue.pop()
         if path in seen: continue
         seen.add(path)
-        for spec in IMPORT_RE.findall(path.read_text()):
+        for spec in IMPORT_RE.findall(strip_css_comments(path.read_text())):
             if spec.startswith('@kubernaut/ui-core/'):
                 subpath = spec.removeprefix('@kubernaut/ui-core/')
                 if subpath not in exports:
@@ -155,6 +189,9 @@ def evaluate(manifest, screen_ids, css, sources, ui_core_css, reachable):
         errors.append('unbundled lists files that do not exist under ui-core src: %s' % sorted(set(unbundled) - ui_core_css))
     if set(unbundled) & reachable:
         errors.append('unbundled entries are actually bundled (remove them): %s' % sorted(set(unbundled) & reachable))
+    for name, issue in unbundled.items():
+        if type(issue) is not int:
+            errors.append('unbundled entry %s must be a tracking issue number, got %r' % (name, issue))
 
     for token, token_hooks in tokens.items():
         if not 1 <= len(token_hooks) <= 3 or any(not HOOK_RE.match(h) for h in token_hooks):
