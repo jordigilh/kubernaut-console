@@ -13,10 +13,10 @@
 
 | # | Comment (id) | Severity | Finding (verified) | Action |
 |---|---|---|---|---|
-| 7 | 4934361635 | Minor | `selector_rules` lookahead `{ , : . [ \s` misses minified combinators: `.kn-overview>.child{}` counts 0 — a styled screen can fail the check once it leaves `pending` | Extend the lookahead to `[{,:.\[\s>+~)]` and add a self-test (`.kn-overview>.child`, `.kn-overview+.x`, `:is(.kn-overview)`) |
-| 8 | 4934361657 | Minor | `mounted()` matches the hook anywhere in source text — a `data-testid="kn-x"` or a comment keeps a dead hook green | Match only inside `className` expressions (string literals, template literals, brace expressions incl. multi-line), with negative self-tests: `data-testid` mention, source comment, unrelated attribute all fail |
-| 9 | 4934361672 | Major | `reachable_css` extracts `@import`s from raw text — a commented-out import still marks its file reachable, escaping both the unreachable-file check and the zero-rule gate | Apply `strip_css_comments()` to every visited stylesheet before extracting imports; add a self-test (commented-out ui-core import ⇒ its file falls unreachable) |
-| 10 | 4934361686 | Minor | `unbundled` entries skip the integer tracking-issue check — `null`/string entries keep the exemption | Apply the same `type(x) is int` rule as `pending`; add a self-test |
+| 7 | 4934361635 | Minor | `selector_rules` lookahead `{ , : . [ \s` misses minified combinators: `.kn-overview>.child{}` counts 0 — a styled screen can fail the check once it leaves `pending` | ✅ Done in e337337: lookahead extended to `[{,:.\[\s>+~)#]` (including the `#` id-selector boundary) with self-tests |
+| 8 | 4934361657 | Minor | `mounted()` matches the hook anywhere in source text — a `data-testid="kn-x"` or a comment keeps a dead hook green | In progress: e337337 scoped matching to className expressions; 3762d8e added comment stripping and exactly-one-literal braces; the follow-up thread (literal-aware comment handling) is still open |
+| 9 | 4934361672 | Major | `reachable_css` extracts `@import`s from raw text — a commented-out import still marks its file reachable, escaping both the unreachable-file check and the zero-rule gate | ✅ Done in e337337: `strip_css_comments()` applied to every visited stylesheet before extracting imports, with a self-test |
+| 10 | 4934361686 | Minor | `unbundled` entries skip the integer tracking-issue check — `null`/string entries keep the exemption | ✅ Done in e337337: same `type(x) is int` rule as `pending`, with self-tests |
 
 ## B. Docs fixes — branch `openchamber/deploy-310-helios08-acceptance` (#349)
 

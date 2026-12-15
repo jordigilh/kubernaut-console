@@ -30,9 +30,12 @@ Pending semantics (the anti-regression rule):
    attached to a hook, e.g. ``kn-x${suffix}``, are not mounts; the
    complete class is unknown) -- in
    packages/ui-core/src or packages/standalone/src source,
-   EXCLUDING test/spec/spike files (a hook kept alive only by a test is
-   not a live mount). Source comments are stripped first, so a
-   commented-out attribute is not a mount. Braced non-literal or
+   EXCLUDING test/spec/spike/stories files (a hook kept alive only by a
+   test or a story decorator is not
+   a live mount). Source comments are stripped first, so a
+   commented-out attribute is not a mount (comments inside template
+   ${...} interpolations are preserved; a mount mentioned only there
+   still counts -- assumed absent). Braced non-literal or
    continuing classNames (clsx(...), ternaries, &&, concatenations)
    and single-quoted values are NOT recognized and fail
    loud as "not mounted" -- the fail-safe direction; a data-testid,
@@ -122,38 +125,100 @@ def strip_css_comments(css):
 
 def live_sources():
     """className-bearing source files: every ui-core/standalone [jt]sx
-    EXCEPT test/spec/spike files -- a hook kept alive only by a test is
-    not a live mount."""
+    EXCEPT test/spec/spike/stories files -- a hook kept alive only by a
+    test or a story decorator is not a live mount."""
     def is_live(p):
         name = p.name.lower()
-        return not ('.test.' in name or '.spec.' in name or '.spike.' in name)
+        return not ('.test.' in name or '.spec.' in name or '.spike.' in name or '.stories.' in name)
     roots = [UI_CORE_SRC, STANDALONE_SRC]
     return {str(p): p.read_text() for root in roots
             for p in root.rglob('*.[jt]sx') if is_live(p)}
 
 def strip_source_comments(text):
-    """Remove comments so a commented-out className never counts as a
-    mount. Block comments (/* ... */, including JSX {/* ... */} and TS
-    doc comments) go first so a // inside a block comment cannot eat
-    its closing */; then line comments, stripped whenever // is not
-    preceded by : or a quote (protocol and protocol-relative URLs, and
-    template literals starting with //, stay intact) -- there is no //
-    operator outside literals, so an inline comment after code, e.g.
-    `1// <div className="kn-x" />`, is stripped like any other.
-    Assumptions, all fail-loud (a swallowed mount reads as "not
-    mounted", never a silent green): a string literal containing /*
-    pairs with a later */; a line comment containing /* pairs with a
-    later */; a string containing a bare // that does not directly
-    follow : or a quote loses the rest of its line; a regex literal
-    containing // loses the rest of its line; JSX text containing //
-    (literal text, not a comment) likewise loses the rest of its line;
-    a line comment glued to
-    a closing */ (`1/* c *// <div ...>`) keeps one slash and is not
-    stripped -- assumed absent. An unterminated /* is left in place --
-    built source is valid TSX, so it cannot occur.
+    """Strip comments with a single-pass scanner that distinguishes
+    literals from comments, so a commented-out className never counts
+    as a mount while string and template content stays verbatim: `//`
+    inside "https://..." or after a closing quote (`"abc"// ...`) is
+    classified by string state, not by neighbor characters. A single
+    quote opens a string only when the previous character is not a
+    word character, so `don't` in JSX text stays text. Block comments
+    are replaced with a space so tokens never glue; line comments drop
+    to the newline.
+
+    Fail-loud assumptions (a swallowed mount reads as "not mounted",
+    never a silent green): a regex literal containing // or /* is read
+    as a comment; a lone unbalanced double quote in JSX text makes the
+    scanner read code as a string up to the next quote, so comments in
+    that span are not stripped (a commented-out attribute there still
+    counts -- assumed absent); an apostrophe preceded by a non-word
+    character in JSX text (e.g. 'tis) opens a string; an unterminated
+    /* swallows to end of file; JSX text containing // loses the rest
+    of its line; a line comment glued to a closing */ (`1/* c *// <div
+    ...>`) keeps one slash and is not stripped. Comments inside ${...} template interpolations are
+    preserved verbatim, so a class name mentioned only inside an
+    interpolation comment still counts -- assumed absent, like
+    attribute-shaped text inside a plain string. An unbalanced brace
+    inside a string within a ${...} interpolation (`` `a${ f("{") }` ``)
+    over-extends the template, keeping later comments alive, and an
+    unterminated template does the same -- both require invalid input
+    or a string/brace mismatch and are assumed absent.
     """
-    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
-    return re.sub(r'(?<![:"\'`])//[^\n]*', '', text)
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        if c == '/' and nxt == '/':
+            j = text.find('\n', i)
+            i = n if j == -1 else j
+        elif c == '/' and nxt == '*':
+            j = text.find('*/', i + 2)
+            i = n if j == -1 else j + 2
+            out.append(' ')
+        elif c == '`':
+            # Template literal: copy verbatim. ${...} interpolations are
+            # copied with nested-brace tracking so backticks inside them
+            # do not end the template.
+            out.append(c)
+            i += 1
+            depth = 0
+            while i < n:
+                ch = text[i]
+                if depth == 0 and ch == '\\':
+                    out.append(text[i:i + 2])
+                    i += 2
+                    continue
+                out.append(ch)
+                if depth == 0 and ch == '`':
+                    i += 1
+                    break
+                if depth == 0 and ch == '$' and i + 1 < n and text[i + 1] == '{':
+                    out.append('{')
+                    i += 2
+                    depth = 1
+                    continue
+                if depth > 0:
+                    if ch == '{':
+                        depth += 1
+                    elif ch == '}':
+                        depth -= 1
+                i += 1
+        elif c == '"' or (c == "'" and not (out and (out[-1].isalnum() or out[-1] == '_'))):
+            # Plain string: copy verbatim, skipping escapes.
+            j = i + 1
+            while j < n:
+                if text[j] == '\\':
+                    j += 2
+                    continue
+                if text[j] == c:
+                    break
+                j += 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
 
 CLASSNAME_ATTR_RE = re.compile(
     r'(?<![\w.-])className\s*=\s*(?:'
@@ -166,7 +231,8 @@ def mount_values(text):
     string/template literal, or the same filling a braced expression
     exactly ({"..."}, `{...}`) -- anything continuing after the literal
     (&&, +, ternary, clsx) is rejected. Source comments are stripped
-    first so a commented-out attribute never yields a value.
+    first so a commented-out attribute never yields a value (comments
+    inside ${...} interpolations survive verbatim -- assumed absent).
     """
     for m in CLASSNAME_ATTR_RE.finditer(strip_source_comments(text)):
         yield (m.group('val') or m.group('bval'))[1:-1]
@@ -243,6 +309,8 @@ def evaluate(manifest, screen_ids, css, sources, ui_core_css, reachable):
     if set(hooks) != expected:
         errors.append('hooks keys must equal registry screenIds plus "chat"; missing: %s; unexpected: %s' % (
             sorted(expected - set(hooks)), sorted(set(hooks) - expected)))
+    if 'kn-console-screen' not in shared:
+        errors.append('shared must list the kn-console-screen token -- unlike registry screenIds it has no independent presence check, so dropping it would silently retire the shell contract')
     if not set(pending) <= set(tokens):
         errors.append('pending names unknown tokens: %s' % sorted(set(pending) - set(tokens)))
     if not set(unbundled) <= ui_core_css:

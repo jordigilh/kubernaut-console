@@ -64,12 +64,12 @@ SOURCES = {
 }
 
 
-def manifest_with(pending_overrides=None, drop_pending=(), unbundled=None, drop_hooks=()):
+def manifest_with(pending_overrides=None, drop_pending=(), unbundled=None, drop_hooks=(), shared=None):
     manifest = json.loads((Path(__file__).resolve().parents[1] / "docs/design/console/screen-style-hooks.json").read_text())
     hooks = {k: v for k, v in manifest["hooks"].items() if k not in drop_hooks}
     pending = {k: v for k, v in manifest["pending"].items() if k not in drop_pending}
     pending.update(pending_overrides or {})
-    return {"hooks": hooks, "shared": manifest["shared"], "pending": pending,
+    return {"hooks": hooks, "shared": shared if shared is not None else manifest["shared"], "pending": pending,
             "unbundled": unbundled if unbundled is not None else manifest["unbundled"],
             "scope": manifest["scope"], "notes": manifest.get("notes", {})}
 
@@ -207,24 +207,45 @@ class HookContractTests(unittest.TestCase):
         self.assertTrue(CHECK.mounted("kn-x", {"b.tsx": '<div className={"kn-x" /* trailing */}>'}))
         self.assertFalse(CHECK.mounted("kn-x", {"c.tsx": '<div className={"kn-x" && /* c */ "kn-y"}>'}))
 
-    def test_documented_loss_assumptions_fail_loud(self) -> None:
+    def test_string_literals_preserve_comment_shaped_text(self) -> None:
+        """The scanner classifies by string state, not neighbor characters,
+        so literals containing /* or // no longer swallow later mounts."""
+        sources = {
+            "a.tsx": 'const s = "a /* b";\n<div className="kn-x">\n/* end */',
+            "b.tsx": '// note /* below\n<div className="kn-x">\n/* end */',
+            "c.tsx": 'const s = "a // b"; <div className="kn-x">',
+            "d.tsx": 'const s = "a//b"; <div className="kn-x">',
+            "e.tsx": "const t = `a // b`;\n<div className=\"kn-x\">",
+        }
+        for name, src in sources.items():
+            self.assertTrue(CHECK.mounted("kn-x", {name: src}), name)
+
+    def test_scanner_loss_assumptions_fail_loud(self) -> None:
         """strip_source_comments documents its fail-loud loss assumptions;
-        pin them so a future guard tweak cannot silently flip a loss into
-        a green: a string containing /* swallows to a later */, a line
-        comment containing /* swallows to a later */, a template starting
-        with // is protected, and a string containing a bare // that does
-        not directly follow : or a quote loses the rest of its line."""
-        # String containing /* eats the real mount up to the next */.
-        self.assertFalse(CHECK.mounted("kn-x", {"a.tsx": 'const s = "a /* b";\n<div className="kn-x">\n/* end */'}))
-        # Line comment containing /* eats the real mount up to the next */.
-        self.assertFalse(CHECK.mounted("kn-x", {"b.tsx": '// note /* below\n<div className="kn-x">\n/* end */'}))
-        # A template starting with // is protected by the backtick guard.
-        self.assertTrue(CHECK.mounted("kn-x", {"c.tsx": 'const t = `// b`;\n<div className="kn-x">'}))
-        # A double-quoted string containing // still loses its tail.
-        self.assertFalse(CHECK.mounted("kn-x", {"d.tsx": 'const s = "a // b"; <div className="kn-x">'}))
-        # A word-adjacent // inside a string loses its tail too (the new
-        # guard strips any // not directly after : or a quote).
-        self.assertFalse(CHECK.mounted("kn-x", {"e.tsx": 'const s = "a//b"; <div className="kn-x">'}))
+        pin them so a future scanner tweak cannot silently flip a loss
+        into a green. All losses are loud ("not mounted"), never silent."""
+        # Regex literal containing // is read as a comment.
+        self.assertFalse(CHECK.mounted("kn-x", {"a.tsx": 'const r = /[//]/; <div className="kn-x">'}))
+        # JSX text containing // loses the rest of its line (no : guard).
+        self.assertFalse(CHECK.mounted("kn-x", {"b.tsx": '<a>see https://example.com</a> <div className="kn-x">'}))
+        # Unterminated /* swallows to end of file.
+        self.assertFalse(CHECK.mounted("kn-x", {"c.tsx": 'const a = 1; /* unterminated\n<div className="kn-x">'}))
+        # A lone unbalanced double quote in JSX text makes the scanner read
+        # code as a string, so comments in that span are NOT stripped --
+        # a commented-out attribute there still counts (documented caveat).
+        self.assertTrue(CHECK.mounted("kn-x", {"d.tsx": '<p>don"t</p> // <div className="kn-x">'}))
+
+    def test_interpolation_comment_caveat_is_pinned(self) -> None:
+        """Comments inside ${...} interpolations survive verbatim (documented
+        caveat): a class name mentioned only there still counts, while the
+        literal part of the template mounts normally. The over-extended-
+        template caveat (brace inside a string in ${...}) is the same
+        documented class."""
+        src = "<div className={`kn-x ${/* kn-y */ cond}`}>"
+        self.assertTrue(CHECK.mounted("kn-x", {"a.tsx": src}))
+        self.assertTrue(CHECK.mounted("kn-y", {"a.tsx": src}))
+        overextended = 'const t = `a${ f("{") }`\n// <div className="kn-x">\n'
+        self.assertTrue(CHECK.mounted("kn-x", {"b.tsx": overextended}))
 
     def test_inline_comment_after_code_does_not_mount(self) -> None:
         """CodeRabbit 4936781037: `1// <div className="kn-x" />` is a line
@@ -240,6 +261,42 @@ class HookContractTests(unittest.TestCase):
         self.assertFalse(CHECK.mounted("kn-x", sources))
         for hook in ("kn-real", "kn-real2", "kn-real3", "kn-real4"):
             self.assertTrue(CHECK.mounted(hook, sources), hook)
+
+    def test_string_end_followed_by_inline_comment_does_not_mount(self) -> None:
+        """CodeRabbit 4938325923: `"abc"// <div className="kn-x" />` is a
+        comment after a closing quote, not a protocol-relative URL; and a
+        URL containing // keeps a later same-line mount intact."""
+        src = 'const value = "abc"// <div className="kn-x" />\nconst real = <div className="kn-real" />;'
+        self.assertFalse(CHECK.mounted("kn-x", {"a.tsx": src}))
+        self.assertTrue(CHECK.mounted("kn-real", {"a.tsx": src}))
+        self.assertTrue(CHECK.mounted("kn-x", {"b.tsx": 'const u = "https://example.com/a//b"; <div className="kn-x">'}))
+
+    def test_shared_contract_cannot_be_dropped(self) -> None:
+        """CodeRabbit 4938293804: shared=[] (with its pending entry removed)
+        must fail loudly instead of silently retiring the shell contract."""
+        manifest = manifest_with(shared=[], drop_pending={"kn-console-screen"})
+        errors = evaluate(manifest, GREEN_CSS)
+        self.assertTrue(any("kn-console-screen" in e for e in errors), errors)
+
+    def test_story_only_mount_is_not_a_live_mount(self) -> None:
+        """CodeRabbit 4938293795: a hook that appears only in a *.stories.tsx
+        decorator must fail the mounted check -- live_sources() excludes
+        test/spec/spike/stories files."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "packages/ui-core/src").mkdir(parents=True)
+            (root / "packages/standalone/src").mkdir(parents=True)
+            (root / "packages/ui-core/src/Some.stories.tsx").write_text(
+                '<div className="kn-investigations-live">')
+            CHECK.UI_CORE_SRC = root / "packages/ui-core/src"
+            CHECK.STANDALONE_SRC = root / "packages/standalone/src"
+            try:
+                sources = CHECK.live_sources()
+                self.assertEqual(sources, {})
+                self.assertFalse(CHECK.mounted("kn-investigations-live", sources))
+            finally:
+                CHECK.UI_CORE_SRC = SCRIPT.parents[1] / "packages/ui-core/src"
+                CHECK.STANDALONE_SRC = SCRIPT.parents[1] / "packages/standalone/src"
 
     def test_shipped_token_with_non_integer_pending_entry_fails(self) -> None:
         """Fresh-eyes finding: the pending int check must run for tokens
@@ -259,7 +316,8 @@ class HookContractTests(unittest.TestCase):
 
     def test_every_manifest_hook_is_mounted_in_real_source(self) -> None:
         """Landing-green pin: the className-scoped matcher still finds every
-        hook of the real manifest in the real (non-test/spec/spike) sources."""
+        hook of the real manifest in the real (non-test/spec/spike/stories)
+        sources."""
         manifest = json.loads((Path(__file__).resolve().parents[1] / "docs/design/console/screen-style-hooks.json").read_text())
         hooks = {h for hs in manifest["hooks"].values() for h in hs} | set(manifest["shared"])
         sources = CHECK.live_sources()
@@ -278,8 +336,8 @@ class HookContractTests(unittest.TestCase):
 
     def test_test_only_mount_is_not_a_live_mount(self) -> None:
         """A hook that appears only in a *.test.tsx file must fail the
-        mounted check (review finding 1): live_sources() excludes
-        test/spec/spike files."""
+        mounted check: live_sources() excludes test/spec/spike/stories
+        files."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "packages/ui-core/src").mkdir(parents=True)
