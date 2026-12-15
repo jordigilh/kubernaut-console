@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   activatePane,
   closePane,
   createPaneRegistryState,
+  generateConversationId,
   minimizeActivePane,
   openPane,
   projectPaneSnippet,
@@ -52,6 +53,27 @@ describe("UT-CONSOLE-PANE-001: pane lifecycle state machine", () => {
     expect(state.panes.map((p) => p.id)).toEqual(["pane-1", "pane-2"]);
     expect(state.panes.find((p) => p.id === "pane-2")?.minimized).toBe(true);
     expect(() => activatePane(state, "pane-missing")).toThrow(/unknown pane/i);
+  });
+
+  // The dock renders the active entry's button too (aria-current): clicking
+  // the already-active pane must not minimize it.
+  it("activating the ALREADY-active pane is a stable no-op — it never minimizes itself", () => {
+    state = opened(openPane(state, { id: "pane-1", label: "a" }));
+    const reactivated = activatePane(state, "pane-1");
+    expect(reactivated.activeId).toBe("pane-1");
+    expect(reactivated.panes.find((p) => p.id === "pane-1")?.minimized).toBe(false);
+  });
+
+  // Two docked panes: minimizing the active one leaves the already-minimized
+  // sibling byte-identical (D10: its cached state is untouched by the move).
+  it("minimizing with a second docked pane leaves the minimized sibling untouched", () => {
+    state = opened(openPane(state, { id: "pane-1", label: "a" }));
+    state = opened(openPane(state, { id: "pane-2", label: "b" }));
+    const before = state.panes.find((p) => p.id === "pane-1");
+    state = minimizeActivePane(state);
+    expect(state.activeId).toBeNull();
+    expect(state.panes.find((p) => p.id === "pane-1")).toEqual(before);
+    expect(state.panes.find((p) => p.id === "pane-2")?.minimized).toBe(true);
   });
 
   it("minimize clears the active pane without discarding any state", () => {
@@ -114,6 +136,45 @@ describe("UT-CONSOLE-PANE-002: concurrency cap — honest refusal, never silent"
     expect(refusal.state.panes.map((p) => p.id)).toEqual(["p1", "p2", "p3"]);
     expect(refusal.state.panes.find((p) => p.id === "p2")?.minimized).toBe(true);
     expect(before.panes.find((p) => p.id === "p2")?.minimized).toBe(true);
+  });
+});
+
+// #358 (review round-1 finding 4 / round-2 coverage plan): the D2
+// non-secure-context cell — a pane open must never crash when
+// crypto.randomUUID (or crypto entirely) is unavailable. Every fallback
+// path produces a valid RFC4122 v4 id. Control objectives: availability of
+// the operator surface (fail-open for the operator, fail-closed for the
+// data), the same discipline as the drawer-store degradation.
+describe("UT-CONSOLE-PANE-004: generateConversationId (D2 non-secure-context fallbacks)", () => {
+  const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("returns the native crypto.randomUUID when available (preferred path)", () => {
+    vi.stubGlobal("crypto", { randomUUID: () => "stubbed-native-uuid" });
+    expect(generateConversationId()).toBe("stubbed-native-uuid");
+  });
+
+  it("falls back to getRandomValues when randomUUID throws (non-secure context)", () => {
+    vi.stubGlobal("crypto", {
+      randomUUID: () => { throw new Error("non-secure context"); },
+      getRandomValues: (arr: Uint8Array) => { arr.fill(7); return arr; },
+    });
+    expect(generateConversationId()).toMatch(V4);
+  });
+
+  it("falls back to getRandomValues when randomUUID is absent", () => {
+    vi.stubGlobal("crypto", { getRandomValues: (arr: Uint8Array) => { arr.fill(3); return arr; } });
+    expect(generateConversationId()).toMatch(V4);
+  });
+
+  it("falls back to the Math.random loop when crypto has no getRandomValues at all", () => {
+    vi.stubGlobal("crypto", {});
+    const a = generateConversationId();
+    const b = generateConversationId();
+    expect(a).toMatch(V4);
+    expect(b).toMatch(V4);
+    expect(a).not.toBe(b);
   });
 });
 

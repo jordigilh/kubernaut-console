@@ -196,6 +196,66 @@ it("IT-CONSOLE-DOCK-008: a cap refusal is dismissed from the dock notice and the
   expect(screen.getByRole("button", { name: /^new investigation$/i })).toBeInTheDocument();
 });
 
+// ADR-014 §4 (review round-2 coverage plan): the roving-tabindex keyboard
+// contract — Arrow/Home/End traverse the flat group (each entry's main
+// button then its close affordance), the strip is ONE tab stop, arrows
+// clamp at the edges, and closing a focused entry moves focus to the
+// successor (never to <body>). WCAG 2.1.1: the dock strip is fully
+// keyboard-operable.
+it("IT-CONSOLE-DOCK-015: keyboard roving traverses main+close affordances, clamps at edges, and close hands focus to the successor", async () => {
+  renderDock();
+  await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+  const open = async (prompt: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: prompt } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue(prompt));
+  };
+  await open("first investigation");
+  await open("second investigation");
+  // Flat group: [pane-1 main, pane-1 close, pane-2 main, pane-2 close].
+  const entryButtons = () => Array.from(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main"));
+  const closeButtons = () => Array.from(document.querySelectorAll<HTMLElement>(".kn-dock-entry-close"));
+
+  // Start focused on the ACTIVE pane's main button (the roving default).
+  entryButtons()[1].focus();
+  expect(document.activeElement).toBe(entryButtons()[1]);
+
+  // ArrowRight: main → its close affordance.
+  fireEvent.keyDown(entryButtons()[1], { key: "ArrowRight" });
+  expect(document.activeElement).toBe(closeButtons()[1]);
+
+  // ArrowRight at the END clamps (focus stays on the last affordance).
+  fireEvent.keyDown(closeButtons()[1], { key: "ArrowRight" });
+  expect(document.activeElement).toBe(closeButtons()[1]);
+
+  // Home → the FIRST entry's main button; End → the LAST close affordance.
+  fireEvent.keyDown(closeButtons()[1], { key: "Home" });
+  expect(document.activeElement).toBe(entryButtons()[0]);
+  fireEvent.keyDown(entryButtons()[0], { key: "End" });
+  expect(document.activeElement).toBe(closeButtons()[1]);
+
+  // ArrowLeft at the START clamps.
+  fireEvent.keyDown(entryButtons()[0], { key: "Home" });
+  fireEvent.keyDown(entryButtons()[0], { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(entryButtons()[0]);
+
+  // Only the roving target is a tab stop — the strip is ONE tab stop.
+  expect(entryButtons()[0].tabIndex).toBe(0);
+  expect(closeButtons()[0].tabIndex).toBe(-1);
+  expect(entryButtons()[1].tabIndex).toBe(-1);
+  expect(closeButtons()[1].tabIndex).toBe(-1);
+
+  // Closing a FOCUSED entry hands focus to the successor entry's main
+  // button (never to <body>).
+  closeButtons()[1].focus();
+  fireEvent.click(closeButtons()[1]);
+  await waitFor(() => {
+    expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
+    expect(document.activeElement).toBe(entryButtons()[0]);
+  });
+});
+
 // Review round-2 finding 2 (regression): after a cap refusal, the blocked
 // FAB's own click dismisses the notice, and the subsequent successful open
 // leaves no stale refusal behind.
