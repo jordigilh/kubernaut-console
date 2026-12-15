@@ -372,6 +372,9 @@ test("deployed flip focused check", async ({ page }) => {
   //    workspace.
   await spaGoto(page, "/chat");
   await page.locator("button[aria-label='New conversation']").click();
+  // A's transcript has messages, so the reset opens a confirmation
+  // dialog — confirm it before sending (ChatContainer's "Clear history"):
+  await page.getByRole("button", { name: "Clear history", exact: true }).click();
   await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
   await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_B);
   await page.locator("button[aria-label='Send message']").click();
