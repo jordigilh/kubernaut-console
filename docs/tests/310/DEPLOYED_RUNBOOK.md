@@ -253,9 +253,35 @@ export default defineConfig({
 });
 EOF
 cat > .scratch-flip-check.spec.ts <<'EOF'
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+
+// In-app SPA navigation: the console router (packages/ui-core/src/console/
+// use-console-route.ts) listens to popstate, so pushState + a popstate
+// dispatch is the app's own navigation — no page reload, so the mounted
+// conversation stays mounted (CodeRabbit round-2 follow-up: page.goto
+// would unmount it).
+async function spaGoto(page: Page, path: string): Promise<void> {
+  await page.evaluate((p) => {
+    window.history.pushState(null, "", p);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, path);
+}
+
+// The deliberate investigation messages and fixture identities (operator:
+// reference each seeded case's alert — the crashloop / memory-eater
+// fixtures — so the RR binds; FLIP_CHECK_CASE_* match target /
+// alert.signal_name from the case list).
+const INVESTIGATE_A = process.env.FLIP_CHECK_MSG_A!;
+const INVESTIGATE_B = process.env.FLIP_CHECK_MSG_B!;
 
 test("deployed flip focused check", async ({ page }) => {
+  // NOTE: the deliberate sends below start NEW investigations — run this
+  // against a lane deployment whose fixtures have fired and whose case
+  // list already shows both fixtures' cases (§5 seeding, then wait for
+  // alert ingestion); never against the KEPT snapshot
+  // (kubernaut-live-310), where it would create new cases and violate
+  // the keep-caveat (§0/§7, evidence §6 drift caveat).
+
   // 1. Sign in through the real Keycloak → oauth2-proxy session
   //    (same selectors as the live suite's loginAtIdp).
   await page.goto("/");
@@ -263,49 +289,84 @@ test("deployed flip focused check", async ({ page }) => {
   await page.locator("#password").fill(process.env.LIVE_E2E_KEYCLOAK_PASSWORD!);
   await page.locator("#kc-login").click();
 
-  // 2. Resolve the seeded case's rrId at run time — the fixtures state
-  //    file records fixture identities, not rrIds: list the seeded cases
-  //    via the API frontend (LIVE_E2E_API_FRONTEND_URL, console case
-  //    list endpoint) or read the case identity from the UI.
-  //    (evidence §3 shows the shape: rr-…)
-  const rrId = /* resolved above */ "";
+  // 2. Resolve the seeded cases' rrIds at run time — the fixtures state
+  //    file records fixture identities, not rrIds. Read the SAME-ORIGIN
+  //    path the app itself uses (baseURL + /api/v1/console/*, proxied by
+  //    the console's nginx to the API frontend): the oauth2-proxy session
+  //    cookie is scoped to the console origin, so a direct API-frontend
+  //    request carries no identity. The case identity is cases[].id
+  //    (ConsoleRemediationCaseSummary.id, the Remediation request name);
+  //    match each case by its fixture identity (target / alert.signal_name,
+  //    per the fixtures state file) — never by list order.
+  const list = await page.request.get("/api/v1/console/remediation-cases");
+  expect(list.ok()).toBeTruthy();
+  type CaseSummary = { id: string; target?: string; alert?: { signal_name?: string } };
+  const page1 = (await list.json()) as { cases: CaseSummary[] };
+  expect(page1.cases.length).toBeGreaterThanOrEqual(2);
+  const matchCase = (needle: string): CaseSummary => {
+    const hit = page1.cases.find(
+      (c) => c.target?.includes(needle) || c.alert?.signal_name === needle,
+    );
+    expect(hit, `no seeded case matches ${needle}`).toBeDefined();
+    return hit!;
+  };
+  const rrId = matchCase(process.env.FLIP_CHECK_CASE_A!).id;
+  const otherRrId = matchCase(process.env.FLIP_CHECK_CASE_B!).id;
 
-  // 3. Flip: the workspace presents the live conversation, not the
-  //    honest note.
-  await page.goto(`/investigations/workspace/${rrId}`);
+  // 3. Flip, case A: SPA to A's workspace and start A's investigation from
+  //    the workspace page's own chat input (deliberate /a2a/invoke #1);
+  //    the presenter must replace the honest note once the case is live.
+  await spaGoto(page, `/investigations/workspace/${rrId}`);
+  await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_A);
+  await page.locator("button[aria-label='Send message']").click();
   await expect(
     page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 180_000 });   // mock-llm investigation latency
 
-  // 4. Distinct honest line for the other case (SPA navigation only;
-  //    send the second investigation from the workspace chat input —
-  //    that deliberate send is itself an /a2a/invoke).
-  const otherRrId = /* resolved like rrId, other seeded case */ "";
-  await page.goto(`/investigations/workspace/${otherRrId}`);
+  // 4. Flip, case B: SPA to B's workspace (A's conversation stays mounted)
+  //    and start B's investigation from B's own chat input (deliberate
+  //    /a2a/invoke #2); B's live conversation must present in ITS workspace.
+  await spaGoto(page, `/investigations/workspace/${otherRrId}`);
+  await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_B);
+  await page.locator("button[aria-label='Send message']").click();
+  await expect(
+    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
+  ).toBeVisible({ timeout: 180_000 });
+
+  // 5. Distinct honest line: SPA back to A's workspace with B's live
+  //    conversation still mounted — A's workspace shows the distinct
+  //    bound-to-another-case line, never a presenter.
+  await spaGoto(page, `/investigations/workspace/${rrId}`);
   await expect(
     page.getByText(/bound to a different case than this workspace/)
   ).toBeVisible();
 
-  // 5. G5 no-replay: scope the counter to the NAVIGATION segments only
-  //    (start it after the deliberate send completes), then SPA-navigate
-  //    chat → workspace → chat and expect zero sends.
+  // 6. G5 no-replay: the counter starts AFTER the deliberate sends
+  //    complete; the SPA navigations below must perform zero /a2a/invoke
+  //    sends (the presenter swap is render-only).
   let invokeCount = 0;
   page.on("request", (req) => {
     if (req.url().endsWith("/a2a/invoke")) invokeCount++;
   });
-  // … SPA navigation segments …
+  await spaGoto(page, "/");                                    // chat
+  await spaGoto(page, `/investigations/workspace/${rrId}`);    // workspace
+  await spaGoto(page, "/");                                    // chat
   expect(invokeCount).toBe(0);
 
-  // 6. Reload pre-check (separate from the SPA-scoped checks): reload
-  //    the PRIMARY case's workspace — matching the recorded run — and
-  //    re-assert the presenter stays presented.
-  await page.goto(`/investigations/workspace/${rrId}`);
+  // 7. Reload pre-check (separate from the SPA-scoped checks above): a
+  //    full reload of the PRIMARY case's workspace — matching the recorded
+  //    run — keeps the same-principal session and re-presents.
+  await spaGoto(page, `/investigations/workspace/${rrId}`);
   await page.reload();
   await expect(
     page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
   ).toBeVisible();
 });
 EOF
+FLIP_CHECK_CASE_A="<case A fixture identity>" \
+FLIP_CHECK_CASE_B="<case B fixture identity>" \
+FLIP_CHECK_MSG_A="investigate <case A's seeded alert>" \
+FLIP_CHECK_MSG_B="investigate <case B's seeded alert>" \
 pnpm exec playwright test --config .scratch-flip-check.config.ts .scratch-flip-check.spec.ts
 rm -f .scratch-flip-check.config.ts .scratch-flip-check.spec.ts   # never kept
 ```
