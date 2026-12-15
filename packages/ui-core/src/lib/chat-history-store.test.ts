@@ -650,3 +650,204 @@ describe("CodeRabbit round 4", () => {
     expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
   });
 });
+
+// ---------------------------------------------------------------------------
+// #340 M-6: the abandonment-cancellation request record.
+// FedRAMP AC-12 (the honest cancellation-request record survives restore); D8/D9 fence
+// discipline (a closed or tombstoned store must never resurrect swept data).
+// ---------------------------------------------------------------------------
+describe("createChatHistoryStore recordAbandonmentCancelled (#340)", () => {
+  const CONVERSATION = "33333333-3333-4333-8333-333333333333";
+
+  function seededStore() {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({
+      conversationId: CONVERSATION,
+      messages: [message({ rrId: "rr-1" })],
+      draft: "final draft",
+      phase: undefined,
+    });
+    return store;
+  }
+
+  it("appends the cancellation-request rr_id to the stored snapshot, refreshes savedAt, and round-trips through load()", () => {
+    const store = seededStore();
+    const before = JSON.parse(String(storage.getItem(keys.snapshot))) as { savedAt: number; draft: string };
+    now += 5_000;
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(true);
+    const after = JSON.parse(String(storage.getItem(keys.snapshot))) as { savedAt: number; draft: string; abandonmentCancelledRrIds?: string[] };
+    expect(after.abandonmentCancelledRrIds).toEqual(["rr-1"]);
+    expect(after.savedAt).toBe(before.savedAt + 5_000);
+    expect(after.draft).toBe("final draft");
+    const restored = store.load();
+    expect(restored!.abandonmentCancelledRrIds).toEqual(["rr-1"]);
+    expect(restored!.restoredRrIds).toEqual(new Set(["rr-1"]));
+  });
+
+  it("is idempotent per rr_id and accumulates across rr_ids", () => {
+    const store = seededStore();
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(true);
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(true);
+    expect(store.recordAbandonmentCancelled("rr-2")).toBe(true);
+    const after = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds: string[] };
+    expect(after.abandonmentCancelledRrIds).toEqual(["rr-1", "rr-2"]);
+  });
+
+  it("a closed store records nothing (D5: post-close writes refused)", () => {
+    const store = seededStore();
+    store.close();
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(persisted.abandonmentCancelledRrIds).toBeUndefined();
+  });
+
+  it("a tombstoned snapshot is never resurrected — the record is refused and the store closes (D8/D9)", () => {
+    const store = seededStore();
+    // Cross-tab sweep tombstoned this key after the flush. The record is
+    // refused, the store closes, and load() refuses the tombstoned key —
+    // the swept conversation can never come back through this path.
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(store.isClosed()).toBe(true);
+    expect(store.load()).toBeNull();
+  });
+
+  it("a post-write tombstone removes the record and closes the store (fence race)", () => {
+    let tombstoned = false;
+    const racing = new MemoryStorage();
+    // Wrap: after the store's setItem lands, a concurrent tab fences the key.
+    const original = storage;
+    racing.getItem = (key: string) => original.getItem(key);
+    racing.setItem = (key: string, value: string) => {
+      original.setItem(key, value);
+      if (!tombstoned && value.includes("rr-1")) {
+        tombstoned = true;
+        writeChatHistoryTombstone(original, keys.snapshot, now);
+      }
+    };
+    racing.removeItem = (key: string) => original.removeItem(key);
+    const racingStore = createChatHistoryStore({ keys, storage: racing, now: clock });
+    racingStore.save({ conversationId: CONVERSATION, messages: [message()], draft: "", phase: undefined });
+    expect(racingStore.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(original.getItem(keys.snapshot)).toBeNull();
+    expect(racingStore.isClosed()).toBe(true);
+  });
+
+  it("no stored snapshot, a malformed one, or denied storage returns false without throwing", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    storage.setItem(keys.snapshot, "not json");
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(storage.getItem(keys.snapshot)).toBe("not json");
+    storage.setItem(keys.snapshot, JSON.stringify({ version: 99, conversationId: "x" }));
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    const denied = new MemoryStorage();
+    denied.failOn = () => true;
+    const deniedStore = createChatHistoryStore({ keys, storage: denied, now: clock });
+    expect(deniedStore.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(store.recordAbandonmentCancelled("")).toBe(false);
+  });
+
+  it("a malformed stored abandonmentCancelledRrIds field is replaced, not fatal", () => {
+    const store = seededStore();
+    const parsed = JSON.parse(String(storage.getItem(keys.snapshot))) as Record<string, unknown>;
+    parsed.abandonmentCancelledRrIds = "not an array";
+    storage.setItem(keys.snapshot, JSON.stringify(parsed));
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(true);
+    const after = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds: string[] };
+    expect(after.abandonmentCancelledRrIds).toEqual(["rr-1"]);
+  });
+
+  it("an oversized stored snapshot is refused without parse, degrading once — same guard as load()", () => {
+    let degraded = false;
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade: () => { degraded = true; } });
+    storage.setItem(keys.snapshot, "x".repeat(CHAT_HISTORY_MAX_BYTES + 1));
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(degraded).toBe(true);
+    // The entry is untouched and the store stays usable (not closed).
+    expect(storage.getItem(keys.snapshot)).toHaveLength(CHAT_HISTORY_MAX_BYTES + 1);
+    expect(store.isClosed()).toBe(false);
+  });
+
+  it("survives a save-driven re-persist via the save input, and save omits the field when empty", () => {
+    const store = seededStore();
+    store.recordAbandonmentCancelled("rr-1");
+    // A later save of the same conversation carries the record through.
+    expect(store.save({
+      conversationId: CONVERSATION,
+      messages: [message()],
+      draft: "",
+      phase: undefined,
+      abandonmentCancelledRrIds: ["rr-1"],
+    })).toBe(true);
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(persisted.abandonmentCancelledRrIds).toEqual(["rr-1"]);
+
+    // An empty record is omitted so old snapshots round-trip unchanged.
+    expect(store.save({
+      conversationId: CONVERSATION,
+      messages: [message()],
+      draft: "",
+      phase: undefined,
+      abandonmentCancelledRrIds: [],
+    })).toBe(true);
+    const lean = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(lean.abandonmentCancelledRrIds).toBeUndefined();
+  });
+
+  it("an OMITTED marker carries forward the same conversation's stored record — the automatic saves never drop it (CodeRabbit final pass)", () => {
+    const store = seededStore();
+    store.recordAbandonmentCancelled("rr-1");
+
+    // The #167 automatic save path (useChatWithSession) omits the field.
+    expect(store.save({
+      conversationId: CONVERSATION,
+      messages: [message()],
+      draft: "typed meanwhile",
+      phase: undefined,
+    })).toBe(true);
+    const after = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; draft: string };
+    expect(after.abandonmentCancelledRrIds).toEqual(["rr-1"]);
+    expect(after.draft).toBe("typed meanwhile");
+  });
+
+  it("a foreign conversation's stored record never bleeds into this conversation's save (failed clear / second tab)", () => {
+    const store = seededStore();
+    store.recordAbandonmentCancelled("rr-1");
+    // Simulate a failed clear (denied removal): the old conversation's
+    // snapshot survives while a NEW conversation saves with the field omitted.
+    const OTHER_CONVERSATION = "55555555-5555-4555-8555-555555555555";
+    expect(store.save({
+      conversationId: OTHER_CONVERSATION,
+      messages: [message()],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const after = JSON.parse(String(storage.getItem(keys.snapshot))) as { conversationId: string; abandonmentCancelledRrIds?: string[] };
+    expect(after.conversationId).toBe(OTHER_CONVERSATION);
+    expect(after.abandonmentCancelledRrIds).toBeUndefined();
+  });
+
+  it("an unparsable or oversized stored raw preserves nothing and never fails the save", () => {
+    const store = seededStore();
+    storage.setItem(keys.snapshot, "not json");
+    expect(store.save({
+      conversationId: CONVERSATION,
+      messages: [message()],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    let after = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(after.abandonmentCancelledRrIds).toBeUndefined();
+
+    storage.setItem(keys.snapshot, "x".repeat(CHAT_HISTORY_MAX_BYTES + 1));
+    expect(store.save({
+      conversationId: CONVERSATION,
+      messages: [message()],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    after = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(after.abandonmentCancelledRrIds).toBeUndefined();
+  });
+});
