@@ -8,7 +8,6 @@ import React, {
 } from "react";
 import {
   addChatHistoryFence,
-  clearChatHistoryTombstone,
   createChatHistoryStore,
   deriveChatHistoryKeys,
   deriveChatHistoryScopeKeys,
@@ -118,6 +117,10 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
   // CodeRabbit #360 round 3 (1190): closing the LAST pane focuses the FAB
   // once the empty shell re-renders.
   const fabFocusAfterCloseRef = useRef(false);
+  // CodeRabbit #360 round 3 (r4937342935): openNewPane's updater captures the
+  // pane it implicitly minimizes (kept out of the updater — setState during
+  // the transition); a flush effect sets its mark once the registry commits.
+  const pendingMinimizeMarkRef = useRef<string | null>(null);
   // CodeRabbit #360 round 3 (1196): panes whose retained content must stay
   // CACHED until a NEW live observation — set when a live pane is minimized,
   // cleared when the pane's handle reports new content after reactivation.
@@ -212,6 +215,12 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
             if (prev.descriptors.some((d) => d.paneId === paneId)) return prev;
             const result = openPane({ ...prev.registry, maxPanes }, { id: paneId, label });
             if (result.status !== "opened") return prev;
+            // Round 3 (r4937342935): the restore's open implicitly minimizes
+            // a FAB pane opened inside the restore window — it must get the
+            // cached-until-new-content mark like an explicit minimize.
+            if (prev.registry.activeId && prev.registry.activeId !== paneId) {
+              pendingMinimizeMarkRef.current = prev.registry.activeId;
+            }
             return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
           });
         }
@@ -290,6 +299,12 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
         if (result.message) pendingRefusalRef.current = result.message;
         return prev;
       }
+      // Round 3 (r4937342935): the FAB's open implicitly minimizes the
+      // currently active pane — record it for the mark flush below so its
+      // retained snippet stays cached until NEW live content.
+      if (prev.registry.activeId && prev.registry.activeId !== paneId) {
+        pendingMinimizeMarkRef.current = prev.registry.activeId;
+      }
       return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
     });
   }, [scope, maxPanes]);
@@ -303,8 +318,36 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     setBlockedMessage(message);
   }, [dockState.registry]);
 
+  // Flush the minimize-mark captured by an openPane updater (r4937342935):
+  // the implicitly minimized pane's content is cached from now until a NEW
+  // live observation arrives after reactivation.
+  useEffect(() => {
+    if (pendingMinimizeMarkRef.current === null) return;
+    const minimizedPaneId = pendingMinimizeMarkRef.current;
+    pendingMinimizeMarkRef.current = null;
+    setStaleSinceMinimize((prev) => ({
+      ...prev,
+      [minimizedPaneId]: handlesRef.current[minimizedPaneId]?.lastAgentText ?? "",
+    }));
+  }, [dockState.registry]);
+
   const activate = useCallback((paneId: string) => {
+    // Unknown pane throws like the registry contract — kept BEFORE the mark
+    // below so a failed activation never queues a stale mark.
+    if (!dockStateRef.current.registry.panes.some((p) => p.id === paneId)) {
+      throw new Error(`activatePane: unknown pane ${paneId}`);
+    }
+    const outgoing = dockStateRef.current.registry.activeId;
     setDockState((prev) => ({ ...prev, registry: activatePane(prev.registry, paneId) }));
+    // Round 3 (r4937342935): activating another pane minimizes the outgoing
+    // active pane — same cached-until-new-content mark as an explicit
+    // minimize, so reactivating it never presents retained content as live.
+    if (outgoing && outgoing !== paneId) {
+      setStaleSinceMinimize((prev) => ({
+        ...prev,
+        [outgoing]: handlesRef.current[outgoing]?.lastAgentText ?? "",
+      }));
+    }
   }, []);
 
   // Minimize keeps every owner mounted (only the presenter unmounts); focus
@@ -339,9 +382,13 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     // Focus succession (review round-2 finding 5d + round 3): the pane the
     // registry will activate next becomes the roving target once the strip
     // re-renders; with no pane left, focus the FAB (the only entry point).
+    // Round 3 (r4937336265): with ALL panes minimized (activeId null) a
+    // focused close of one of several panes must still select a REMAINING
+    // entry — the roving default otherwise points at one and the FAB branch
+    // would skip, stranding focus on <body>.
     const remaining = dockStateRef.current.descriptors.filter((d) => d.paneId !== paneId);
     const activeId = dockStateRef.current.registry.activeId;
-    const successor = activeId === paneId
+    const successor = activeId === paneId || activeId === null
       ? (remaining.length > 0 ? remaining[remaining.length - 1].paneId : null)
       : activeId;
     if (successor) {
@@ -415,14 +462,17 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     });
   }), [descriptors, handles, registry.activeId, staleSinceMinimize]);
 
-  // Prune minimize-marks whose pane has observed NEW live content (a stream
-  // or a changed agent excerpt): the pane returns to live provenance. Kept
-  // OUTSIDE the memo — memos stay pure.
+  // Prune minimize-marks whose pane has observed NEW live content: the pane
+  // returns to live provenance. Kept OUTSIDE the memo — memos stay pure.
+  // Round 3 (r4937342935): prune ONLY on a content advance
+  // (lastAgentText changed since the minimize). A pane already STREAMING
+  // when minimized keeps its mark until its text actually moves — the
+  // streaming flag alone is not a new observation (the excerpt already
+  // shows the live "Streaming response…" wording independently).
   useEffect(() => {
     const stale = Object.keys(staleSinceMinimize).filter((paneId) => {
       const handle = handles[paneId];
-      const markedAt = staleSinceMinimize[paneId];
-      return handle?.streaming || (handle && handle.lastAgentText !== markedAt);
+      return handle !== undefined && (handle.lastAgentText ?? "") !== staleSinceMinimize[paneId];
     });
     if (stale.length === 0) return;
     setStaleSinceMinimize((prev) => {

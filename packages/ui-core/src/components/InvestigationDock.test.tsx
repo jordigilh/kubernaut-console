@@ -58,6 +58,16 @@ beforeEach(() => {
   // jsdom lacks smooth-scroll APIs the presenter's anchor effect uses.
   Element.prototype.scrollTo = vi.fn();
   Element.prototype.scrollIntoView = vi.fn();
+  // CI round 3 (unhandled NotFoundError from DOCK-010): jsdom's pointer
+  // bookkeeping can drop an active pointer between the pointerdown that
+  // captures it and the implicit capture events it fires afterwards —
+  // the throw surfaced as an UNHANDLED error and failed the whole lane
+  // even though every test passed. The drag logic never depends on real
+  // capture (fireEvent dispatches move/up on the handle directly), so the
+  // capture seam is stubbed out for determinism.
+  Element.prototype.setPointerCapture = vi.fn();
+  Element.prototype.releasePointerCapture = vi.fn();
+  Element.prototype.hasPointerCapture = vi.fn(() => false);
 });
 
 function seedDrawer() {
@@ -613,3 +623,119 @@ it("IT-CONSOLE-DOCK-012: one pagehide dispatches one cancellation POST per armed
     vi.unstubAllGlobals();
   }
 }, 20000);
+
+// CodeRabbit #360 round 3 (r4937342935): EVERY path that minimizes a live
+// pane must set its cached-until-new-content mark — the FAB's open, another
+// pane's activation, and an explicit Minimize. Reactivating the pane then
+// presents retained content as LAST OBSERVED (cached), never live, until a
+// NEW live observation arrives; a pane already streaming when minimized
+// keeps its mark until its text actually advances (the streaming flag
+// alone is not a new observation). ASVS V5.1: content is labeled by who
+// vouches for it.
+it("IT-CONSOLE-DOCK-018: open and activate set the minimize mark — a streaming pane keeps it until its text advances", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  vi.mocked(streamA2A).mockReset();
+  vi.mocked(subscribeRRStatus).mockReset();
+  vi.mocked(subscribeRRStatus).mockImplementation(() => new Promise(() => {}));
+  let paneStream: Parameters<typeof streamA2A>[1] | undefined;
+  const streamEvent = (text: string) => ({
+    kind: "status-update",
+    taskId: "t1",
+    contextId: "ctx-dock-18",
+    status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text }] } },
+    metadata: { type: "rr_update", rr_id: "rr-dock-18", phase: "Investigating", alert_name: "KubePodCrashLooping" },
+  });
+  // The agent message TEXT advances only through artifact-update parts —
+  // a status-update's message text never lands on the transcript.
+  const artifactEvent = (text: string) => ({
+    kind: "artifact-update",
+    artifact: { parts: [{ kind: "text", text }], metadata: {} },
+  });
+  vi.mocked(streamA2A).mockImplementation(async (_req, opts) => {
+    paneStream = opts;
+    opts.onEvent?.(streamEvent("First observation") as unknown as Parameters<NonNullable<Parameters<typeof streamA2A>[1]["onEvent"]>>[0]);
+    // No onComplete: the pane keeps streaming for the whole test.
+  });
+
+  try {
+    renderDock();
+    await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+
+    // Pane 1 with live, still-streaming content.
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "first investigation" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("first investigation"), { timeout: 5000 });
+    fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "go" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /type your message/i }), { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(paneStream).toBeDefined(), { timeout: 8000 });
+
+    // The FAB's open implicitly minimizes pane 1 (no explicit Minimize).
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "second investigation" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("second investigation"), { timeout: 5000 });
+
+    const snippets = () => Array.from(document.querySelectorAll(".kn-dock-entry-snippet"));
+    // Reactivating pane 1 presents its UNCHANGED content as cached even
+    // though the pane is still streaming.
+    fireEvent.click(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main")[0]);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(snippets()[0].getAttribute("data-provenance")).toBe("cached"));
+
+    // New live content arrives: the mark clears — back to live provenance.
+    act(() => {
+      paneStream?.onEvent?.(artifactEvent("Second observation") as unknown as Parameters<NonNullable<Parameters<typeof streamA2A>[1]["onEvent"]>>[0]);
+    });
+    await waitFor(() => expect(snippets()[0].getAttribute("data-provenance")).toBe("live"));
+
+    // Activating pane 2 minimizes pane 1 via the ACTIVATE path — the mark
+    // is set again, so the pane's next reactivation stays cached.
+    fireEvent.click(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main")[1]);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("second investigation"), { timeout: 5000 });
+    fireEvent.click(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main")[0]);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument(), { timeout: 5000 });
+    await waitFor(() => expect(snippets()[0].getAttribute("data-provenance")).toBe("cached"));
+  } finally {
+    vi.mocked(streamA2A).mockReset();
+    vi.mocked(subscribeRRStatus).mockReset();
+    vi.unstubAllGlobals();
+  }
+}, 20000);
+
+// CodeRabbit #360 round 3 (r4937336265): with ALL panes minimized, closing
+// one of several from its focused close button must move focus to a
+// REMAINING entry — the roving default points at one, so the FAB branch
+// would skip and focus would strand on <body>. WCAG 2.1.1: the strip stays
+// keyboard-operable in the all-minimized state.
+it("IT-CONSOLE-DOCK-019: closing one of several minimized panes keeps focus on a remaining entry, never <body>", async () => {
+  renderDock();
+  await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+  const open = async (prompt: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: prompt } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue(prompt), { timeout: 5000 });
+  };
+  await open("first investigation");
+  await open("second investigation"); // pane 1 minimized by the open
+  // Minimize pane 2 too: NO active pane remains (activeId null).
+  fireEvent.click(screen.getByRole("button", { name: /minimize/i }));
+  await waitFor(() => expect(document.querySelector(".kn-dock-pane")).toHaveAttribute("data-empty", "true"));
+  expect(document.querySelectorAll(".kn-dock-entry")).toHaveLength(2);
+
+  // Close pane 2 from its FOCUSED close affordance.
+  const closeButtons = Array.from(document.querySelectorAll<HTMLElement>(".kn-dock-entry-close"));
+  closeButtons[1].focus();
+  expect(document.activeElement).toBe(closeButtons[1]);
+  fireEvent.click(closeButtons[1]);
+
+  // Focus lands on the remaining entry's main button — never <body>.
+  await waitFor(() => {
+    expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
+    const remainingMain = document.querySelector<HTMLElement>(".kn-dock-entry-main");
+    expect(document.activeElement).toBe(remainingMain);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+});

@@ -9,7 +9,6 @@ import { DEFAULT_SHOW_RAW_THINKING } from "../lib/preferences";
 import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
 import {
   addChatHistoryFence,
-  clearChatHistoryTombstone,
   createChatHistoryStore,
   deriveChatHistoryKeys,
   deriveChatHistoryScopeKeys,
@@ -1295,12 +1294,11 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
         setPrepared(null);
         return;
       }
-      try {
-        // Fresh verified owner activation clears this drawer's own fence.
-        clearChatHistoryTombstone(localStorage, keys.snapshot);
-      } catch {
-        // Advisory; activation still proceeds.
-      }
+      // CodeRabbit #360 round 3 (fence preservation): NO fence clear here.
+      // Discovery already skips fenced drawers and load() refuses them, so
+      // any fence present at this point was written by ANOTHER tab after
+      // discovery — clearing it would let load() resurrect a drawer that
+      // tab just discarded. The fence must survive scoped-owner activation.
       const store = createChatHistoryStore({ keys, conversationId, onDegrade: () => { setDegraded(true); } });
       const restored = store.load();
       if (cancelled) { store.close(); return; }

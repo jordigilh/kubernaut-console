@@ -5,7 +5,6 @@ import { useChatWithSession, type ChatHistoryIntegration } from "./useChat";
 import {
   createChatHistoryStore,
   deriveChatHistoryKeys,
-  type ChatHistoryKeys,
   type ChatHistoryScope,
 } from "../lib/chat-history-store";
 import { createPageChatSession } from "../lib/page-chat-session";
@@ -125,6 +124,48 @@ describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
     expect(storage.getItem(keysB1.snapshot)).toBeNull();
     // The predecessor drawer (A) was cleared by the first clearHistory and
     // stays cleared through both retargets.
+    expect(storage.getItem(keysA.snapshot)).toBeNull();
+  });
+
+  // CodeRabbit #360 round 3 (r4936594206 draft residual): a draft saved
+  // under the predecessor's key before the rotation must be re-persisted
+  // under the SUCCESSOR's key at the retarget completion — it cannot stay
+  // unsaved until some later change fires the persist effect (a retained
+  // but unchanged draft fires none).
+  it("UT-CONSOLE-CHAT-052: a gated rotation re-persists the retained draft under the successor's drawer, never the predecessor's", async () => {
+    const storage = new MemoryStorage();
+    const [keysA, keysB1] = await Promise.all([
+      deriveChatHistoryKeys(SCOPE, CONVERSATION_A),
+      deriveChatHistoryKeys(SCOPE, CONVERSATION_B1),
+    ]);
+    if (!keysA || !keysB1) throw new Error("key derivation unavailable in test environment");
+
+    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    const integration: ChatHistoryIntegration = {
+      store,
+      restored: null,
+      // The owner layer retains the draft across the rotation.
+      getDraft: () => "retained draft",
+      scope: SCOPE,
+    };
+    const { result } = renderHook(() => useScopedChat(integration));
+
+    // The draft was saved under A before the rotation.
+    act(() => {
+      store.save({ conversationId: CONVERSATION_A, messages: [], draft: "retained draft", phase: undefined });
+    });
+    expect(storage.getItem(keysA.snapshot)).toContain("retained draft");
+
+    // Rotation — its derivation is gated pending.
+    gating = true;
+    act(() => { result.current.clearHistory(); });
+    expect(derivationGates).toHaveLength(1);
+    // The rotation's re-persist runs at the retarget completion.
+    await act(async () => { derivationGates[0](keysB1); });
+
+    // The draft is now saved under the successor's drawer; the predecessor
+    // stays cleared (retargetKeys removed the race-window artifact).
+    expect(storage.getItem(keysB1.snapshot)).toContain("retained draft");
     expect(storage.getItem(keysA.snapshot)).toBeNull();
   });
 });

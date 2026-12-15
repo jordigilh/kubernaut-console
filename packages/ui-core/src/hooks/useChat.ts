@@ -313,13 +313,31 @@ function rekeyStoreAfterRotation(
   history: ChatHistoryIntegration,
   nextConversationId: string,
   generationRef: { current: number },
+  /** Latest transcript/phase read at the ASYNC retarget completion — the
+   * re-save must persist the state the hook holds when the successor keys
+   * arrive, never a stale closure from the rotation call site. */
+  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined } },
 ): void {
   const store = history.store!;
   const rotationEpoch = generationRef.current;
   void deriveChatHistoryKeys(history.scope!, nextConversationId).then((keys) => {
     if (generationRef.current !== rotationEpoch) return; // a newer rotation won
     if (keys) {
-      if (!store.isClosed()) store.retargetKeys(keys, nextConversationId);
+      if (!store.isClosed()) {
+        store.retargetKeys(keys, nextConversationId);
+        // CodeRabbit #360 round 3 (draft residual): the retained draft and
+        // transcript were last saved under the PREDECESSOR's key, which
+        // retargetKeys just deleted — re-persist under the successor's key
+        // NOW. Waiting for the next change-triggered save would leave the
+        // draft unsaved indefinitely (a retained-but-unchanged draft fires
+        // no effect). Same SC-28 minimization as the persist effect: an
+        // empty conversation with no draft is not persisted.
+        const messages = persistState.messagesRef.current;
+        const draft = history.getDraft();
+        if (messages.length > 0 || draft !== "") {
+          store.save({ conversationId: nextConversationId, messages, draft, phase: persistState.phaseRef.current });
+        }
+      }
     } else {
       // Digest unavailable (non-secure context / failure): stop writing
       // through the predecessor's key entirely.
@@ -391,6 +409,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   );
   const [investigationStartTime, setInvestigationStartTime] = useState<number | undefined>(undefined);
   const [currentPhase, setCurrentPhase] = useState<ChatMessage["phase"]>(() => restored?.phase ?? loadPersistedPhase(storage));
+  // CodeRabbit #360 round 3 (draft residual): latest transcript/phase for
+  // the ASYNC rotation re-save (rekeyStoreAfterRotation) — read at the
+  // retarget completion, not captured in the rotation callback's closure.
+  // Written from an effect (react-hooks/refs forbids render-time writes);
+  // the rekey's derivation always resolves after the rotation's render.
+  const messagesRef = useRef(messages);
+  const phaseRef = useRef(currentPhase);
+  useEffect(() => {
+    messagesRef.current = messages;
+    phaseRef.current = currentPhase;
+  });
 
   // D10: rrIds observed on the live stream after restore. Restored rrIds
   // start absent; only live events (or a new send's events) make an rrId
@@ -439,7 +468,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // retires in-flight operations and pending rekeys alike.
     conversationGenerationRef.current += 1;
     if (history?.scope && history.store && contextIdRef.current) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, conversationGenerationRef);
+      rekeyStoreAfterRotation(history, contextIdRef.current, conversationGenerationRef, { messagesRef, phaseRef });
     }
   }, [session, history]);
 
@@ -1231,7 +1260,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // against newer rotations; digest failure closes the store (no
     // predecessor writes). Skipped for page-memory owners (no scope).
     if (history?.scope && history.store) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, conversationGenerationRef);
+      rekeyStoreAfterRotation(history, contextIdRef.current, conversationGenerationRef, { messagesRef, phaseRef });
     }
     return true;
   }, [session, history, storage]);

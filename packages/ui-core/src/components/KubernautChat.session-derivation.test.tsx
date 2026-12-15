@@ -52,6 +52,12 @@ vi.mock("./InvestigationDock", async () => {
 // until the test releases it — deterministically reproducing the rotation
 // racing the derivation. Everything else passes through unchanged.
 const derivationGate: { gateNext: boolean; release?: () => void } = { gateNext: false };
+/**
+ * CodeRabbit #360 round 3 (r4936565473): counts pre-derivations that fully
+ * SETTLED — a deterministic signal that the s1 lifecycle's keys are
+ * available before a rotation (the immediate removeOwnDrawers path).
+ */
+let scopeDerivationsSettled = 0;
 vi.mock("../lib/chat-history-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/chat-history-store")>();
   return {
@@ -62,6 +68,7 @@ vi.mock("../lib/chat-history-store", async (importOriginal) => {
         derivationGate.gateNext = false;
         await new Promise<void>((resolve) => { derivationGate.release = resolve; });
       }
+      scopeDerivationsSettled += 1;
       return keys;
     },
   };
@@ -149,5 +156,124 @@ describe("KubernautChat #167 D11 derivation race", () => {
     // the outgoing session's snapshot (it rides the pending derivation).
     derivationGate.release?.();
     await waitFor(() => expect(localStorage.getItem(keys.snapshot)).toBeNull());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CodeRabbit #360 round 3 (r4936565473): removeOwnDrawers guards the
+// window.localStorage GETTER ACCESS itself — a sandboxed context can throw
+// before removeSessionDrawers' internal enumeration guards ever run. Both
+// the immediate path (own keys already derived) and the deferred path
+// (riding the pending derivation) must complete the lifecycle transition;
+// the removal stays best-effort with the TTL sweep as the backstop
+// (SOC2 CC6.1 session isolation, FedRAMP AC-2(3)).
+// ---------------------------------------------------------------------------
+describe("KubernautChat auth-session-replaced cleanup under a throwing localStorage getter", () => {
+  const SCOPE = { source: "https://kubernaut.test", principal: "test:jane" };
+  const originalFetch = globalThis.fetch;
+
+  /** Swaps window.localStorage for a getter that THROWS on access. */
+  function stubThrowingLocalStorage(): () => void {
+    const own = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() { throw new DOMException("denied", "SecurityError"); },
+    });
+    return () => {
+      delete (window as unknown as { localStorage?: Storage }).localStorage;
+      if (own) Object.defineProperty(window, "localStorage", own);
+    };
+  }
+
+  function seedOutgoingDrawer() {
+    return deriveChatHistoryKeys({ ...SCOPE, session: "s1" }, "44444444-4444-4444-8444-444444444444").then((keys) => {
+      if (!keys) throw new Error("derivation unavailable");
+      localStorage.setItem(keys.snapshot, JSON.stringify({
+        version: 1, conversationId: "44444444-4444-4444-8444-444444444444", savedAt: Date.now(),
+        messages: [{ id: "m1", role: "user", text: "persisted", timestamp: 1 }],
+        draft: "", phase: null, interruptedAtSave: false,
+      }));
+      return keys;
+    });
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    scopeDerivationsSettled = 0;
+    vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  });
+  afterEach(() => {
+    localStorage.clear();
+    globalThis.fetch = originalFetch;
+    TestBroadcastChannel.instances = [];
+    derivationGate.gateNext = false;
+    derivationGate.release = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  it("UT-CONSOLE-167-011: immediate path — the rotation completes even when accessing window.localStorage throws", async () => {
+    const keys = await seedOutgoingDrawer();
+    const getUser = vi.fn()
+      .mockResolvedValueOnce(userWith("s1"))
+      .mockResolvedValueOnce(userWith("s2"))
+      .mockResolvedValue(userWith("s2"));
+    const provider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("mock-token"), getUser };
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()}><ContextProbe /></KubernautChat>);
+    // The s1 lifecycle's keys are derived BEFORE the storage turns hostile —
+    // the rotation takes the IMMEDIATE removeOwnDrawers path.
+    await waitFor(() => expect(scopeDerivationsSettled).toBeGreaterThanOrEqual(1));
+    await act(async () => {});
+
+    const original = window.localStorage;
+    const restore = stubThrowingLocalStorage();
+    try {
+      const channel = await activeAuthChannel();
+      act(() => channel.emit({ type: "kubernaut-console-auth-changed" }));
+      // The transition completes: the successor session starts a NEW
+      // verified lifecycle (third getUser) and no auth error is fabricated
+      // from the best-effort cleanup's storage denial.
+      await waitFor(() => expect(getUser).toHaveBeenCalledTimes(3), { timeout: 5000 });
+      expect(screen.queryByText(/unable to verify authentication/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+    // Best-effort by design: the denied removal left the drawer at rest;
+    // the TTL sweep is the backstop.
+    expect(original.getItem(keys.snapshot)).not.toBeNull();
+  });
+
+  it("UT-CONSOLE-167-012: deferred path — the pending-derivation cleanup never rejects when window.localStorage access throws", async () => {
+    const keys = await seedOutgoingDrawer();
+    // The component's pre-derivation for s1 will be held pending.
+    derivationGate.gateNext = true;
+    const getUser = vi.fn()
+      .mockResolvedValueOnce(userWith("s1"))
+      .mockResolvedValueOnce(userWith("s2"))
+      .mockResolvedValue(userWith("s2"));
+    const provider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("mock-token"), getUser };
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()}><ContextProbe /></KubernautChat>);
+    await waitFor(() => expect(screen.getByTestId("dock-surface")).toBeInTheDocument());
+
+    const original = window.localStorage;
+    const restore = stubThrowingLocalStorage();
+    try {
+      // The rotation lands while the derivation is pending and storage is
+      // already hostile.
+      const channel = await activeAuthChannel();
+      act(() => channel.emit({ type: "kubernaut-console-auth-changed" }));
+      await waitFor(() => expect(getUser).toHaveBeenCalledTimes(3), { timeout: 5000 });
+      // The derivation settles only now: the deferred cleanup rides it.
+      // The getter throw is swallowed inside removeOwnDrawers — the
+      // pendingDerivation chain never rejects (an unhandled rejection
+      // fails this suite), and the successor lifecycle keeps rendering.
+      derivationGate.release?.();
+      await act(async () => {});
+      expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+    expect(original.getItem(keys.snapshot)).not.toBeNull();
   });
 });

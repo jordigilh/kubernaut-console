@@ -1091,3 +1091,70 @@ describe("createChatHistoryStore recordAbandonmentCancelled (#340)", () => {
     expect(after.abandonmentCancelledRrIds).toBeUndefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// CodeRabbit #360 round 3 (r4937331331 fence fail-closed / r4936594206
+// rotation close): a fence that cannot be READ counts as present at every
+// decision site (discovery, load, save, abandonment record), and a close
+// after a drawer rotation fences the CURRENT key so a second owner of the
+// same drawer can never resurrect the discarded conversation.
+// ---------------------------------------------------------------------------
+describe("chat-history fence fail-closed and rotation close (CodeRabbit round 3)", () => {
+  const CONVERSATION = "33333333-3333-4333-8333-333333333333";
+  const snapshot = (messages: unknown[], draft = "") => ({
+    version: 1, conversationId: CONVERSATION, savedAt: now, messages, draft, phase: null, interruptedAtSave: false,
+  });
+
+  it("load and discovery treat an unreadable fence as present — no restore, nothing deleted", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }])));
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).toBeNull();
+    expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
+    storage.failRead = undefined;
+    // Fail-closed is read-only: the drawer is intact once the fence is readable again.
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    expect(store.load()).not.toBeNull();
+  });
+
+  it("save refuses to write (and closes) when the fence cannot be read", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    expect(store.save({ conversationId: CONVERSATION, messages: [message()], draft: "", phase: undefined })).toBe(false);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    // The store stays closed (the write was refused as if fenced).
+    storage.failRead = undefined;
+    expect(store.save({ conversationId: CONVERSATION, messages: [message()], draft: "", phase: undefined })).toBe(false);
+  });
+
+  it("recordAbandonmentCancelled fails closed on an unreadable fence", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({ conversationId: CONVERSATION, messages: [message({ rrId: "rr-9" })], draft: "", phase: undefined });
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    expect(store.recordAbandonmentCancelled("rr-9")).toBe(false);
+    storage.failRead = undefined;
+    // The store closed; the amendment was refused, not parked for a retry
+    // that could resurrect a fenced drawer.
+    expect(store.isClosed()).toBe(true);
+  });
+
+  it("clearAndFenceCurrent fences the CURRENT (rotated) key — a second owner of the same drawer cannot resurrect it", async () => {
+    const successor = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    if (!successor) throw new Error("key derivation unavailable in test environment");
+    // The pane's store rotated A → B (the predecessor drawer was cleared by
+    // the rotation); its close must fence B, never the stale key A.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.retargetKeys(successor, CONVERSATION_B);
+    // A second owner of B (another pane or tab with the same conversation).
+    const second = createChatHistoryStore({ keys: successor, storage, now: clock });
+    expect(second.save({ conversationId: CONVERSATION_B, messages: [message()], draft: "", phase: undefined })).toBe(true);
+    expect(storage.getItem(successor.snapshot)).not.toBeNull();
+    // Close: fence + remove the CURRENT key in one operation.
+    expect(store.clearAndFenceCurrent()).toBe(true);
+    expect(storage.getItem(successor.snapshot)).toBeNull();
+    expect(hasChatHistoryTombstone(storage, successor.snapshot)).toBe(true);
+    // The second owner's next save is refused — B stays discarded.
+    expect(second.save({ conversationId: CONVERSATION_B, messages: [message()], draft: "", phase: undefined })).toBe(false);
+    expect(storage.getItem(successor.snapshot)).toBeNull();
+  });
+});

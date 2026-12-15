@@ -370,6 +370,39 @@ export function hasChatHistoryTombstone(storage: ChatHistoryStorage, hash: strin
   return readTombstones(storage).some((e) => e.hash === hash);
 }
 
+/**
+ * CodeRabbit #360 round 3 (fence fail-closed): the DECISION sites —
+ * discovery, load, save, and the abandonment record — must treat a fence
+ * they cannot READ as present. `hasChatHistoryTombstone` is advisory (a
+ * denied read parses as "no fence"), which would let a drawer whose fence
+ * was written by another tab (or whose fence list is unreadable) restore,
+ * resurrecting a discarded conversation. A DENIED tombstone read returns
+ * true here; absent or malformed content stays lenient (tampered entries
+ * are ignored, matching every other reader).
+ */
+export function isChatHistoryFenced(storage: ChatHistoryStorage, hash: string): boolean {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY);
+  } catch {
+    return true; // unreadable fence: fail closed
+  }
+  if (!raw) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return false;
+    return parsed.some(
+      (e): e is TombstoneEntry =>
+        !!e && typeof e === "object" &&
+        typeof (e as TombstoneEntry).hash === "string" &&
+        typeof (e as TombstoneEntry).at === "number" &&
+        (e as TombstoneEntry).hash === hash,
+    );
+  } catch {
+    return false; // malformed content: advisory, same as readTombstones
+  }
+}
+
 /** Scope-matched clear on fresh verified owner activation (D8). */
 export function clearChatHistoryTombstone(storage: ChatHistoryStorage, hash: string): void {
   try {
@@ -579,7 +612,9 @@ export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: Chat
       // never be a candidate — clearing its fence at activation would
       // resurrect a discarded conversation, and ranking it would mask a
       // valid older sibling that load() would accept.
-      if (hasChatHistoryTombstone(storage, key)) continue;
+      // CodeRabbit #360 round 3 (fence fail-closed): the strict check —
+      // an UNREADABLE fence list skips the drawer too (never guesses).
+      if (isChatHistoryFenced(storage, key)) continue;
       let raw: string | null;
       try {
         raw = storage.getItem(key);
@@ -822,7 +857,10 @@ export function createChatHistoryStore(options: {
       try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
       return null;
     }
-    if (hasChatHistoryTombstone(storage, keys.snapshot)) return null;
+    // CodeRabbit #360 round 3 (fence fail-closed): a fence that cannot be
+    // READ counts as present — never restore a drawer whose fence state is
+    // unverifiable (another tab may have fenced it after discovery).
+    if (isChatHistoryFenced(storage, keys.snapshot)) return null;
     // D7 restore-side rejection runs BEFORE the retention trim: a
     // decision-critical field hidden on an old message (outside the newest
     // 200-message window) still rejects the whole snapshot.
@@ -871,7 +909,10 @@ export function createChatHistoryStore(options: {
 
   const save = (input: ChatHistorySaveInput): boolean => {
     if (closed) return false;
-    if (hasChatHistoryTombstone(storage, keys.snapshot)) {
+    // CodeRabbit #360 round 3 (fence fail-closed): an unreadable fence
+    // counts as present — the write is refused (and the store closed,
+    // matching the fenced semantics) rather than risking a resurrection.
+    if (isChatHistoryFenced(storage, keys.snapshot)) {
       closed = true;
       return false;
     }
@@ -939,8 +980,9 @@ export function createChatHistoryStore(options: {
       // Post-write fence re-check (CodeRabbit review): a cross-tab sweep may
       // have fenced this key between the pre-write check and the setItem.
       // If so, remove the write and close so this store can never resurrect
-      // a swept scope.
-      if (hasChatHistoryTombstone(storage, keys.snapshot)) {
+      // a swept scope. Round 3: a fence that cannot be READ fails closed
+      // the same way — an unverifiable fence must not keep this write.
+      if (isChatHistoryFenced(storage, keys.snapshot)) {
         try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
         closed = true;
         return false;
@@ -954,7 +996,10 @@ export function createChatHistoryStore(options: {
 
   const recordAbandonmentCancelled = (rrId: string): boolean => {
     if (closed || !rrId) return false;
-    if (hasChatHistoryTombstone(storage, keys.snapshot)) {
+    // Fence fail-closed (round 3): same semantics as save() — an unreadable
+    // fence is present; the store closes rather than amending a drawer that
+    // another tab may have discarded.
+    if (isChatHistoryFenced(storage, keys.snapshot)) {
       closed = true;
       return false;
     }
@@ -991,8 +1036,9 @@ export function createChatHistoryStore(options: {
         return false;
       }
       storage.setItem(keys.snapshot, serialized);
-      // Post-write fence re-check, same as save().
-      if (hasChatHistoryTombstone(storage, keys.snapshot)) {
+      // Post-write fence re-check, same as save(). Round 3: an unreadable
+      // fence fails closed — undo this write rather than keep it.
+      if (isChatHistoryFenced(storage, keys.snapshot)) {
         try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
         closed = true;
         return false;
