@@ -4,7 +4,7 @@ import { ApprovalCard } from "./ApprovalCard";
 
 const meta: Meta<typeof ApprovalCard> = {
   component: ApprovalCard,
-  decorators: [(Story) => <div style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
+  decorators: [(Story) => <div className="kn-chat" style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
   args: {
     onApprove: fn(),
     onDecline: fn(),

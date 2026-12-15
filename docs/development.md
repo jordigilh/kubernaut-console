@@ -231,7 +231,7 @@ pnpm --filter @kubernaut/ui-core exec vitest run --coverage
 
 ### CSS
 
-- PatternFly 6 components for `ui-core` (the shared library)
+- Custom `kn-` primitives with paired light/dark tokens for `ui-core` (the shared library); PatternFly was removed in #271
 - Tailwind CSS v4 in `standalone` package only (CSS-native config, no `tailwind.config.js`)
 - Custom design tokens in `packages/ui-core/src/styles/kubernaut-chat.css`
 - Component-scoped styling via className props

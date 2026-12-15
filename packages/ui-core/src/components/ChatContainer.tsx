@@ -1527,7 +1527,7 @@ export function ChatPresenter() {
           onClick={handleSignOut}
           className="kn-header-avatar"
           title={userIdentity}
-          aria-label={`Sign out as ${userIdentity}`}
+          aria-label={`${user.initials} — sign out as ${userIdentity}`}
         >
           {user.initials}
         </a>

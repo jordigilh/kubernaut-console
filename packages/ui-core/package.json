@@ -18,6 +18,8 @@
       "types": "./dist/index.d.ts"
     },
     "./styles": "./src/index.css",
+    "./styles/document-base.css": "./src/styles/document-base.css",
+    "./styles/error-boundary.css": "./src/styles/error-boundary.css",
     "./styles/kubernaut-chat.css": "./src/styles/kubernaut-chat.css",
     "./styles/investigation-dock.css": "./src/styles/investigation-dock.css",
     "./styles/approval-console.css": "./src/styles/approval-console.css",
@@ -34,10 +36,6 @@
     "verify:declarations": "tsc -p typecheck-dist"
   },
   "dependencies": {
-    "@patternfly/chatbot": "^6.9.0",
-    "@patternfly/react-core": "^6.7.0",
-    "@patternfly/react-icons": "^6.7.0",
-    "@patternfly/react-styles": "^6.7.0",
     "monaco-editor": "^0.58.0",
     "openapi-fetch": "^0.17.0",
     "react-markdown": "^10.1.0",

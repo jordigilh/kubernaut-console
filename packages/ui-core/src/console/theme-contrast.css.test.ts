@@ -125,19 +125,85 @@ describe("chat surface paired-theme tokens (#270)", () => {
     expect(chat).toMatch(/\.kn-markdown td\s*\{[^}]*color: var\(--kn-text-primary\);/);
   });
 
-  it("activates PatternFly's dark token palette inside the dark chat so in-chat cards follow the shell theme", () => {
-    // PF only enables its dark theme via a class on <html>, which CSS cannot
-    // set; the chat re-declares PF's own dark globals scoped to the dark
-    // chat. Without them the RCA/workflow cards keep light surfaces under
-    // dark-theme text. PF's Content component also declares its tokens on
-    // :root (frozen against the light globals before inheritance), so those
-    // are re-declared inside the scope too. #271 removes this with the
-    // PatternFly components themselves.
-    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-t--global--background--color--primary--default:\s*var\(--pf-t--global--dark--background--color--200\);/);
-    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-t--global--text--color--regular:\s*var\(--pf-t--global--dark--text--color--100\);/);
-    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--pf-v6-c-content--Color:\s*var\(--pf-t--global--text--color--regular\);/);
+  it("themes the #271 card primitives through the paired tokens instead of any PatternFly base.css fallthrough", () => {
+    // #271 removed @patternfly/react-core (components + base.css import)
+    // from the chat: the RCA/workflow/verification/approval cards now
+    // render kn- primitives whose every color resolves through the paired
+    // tokens, so the dark theme needs no vendored PF palette. The pins
+    // assert (a) the vendored PF dark block is gone entirely, (b) the
+    // primitives reference the tokens (not literals) so both themes stay
+    // paired, and (c) the new primitive tokens exist in every paired
+    // block — the same per-block typo guard as the #293 tokens.
+    expect(chat).not.toMatch(/--pf-t--|--pf-v6/);
+    expect(chat).toMatch(/\.kn-chat \.kn-card\s*\{[^}]*background: var\(--kn-surface\);/);
+    expect(chat).toMatch(/\.kn-chat \.kn-badge--red\s*\{[^}]*background: var\(--kn-chat-danger-bg\);[^}]*color: var\(--kn-chat-danger\);/);
+    expect(chat).toMatch(/\.kn-chat \.kn-btn--primary\s*\{[^}]*background: var\(--kn-chat-accent-strong\);[^}]*color: var\(--kn-chat-btn-primary-fg\);/);
+    expect(chat).toMatch(/\.kn-chat \.kn-text-input\s*\{[^}]*background: var\(--kn-surface\);[^}]*color: var\(--kn-text-primary\);/);
+    expect(chat).toMatch(/\.kn-chat \.kn-progress__bar\s*\{[^}]*background: var\(--kn-chat-accent-strong\);/);
+    // New primitive tokens pinned in every one of the five blocks.
+    expect(chat).toMatch(/^:root\s*\{[^}]*--kn-chat-success-fg:\s*#15803D/m);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-success-fg:\s*#15803D/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-success-fg:\s*#86EFAC/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-success-fg:\s*#15803D/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-success-fg:\s*#86EFAC/);
+    expect(chat).toMatch(/^\.kn-chat\s*\{[^}]*--kn-chat-btn-primary-fg:\s*#FFFFFF/m);
+    expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-btn-primary-fg:\s*#0A2B29/);
+    expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-btn-danger-fg:\s*#2A1518/);
+  });
+
+  it("gives the unlabelled fields a border that clears 3:1 against their own surface (#271 CodeRabbit F6)", () => {
+    // A text field's border is its only visual boundary when the fill matches
+    // the surrounding surface: 1.19:1 light and 1.75:1 dark failed WCAG
+    // 1.4.11 for the approval/escalation reason fields and the composer. The
+    // helper computes the ratio from the block's own --kn-surface rather than
+    // pinning a literal that would silently rot if a surface value changed.
+    const blocks = [
+      { name: ":root", re: /^:root\s*\{([^}]*)\}/m },
+      { name: ".kn-chat", re: /^\.kn-chat\s*\{([^}]*)\}/m },
+      { name: "media dark", re: /@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{([^}]*)\}/ },
+      { name: "theme light", re: /\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{([^}]*)\}/ },
+      { name: "theme dark", re: /\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{([^}]*)\}/ },
+    ];
+    for (const block of blocks) {
+      const body = chat.match(block.re)?.[1];
+      expect(body, `${block.name} block missing`).toBeTruthy();
+      const surface = body!.match(/--kn-surface:\s*(#[0-9A-Fa-f]{6})/)?.[1];
+      const border = body!.match(/--kn-chat-input-border:\s*(#[0-9A-Fa-f]{6})/)?.[1];
+      expect(surface, `${block.name} declares no --kn-surface`).toBeTruthy();
+      expect(border, `${block.name} declares no --kn-chat-input-border`).toBeTruthy();
+      expect(contrastRatio(border!, surface!), `${block.name} border/surface contrast`).toBeGreaterThanOrEqual(3);
+    }
+    // Wiring: a token nobody applies would pass the loop above and fix nothing.
+    expect(chat).toMatch(/\.kn-chat \.kn-text-input\s*\{[^}]*border: 1px solid var\(--kn-chat-input-border\);/);
+    expect(chat).toMatch(/\.kn-input-wrapper\s*\{[^}]*border: 1px solid var\(--kn-chat-input-border\);/);
+    // Focus moves to the send-focus token: blue-500 measured 2.84:1 on dark,
+    // weaker than the new resting border.
+    expect(chat).toMatch(/\.kn-input-wrapper:focus-within\s*\{[^}]*border-color: var\(--kn-chat-send-focus\);/);
+    expect(chat).not.toMatch(/\.kn-input-wrapper:focus-within\s*\{[^}]*--kn-blue-500/);
+  });
+
+  it("declares the border-box model the chat stylesheet assumes (#271 CodeRabbit F5)", () => {
+    // Production inherits the reset from `.kn-foundation *`; Storybook and bare
+    // embedders do not, where the reason text field measured 50px instead of
+    // production's 36px and the composer wrapper 66px instead of 54px.
+    // (`button` is already border-box via the UA sheet — it is not the case.)
+    expect(chat).toMatch(/\.kn-chat,\s*\.kn-chat \*,\s*\.kn-chat \*::before,\s*\.kn-chat \*::after\s*\{[^}]*box-sizing:\s*border-box/);
+    // Badges carry unbounded content (policy rule ids), so the box needs to
+    // break them rather than let max-width clip and overflow.
+    expect(chat).toMatch(/\.kn-chat \.kn-badge\s*\{[^}]*overflow-wrap:\s*anywhere;/);
   });
 });
+
+// WCAG 2.x relative luminance / contrast. Eight lines, one consumer.
+function luminance(hex: string): number {
+  const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const [r, g, b] = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrastRatio(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
 
 // #293 tokenization of the chat surfaces whose colors live in TSX inline
 // styles, out of reach of the #270 CSS-only cascade for literals. The unit

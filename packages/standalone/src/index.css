@@ -1,4 +1,4 @@
-@import "@patternfly/react-core/dist/styles/base.css";
+@import "@kubernaut/ui-core/styles/document-base.css";
 @import "@kubernaut/ui-core/styles/kubernaut-chat.css";
 @import "@kubernaut/ui-core/styles/investigation-dock.css";
 @import "@kubernaut/ui-core/styles/approval-console.css";
