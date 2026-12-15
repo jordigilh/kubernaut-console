@@ -184,7 +184,9 @@ describe("chat surface paired-theme tokens (#270)", () => {
 
   it("declares the border-box model the chat stylesheet assumes (#271 CodeRabbit F5)", () => {
     // Production inherits the reset from `.kn-foundation *`; Storybook and bare
-    // embedders do not, where `.kn-btn` was 50px instead of 36px.
+    // embedders do not, where the reason text field measured 50px instead of
+    // production's 36px and the composer wrapper 66px instead of 54px.
+    // (`button` is already border-box via the UA sheet — it is not the case.)
     expect(chat).toMatch(/\.kn-chat,\s*\.kn-chat \*,\s*\.kn-chat \*::before,\s*\.kn-chat \*::after\s*\{[^}]*box-sizing:\s*border-box/);
   });
 });

@@ -230,7 +230,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Verification countdown, `aria-valuenow` and progress width clamp to their declared range under backward clock skew (#271 review)
 - Approval and escalation reason fields and the composer carry a 3:1 input border in both themes (`--kn-chat-input-border`) instead of the 1.19:1/1.75:1 frame border (#271 review)
 - Long unbreakable workflow names wrap inside the card title instead of overflowing (#271 review)
-- Chat surfaces declare the `border-box` model the stylesheet assumes, so Storybook and bare embedders match production geometry — embedder buttons render 36px instead of 50px, which is what production already did (#271 review)
+- Chat surfaces declare the `border-box` model the stylesheet assumes, so Storybook and bare embedders match production geometry — the reason fields and the composer wrapper now size like production (the text field 36px tall instead of 50px, the composer 54px instead of 66px); `<button>` elements were already border-box through the UA sheet (#271 review)
 - Investigation timer not clearing on new session start
 - Phase indicator regression from stale status stream data
 - Status stream reconnection flashing before initial connection
