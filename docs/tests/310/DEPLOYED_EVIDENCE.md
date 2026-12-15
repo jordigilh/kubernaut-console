@@ -102,10 +102,20 @@ not a defect.
 
 ## 5. Regression — honest note (AC-3)
 
-Mock/local-dev/live-e2e (`VITE_LIVE_E2E_TOKEN` harness) lanes keep the
-honest not-live note: asserted by existing UT/IT and the PR-CI e2e.yml
-lanes (standalone / accessibility / console-foundation /
-console-production) — all green on PR
+Mock/local-dev/live-e2e lanes keep the honest not-live note: fail-closed
+by construction and asserted by the existing UT/IT — `App.test.tsx`
+asserts provider selection with and without `VITE_LIVE_E2E_TOKEN`,
+`auth-providers.test.ts` covers the token set/not-set paths, and the
+InvestigationsPage integration tests assert the presenter's honest
+surfaces (distinct line, `data-conversation-live`). No CI lane sets
+`VITE_LIVE_E2E_TOKEN`: its only setter is the local live-e2e launcher
+(`pnpm test:e2e:live`, `playwright.live.config.ts`), not wired to any CI
+lane; the nightly live lanes build without it. The PR-CI e2e.yml lanes
+(standalone / accessibility / console-foundation / console-production)
+run mock-A2A or no-token modes and assert the no-token fail-closed
+surfaces (e.g. console-foundation's workspace-route honest-note test);
+the `VITE_LIVE_E2E_TOKEN` harness itself is covered only by the UT/IT
+above — all green on PR
 [#349](https://github.com/jordigilh/kubernaut-console/pull/349)
 (build-and-test, e2e, live-lane-scripts, security-scan, Trivy, visual:
 pass). Live-lane greenness references the nightly main run, not the PR.

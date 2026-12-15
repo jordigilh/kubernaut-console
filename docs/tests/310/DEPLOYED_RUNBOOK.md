@@ -42,8 +42,9 @@ days after upload** — do this promptly after run 49369782014's build jobs
 completed (2026-12-14).
 
 ```bash
-# Workstation (gh is authenticated here only; UPSTREAM_RUN_ID is not
-# exported by §0, which covers the deployment host):
+# Workstation (gh is authenticated here only; UPSTREAM_RUN_ID is
+# re-exported because §0 covers deployment-host shells — the
+# workstation download runs in a different shell):
 export UPSTREAM_RUN_ID=49369782014
 cd /tmp && mkdir -p 310-images && cd 310-images
 SERVICES="aianalysis apifrontend authwebhook datastorage effectivenessmonitor \
@@ -222,11 +223,92 @@ file:
 2. **G5 no-replay**: navigating chat → workspace → chat performs zero
    sends/cancels; the presenter swap is render-only.
 3. **Distinct honest line**: another case's live transcript shows the
-   distinct bound-to-another-case line, never the presenter.
+   distinct bound-to-another-case line, never the presenter. The other
+   case's conversation must stay mounted: use SPA navigation only and
+   send the second investigation from the workspace page's own chat
+   input — a full reload of a completed RR mounts a fresh empty
+   conversation and renders the generic honest note (also fail-closed;
+   not a defect — see the evidence §3 method note).
 4. **Reload pre-check**: same-principal reload keeps the session and
    re-presents (the owner's manual pass is the claimable evidence).
+   Performed separately, after the SPA-scoped checks above.
 
 Screenshots → `${RUN_ROOT}/diagnostics/`.
+
+Focused-check template (this block is the committed template; the
+instance you write lives under the console checkout's scratch space or
+`${RUN_ROOT}/` and is never committed — the recorded run's instance was
+deleted after the run). Run it from the console checkout so Playwright
+resolves from there:
+
+```bash
+# Instance files — never commit them:
+cat > .scratch-flip-check.config.ts <<'EOF'
+import { defineConfig } from "@playwright/test";
+export default defineConfig({
+  use: {
+    baseURL: process.env.LIVE_E2E_CONSOLE_URL,
+    ignoreHTTPSErrors: true,
+  },
+});
+EOF
+cat > .scratch-flip-check.spec.ts <<'EOF'
+import { test, expect } from "@playwright/test";
+
+test("deployed flip focused check", async ({ page }) => {
+  // 1. Sign in through the real Keycloak → oauth2-proxy session
+  //    (same selectors as the live suite's loginAtIdp).
+  await page.goto("/");
+  await page.locator("#username").fill(process.env.LIVE_E2E_KEYCLOAK_USERNAME!);
+  await page.locator("#password").fill(process.env.LIVE_E2E_KEYCLOAK_PASSWORD!);
+  await page.locator("#kc-login").click();
+
+  // 2. Resolve the seeded case's rrId at run time — the fixtures state
+  //    file records fixture identities, not rrIds: list the seeded cases
+  //    via the API frontend (LIVE_E2E_API_FRONTEND_URL, console case
+  //    list endpoint) or read the case identity from the UI.
+  //    (evidence §3 shows the shape: rr-…)
+  const rrId = /* resolved above */ "";
+
+  // 3. Flip: the workspace presents the live conversation, not the
+  //    honest note.
+  await page.goto(`/investigations/workspace/${rrId}`);
+  await expect(
+    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
+  ).toBeVisible();
+
+  // 4. Distinct honest line for the other case (SPA navigation only;
+  //    send the second investigation from the workspace chat input —
+  //    that deliberate send is itself an /a2a/invoke).
+  const otherRrId = /* resolved like rrId, other seeded case */ "";
+  await page.goto(`/investigations/workspace/${otherRrId}`);
+  await expect(
+    page.getByText(/bound to a different case than this workspace/)
+  ).toBeVisible();
+
+  // 5. G5 no-replay: scope the counter to the NAVIGATION segments only
+  //    (start it after the deliberate send completes), then SPA-navigate
+  //    chat → workspace → chat and expect zero sends.
+  let invokeCount = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/a2a/invoke")) invokeCount++;
+  });
+  // … SPA navigation segments …
+  expect(invokeCount).toBe(0);
+
+  // 6. Reload pre-check (separate from the SPA-scoped checks): reload
+  //    the PRIMARY case's workspace — matching the recorded run — and
+  //    re-assert the presenter stays presented.
+  await page.goto(`/investigations/workspace/${rrId}`);
+  await page.reload();
+  await expect(
+    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
+  ).toBeVisible();
+});
+EOF
+pnpm exec playwright test --config .scratch-flip-check.config.ts .scratch-flip-check.spec.ts
+rm -f .scratch-flip-check.config.ts .scratch-flip-check.spec.ts   # never kept
+```
 
 ## 7. Keep-environment closeout
 
@@ -239,6 +321,10 @@ python3 e2e/live/scripts/scan-live-artifacts.py \
 
 Sanitize EVERYTHING posted to issue #310 with `scan-live-artifacts.py`
 (bearer tokens, cookies, JWTs, kubeconfig fields — e2e-live.yml:1529-1556).
+The scanner matches byte patterns in file contents; it does not decode
+image pixels, so a screenshot that visibly shows a credential, token, or
+other sensitive text can pass it. Before posting any screenshot, open it
+and visually inspect it for visible secrets or sensitive text.
 Do NOT run any teardown; the cluster `kubernaut-live-310` and its stack stay
 up. Record the drift caveat in the handoff: snapshot at the recorded SHAs,
 carries the disposable realm's demo credentials, must not be
