@@ -32,10 +32,9 @@ Pending semantics (the anti-regression rule):
    packages/ui-core/src or packages/standalone/src source,
    EXCLUDING test/spec/spike/stories files (a hook kept alive only by a
    test or a story decorator is not
-   a live mount). Source comments are stripped first, so a
-   commented-out attribute is not a mount (comments inside template
-   ${...} interpolations are preserved; a mount mentioned only there
-   still counts -- assumed absent). Braced non-literal or
+   a live mount). Source comments are stripped first -- including
+   inside template ${...} interpolations -- so a
+   commented-out attribute is not a mount. Braced non-literal or
    continuing classNames (clsx(...), ternaries, &&, concatenations)
    and single-quoted values are NOT recognized and fail
    loud as "not mounted" -- the fail-safe direction; a data-testid,
@@ -139,11 +138,13 @@ def strip_source_comments(text):
     literals from comments, so a commented-out className never counts
     as a mount while string and template content stays verbatim: `//`
     inside "https://..." or after a closing quote (`"abc"// ...`) is
-    classified by string state, not by neighbor characters. A single
-    quote opens a string only when the previous character is not a
-    word character, so `don't` in JSX text stays text. Block comments
-    are replaced with a space so tokens never glue; line comments drop
-    to the newline.
+    classified by string state, not by neighbor characters. ${...}
+    template interpolations are scanned recursively (with string-aware
+    brace tracking), so comments inside them -- at any nesting depth --
+    are stripped too. A single quote opens a string only when the
+    previous character is not a word character, so `don't` in JSX text
+    stays text. Block comments are replaced with a space so tokens
+    never glue; line comments drop to the newline.
 
     Fail-loud assumptions (a swallowed mount reads as "not mounted",
     never a silent green): a regex literal containing // or /* is read
@@ -152,23 +153,38 @@ def strip_source_comments(text):
     that span are not stripped (a commented-out attribute there still
     counts -- assumed absent); an apostrophe preceded by a non-word
     character in JSX text (e.g. 'tis) opens a string; an unterminated
-    /* swallows to end of file; JSX text containing // loses the rest
-    of its line; a line comment glued to a closing */ (`1/* c *// <div
-    ...>`) keeps one slash and is not stripped. Comments inside ${...} template interpolations are
-    preserved verbatim, so a class name mentioned only inside an
-    interpolation comment still counts -- assumed absent, like
-    attribute-shaped text inside a plain string. An unbalanced brace
-    inside a string within a ${...} interpolation (`` `a${ f("{") }` ``)
-    over-extends the template, keeping later comments alive, and an
-    unterminated template does the same -- both require invalid input
-    or a string/brace mismatch and are assumed absent.
+    /*, template or interpolation swallows to end of file; JSX text
+    containing // loses the rest of its line; a line comment glued to
+    a closing */ (`1/* c *// <div ...>`) keeps one slash. An
+    interpolation over-extends only on invalid/unusual input -- an
+    unbalanced brace inside a regex literal, or a line comment
+    consuming the closing brace -- assumed absent.
     """
+    return ''.join(_scan(text, 0, False)[0])
+
+def _scan(text, i, in_interp):
+    """Scan text from i, stripping comments; shared by the top level
+    and by ${...} template interpolations (recursively, so comments
+    inside interpolations are stripped too). Returns (chars,
+    next_index); in interpolation mode it stops at the unescaped }
+    closing it."""
     out = []
-    i, n = 0, len(text)
+    n = len(text)
+    depth = 0
     while i < n:
         c = text[i]
         nxt = text[i + 1] if i + 1 < n else ''
-        if c == '/' and nxt == '/':
+        if in_interp and c == '{':
+            depth += 1
+            out.append(c)
+            i += 1
+        elif in_interp and c == '}' and depth == 0:
+            return out, i
+        elif in_interp and c == '}':
+            depth -= 1
+            out.append(c)
+            i += 1
+        elif c == '/' and nxt == '/':
             j = text.find('\n', i)
             i = n if j == -1 else j
         elif c == '/' and nxt == '*':
@@ -176,32 +192,30 @@ def strip_source_comments(text):
             i = n if j == -1 else j + 2
             out.append(' ')
         elif c == '`':
-            # Template literal: copy verbatim. ${...} interpolations are
-            # copied with nested-brace tracking so backticks inside them
-            # do not end the template.
+            # Template literal. ${...} interpolations are scanned
+            # recursively so their comments are stripped too.
             out.append(c)
             i += 1
-            depth = 0
             while i < n:
                 ch = text[i]
-                if depth == 0 and ch == '\\':
+                if ch == '\\':
                     out.append(text[i:i + 2])
                     i += 2
                     continue
-                out.append(ch)
-                if depth == 0 and ch == '`':
+                if ch == '`':
+                    out.append(ch)
                     i += 1
                     break
-                if depth == 0 and ch == '$' and i + 1 < n and text[i + 1] == '{':
-                    out.append('{')
+                if ch == '$' and i + 1 < n and text[i + 1] == '{':
+                    out.append('${')
                     i += 2
-                    depth = 1
+                    inner, i = _scan(text, i, True)
+                    out.extend(inner)
+                    if i < n and text[i] == '}':
+                        out.append('}')
+                        i += 1
                     continue
-                if depth > 0:
-                    if ch == '{':
-                        depth += 1
-                    elif ch == '}':
-                        depth -= 1
+                out.append(ch)
                 i += 1
         elif c == '"' or (c == "'" and not (out and (out[-1].isalnum() or out[-1] == '_'))):
             # Plain string: copy verbatim, skipping escapes.
@@ -218,7 +232,7 @@ def strip_source_comments(text):
         else:
             out.append(c)
             i += 1
-    return ''.join(out)
+    return out, i
 
 CLASSNAME_ATTR_RE = re.compile(
     r'(?<![\w.-])className\s*=\s*(?:'
@@ -231,8 +245,8 @@ def mount_values(text):
     string/template literal, or the same filling a braced expression
     exactly ({"..."}, `{...}`) -- anything continuing after the literal
     (&&, +, ternary, clsx) is rejected. Source comments are stripped
-    first so a commented-out attribute never yields a value (comments
-    inside ${...} interpolations survive verbatim -- assumed absent).
+    first so a commented-out attribute never yields a value, including
+    comments inside ${...} interpolations.
     """
     for m in CLASSNAME_ATTR_RE.finditer(strip_source_comments(text)):
         yield (m.group('val') or m.group('bval'))[1:-1]

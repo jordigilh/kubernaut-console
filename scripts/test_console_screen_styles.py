@@ -235,17 +235,33 @@ class HookContractTests(unittest.TestCase):
         # a commented-out attribute there still counts (documented caveat).
         self.assertTrue(CHECK.mounted("kn-x", {"d.tsx": '<p>don"t</p> // <div className="kn-x">'}))
 
-    def test_interpolation_comment_caveat_is_pinned(self) -> None:
-        """Comments inside ${...} interpolations survive verbatim (documented
-        caveat): a class name mentioned only there still counts, while the
-        literal part of the template mounts normally. The over-extended-
-        template caveat (brace inside a string in ${...}) is the same
-        documented class."""
-        src = "<div className={`kn-x ${/* kn-y */ cond}`}>"
+    def test_interpolation_comments_do_not_mount(self) -> None:
+        """CodeRabbit 4938474161: comments inside ${...} interpolations are
+        stripped (recursively, string-aware), so a hook named only in an
+        interpolation comment does not count, while the literal part and
+        later tokens in the same template still mount."""
+        src = "<div className={`kn-x ${/* kn-y */ false}`}>"
         self.assertTrue(CHECK.mounted("kn-x", {"a.tsx": src}))
-        self.assertTrue(CHECK.mounted("kn-y", {"a.tsx": src}))
-        overextended = 'const t = `a${ f("{") }`\n// <div className="kn-x">\n'
-        self.assertTrue(CHECK.mounted("kn-x", {"b.tsx": overextended}))
+        self.assertFalse(CHECK.mounted("kn-y", {"a.tsx": src}))
+        # A comment mid-value keeps later tokens in the same template.
+        src2 = "<div className={`kn-a ${/* c */ cond} kn-b`}>"
+        self.assertTrue(CHECK.mounted("kn-a", {"b.tsx": src2}))
+        self.assertTrue(CHECK.mounted("kn-b", {"b.tsx": src2}))
+        # Nested template inside an interpolation: comments stripped at
+        # every depth. (Pinned via the scanner: CLASSNAME_ATTR_RE
+        # deliberately does not match className values containing a
+        # nested template -- documented "truncates only at a nested
+        # backtick" -- so mounted() reports not-mounted, fail loud.)
+        src3 = "<div className={`kn-c ${`inner ${/* kn-d */ 1}`}`}>"
+        stripped = CHECK.strip_source_comments(src3)
+        self.assertIn("kn-c", stripped)
+        self.assertNotIn("kn-d", stripped)
+        self.assertFalse(CHECK.mounted("kn-c", {"c.tsx": src3}))
+        # String-aware brace tracking: f("{") no longer over-extends the
+        # template, so a later comment strips and a later mount counts.
+        src4 = 'const t = `a${ f("{") }`\n// <div className="kn-x">\n<div className="kn-real">'
+        self.assertFalse(CHECK.mounted("kn-x", {"d.tsx": src4}))
+        self.assertTrue(CHECK.mounted("kn-real", {"d.tsx": src4}))
 
     def test_inline_comment_after_code_does_not_mount(self) -> None:
         """CodeRabbit 4936781037: `1// <div className="kn-x" />` is a line
