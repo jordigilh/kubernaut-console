@@ -9,6 +9,11 @@ async function openInvestigationPane(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: /new investigation/i }).first().click();
   await page.getByRole("button", { name: /start investigation/i }).click();
   await page.locator("textarea").first().waitFor({ state: "visible" });
+  // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
+  // animation mid-flight composites translucent text against the backdrop
+  // and reports phantom contrast failures (the retired /chat page had
+  // finished animating before axe ran). Wait for mount animations to finish.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
 }
 // E2E-CONSOLE-169-NAV: the remaining #169 NAV-01–05 browser-tier evidence the
 // existing production specs do not already pin (see docs/tests/169/EVIDENCE.md

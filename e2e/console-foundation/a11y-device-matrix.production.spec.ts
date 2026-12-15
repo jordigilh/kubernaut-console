@@ -10,6 +10,11 @@ async function openInvestigationPane(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: /new investigation/i }).first().click();
   await page.getByRole("button", { name: /start investigation/i }).click();
   await page.locator("textarea").first().waitFor({ state: "visible" });
+  // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
+  // animation mid-flight composites translucent text against the backdrop
+  // and reports phantom contrast failures (the retired /chat page had
+  // finished animating before axe ran). Wait for mount animations to finish.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
 }
 // #175 first acceptance bullet — browser/device/accessibility qualification
 // evidence against the mocked production lane: the real standalone app
