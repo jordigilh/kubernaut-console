@@ -138,6 +138,13 @@ class HookContractTests(unittest.TestCase):
             self.assertEqual(CHECK.selector_rules(css, "kn-overview"), 1, css)
         self.assertEqual(CHECK.selector_rules(".kn-overview-explore{display:grid}", "kn-overview"), 0)
 
+    def test_supports_condition_does_not_count_as_a_rule(self) -> None:
+        """Follow-up CodeRabbit finding: an @supports condition mentions the
+        hook without styling it; only rules inside the block count."""
+        self.assertEqual(CHECK.selector_rules("@supports selector(.kn-overview){.other{display:block}}", "kn-overview"), 0)
+        self.assertEqual(CHECK.selector_rules("@supports selector(.kn-overview){.kn-overview{color:red}}", "kn-overview"), 1)
+        self.assertEqual(CHECK.selector_rules(":is(.kn-overview){}", "kn-overview"), 1)
+
     def test_data_testid_comment_and_aria_label_do_not_mount(self) -> None:
         """Review comment 4934361657: a hook named outside a className
         value (data-testid, aria-label, comment) is not a live mount."""
@@ -159,6 +166,13 @@ class HookContractTests(unittest.TestCase):
         }
         self.assertFalse(CHECK.mounted("kn-x", sources))
         self.assertFalse(CHECK.mounted("kn-y", sources))
+
+    def test_interpolation_attached_to_a_hook_is_not_a_mount(self) -> None:
+        """Follow-up CodeRabbit finding: `kn-x${suffix}` leaves the complete
+        class unknown, so it must not count; `kn-x ${extra}` still does."""
+        self.assertFalse(CHECK.mounted("kn-x", {"a.tsx": "<div className={`kn-x${mode}`}>"}))
+        self.assertTrue(CHECK.mounted("kn-x", {"a.tsx": "<div className={`kn-x ${mode}`}>"}))
+        self.assertFalse(CHECK.mounted("kn-x", {"a.tsx": "<div className={`${prefix}kn-x`}>"}))
 
     def test_string_template_and_braced_classnames_mount(self) -> None:
         sources = {
@@ -293,6 +307,24 @@ class ImportChainTests(unittest.TestCase):
             reachable = CHECK.reachable_css(root / "entry.css", (root / "src").resolve(), exports)
             self.assertEqual(reachable, {"console/page.css", "styles/nested.css"})
             self.assertNotIn("styles/unused.css", reachable)
+
+    def test_extensionless_css_export_resolves(self) -> None:
+        """Follow-up CodeRabbit finding: the extensionless `./styles` export
+        (→ ./src/index.css) must be in the exports map so
+        `@import "@kubernaut/ui-core/styles"` resolves instead of raising."""
+        exports = CHECK.exports_map({"exports": {
+            ".": {"import": "./dist/index.js"},
+            "./styles": "./src/index.css",
+            "./styles/approval-console.css": "./src/styles/approval-console.css"}})
+        self.assertEqual(exports, {"styles": "src/index.css",
+                                   "styles/approval-console.css": "src/styles/approval-console.css"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/index.css").write_text("body{margin:0}\n")
+            entry = root / "entry.css"
+            entry.write_text('@import "@kubernaut/ui-core/styles";\n')
+            self.assertIn("index.css", CHECK.reachable_css(entry, (root / "src").resolve(), exports))
 
     def test_dropped_import_makes_previously_reachable_css_unreachable(self) -> None:
         """The issue's 'dropped @import' catch, against the REAL entry file:

@@ -24,8 +24,10 @@ Pending semantics (the anti-regression rule):
 
 1. Every hook must still be a live mount class: its name appears inside
    a className attribute value -- a string literal ("..."), template
-   literal (`...`), or the same braced in an expression (interpolations
-   inside a template count) -- in
+   literal (`...`), or the same braced in an expression -- as a
+   complete whitespace-delimited class token (interpolation fragments
+   attached to a hook, e.g. ``kn-x${suffix}``, are not mounts; the
+   complete class is unknown) -- in
    packages/ui-core/src or packages/standalone/src source,
    EXCLUDING test/spec/spike files (a hook kept alive only by a test is
    not a live mount). Braced non-literal classNames (clsx(...),
@@ -39,6 +41,8 @@ Pending semantics (the anti-regression rule):
    combinator/functional-pseudo boundary (`> + ~ )`), so
    `.kn-overview>.child{}`, `.kn-overview#main{}` and `:is(.kn-overview){}`
    all count, while `.kn-overview` does not match `.kn-overview-explore`.
+   @supports conditions are not rules: their preludes are stripped
+   before counting, while rules inside the @supports block count.
    Per-hook accounting closes the
    hook-borrowing hole: appending an already-shipped hook (e.g. kn-chat)
    to a zero-CSS screen's list does not green-light it, because its own
@@ -99,8 +103,14 @@ def selector_rules(css, hook):
     functional-pseudo (`:is(.kn-overview){}`) selectors that genuinely
     target the hook. `:not(.kn-hook)` counts too: a mild false positive
     (a negation still proves the hook's selector shipped), accepted to
-    keep the boundary charset simple.
+    keep the boundary charset simple. @supports conditions are stripped
+    first (only @supports preludes -- the at-rule toolchain emits no
+    other selector-bearing prelude), so `@supports selector(.kn-hook)`
+    never counts, while rules inside the block do; string literals are
+    assumed not to contain selector-shaped or "@supports" text (true of
+    the minified production bundle).
     """
+    css = re.sub(r'@supports\b[^{]*', '', css)
     return len(re.findall(r'\.' + re.escape(hook) + r'(?=[{,:.\[\s>+~)#])', css))
 
 def strip_css_comments(css):
@@ -126,24 +136,31 @@ def mounted(hook, sources):
     """True when the class name appears inside a className attribute value.
 
     Only string literals ("..."), template literals (`...`) and those same
-    literals braced in an expression ({"..."}, `{...}`) count as mounts; a
-    template captures its whole body, so interpolated expressions inside
-    it (e.g. `kn-${cond ? "x" : ""}`) count when the class genuinely
-    lands on the element. Deliberately NOT recognized -- each fails loud
-    as "not mounted", never a silent green: braced non-literal
-    expressions (clsx(...), ternaries, &&, identifiers) and
-    single-quoted values; a template truncates only at a nested
-    backtick. data-testid, aria-label or comment mentions are not
-    mounts.
+    literals braced in an expression ({"..."}, `{...}`) count as mounts,
+    and only as complete whitespace-delimited class tokens: a hook
+    fragment attached to an interpolation (`kn-${suffix}`) is not a
+    mount -- the complete class is unknown -- while `kn-x ${extra}` is.
+    Deliberately NOT recognized -- each fails
+    loud as "not mounted", never a silent green: braced non-literal
+    expressions (clsx(...), ternaries, &&, identifiers), single-quoted
+    values, and interpolation prefixes (`${prefix}kn-x`); a template
+    truncates only at a nested backtick. data-testid, aria-label or
+    comment mentions are not mounts.
     """
-    pattern = re.compile(r'(?<![\w-])' + re.escape(hook) + r'(?![\w-])')
-    return any(pattern.search(m.group('val'))
+    pattern = re.compile(r'(?<!\S)' + re.escape(hook) + r'(?!\S)')
+    return any(pattern.search(m.group('val')[1:-1])
                for text in sources.values()
                for m in CLASSNAME_ATTR_RE.finditer(text))
 
 def exports_map(package_json):
-    """Map `@kubernaut/ui-core/styles/<name>.css` specifiers to src paths."""
-    return {k.lstrip('./'): v.lstrip('./') for k, v in package_json['exports'].items() if k.endswith('.css')}
+    """Map `@kubernaut/ui-core/styles...` specifiers to src paths.
+
+    An export counts when its key or its target is a CSS file, so the
+    extensionless `./styles` alias (→ ./src/index.css) resolves too.
+    Non-string export values (the "." entry maps to a dict) are skipped.
+    """
+    return {k.lstrip('./'): v.lstrip('./') for k, v in package_json['exports'].items()
+            if isinstance(v, str) and (k.endswith('.css') or v.endswith('.css'))}
 
 def reachable_css(entry, ui_core_src, exports):
     """CSS files under ui_core_src reached by @import chains from entry.
