@@ -19,6 +19,7 @@ import {
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
 import { isInvestigationEngaged } from "../lib/query-intent";
+import { createAbandonmentCancelSender, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
 import { findApprovalMessageIndex } from "../lib/approval-dedup";
 import { maxChatPhase } from "../lib/phase-rank";
 import { buildDeferredContext } from "../lib/context-builder";
@@ -242,6 +243,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const [input, setInputState] = useState(() => history?.restored?.draft ?? "");
   const [restoredReadOnly, setRestoredReadOnly] = useState(() => Boolean(history?.restored));
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // #340 M-6: rr_ids that had an abandonment cancellation requested, seeded
+  // from a restored snapshot and threaded through saves so the record
+  // survives subsequent persistence of the same conversation.
+  const abandonmentCancelledRef = useRef<string[] | null>(null);
   const persistSnapshot = useCallback(() => {
     if (!history?.store) return;
     // Minimization guard (CodeRabbit round 4): an untouched empty tab must
@@ -249,7 +254,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // same rule as the message-change save effect.
     if (messages.length === 0 && draftRef.current === "") return;
     const conversationId = getConversationId();
-    if (conversationId) history.store.save({ conversationId, messages, phase: currentPhase, draft: draftRef.current });
+    if (conversationId) history.store.save({
+      conversationId,
+      messages,
+      phase: currentPhase,
+      draft: draftRef.current,
+      // #340 M-6 (CodeRabbit): the ref is the marker's authority — an
+      // explicit array sets/clears (clearConversation resets to []), and
+      // null (no restore, no abandonment yet) means undefined: preserve
+      // whatever the same conversation stored.
+      abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
+    });
   }, [history, getConversationId, messages, currentPhase]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one
   // captured when the edit happened (a stream settling inside the debounce
@@ -341,6 +356,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setApprovalDenied(false);
       setCancellingInvestigation(false);
       setInvestigationCancelled(false);
+      // #340 M-6: the new conversation gets a fresh conversation id — the
+      // previous conversation's abandonment-cancelled rr_ids must not bleed
+      // into its snapshot (the transcript they belonged to is gone).
+      abandonmentCancelledRef.current = [];
     }
     return result;
   }, [clearHistory, persistSnapshot]);
@@ -665,6 +684,118 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     setCancellingInvestigation(false);
   }, [effectiveRrId, cancellingInvestigation, investigationCancelled, mcpOptions, setError, cancelStream, setCurrentPhase, lifecycle, getConversationGeneration, isConversationCurrent, restoredReadOnly]);
 
+  // #340 (kubernaut#2370 / PR #2785): the browser-safe abandonment
+  // cancellation — the third and last cancellation path (O02, M-5). It fires
+  // ONLY from the browser lifecycle handler (pagehide; beforeunload is
+  // deliberately not a trigger), only
+  // while an active interactive investigation exists, through the same gate
+  // state as the explicit Cancel action. Stop (stream abort, above) and
+  // Cancel (MCP kubernaut_cancel, above) keep their own paths and evidence.
+  const abandonmentSender: AbandonmentCancelSender = useMemo(
+    () => createAbandonmentCancelSender({
+      baseUrl: configCtx?.backendUrl,
+      fetchImpl: configCtx?.fetchFn,
+      getToken: authProvider ? () => authProvider.getToken() : undefined,
+    }),
+    [configCtx?.backendUrl, configCtx?.fetchFn, authProvider],
+  );
+  const abandonmentArmed = Boolean(
+    effectiveRrId &&
+    investigationEngaged &&
+    !restoredReadOnly &&
+    !isTerminal &&
+    !workflowActionTaken &&
+    !investigationCancelled &&
+    !cancellingInvestigation,
+  );
+  // The unload handler must read the LATEST gate, never a stale closure —
+  // same discipline as the pagehide draft flush above. It carries the store
+  // (not the keys) so the M-6 record goes through the store's own
+  // tombstone/closed/size write discipline, never a raw storage bypass.
+  const abandonmentGateRef = useRef<{ rrId?: string; armed: boolean; store?: ChatOwnerHistory["store"] }>({ armed: false });
+  useEffect(() => {
+    abandonmentGateRef.current = { rrId: effectiveRrId, armed: abandonmentArmed, store: history?.store };
+  }, [effectiveRrId, abandonmentArmed, history]);
+  const abandonmentLifecycleRef = useRef(lifecycle);
+  useEffect(() => { abandonmentLifecycleRef.current = lifecycle; }, [lifecycle]);
+  useEffect(() => {
+    const onAbandonmentUnload = () => {
+      const gate = abandonmentGateRef.current;
+      // Fires on abandonment of an ACTIVE interactive investigation only:
+      // no rr_id, a restored-read-only transcript, a terminal session, a
+      // resolved workflow, or an in-flight/completed explicit Cancel all
+      // disarm it. Already-terminal is a client no-op on top of the server's
+      // idempotent no-op.
+      if (!gate.armed || !gate.rrId) return;
+      // Sign-out fence (M-7/AC-12): once the lifecycle is superseded
+      // (sign-out started, sid rotated), a stale identity never sends.
+      if (!(abandonmentLifecycleRef.current?.isCurrent() ?? true)) return;
+      const dispatched = abandonmentSender.send(gate.rrId);
+      if (dispatched) {
+        // M-6: a cancellation was requested. Record it in the scoped
+        // snapshot so the restored transcript presents that fact honestly
+        // and the session_replay handback is never attempted for it. Both
+        // writes below are order-independent with the draft-flush save (whose
+        // listener re-registers per message change and may run before or
+        // after this one): the ref feeds the flush's save input, and the
+        // store method re-reads the just-flushed snapshot when the flush
+        // ran first.
+        const recorded = abandonmentCancelledRef.current ?? [];
+        if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
+        gate.store?.recordAbandonmentCancelled(gate.rrId);
+      }
+    };
+    // pagehide ONLY, deliberately (CodeRabbit round 2): it is the one
+    // browser-lifecycle event that means actual abandonment — it fires after
+    // the leave is a done deal, never while a cancelable beforeunload
+    // confirmation dialog is up. Nothing in the app may ever register a
+    // beforeunload dialog: a user who clicks "Stay on page" must not have
+    // had their investigation terminalized server-side, and this dispatch
+    // cannot be undone. pagehide is supported by every evergreen browser and
+    // covers tab close, link navigation and reload.
+    window.addEventListener("pagehide", onAbandonmentUnload);
+    return () => {
+      window.removeEventListener("pagehide", onAbandonmentUnload);
+    };
+  }, [abandonmentSender]);
+  // Prewarm the bearer token while the page is alive: the unload handler
+  // cannot await getToken, and the oauth2-proxy cookie path (empty token)
+  // carries the request when no browser token exists. Re-prewarm on
+  // visibilitychange→hidden (CodeRabbit final pass): a multi-hour armed
+  // investigation with an expiring-token host would otherwise attach a
+  // stale Authorization header at unload and lose the cancellation to a 401
+  // where the cookie path alone would have delivered it.
+  useEffect(() => {
+    if (!abandonmentArmed) return;
+    void abandonmentSender.refreshToken();
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") void abandonmentSender.refreshToken();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    return () => document.removeEventListener("visibilitychange", onHidden);
+  }, [abandonmentArmed, abandonmentSender]);
+  // M-6: a restored transcript whose investigation had a cancellation
+  // requested on abandonment renders that fact honestly; the restore path
+  // itself already attempts nothing (presentation-only rrIds).
+  // Seed ONCE per owner lifetime (implementation review): the history memo
+  // re-creates on a later degradation flip, and an unlatched re-seed would
+  // resurrect the restored markers after clearConversation's [] reset.
+  const abandonmentSeedDoneRef = useRef(false);
+  useEffect(() => {
+    if (history?.restored && !abandonmentSeedDoneRef.current) {
+      abandonmentSeedDoneRef.current = true;
+      abandonmentCancelledRef.current = history.restored.abandonmentCancelledRrIds;
+    }
+  }, [history]);
+  const restoredAbandonmentCancelled = useMemo(() => {
+    if (!history?.restored) return false;
+    const cancelled = history.restored.abandonmentCancelledRrIds;
+    if (cancelled.length === 0) return false;
+    for (const rrId of history.restored.restoredRrIds) {
+      if (cancelled.includes(rrId)) return true;
+    }
+    return false;
+  }, [history]);
   // The handlers below no longer call a local emitAuditEvent(). That helper
   // only ever wrote to console.log (gated behind
   // import.meta.env.VITE_AUDIT_LOGS, itself unset in any real deployment) --
@@ -958,11 +1089,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // lifecycle fence still need to proceed after local state is erased.
       clearConversation();
       notifyAuthLifecycleChanged("signout-started");
+      // #340: fence THIS tab's lifecycle too. The broadcast never echoes to
+      // the signing-out tab, so without this the abandonment-cancellation
+      // unload handler would still see isCurrent()=true while the page
+      // tears down — a stale sid must never dispatch (AC-12, M-7).
+      lifecycle?.invalidate("signout-started");
     } catch {
       event.preventDefault();
       setError("Unable to clear conversation history from this browser. Retry sign out.");
     }
-  }, [cancelStream, clearConversation, setError, history]);
+  }, [cancelStream, clearConversation, setError, history, lifecycle]);
 
   return {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
@@ -978,6 +1114,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: history?.degraded ?? false,
+    restoredAbandonmentCancelled,
     // Workflow selection is impossible against the backend (terminal/lost
     // RR, or a read-only restored conversation): blocks the Execute button
     // only — the escape hatches stay on the workflowActionTaken gate so a
@@ -1146,7 +1283,7 @@ export function ChatPresenter() {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, workflowSelectBlocked,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, restoredAbandonmentCancelled, workflowSelectBlocked,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
   useLayoutEffect(() => {
@@ -1330,6 +1467,9 @@ export function ChatPresenter() {
               {restoredInterrupted
                 ? "The live connection was interrupted before this conversation was saved. "
                 : "This conversation was restored from this browser. "}
+              {restoredAbandonmentCancelled
+                ? "A cancellation request was sent for this investigation when the console page closed; the request's outcome is not confirmed in the browser. "
+                : ""}
               Cached content does not prove the investigation is still running. Send a message to reconnect — nothing is resent automatically.
             </p>
           </div>
