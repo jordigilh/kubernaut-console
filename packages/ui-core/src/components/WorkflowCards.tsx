@@ -226,7 +226,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
         <div className="kn-card kn-card--selected" data-testid={`workflow-card-${recommended.workflowId}`}>
           <div className="kn-card-title">
             <KnCheckCircleIcon className="kn-icon--success" data-testid="checkmark-icon" />
-            <span>{recommended.name}</span>
+            <span className="kn-card-name">{recommended.name}</span>
             <span className="kn-badge kn-badge--teal">Recommended</span>
             <span className="kn-push-end">
               <button
@@ -311,7 +311,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                   verbatim (WCAG 2.5.3 / axe label-content-name-mismatch), so
                   the two spans keep a real space between them instead of
                   relying on the flex gap. */}
-              <span>{`${opt.name} `}</span>
+              <span className="kn-card-name">{`${opt.name} `}</span>
               <span className="kn-badge kn-badge--red">Ruled out</span>
             </button>
             <span className="kn-push-end">

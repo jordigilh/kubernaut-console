@@ -28,6 +28,7 @@ const COMPONENTS = [
   { story: "components-verificationtimer--near-complete", name: "VerificationTimer-near-complete" },
   { story: "components-welcomestate--default", name: "WelcomeState-default" },
   { story: "components-workflowcards--recommended", name: "WorkflowCards-recommended" },
+  { story: "components-workflowcards--long-name", name: "WorkflowCards-long-name" },
   { story: "components-workflowcards--no-workflows", name: "WorkflowCards-no-workflows" },
   { story: "components-workflowcards--with-recovery-resolved", name: "WorkflowCards-recovery-resolved" },
   { story: "components-workflowcards--with-alignment-failed", name: "WorkflowCards-alignment-failed" },
@@ -96,3 +97,16 @@ for (const { story, name } of COMPONENTS) {
     });
   });
 }
+
+// #271 CodeRabbit F4: a screenshot cannot prove the overflow is gone (a new
+// baseline has nothing to fail against, and maxDiffPixelRatio tolerates 5% of
+// the pixels), so this measures the layout instead. It runs only for the
+// long-name story: the title row in the other stories is short by design, and
+// `.kn-params` is deliberately `overflow-x: auto`.
+test("visual: WorkflowCards-long-name keeps the title row inside the card", async ({ page }) => {
+  await page.goto(`${STORYBOOK_URL}/iframe.html?id=components-workflowcards--long-name&viewMode=story`);
+  await page.waitForLoadState("networkidle");
+  const title = page.locator(".kn-card--selected .kn-card-title");
+  await expect(title).toHaveCount(1);
+  expect(await title.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});

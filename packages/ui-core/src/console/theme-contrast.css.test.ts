@@ -150,7 +150,55 @@ describe("chat surface paired-theme tokens (#270)", () => {
     expect(chat).toMatch(/@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{[^}]*--kn-chat-btn-primary-fg:\s*#0A2B29/);
     expect(chat).toMatch(/\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{[^}]*--kn-chat-btn-danger-fg:\s*#2A1518/);
   });
+
+  it("gives the unlabelled fields a border that clears 3:1 against their own surface (#271 CodeRabbit F6)", () => {
+    // A text field's border is its only visual boundary when the fill matches
+    // the surrounding surface: 1.19:1 light and 1.75:1 dark failed WCAG
+    // 1.4.11 for the approval/escalation reason fields and the composer. The
+    // helper computes the ratio from the block's own --kn-surface rather than
+    // pinning a literal that would silently rot if a surface value changed.
+    const blocks = [
+      { name: ":root", re: /^:root\s*\{([^}]*)\}/m },
+      { name: ".kn-chat", re: /^\.kn-chat\s*\{([^}]*)\}/m },
+      { name: "media dark", re: /@media \(prefers-color-scheme: dark\)\s*\{\s*\.kn-chat\s*\{([^}]*)\}/ },
+      { name: "theme light", re: /\.kn-foundation\[data-theme="light"\]\s*\.kn-chat\s*\{([^}]*)\}/ },
+      { name: "theme dark", re: /\.kn-foundation\[data-theme="dark"\]\s*\.kn-chat\s*\{([^}]*)\}/ },
+    ];
+    for (const block of blocks) {
+      const body = chat.match(block.re)?.[1];
+      expect(body, `${block.name} block missing`).toBeTruthy();
+      const surface = body!.match(/--kn-surface:\s*(#[0-9A-Fa-f]{6})/)?.[1];
+      const border = body!.match(/--kn-chat-input-border:\s*(#[0-9A-Fa-f]{6})/)?.[1];
+      expect(surface, `${block.name} declares no --kn-surface`).toBeTruthy();
+      expect(border, `${block.name} declares no --kn-chat-input-border`).toBeTruthy();
+      expect(contrastRatio(border!, surface!), `${block.name} border/surface contrast`).toBeGreaterThanOrEqual(3);
+    }
+    // Wiring: a token nobody applies would pass the loop above and fix nothing.
+    expect(chat).toMatch(/\.kn-chat \.kn-text-input\s*\{[^}]*border: 1px solid var\(--kn-chat-input-border\);/);
+    expect(chat).toMatch(/\.kn-input-wrapper\s*\{[^}]*border: 1px solid var\(--kn-chat-input-border\);/);
+    // Focus moves to the send-focus token: blue-500 measured 2.84:1 on dark,
+    // weaker than the new resting border.
+    expect(chat).toMatch(/\.kn-input-wrapper:focus-within\s*\{[^}]*border-color: var\(--kn-chat-send-focus\);/);
+    expect(chat).not.toMatch(/\.kn-input-wrapper:focus-within\s*\{[^}]*--kn-blue-500/);
+  });
+
+  it("declares the border-box model the chat stylesheet assumes (#271 CodeRabbit F5)", () => {
+    // Production inherits the reset from `.kn-foundation *`; Storybook and bare
+    // embedders do not, where `.kn-btn` was 50px instead of 36px.
+    expect(chat).toMatch(/\.kn-chat,\s*\.kn-chat \*,\s*\.kn-chat \*::before,\s*\.kn-chat \*::after\s*\{[^}]*box-sizing:\s*border-box/);
+  });
 });
+
+// WCAG 2.x relative luminance / contrast. Eight lines, one consumer.
+function luminance(hex: string): number {
+  const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const [r, g, b] = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrastRatio(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
 
 // #293 tokenization of the chat surfaces whose colors live in TSX inline
 // styles, out of reach of the #270 CSS-only cascade for literals. The unit

@@ -36,6 +36,26 @@ export const Recommended: Story = {
   },
 };
 
+// #271 CodeRabbit F4: a workflow id with no space, hyphen or underscore gives
+// UAX-14 no break opportunity — the only shape that used to overflow the card.
+// The visual lane asserts this story's title row keeps scrollWidth inside
+// clientWidth, so the guard is measured rather than inspected.
+const UNBREAKABLE_NAME =
+  "restarttheentireproductionclusterworkloadsetwithoutanybreakopportunitywhatsoeverbecauseidsarriveverbatimfromthecatalogandcarrynohyphensorunderscoresatall";
+
+export const LongName: Story = {
+  args: {
+    options: [
+      {
+        workflowId: "long-unbreakable-name",
+        name: UNBREAKABLE_NAME,
+        description: "Long-name fixture for the overflow guard.",
+        recommended: true,
+      },
+    ],
+  },
+};
+
 export const NoWorkflows: Story = {
   args: {
     options: [],
