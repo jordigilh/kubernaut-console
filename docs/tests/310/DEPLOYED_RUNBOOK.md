@@ -323,30 +323,14 @@ test("deployed flip focused check", async ({ page }) => {
     page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
   ).toBeVisible({ timeout: 180_000 });   // mock-llm investigation latency
 
-  // 4. Flip, case B: SPA to B's workspace (A's conversation stays mounted)
-  //    and start B's investigation from B's own chat input (deliberate
-  //    /a2a/invoke #2); B's live conversation must present in ITS workspace.
-  await spaGoto(page, `/investigations/workspace/${otherRrId}`);
-  await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_B);
-  await page.locator("button[aria-label='Send message']").click();
-  await expect(
-    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
-  ).toBeVisible({ timeout: 180_000 });
-
-  // 5. Distinct honest line: SPA back to A's workspace with B's live
-  //    conversation still mounted — A's workspace shows the distinct
-  //    bound-to-another-case line, never a presenter.
-  await spaGoto(page, `/investigations/workspace/${rrId}`);
-  await expect(
-    page.getByText(/bound to a different case than this workspace/)
-  ).toBeVisible();
-
-  // 6. G5 no-replay: the counter starts AFTER the deliberate sends
-  //    complete; the SPA navigations below must perform zero /a2a/invoke
-  //    sends (the presenter swap is render-only). Chat lives at /chat
-  //    ("/" is the overview route); wait for each destination to render
-  //    before moving on so the journey genuinely covers
-  //    chat → workspace → chat.
+  // 4. G5 no-replay — runs NOW, while case A's presenter is live (after
+  //    B's investigation, SPA back to A's workspace shows the
+  //    bound-to-another-case note, not A's presenter). The counter starts
+  //    after A's deliberate send; the SPA navigations below must perform
+  //    zero /a2a/invoke sends (the presenter swap is render-only). Chat
+  //    lives at /chat ("/" is the overview route); wait for each
+  //    destination to render before moving on so the journey genuinely
+  //    covers chat → workspace → chat.
   let invokeCount = 0;
   page.on("request", (req) => {
     if (req.url().endsWith("/a2a/invoke")) invokeCount++;
@@ -361,13 +345,31 @@ test("deployed flip focused check", async ({ page }) => {
   await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
   expect(invokeCount).toBe(0);
 
-  // 7. Reload pre-check (separate from the SPA-scoped checks above): a
+  // 5. Reload pre-check (separate from the SPA-scoped checks above): a
   //    full reload of the PRIMARY case's workspace — matching the recorded
   //    run — keeps the same-principal session and re-presents.
   await spaGoto(page, `/investigations/workspace/${rrId}`);
   await page.reload();
   await expect(
     page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
+  ).toBeVisible();
+
+  // 6. Flip, case B: SPA to B's workspace (A's conversation stays mounted)
+  //    and start B's investigation from B's own chat input (deliberate
+  //    /a2a/invoke #2); B's live conversation must present in ITS workspace.
+  await spaGoto(page, `/investigations/workspace/${otherRrId}`);
+  await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_B);
+  await page.locator("button[aria-label='Send message']").click();
+  await expect(
+    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
+  ).toBeVisible({ timeout: 180_000 });
+
+  // 7. Distinct honest line: SPA back to A's workspace with B's live
+  //    conversation still mounted — A's workspace shows the distinct
+  //    bound-to-another-case line, never a presenter.
+  await spaGoto(page, `/investigations/workspace/${rrId}`);
+  await expect(
+    page.getByText(/bound to a different case than this workspace/)
   ).toBeVisible();
 });
 EOF
