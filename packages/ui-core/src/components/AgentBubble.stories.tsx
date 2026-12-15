@@ -5,7 +5,7 @@ import type { ChatMessage } from "../hooks/useChat";
 
 const meta: Meta<typeof AgentBubble> = {
   component: AgentBubble,
-  decorators: [(Story) => <div style={{ maxWidth: 820, padding: 16 }}><Story /></div>],
+  decorators: [(Story) => <div className="kn-chat" style={{ maxWidth: 820, padding: 16 }}><Story /></div>],
   args: {
     onExecuteWorkflow: fn(),
     onApprove: fn(),

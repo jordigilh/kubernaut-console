@@ -141,7 +141,7 @@ scripts/                 # Build and CI utilities
 ## Tech Stack
 
 - **React 19** + TypeScript
-- **PatternFly 6** — Component library and chat UI
+- **`kn-` component primitives** — custom token-themed CSS (`kubernaut-chat.css` / foundation tokens); PatternFly was removed with #271
 - **Vite** — Build tooling and dev server (ui-core, standalone)
 - **Turborepo** — Monorepo task orchestration
 - **Vitest** + Testing Library — Unit and integration tests

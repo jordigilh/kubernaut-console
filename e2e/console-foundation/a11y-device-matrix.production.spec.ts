@@ -543,10 +543,24 @@ test.describe("contrast and color-vision across paired themes", () => {
           { timeout: 3000 },
         )
         .toBe(0);
-      const chatResults = await new AxeBuilder({ page })
+      // #271 review: the seeded payload also renders the ruled-out card
+      // (a2a-mock.ts decisionPayload options[1]) — open its confirm panel
+      // before measuring so the ruled-out chrome, warning alert and
+      // proceed/cancel buttons are contrast-measured too, and run a full
+      // serious/critical axe pass (not just color-contrast) over the
+      // expanded card, since the new kn- markup has no PF a11y engine
+      // behind it anymore.
+      await page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }).click();
+      await expect(page.getByRole("button", { name: /proceed anyway/i })).toBeVisible();
+      const chatResults = await new AxeBuilder({ page }).analyze();
+      expect(chatResults.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+      // Collapse the panel again so the resting recommendation state (what
+      // an operator leaves behind) is also measured.
+      await page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }).click();
+      const chatResultsCollapsed = await new AxeBuilder({ page })
         .withRules(["color-contrast"])
         .analyze();
-      expect(chatResults.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
+      expect(chatResultsCollapsed.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
     });
   }
 

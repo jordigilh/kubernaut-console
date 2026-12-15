@@ -3,7 +3,7 @@ import { ThinkingPanel } from "./ThinkingPanel";
 
 const meta: Meta<typeof ThinkingPanel> = {
   component: ThinkingPanel,
-  decorators: [(Story) => <div style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
+  decorators: [(Story) => <div className="kn-chat" style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
 };
 export default meta;
 

@@ -19,7 +19,6 @@ export default defineConfig({
         "react",
         "react-dom",
         "react/jsx-runtime",
-        /^@patternfly\//,
         "react-markdown",
         "rehype-sanitize",
         "remark-gfm",

@@ -1,7 +1,5 @@
 import type { Preview } from '@storybook/react-vite'
 import '../packages/ui-core/src/index.css';
-import '@patternfly/react-core/dist/styles/base.css';
-import '@patternfly/chatbot/dist/css/main.css';
 
 const preview: Preview = {
   parameters: {

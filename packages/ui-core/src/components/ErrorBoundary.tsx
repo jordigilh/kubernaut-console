@@ -1,7 +1,6 @@
 import { Component, type ReactNode } from "react";
-import { EmptyState, EmptyStateBody, EmptyStateFooter, EmptyStateActions, Button } from "@patternfly/react-core";
-import { ExclamationCircleIcon } from "@patternfly/react-icons";
 import { formatErrorBoundaryMessage, generateCorrelationId } from "../lib/error-boundary-policy";
+import { KnExclamationCircleIcon } from "./chat-icons";
 
 interface Props {
   children: ReactNode;
@@ -43,24 +42,17 @@ export class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       const isDev = import.meta.env.DEV;
       return (
-        <EmptyState
-          headingLevel="h2"
-          icon={ExclamationCircleIcon}
-          titleText="Something went wrong"
-          status="danger"
-        >
-          <EmptyStateBody>
+        <div className="kn-error-boundary">
+          <KnExclamationCircleIcon className="kn-error-boundary__icon" />
+          <h2>Something went wrong</h2>
+          <p>
             {/* correlationId is always set alongside hasError by getDerivedStateFromError */}
             {formatErrorBoundaryMessage(this.state.error, this.state.correlationId as string, isDev)}
-          </EmptyStateBody>
-          <EmptyStateFooter>
-            <EmptyStateActions>
-              <Button variant="primary" onClick={this.handleReset}>
-                Try Again
-              </Button>
-            </EmptyStateActions>
-          </EmptyStateFooter>
-        </EmptyState>
+          </p>
+          <button type="button" className="kn-error-boundary__retry" onClick={this.handleReset}>
+            Try Again
+          </button>
+        </div>
       );
     }
     return this.props.children;

@@ -1,0 +1,20 @@
+/* #271: PF's base.css supplied the document-level reset app-wide, including
+ * the zero body margin. Removing that import left the UA default (8px) in
+ * place, which pushed the /chat composer past the 720px viewport the #175
+ * matrix measures (E2E-CONSOLE-175-001) and shifted every shell measurement
+ * that assumed the old baseline.
+ *
+ * Keep the reset explicit, minimal and document-scoped: the shell and the
+ * chat theme their own surfaces through kn- tokens, so dropping the PF
+ * palette introduces no UA/PF fallthrough here. */
+html,
+body {
+  margin: 0;
+}
+
+/* Percentage heights on the shell (foundation min-height, the chat's
+ * height: 100%) resolve against the body, so the reset also restores the
+ * baseline the shell sizing was written against. */
+body {
+  min-height: 100%;
+}

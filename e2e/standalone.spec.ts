@@ -128,7 +128,7 @@ test.describe("Standalone Mode E2E", () => {
     ).toBeVisible({ timeout: 5000 });
   });
 
-  test("PF6 styles are loaded (PatternFly CSS custom properties present)", async ({
+  test("chat theme tokens are loaded (kn- CSS custom properties present)", async ({
     page,
   }) => {
     await page.goto("/chat");

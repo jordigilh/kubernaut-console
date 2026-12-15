@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from "react";
-import { Card, CardBody, Content, ContentVariants, Flex, FlexItem, Label, List, ListItem, Progress } from "@patternfly/react-core";
-import { CheckCircleIcon, ExclamationCircleIcon, InProgressIcon } from "@patternfly/react-icons";
 import type { VerificationStep } from "../hooks/useChat";
+import { KnCheckCircleIcon, KnExclamationCircleIcon, KnInProgressIcon } from "./chat-icons";
 
 interface Props {
   stabilizationWindow: number;
@@ -17,9 +16,9 @@ const STEP_LABELS: Record<string, string> = {
 };
 
 function StepIcon({ status }: { status: string }) {
-  if (status === "completed") return <CheckCircleIcon color="var(--pf-t--global--color--status--success--default)" />;
-  if (status === "failed") return <ExclamationCircleIcon color="var(--pf-t--global--color--status--danger--default)" />;
-  return <InProgressIcon color="var(--pf-t--global--color--status--info--default)" />;
+  if (status === "completed") return <KnCheckCircleIcon className="kn-icon--success" />;
+  if (status === "failed") return <KnExclamationCircleIcon className="kn-icon--danger" />;
+  return <KnInProgressIcon className="kn-icon--info" />;
 }
 
 export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Props) {
@@ -28,14 +27,18 @@ export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Pro
 
   useEffect(() => {
     startRef.current = startedAt ?? Date.now();
-    const elapsed = Math.floor((Date.now() - startRef.current) / 1000);
-    setRemaining(Math.max(0, stabilizationWindow - elapsed));
+    // #271 CodeRabbit F2: a local clock that moves backwards makes the delta
+    // negative. Clamp it at zero (PhaseIndicator.tsx does the same) and cap
+    // `remaining` at the window, so the announced countdown, `aria-valuenow`
+    // and the bar width all stay inside their declared range.
+    const elapsed = Math.max(0, Math.floor((Date.now() - startRef.current) / 1000));
+    setRemaining(Math.min(stabilizationWindow, Math.max(0, stabilizationWindow - elapsed)));
   }, [startedAt, stabilizationWindow]);
 
   useEffect(() => {
     const interval = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - startRef.current) / 1000);
-      setRemaining(Math.max(0, stabilizationWindow - elapsed));
+      const elapsed = Math.max(0, Math.floor((Date.now() - startRef.current) / 1000));
+      setRemaining(Math.min(stabilizationWindow, Math.max(0, stabilizationWindow - elapsed)));
     }, 1000);
     return () => clearInterval(interval);
   }, [stabilizationWindow]);
@@ -53,54 +56,50 @@ export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Pro
   }
 
   return (
-    <Card isCompact data-testid="verification-timer" aria-label="Verification progress">
-      <CardBody>
-        <Flex spaceItems={{ default: "spaceItemsSm" }} alignItems={{ default: "alignItemsCenter" }}>
-          <FlexItem>
-            <Label color="blue" icon={<InProgressIcon />} isCompact>
-              Verifying stability
-            </Label>
-          </FlexItem>
-          <FlexItem align={{ default: "alignRight" }}>
-            <Content component={ContentVariants.small}>{formatTime(remaining)}</Content>
-          </FlexItem>
-        </Flex>
+    <div className="kn-card" data-testid="verification-timer" aria-label="Verification progress">
+      <div className="kn-card-body">
+        <div className="kn-row">
+          <span className="kn-badge kn-badge--blue">
+            <KnInProgressIcon className="kn-icon--inline" /> Verifying stability
+          </span>
+          <small className="kn-push-end">{formatTime(remaining)}</small>
+        </div>
 
-        <Progress
-          value={Math.round(progress)}
+        <div
+          className="kn-progress"
+          role="progressbar"
+          aria-valuenow={Math.round(progress)}
+          aria-valuemin={0}
+          aria-valuemax={100}
           aria-label={`Verification progress: ${formatTime(remaining)}`}
-          style={{ marginTop: "var(--pf-t--global--spacer--sm)" }}
-        />
+        >
+          <div className="kn-progress__bar" style={{ width: `${Math.round(progress)}%` }} />
+        </div>
 
         {steps && steps.length > 0 && (
-          <List isPlain data-testid="verification-steps" style={{ marginTop: "var(--pf-t--global--spacer--sm)" }}>
+          <ul className="kn-plain-list" data-testid="verification-steps">
             {steps.map((s) => (
-              <ListItem key={s.step} icon={<StepIcon status={s.status} />}>
-                <Flex spaceItems={{ default: "spaceItemsSm" }}>
-                  <FlexItem>
-                    <Content component={ContentVariants.small}>
-                      {STEP_LABELS[s.step] ?? s.step}
-                    </Content>
-                  </FlexItem>
+              <li key={s.step}>
+                <span className="kn-row">
+                  <StepIcon status={s.status} />
+                  <small>
+                    {STEP_LABELS[s.step] ?? s.step}
+                  </small>
                   {s.retryCount && s.retryCount > 1 && (
-                    <FlexItem>
-                      <Label isCompact color="yellow">retry {s.retryCount}</Label>
-                    </FlexItem>
+                    <span className="kn-badge kn-badge--yellow">retry {s.retryCount}</span>
                   )}
                   {s.elapsedSeconds !== undefined && (
-                    <FlexItem align={{ default: "alignRight" }}>
-                      <Content component={ContentVariants.small}>+{s.elapsedSeconds}s</Content>
-                    </FlexItem>
+                    <small className="kn-push-end">+{s.elapsedSeconds}s</small>
                   )}
-                </Flex>
+                </span>
                 {s.detail && (
-                  <Content component={ContentVariants.small}>{s.detail}</Content>
+                  <small>{s.detail}</small>
                 )}
-              </ListItem>
+              </li>
             ))}
-          </List>
+          </ul>
         )}
-      </CardBody>
-    </Card>
+      </div>
+    </div>
   );
 }
