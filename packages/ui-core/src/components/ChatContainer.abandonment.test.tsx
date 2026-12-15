@@ -1,0 +1,348 @@
+/**
+ * ChatContainer abandonment-cancellation integration tests (#340; the
+ * console consumption of kubernaut#2370 / PR #2785).
+ *
+ * Control objectives: FedRAMP AC-12 (session termination on browser
+ * abandonment), AC-6 (only the active, current-identity owner sends; sign-out
+ * fences a stale sid), AU-2/AU-3 (distinct evidence per path — the
+ * abandonment route's audit event is produced server-side); OWASP ASVS V3
+ * (V3.3.2 termination on close; V3.2.2 no replay/resume). O02: Stop (stream),
+ * Cancel investigation (RR) and abandonment cancellation remain three
+ * distinct paths (#174 M-5), and M-6: after abandonment fires the restored
+ * transcript presents the cancellation-request record and never attempts
+ * the session_replay handback for it.
+ */
+import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import React from "react";
+import * as Chat from "./ChatContainer";
+import { streamA2A } from "../lib/a2a-client";
+import { subscribeRRStatus } from "../lib/a2a-status-client";
+import { callMcpTool } from "../lib/mcp-client";
+import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
+import { abandonmentCancelPath } from "../lib/abandonment-cancel";
+import { AuthContext, type AuthContextValue } from "../providers/auth";
+
+vi.mock("../lib/a2a-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/a2a-client")>(),
+  buildStreamRequest: vi.fn((text: string, contextId?: string) => ({
+    jsonrpc: "2.0" as const, id: "test", method: "message/stream", params: { message: { text, contextId } },
+  })),
+  streamA2A: vi.fn(),
+}));
+vi.mock("../lib/a2a-status-client", () => ({ subscribeRRStatus: vi.fn() }));
+vi.mock("../lib/mcp-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/mcp-client")>(),
+  callMcpTool: vi.fn(),
+}));
+vi.mock("../lib/auth-notifications", () => ({
+  notifyAuthLifecycleChanged: vi.fn(),
+  subscribeAuthLifecycleNotifications: vi.fn(() => () => {}),
+}));
+
+const mockStreamA2A = vi.mocked(streamA2A);
+const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
+const mockCallMcpTool = vi.mocked(callMcpTool);
+
+// Upstream ValidateRRID (kubernaut pkg/apifrontend/remediationcase) accepts
+// only [a-z0-9._-]; production rr_ids are bare names, so the fixture mirrors
+// a contract-valid id and the URL assertions can catch shape regressions.
+const RR_ID = "rr-redis-oom-42";
+const CONVERSATION = "44444444-4444-4444-8444-444444444444";
+const SCOPE_A: ChatHistoryScope = { source: "https://af-a.example", principal: "issuer\u0000jane", session: "sess-a" };
+
+const authValue: AuthContextValue = {
+  provider: {
+    getToken: async () => "live-token",
+    getUser: async () => ({ name: "sre-user", email: "sre-user@kubernaut.ai", initials: "SR", principalKey: "test:sre-user" }),
+  },
+  user: { name: "sre-user", email: "sre-user@kubernaut.ai", initials: "SR", principalKey: "test:sre-user" },
+  isLoading: false,
+  error: null,
+};
+
+/** An active (non-terminal) investigation stream that reports the RR. */
+// The stream event type does not model the rr_update metadata union member
+// the runtime actually delivers (upstream typing gap shared with the other
+// chat harnesses); the literal is cast to the onEvent parameter type.
+type StreamEvent = Parameters<NonNullable<Parameters<typeof streamA2A>[1]["onEvent"]>>[0];
+function activeInvestigationStream() {
+  mockStreamA2A.mockImplementation(async (_req: Parameters<typeof streamA2A>[0], opts: Parameters<typeof streamA2A>[1]) => {
+    opts.onEvent?.({
+      kind: "status-update",
+      taskId: "t1",
+      contextId: "ctx-1",
+      status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+      metadata: { type: "rr_update", rr_id: RR_ID, phase: "Investigating", alert_name: "KubePodCrashLooping" },
+    } as unknown as StreamEvent);
+    opts.onComplete?.();
+  });
+}
+
+function mockFetchSpy() {
+  const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function submit(text: string) {
+  const input = screen.getByRole("textbox", { name: /type your message/i });
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+}
+
+function pagehide() {
+  act(() => { window.dispatchEvent(new Event("pagehide")); });
+}
+
+async function seedSnapshot(scope: ChatHistoryScope, messages: unknown[], abandonmentCancelledRrIds?: string[]) {
+  const derived = await deriveChatHistoryKeys(scope);
+  if (!derived) throw new Error("key derivation unavailable in test environment");
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1,
+    conversationId: CONVERSATION,
+    savedAt: Date.now(),
+    messages,
+    draft: "",
+    phase: null,
+    interruptedAtSave: false,
+    ...(abandonmentCancelledRrIds ? { abandonmentCancelledRrIds } : {}),
+  }));
+  return derived;
+}
+
+beforeEach(() => {
+  sessionStorage.clear();
+  localStorage.clear();
+  mockStreamA2A.mockReset();
+  mockSubscribeStatus.mockReset().mockImplementation(() => new Promise(() => {}));
+  mockCallMcpTool.mockReset();
+  Element.prototype.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () => {
+  it("IT-CONSOLE-340-011 [AC-12, AU-2/AU-3]: pagehide with an active interactive investigation dispatches the keepalive cancellation once, on the #2370 route", async () => {
+    activeInvestigationStream();
+    const fetchMock = mockFetchSpy();
+    render(<Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>);
+
+    submit("investigate redis");
+    await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    pagehide();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(abandonmentCancelPath(RR_ID));
+    expect(init.keepalive).toBe(true);
+    expect(init.method).toBe("POST");
+  });
+
+  it("IT-CONSOLE-340-011b [AC-6]: a long-armed investigation re-prewarms the bearer token on visibility→hidden, so the unload request carries a fresh credential", async () => {
+    const getToken = vi.fn(async () => "token-1");
+    activeInvestigationStream();
+    mockFetchSpy();
+    render(
+      <AuthContext.Provider value={{ ...authValue, provider: { ...authValue.provider, getToken } }}>
+        <Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
+      </AuthContext.Provider>,
+    );
+
+    submit("investigate redis");
+    await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+    const prewarmsAtArm = getToken.mock.calls.length;
+    expect(prewarmsAtArm).toBeGreaterThan(0);
+
+    // The tab is hidden mid-investigation (user switched tabs for hours):
+    // the prewarm refreshes so a soon-expiring token never rides the unload.
+    act(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(getToken.mock.calls.length).toBeGreaterThan(prewarmsAtArm));
+  });
+
+  it("IT-CONSOLE-340-012 [AC-12]: no active investigation (plain Q&A) — pagehide never sends", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: { onComplete?: () => void }) => {
+      opts.onComplete?.();
+    });
+    const fetchMock = mockFetchSpy();
+    render(<Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>);
+
+    submit("what is a pod?");
+    await waitFor(() => expect(mockStreamA2A).toHaveBeenCalledOnce());
+
+    pagehide();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("IT-CONSOLE-340-013 [AC-12]: repeated pagehide dispatches exactly one request (idempotent on unload retry), and beforeunload alone never dispatches — the leave must be a done deal", async () => {
+    activeInvestigationStream();
+    const fetchMock = mockFetchSpy();
+    render(<Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>);
+
+    submit("investigate redis");
+    await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+
+    // beforeunload is deliberately NOT a dispatch trigger: a cancelable
+    // "stay on page" dialog must never have already terminalized the
+    // investigation server-side.
+    act(() => { window.dispatchEvent(new Event("beforeunload")); });
+    expect(fetchMock).not.toHaveBeenCalled();
+    pagehide();
+    pagehide();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("IT-CONSOLE-340-014 [O02/M-5, AU-2/AU-3]: explicit Cancel is its own MCP path — no abandonment request fired, and after it completes the session is terminal so abandonment stays disarmed", async () => {
+    activeInvestigationStream();
+    const fetchMock = mockFetchSpy();
+    mockCallMcpTool.mockResolvedValue({ result: {} });
+    render(<Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>);
+
+    submit("investigate redis");
+    await waitFor(() => expect(screen.getByRole("button", { name: /cancel investigation/i })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /cancel investigation/i }));
+    await waitFor(() => expect(mockCallMcpTool).toHaveBeenCalledWith("kubernaut_cancel", { rr_id: RR_ID }, expect.anything()));
+
+    // The explicit path used the MCP bridge; the abandonment route was never touched.
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // After the explicit cancel the session is terminal (investigationCancelled).
+    await waitFor(() => expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument());
+    pagehide();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("IT-CONSOLE-340-015 [O02/M-5]: Stop aborts only the stream — the RR stays active, so a later pagehide still fires the abandonment cancellation", async () => {
+    // A stream that stays open until Stop aborts it; the RR was already reported.
+    let streamOpts: Parameters<typeof streamA2A>[1] | undefined;
+    mockStreamA2A.mockImplementation((_req: Parameters<typeof streamA2A>[0], opts: Parameters<typeof streamA2A>[1]) => {
+      streamOpts = opts;
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: RR_ID, phase: "Investigating" },
+      } as unknown as StreamEvent);
+      return new Promise(() => {});
+    });
+    const fetchMock = mockFetchSpy();
+    render(<Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>);
+
+    submit("investigate redis");
+    await waitFor(() => expect(streamOpts).toBeDefined());
+    await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+
+    // Stop ends the turn only (M-5): the button is the stream Stop control.
+    fireEvent.click(screen.getByRole("button", { name: /stop agent response/i }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /stop agent response/i })).not.toBeInTheDocument());
+
+    pagehide();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(abandonmentCancelPath(RR_ID));
+  });
+
+  it("IT-CONSOLE-340-016 [AC-12]: an already-terminal session is a client-side no-op — pagehide sends nothing", async () => {
+    activeInvestigationStream();
+    mockSubscribeStatus.mockReset().mockImplementation(async (_rrId: Parameters<typeof subscribeRRStatus>[0], opts: Parameters<typeof subscribeRRStatus>[1]) => {
+      opts.onPhaseChange?.("Completed", {});
+      opts.onTerminal?.("Completed");
+    });
+    const fetchMock = mockFetchSpy();
+    render(<Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>);
+
+    submit("investigate redis");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveProperty("placeholder", expect.stringMatching(/^Investigation closed/)));
+
+    pagehide();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("IT-CONSOLE-340-017 [AC-6/AC-12, M-7]: sign-out fences the abandonment send — the signing-out tab's own lifecycle invalidation means a stale sid never dispatches", async () => {
+    activeInvestigationStream();
+    const fetchMock = mockFetchSpy();
+    let current = true;
+    // Mirrors the real auth providers: invalidate() fences this tab's
+    // lifecycle. handleSignOut calls it (the broadcast never echoes to the
+    // signing-out tab), which is exactly the fence under test.
+    const lifecycle = {
+      generation: 1,
+      isCurrent: () => current,
+      invalidate: () => { current = false; },
+      observeBackendIncarnation: vi.fn(),
+    };
+    render(
+      <AuthContext.Provider value={{ ...authValue, lifecycle }}>
+        <Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
+      </AuthContext.Provider>,
+    );
+
+    submit("investigate redis");
+    await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+
+    // Explicit sign-out: the operator deliberately ends the session here —
+    // the abandonment path must not fire on the navigation pagehide.
+    fireEvent.click(screen.getByRole("link", { name: /sign out as/i }));
+    await waitFor(() => expect(current).toBe(false));
+    pagehide();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("IT-CONSOLE-340-018 [M-6, ASVS V3.2.2]: after abandonment fires the cancellation-request record restores honestly with zero network activity — no handback attempted", async () => {
+    // The snapshot records that this scope's rr_id was cancellation-
+    // terminated when the previous page closed (kubernaut#2370 route).
+    await seedSnapshot(SCOPE_A, [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
+      { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: RR_ID, phase: "decision" },
+    ], [RR_ID]);
+
+    const fetchMock = mockFetchSpy();
+    render(<Chat.ScopedChatOwnerProvider scope={SCOPE_A}><Chat.ChatPresenter /></Chat.ScopedChatOwnerProvider>);
+
+    await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+    expect(screen.getByText(/cancellation request was sent for this investigation/i)).toBeInTheDocument();
+    expect(screen.getByText(/outcome is not confirmed in the browser/i)).toBeInTheDocument();
+
+    // No handback, no status observation, no operational call: the restored
+    // rrId stays presentation-only (D10) and unactionable (M-6).
+    expect(mockStreamA2A).not.toHaveBeenCalled();
+    expect(mockSubscribeStatus).not.toHaveBeenCalled();
+    expect(mockCallMcpTool).not.toHaveBeenCalled();
+
+    // The restored transcript offers no Cancel action: restored rrIds drive
+    // no operational command (D10).
+    expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
+
+    // An unload of the restored read-only page must not re-send either.
+    pagehide();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("IT-CONSOLE-340-019 [M-6, AC-12]: a scoped owner records the cancellation request inside the snapshot when the abandonment cancellation fires on unload", async () => {
+    // Live scoped conversation: seed the snapshot so the history keys exist,
+    // then drive a live investigation and close the page.
+    const keys = await seedSnapshot(SCOPE_A, [{ id: "m1", role: "user", text: "Investigate", timestamp: 1 }]);
+    activeInvestigationStream();
+    const fetchMock = mockFetchSpy();
+    render(<Chat.ScopedChatOwnerProvider scope={SCOPE_A}><Chat.ChatPresenter /></Chat.ScopedChatOwnerProvider>);
+
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+    submit("investigate redis");
+    await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+
+    pagehide();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
+    expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);
+    // The rest of the flushed snapshot is intact — the record appends to the
+    // final state, it does not race or truncate it.
+    expect(Array.isArray(stored.messages)).toBe(true);
+  });
+});
