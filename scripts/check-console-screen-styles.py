@@ -24,14 +24,17 @@ Pending semantics (the anti-regression rule):
 
 1. Every hook must still be a live mount class: its name appears inside
    a className attribute value -- a string literal ("..."), template
-   literal (`...`), or the same braced in an expression -- as a
+   literal (`...`), or the same braced in an expression, filling the
+   braces exactly -- as a
    complete whitespace-delimited class token (interpolation fragments
    attached to a hook, e.g. ``kn-x${suffix}``, are not mounts; the
    complete class is unknown) -- in
    packages/ui-core/src or packages/standalone/src source,
    EXCLUDING test/spec/spike files (a hook kept alive only by a test is
-   not a live mount). Braced non-literal classNames (clsx(...),
-   ternaries, &&) and single-quoted values are NOT recognized and fail
+   not a live mount). Source comments are stripped first, so a
+   commented-out attribute is not a mount. Braced non-literal or
+   continuing classNames (clsx(...), ternaries, &&, concatenations)
+   and single-quoted values are NOT recognized and fail
    loud as "not mounted" -- the fail-safe direction; a data-testid,
    aria-label or comment mention is not a mount. A pending screen whose hooks vanish from source
    FAILS -- pending suspends the CSS requirement, never the hook contract.
@@ -128,29 +131,64 @@ def live_sources():
     return {str(p): p.read_text() for root in roots
             for p in root.rglob('*.[jt]sx') if is_live(p)}
 
+def strip_source_comments(text):
+    """Remove comments so a commented-out className never counts as a
+    mount. Block comments (/* ... */, including JSX {/* ... */} and TS
+    doc comments) go first so a // inside a block comment cannot eat
+    its closing */; then line comments, stripped only when the // is
+    not preceded by :, a word char, or a quote (protocol and
+    protocol-relative URLs stay intact). Assumptions, all fail-loud
+    (a swallowed mount reads as "not mounted", never a silent green):
+    a string literal containing /* pairs with a later */; a line
+    comment containing /* pairs with a later */; a string containing
+    a bare // after whitespace loses the rest of its line (template
+    literals are protected by the backtick guard); a regex literal
+    containing // (preceded by a backslash) loses the rest of
+    its line. An unterminated /* is left in place -- built source is
+    valid TSX, so it cannot occur.
+    """
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    return re.sub(r'(?<![:\w"\'`])//[^\n]*', '', text)
+
 CLASSNAME_ATTR_RE = re.compile(
-    r'(?<![\w.-])className\s*=\s*(?:\{\s*)?'
-    r'(?P<val>"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)', re.S)
+    r'(?<![\w.-])className\s*=\s*(?:'
+    r'(?P<val>"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)'
+    r'|\{\s*(?P<bval>"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)\s*\}'
+    r')', re.S)
+
+def mount_values(text):
+    """Yield the className attribute values in text, unquoted: a plain
+    string/template literal, or the same filling a braced expression
+    exactly ({"..."}, `{...}`) -- anything continuing after the literal
+    (&&, +, ternary, clsx) is rejected. Source comments are stripped
+    first so a commented-out attribute never yields a value.
+    """
+    for m in CLASSNAME_ATTR_RE.finditer(strip_source_comments(text)):
+        yield (m.group('val') or m.group('bval'))[1:-1]
 
 def mounted(hook, sources):
     """True when the class name appears inside a className attribute value.
 
     Only string literals ("..."), template literals (`...`) and those same
-    literals braced in an expression ({"..."}, `{...}`) count as mounts,
-    and only as complete whitespace-delimited class tokens: a hook
-    fragment attached to an interpolation (`kn-${suffix}`) is not a
-    mount -- the complete class is unknown -- while `kn-x ${extra}` is.
-    Deliberately NOT recognized -- each fails
-    loud as "not mounted", never a silent green: braced non-literal
-    expressions (clsx(...), ternaries, &&, identifiers), single-quoted
-    values, and interpolation prefixes (`${prefix}kn-x`); a template
-    truncates only at a nested backtick. data-testid, aria-label or
-    comment mentions are not mounts.
+    literals braced in an expression ({"..."}, `{...}`) count as mounts --
+    a braced expression must be exactly one literal: `{"kn-x" && "kn-y"}`
+    evaluates to kn-y, so kn-x does not count; concatenations, ternaries,
+    clsx(...) and identifiers fail loud as "not mounted". Values count
+    only as complete whitespace-delimited class tokens: a hook fragment
+    attached to an interpolation (`kn-${suffix}`) is not a mount -- the
+    complete class is unknown -- while `kn-x ${extra}` is. Single-quoted
+    values, interpolation prefixes (`${prefix}kn-x`) and commented-out
+    attributes fail loud too; a template truncates only at a nested
+    backtick. data-testid, aria-label or comment mentions are not
+    mounts, and a spread prop ({...{className: ...}}) is not
+    recognized (fail loud). A string literal containing
+    attribute-shaped text (e.g. 'className="kn-x"') would count;
+    assumed absent from built-valid sources.
     """
     pattern = re.compile(r'(?<!\S)' + re.escape(hook) + r'(?!\S)')
-    return any(pattern.search(m.group('val')[1:-1])
+    return any(pattern.search(value)
                for text in sources.values()
-               for m in CLASSNAME_ATTR_RE.finditer(text))
+               for value in mount_values(text))
 
 def exports_map(package_json):
     """Map `@kubernaut/ui-core/styles...` specifiers to src paths.
@@ -221,7 +259,9 @@ def evaluate(manifest, screen_ids, css, sources, ui_core_css, reachable):
         zero_rule_hooks = [h for h in token_hooks if selector_rules(css, h) == 0]
         if zero_rule_hooks and token not in pending:
             errors.append('%s: no rules for %s in the built bundle and no pending issue -- add the CSS or a pending entry' % (token, zero_rule_hooks))
-        if zero_rule_hooks and token in pending and type(pending[token]) is not int:
+        # The int check runs for shipped tokens too: a typo'd pending
+        # value must not sit in the manifest unvalidated.
+        if token in pending and type(pending[token]) is not int:
             errors.append('%s: pending entry must be a tracking issue number' % token)
 
     unreachable = ui_core_css - reachable - set(unbundled)
@@ -241,11 +281,11 @@ def check():
     ui_core_css = {str(p.relative_to(ui_core_src)) for p in ui_core_src.glob('console/*.css')} | {str(p.relative_to(ui_core_src)) for p in ui_core_src.glob('styles/*.css')}
     exports = exports_map(json.loads((UI_CORE_SRC.parent / 'package.json').read_text()))
     reachable = reachable_css(STANDALONE_SRC / 'index.css', ui_core_src, exports)
-    errors = evaluate(manifest, screen_ids, strip_css_comments(bundles[0].read_text()), sources, ui_core_css, reachable)
+    css = strip_css_comments(bundles[0].read_text())
+    errors = evaluate(manifest, screen_ids, css, sources, ui_core_css, reachable)
     if errors:
         for e in errors: print('ERROR: ' + e, file=sys.stderr)
         sys.exit(1)
-    css = strip_css_comments(bundles[0].read_text())
     tokens = {**manifest['hooks'], **{t: [t] for t in manifest.get('shared', [])}}
     green = [t for t, hs in tokens.items() if all(selector_rules(css, h) > 0 for h in hs)]
     print(json.dumps({'passed': True, 'hookTokens': len(tokens), 'shipped': len(green), 'pending': len(manifest['pending']),

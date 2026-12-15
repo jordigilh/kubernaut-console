@@ -174,6 +174,61 @@ class HookContractTests(unittest.TestCase):
         self.assertTrue(CHECK.mounted("kn-x", {"a.tsx": "<div className={`kn-x ${mode}`}>"}))
         self.assertFalse(CHECK.mounted("kn-x", {"a.tsx": "<div className={`${prefix}kn-x`}>"}))
 
+    def test_commented_out_classname_does_not_mount(self) -> None:
+        """CodeRabbit 4935311292: commented-out attributes must not count,
+        in every comment form, while real mounts in the same file -- even
+        on the same line (see fixture-governance.tsx) -- still do."""
+        sources = {
+            "jsx-comment.tsx": '<div>{/* <div className="kn-x" /> */}<span className="kn-real">x</span></div>',
+            "block-comment.tsx": '/* <div className="kn-x"> */\nexport const a = 1;\n',
+            "line-comment.tsx": '// <div className="kn-x">\nexport const b = 1;\n',
+            "protocol-url.tsx": 'const u = "https://example.com";\n<div className="kn-real2">y</div>',
+        }
+        self.assertFalse(CHECK.mounted("kn-x", sources))
+        self.assertTrue(CHECK.mounted("kn-real", sources))
+        self.assertTrue(CHECK.mounted("kn-real2", sources))
+
+    def test_expression_continuing_after_a_literal_does_not_mount(self) -> None:
+        """CodeRabbit 4935311292: {"kn-x" && "kn-y"} evaluates to kn-y, so
+        kn-x must not count. Any expression continuing after a literal is
+        rejected -- including spaced ternaries and concatenations."""
+        sources = {
+            "a.tsx": '<div className={"kn-x" && "kn-y"}>',
+            "b.tsx": '<div className={"kn-x" + "kn-z"}>',
+            "c.tsx": '<div className={ cond ? "kn-x" : "kn-y" }>',
+        }
+        for hook in ("kn-x", "kn-y", "kn-z"):
+            self.assertFalse(CHECK.mounted(hook, sources), hook)
+
+    def test_comment_inside_braces_never_changes_the_verdict(self) -> None:
+        """Pins strip-then-match ordering: a comment inside braces leaves
+        a lone literal mountable, and a continuing expression rejected."""
+        self.assertTrue(CHECK.mounted("kn-x", {"a.tsx": '<div className={/* c */ "kn-x"}>'}))
+        self.assertTrue(CHECK.mounted("kn-x", {"b.tsx": '<div className={"kn-x" /* trailing */}>'}))
+        self.assertFalse(CHECK.mounted("kn-x", {"c.tsx": '<div className={"kn-x" && /* c */ "kn-y"}>'}))
+
+    def test_documented_loss_assumptions_fail_loud(self) -> None:
+        """strip_source_comments documents three fail-loud loss assumptions;
+        pin them so a future guard tweak cannot silently flip a loss into
+        a green: a string containing /* swallows to a later */, a line
+        comment containing /* swallows to a later */, and a template
+        containing a bare // loses the rest of its line."""
+        # String containing /* eats the real mount up to the next */.
+        self.assertFalse(CHECK.mounted("kn-x", {"a.tsx": 'const s = "a /* b";\n<div className="kn-x">\n/* end */'}))
+        # Line comment containing /* eats the real mount up to the next */.
+        self.assertFalse(CHECK.mounted("kn-x", {"b.tsx": '// note /* below\n<div className="kn-x">\n/* end */'}))
+        # A template containing a bare // is protected by the backtick
+        # guard, so a real mount later in the file survives.
+        self.assertTrue(CHECK.mounted("kn-x", {"c.tsx": 'const t = `a // b`;\n<div className="kn-x">'}))
+        # ...but a double-quoted string containing // still loses its tail.
+        self.assertFalse(CHECK.mounted("kn-x", {"d.tsx": 'const s = "a // b"; <div className="kn-x">'}))
+
+    def test_shipped_token_with_non_integer_pending_entry_fails(self) -> None:
+        """Fresh-eyes finding: the pending int check must run for tokens
+        whose hooks all have rules too, not only zero-rule tokens."""
+        errors = evaluate(manifest_with(pending_overrides={"chat": "oops"}), GREEN_CSS)
+        self.assertTrue(any("chat" in e and "tracking issue" in e for e in errors), errors)
+
     def test_string_template_and_braced_classnames_mount(self) -> None:
         sources = {
             "a.tsx": '<section\n  className="kn-console-screen kn-x"\n>',
