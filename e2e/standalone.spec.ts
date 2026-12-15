@@ -1,5 +1,15 @@
 import { test, expect } from "@playwright/test";
 
+/**
+ * #358 (ADR-014): the /chat route is retired — the investigation dock is
+ * the console's chat surface on every screen. Opens a fresh pane from the
+ * FAB so composer-level assertions keep their meaning.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  await page.getByRole("button", { name: /start investigation/i }).click();
+  await page.locator("textarea").first().waitFor({ state: "visible" });
+}
 test.describe("Standalone Mode E2E", () => {
   // console#48 / console#168: KubernautChat gates rendering behind the
   // access check and public backend-lifecycle contract. This suite runs
@@ -57,8 +67,9 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("loads the application and shows welcome state", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     await expect(page.locator("body")).toBeVisible();
     await expect(
@@ -67,16 +78,18 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("renders chat container", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const chatbot = page.locator(".kn-chat");
     await expect(chatbot).toBeVisible();
   });
 
   test("message bar is visible and accepts input", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const input = page.locator("textarea[aria-label='Type your message']");
     await expect(input).toBeVisible();
@@ -96,26 +109,31 @@ test.describe("Standalone Mode E2E", () => {
       });
     });
 
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
     const input = page.locator("textarea[aria-label='Type your message']");
     await input.fill(previousText);
     await page.locator("button[aria-label='Send message']").click();
     await expect(page.getByText(previousText)).toBeVisible();
 
     await page.getByRole("link", { name: /sign out/i }).click();
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
 
-    await expect(page.getByRole("heading", { name: "Kubernaut Agent" })).toBeVisible();
+    // #358: the signed-out surface has no conversation (the dock is empty;
+    // the FAB is the entry point once a session verifies) — the private
+    // transcript never renders after sign-out.
     await expect(page.getByText(previousText)).not.toBeVisible();
+    await expect(page.getByRole("textbox", { name: /type your message/i })).toHaveCount(0);
   });
 
   test("sending a message shows user bubble and triggers agent response", async ({
     page,
   }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const input = page.locator("textarea[aria-label='Type your message']");
     await input.fill("pod crashlooping in production");
@@ -131,8 +149,9 @@ test.describe("Standalone Mode E2E", () => {
   test("PF6 styles are loaded (PatternFly CSS custom properties present)", async ({
     page,
   }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const hasKnVars = await page.evaluate(() => {
       const styles = getComputedStyle(document.documentElement);
@@ -149,8 +168,9 @@ test.describe("Standalone Mode E2E", () => {
       }
     });
 
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
     await page.waitForTimeout(1000);
 
     const criticalErrors = errors.filter(
@@ -163,16 +183,18 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("accessibility: main landmarks are present", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const mainContent = page.locator("main[role='log'], .kn-chat");
     await expect(mainContent.first()).toBeVisible();
   });
 
   test("stop streaming then send follow-up message succeeds", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const input = page.locator("textarea[aria-label='Type your message']");
     await input.fill("pod crashlooping in production");
@@ -197,8 +219,9 @@ test.describe("Standalone Mode E2E", () => {
   });
 
   test("input remains enabled during agent streaming", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const input = page.locator("textarea[aria-label='Type your message']");
     await input.fill("investigate network latency");
@@ -275,8 +298,9 @@ test.describe("Standalone Mode E2E", () => {
       });
     });
 
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const input = page.locator("textarea[aria-label='Type your message']");
     await input.fill("pod crashlooping in production");

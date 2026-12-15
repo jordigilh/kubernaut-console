@@ -44,10 +44,10 @@ describe("UT-CONSOLE-169-010: history routing hook", () => {
     expect(h.screen()).toBe("overview");
   });
 
-  it("resolves the chat route at its own /chat destination (N05)", async () => {
+  it("hard-404s the retired /chat route in the history hook (ADR-014)", async () => {
     window.history.replaceState(null, "", "/chat");
     const h = await renderHarness();
-    expect(h.screen()).toBe("chat");
+    expect(h.screen()).toBe("null");
   });
 
   it("navigates via pushState and resolves the new route", async () => {

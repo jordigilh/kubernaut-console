@@ -10,7 +10,7 @@ import {
   type ChatStorage,
 } from "../lib/session-state";
 import { CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-session";
-import type { ChatHistoryStore, RestoredChatHistory } from "../lib/chat-history-store";
+import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, type RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
@@ -293,6 +293,12 @@ export interface ChatHistoryIntegration {
   restored: RestoredChatHistory | null;
   /** Supplies the owner layer's current draft at save time. */
   getDraft(): string;
+  /**
+   * #358 (ADR-014 §2): the verified scope, so "New conversation" can derive
+   * the successor conversation's drawer keys and retarget the store.
+   * Absent for page-memory owners.
+   */
+  scope?: ChatHistoryScope;
 }
 
 export function useChatWithSession(session: PageChatSession, history?: ChatHistoryIntegration) {
@@ -1163,11 +1169,32 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // #167: "New conversation" abandons the persisted snapshot too. A
     // failed deletion must not report a successful reset — the snapshot
     // would resurrect on reload.
-    if (history && history.store.clearConversationSnapshot() === false) return false;
+    if (history && history.store.clearConversationSnapshot() === false) {
+      // Review round-2 finding 3: a denied snapshot removal must surface,
+      // not vanish — the local transcript is already wiped but the drawer
+      // stays at rest (it would restore on reload), so the operator is
+      // told to retry. (The fresh-context allocation failure below keeps
+      // its own distinct message.)
+      setError("Unable to clear conversation history from this browser. Retry clearing history.");
+      return false;
+    }
     contextIdRef.current = session.clearConversation();
     if (!contextIdRef.current) {
       setError(FRESH_CONTEXT_ERROR);
       return false;
+    }
+    // #358 (ADR-014 §2): the rotated conversation must not keep writing the
+    // predecessor's drawer — re-key the store to the NEW conversation id
+    // (retargetKeys). Best-effort and async (digest): a save racing the
+    // re-key writes the old drawer once with the new conversationId, which
+    // the store's same-conversation guards treat as foreign — never the
+    // reverse. Skipped entirely for page-memory owners (no scope).
+    if (history?.scope && history.store) {
+      const nextConversationId = contextIdRef.current;
+      const store = history.store;
+      void deriveChatHistoryKeys(history.scope, nextConversationId).then((keys) => {
+        if (keys && !store.isClosed()) store.retargetKeys(keys, nextConversationId);
+      }).catch(() => { /* page-memory degradation; TTL sweep covers */ });
     }
     return true;
   }, [session, history, storage]);

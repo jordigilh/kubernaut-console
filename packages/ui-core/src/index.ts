@@ -40,6 +40,7 @@ export type {
   QualifiedConversationBinding,
   WorkspaceConversationHost,
 } from "./components/chat-surface";
+export { InvestigationDockProvider, useInvestigationDock } from "./components/InvestigationDock";
 export { ErrorBoundary } from "./components/ErrorBoundary";
 export { AgentBubble } from "./components/AgentBubble";
 export { UserBubble } from "./components/UserBubble";

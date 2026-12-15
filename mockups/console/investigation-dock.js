@@ -1,0 +1,382 @@
+/* Investigation dock study (#358). Static design reference; not runtime code.
+ *
+ * Demonstrates, with synthetic data only:
+ * - one ACTIVE chat panel; opening a new investigation minimizes the current
+ *   one into a dock entry (state stays "live": a late event updates the
+ *   minimized entry's snippet WITHOUT touching the active pane);
+ * - snippet candidates per maintainer direction: phase pill, RR id, last
+ *   agent-message excerpt, streaming indicator — with D10 honesty (cached
+ *   content is labeled "last observed", never presented as live);
+ * - bottom overlay + vertical resize with height cap; narrow-screen collapse
+ *   (CSS only, viewport < 700px);
+ * - keyboard navigation between dock entries (roving tabindex, Arrow keys);
+ * - ARIA discipline: only the active pane keeps role="log" aria-live;
+ *   minimized entries are listitems announcing a summary.
+ */
+(function () {
+  "use strict";
+
+  const PANE_MIN_VH = 24;
+  const PANE_MAX_VH = 75; // height cap: the pane never swallows the page
+
+  const dock = document.getElementById("dock");
+  const strip = document.getElementById("dock-strip");
+  const stripLabel = document.getElementById("dock-strip-label");
+  const paneTitle = document.getElementById("active-pane-title");
+  const panePhase = document.getElementById("active-phase");
+  const paneLog = document.getElementById("pane-log");
+  const paneFootnote = document.getElementById("pane-footnote");
+  const minimizeBtn = document.getElementById("pane-minimize");
+  const closeBtn = document.getElementById("pane-close");
+  const confirmBtn = document.getElementById("pane-confirm");
+  const inputRow = document.getElementById("pane-input-row");
+  const input = document.getElementById("pane-input");
+
+  /** Synthetic pane state. A real implementation derives every field from the
+   * pane's own owner (useChatOwner) — never another pane's. */
+  const panes = new Map(); // paneId -> { id, caseId, rrId, phase, streaming, excerpt, minimized }
+  let activeId = null;
+  let seq = 0;
+
+  const PHASE_LABEL = {
+    investigating: "Investigating",
+    "awaiting-approval": "Awaiting approval",
+    executing: "Executing",
+    complete: "Complete",
+  };
+
+  function excerptOf(pane) {
+    if (pane.streaming) return "Streaming response…";
+    return pane.excerpt ? pane.excerpt : "No agent messages yet";
+  }
+
+  function renderPaneHeader(pane) {
+    paneTitle.textContent = pane ? pane.caseId + " · " + pane.rrId : "No active investigation";
+    if (pane && pane.phase) {
+      panePhase.hidden = false;
+      panePhase.dataset.phase = pane.streaming ? "streaming" : pane.phase;
+      panePhase.textContent = pane.streaming ? "Streaming" : PHASE_LABEL[pane.phase] || pane.phase;
+    } else {
+      panePhase.hidden = true;
+    }
+    paneLog.innerHTML = "";
+    if (pane) {
+      const msg = document.createElement("div");
+      msg.className = "dock-msg";
+      msg.dataset.role = "agent";
+      // D10: a minimized pane's retained content is cached, not live.
+      msg.dataset.provenance = pane.minimized ? "cached" : "live";
+      msg.textContent = excerptOf(pane);
+      paneLog.appendChild(msg);
+      paneFootnote.textContent = pane.minimized
+        ? "Restored from minimized: cached content above is labeled last observed, not a live replay."
+        : "Single active panel: opening another investigation minimizes this one; its status subscription and gates stay live.";
+    } else {
+      paneFootnote.textContent = "Open an investigation from the case list above.";
+    }
+  }
+
+  function renderStrip() {
+    for (const el of Array.from(strip.querySelectorAll(".dock-entry"))) el.remove();
+    const entries = Array.from(panes.values());
+    stripLabel.hidden = entries.length === 0;
+    for (const pane of entries) {
+      const li = document.createElement("div");
+      li.className = "dock-entry";
+      li.setAttribute("role", "listitem");
+      if (pane.id === activeId) li.setAttribute("aria-current", "true");
+      // Minimized headers announce a SUMMARY, never the transcript; late
+      // updates arrive politely and are labeled cached.
+      li.id = "dock-entry-" + pane.id;
+
+      const main = document.createElement("div");
+      main.className = "dock-entry-main";
+
+      const title = document.createElement("div");
+      title.className = "dock-entry-title";
+      const pill = document.createElement("span");
+      pill.className = "phase-pill";
+      pill.dataset.phase = pane.streaming ? "streaming" : pane.phase;
+      pill.textContent = pane.streaming ? "Streaming" : PHASE_LABEL[pane.phase] || pane.phase;
+      title.append(pane.rrId, pill);
+      main.appendChild(title);
+
+      const snippet = document.createElement("div");
+      snippet.className = "dock-entry-snippet";
+      snippet.dataset.provenance = pane.id === activeId ? "live" : "cached";
+      snippet.textContent = excerptOf(pane);
+      main.appendChild(snippet);
+      li.appendChild(main);
+
+      const focus = document.createElement("button");
+      focus.type = "button";
+      focus.textContent = pane.id === activeId ? "Active" : "Open";
+      focus.setAttribute("aria-label", "Open investigation " + pane.rrId + " in the active pane");
+      // Roving tabindex: one tab stop for the whole strip.
+      focus.tabIndex = pane.id === rovingId ? 0 : -1;
+      focus.addEventListener("click", () => { rovingId = pane.id; activate(pane.id); });
+      focus.addEventListener("keydown", rovingKeydown);
+      li.appendChild(focus);
+
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "dock-entry-close";
+      close.textContent = "✕";
+      close.setAttribute("aria-label", "Close docked investigation " + pane.rrId + " (state discarded)");
+      close.addEventListener("click", () => closePane(pane.id));
+      li.appendChild(close);
+
+      strip.appendChild(li);
+    }
+  }
+
+  function render() {
+    renderPaneHeader(activeId ? panes.get(activeId) : null);
+    renderStrip();
+    if (typeof renderFab === "function") renderFab();
+  }
+
+  function openPane(data) {
+    seq += 1;
+    const pane = {
+      id: "pane-" + seq,
+      caseId: data.case,
+      rrId: data.rr,
+      phase: "investigating",
+      streaming: false,
+      excerpt: data.excerpt,
+    };
+    // Opening a new pane minimizes the active one; nothing tears down.
+    if (activeId) panes.get(activeId).minimized = true;
+    panes.set(pane.id, pane);
+    activeId = pane.id;
+    rovingId = pane.id;
+    render();
+    input.focus();
+  }
+
+  function activate(id) {
+    if (!panes.has(id)) return;
+    if (activeId && activeId !== id) panes.get(activeId).minimized = true;
+    const pane = panes.get(id);
+    pane.minimized = false;
+    activeId = id;
+    render();
+    input.focus();
+  }
+
+  function closePane(id) {
+    panes.delete(id);
+    if (activeId === id) {
+      activeId = panes.size ? panes.keys().next().value : null;
+      if (activeId) panes.get(activeId).minimized = false;
+    }
+    if (rovingId === id) rovingId = activeId;
+    render();
+  }
+
+  // --- Roving tabindex keyboard navigation between dock entries ---
+  let rovingId = null;
+  function entryButtons() {
+    return Array.from(strip.querySelectorAll(".dock-entry button:first-of-type"));
+  }
+  function rovingKeydown(event) {
+    const buttons = entryButtons();
+    const idx = buttons.indexOf(event.currentTarget);
+    if (idx < 0) return;
+    let next = -1;
+    if (event.key === "ArrowRight") next = Math.min(idx + 1, buttons.length - 1);
+    else if (event.key === "ArrowLeft") next = Math.max(idx - 1, 0);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = buttons.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    buttons[idx].tabIndex = -1;
+    buttons[next].tabIndex = 0;
+    buttons[next].focus();
+    rovingId = buttons[next].parentElement.id.replace("dock-entry-", "");
+  }
+
+  // --- Case list: open a pane ---
+  for (const button of document.querySelectorAll(".open-in-dock")) {
+    button.addEventListener("click", () => {
+      openPane({
+        case: button.dataset.case,
+        rr: button.dataset.rr,
+        excerpt: button.dataset.excerpt,
+      });
+    });
+  }
+
+  minimizeBtn.addEventListener("click", () => {
+    if (!activeId) return;
+    const pane = panes.get(activeId);
+    pane.minimized = true;
+    activeId = null;
+    render();
+    // Focus moves into the strip, not lost to the document.
+    const buttons = entryButtons();
+    if (buttons.length) buttons[0].focus();
+  });
+
+  closeBtn.addEventListener("click", () => { if (activeId) closePane(activeId); });
+
+  inputRow.addEventListener("submit", (event) => {
+    event.preventDefault();
+    // Inert by design: the study never fabricates an agent reply.
+    input.value = "";
+  });
+
+  // --- Vertical resize with cap ---
+  const resize = document.getElementById("dock-resize");
+  function setPaneHeight(vh) {
+    const clamped = Math.min(PANE_MAX_VH, Math.max(PANE_MIN_VH, vh));
+    dock.style.setProperty("--dock-pane-height", clamped + "vh");
+    resize.setAttribute("aria-valuenow", String(clamped));
+    resize.setAttribute("aria-valuetext", clamped + " percent of viewport height");
+  }
+  resize.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowUp") { event.preventDefault(); setPaneHeight(currentVh() + 5); }
+    if (event.key === "ArrowDown") { event.preventDefault(); setPaneHeight(currentVh() - 5); }
+    if (event.key === "Home") { event.preventDefault(); setPaneHeight(PANE_MIN_VH); }
+    if (event.key === "End") { event.preventDefault(); setPaneHeight(PANE_MAX_VH); }
+  });
+  function currentVh() {
+    return Number(resize.getAttribute("aria-valuenow")) || 40;
+  }
+  let dragging = false;
+  resize.addEventListener("pointerdown", (event) => {
+    dragging = true;
+    dock.dataset.resizing = "true";
+    resize.setPointerCapture(event.pointerId);
+  });
+  resize.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    const vh = ((window.innerHeight - event.clientY) / window.innerHeight) * 100;
+    setPaneHeight(vh);
+  });
+  resize.addEventListener("pointerup", () => { dragging = false; dock.dataset.resizing = "false"; });
+  // --- Entry FAB + popover composer + concurrency cap state ---
+  const SESSION_CAP = 3; // synthetic stand-in for the AF per-user session cap
+  const fab = document.getElementById("dock-fab");
+  const fabHost = document.getElementById("dock-fab-host");
+  const popover = document.getElementById("fab-popover");
+  const capNotice = document.getElementById("fab-cap-notice");
+  const fabStart = document.getElementById("fab-start");
+  const composer = document.getElementById("fab-composer");
+
+  let capBlocked = false;
+  let popoverOpen = false;
+
+  function capReached() {
+    // Presentation-only projection of the backend's per-user session cap.
+    return capBlocked || panes.size >= SESSION_CAP;
+  }
+
+  function renderFab() {
+    const blocked = capReached();
+    fab.disabled = blocked;
+    fab.setAttribute("aria-label", blocked
+      ? "New investigation unavailable — per-user session cap reached; close an investigation first"
+      : "New investigation");
+    fab.title = blocked
+      ? "Session limit reached (3 active investigations). Close an investigation to start a new one."
+      : "";
+    if (popoverOpen) {
+      capNotice.hidden = !blocked;
+      if (blocked) {
+        capNotice.textContent = "Session limit reached: at most " + SESSION_CAP
+          + " active investigations per user. Close an investigation first — nothing was started.";
+        fabStart.disabled = true;
+      } else {
+        fabStart.disabled = false;
+      }
+    }
+  }
+
+  fab.addEventListener("click", () => {
+    if (fab.disabled) return;
+    popoverOpen = !popoverOpen;
+    popover.hidden = !popoverOpen;
+    fab.setAttribute("aria-expanded", String(popoverOpen));
+    if (popoverOpen) { renderFab(); composer.focus(); }
+  });
+  document.getElementById("fab-cancel").addEventListener("click", () => {
+    popoverOpen = false;
+    popover.hidden = true;
+    fab.setAttribute("aria-expanded", "false");
+    fab.focus();
+  });
+  document.getElementById("pane-height").addEventListener("change", (event) => {
+    setPaneHeight(Number(event.target.value));
+  });
+  document.getElementById("cap-state").addEventListener("change", (event) => {
+    capBlocked = event.target.value === "blocked";
+    renderFab();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && popoverOpen) {
+      popoverOpen = false;
+      popover.hidden = true;
+      fab.setAttribute("aria-expanded", "false");
+      fab.focus();
+    }
+  });
+
+  window.InvestigationDockStudy = { panes, openPane, activate, closePane, setPaneHeight, renderFab };
+
+  // --- Late event for a minimized pane: snippet-only update, pane isolation ---
+  document.getElementById("late-event-fire").addEventListener("click", () => {
+    const target = document.getElementById("late-event-target").value;
+    const pane = Array.from(panes.values()).find((p) => p.id === target || p.rrId === target);
+    if (!pane) {
+      paneFootnote.textContent = "Late event target has no docked pane — open it from the case list first.";
+      return;
+    }
+    if (pane.id === activeId) {
+      panePhase.textContent = "Late event ignored for the ACTIVE pane in this study — it targets a minimized pane (pane isolation cell).";
+      return;
+    }
+    // Only the minimized entry's snippet changes; the active pane's DOM and
+    // state are untouched (the registry updates one pane's projection).
+    pane.phase = "awaiting-approval";
+    pane.streaming = false;
+    pane.excerpt = "Workflow 'restart-rollout' selected; waiting for operator approval.";
+    const snippet = document.querySelector("#dock-entry-" + pane.id + " .dock-entry-snippet");
+    if (snippet) snippet.textContent = excerptOf(pane);
+    const pill = document.querySelector("#dock-entry-" + pane.id + " .phase-pill");
+    if (pill) {
+      pill.dataset.phase = pane.phase;
+      pill.textContent = PHASE_LABEL[pane.phase];
+    }
+  });
+
+  // --- In-pane modal stacking (clear-history confirmation analog) ---
+  const modalToggle = document.getElementById("modal-toggle");
+  let modal = null;
+  function hideModal() { if (modal) { modal.remove(); modal = null; } }
+  confirmBtn.addEventListener("click", () => { if (activeId) showModal(); });
+  modalToggle.addEventListener("click", showModal);
+  function showModal() {
+    hideModal();
+    modal = document.createElement("div");
+    modal.className = "dock-modal-backdrop";
+    modal.innerHTML =
+      '<div class="dock-modal" role="dialog" aria-modal="true" aria-labelledby="dock-modal-title">' +
+      "<h3 id=\"dock-modal-title\">Clear conversation?</h3>" +
+      "<p>This docked investigation's transcript is cleared; the investigation itself is not cancelled. " +
+      "The dialog stacks above the dock overlay (z 100 vs 60) and traps focus while open.</p>" +
+      '<div class="dock-modal-actions"><button type="button" data-variant="cancel">Keep transcript</button>' +
+      '<button type="button" data-variant="danger">Clear transcript</button></div></div>';
+    modal.addEventListener("click", (event) => {
+      if (event.target === modal || event.target.dataset.variant) hideModal();
+    });
+    modal.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hideModal();
+    });
+    document.body.appendChild(modal);
+    modal.querySelector("button").focus();
+  }
+
+  window.InvestigationDockStudy = { panes, openPane, activate, closePane, setPaneHeight };
+})();

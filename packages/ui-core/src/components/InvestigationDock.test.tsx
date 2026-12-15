@@ -1,0 +1,436 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import React from "react";
+import { InvestigationDockProvider } from "./InvestigationDock";
+import { streamA2A } from "../lib/a2a-client";
+import { subscribeRRStatus } from "../lib/a2a-status-client";
+import { callMcpTool } from "../lib/mcp-client";
+import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
+
+vi.mock("../lib/a2a-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/a2a-client")>(),
+  buildStreamRequest: vi.fn((text: string, contextId?: string) => ({
+    jsonrpc: "2.0" as const, id: "test", method: "message/stream", params: { message: { text, contextId } },
+  })),
+  streamA2A: vi.fn(),
+}));
+vi.mock("../lib/a2a-status-client", () => ({ subscribeRRStatus: vi.fn() }));
+vi.mock("../lib/mcp-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/mcp-client")>(),
+  callMcpTool: vi.fn(),
+}));
+vi.mock("../lib/auth-notifications", () => ({
+  notifyAuthLifecycleChanged: vi.fn(),
+  subscribeAuthLifecycleNotifications: vi.fn(() => () => {}),
+}));
+
+/**
+ * #358 IT wiring tests for the investigation dock (ADR-014).
+ *
+ * Control objectives: FedRAMP AU-2/AU-3 (the abandonment dispatch and its
+ * M-6 record are the audit-relevant terminal path — verified here to NOT
+ * fire for restored/presentation-only rrIds, D10); OWASP ASVS V4 (the
+ * workspace/cap gates fail closed — no pane without a qualified binding,
+ * an honest refusal at the cap); ASVS V5.1 (restored/tampered content is
+ * labeled last-observed, never live, and never drives operational
+ * commands); WCAG 2.1.1 via ADR-014 §4 (keyboard-operable resize, roving
+ * dock navigation contract).
+ */
+const CONVERSATION = "44444444-4444-4444-8444-444444444444";
+const SCOPE: ChatHistoryScope = { source: "https://af-dock.example", principal: "issuer\u0000jane", session: "sess-dock" };
+
+beforeEach(() => {
+  localStorage.clear();
+  // jsdom lacks smooth-scroll APIs the presenter's anchor effect uses.
+  Element.prototype.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+function seedDrawer() {
+  return deriveChatHistoryKeys(SCOPE, CONVERSATION).then((derived) => {
+    if (!derived) throw new Error("key derivation unavailable in test environment");
+    localStorage.setItem(derived.snapshot, JSON.stringify({
+      version: 1,
+      conversationId: CONVERSATION,
+      savedAt: Date.now(),
+      messages: [
+        { id: "m1", role: "user", text: "Investigate the crashloop", timestamp: 1 },
+        { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: "fixture/rr-dock-1", phase: "decision" },
+      ],
+      draft: "",
+      phase: null,
+      interruptedAtSave: false,
+    }));
+    return derived.snapshot;
+  });
+}
+
+function renderDock(props?: { scope?: ChatHistoryScope; maxPanes?: number | null }) {
+  return render(
+    <InvestigationDockProvider scope={props?.scope ?? SCOPE} maxPanes={props?.maxPanes ?? null}>
+      <main>console screen beneath the dock</main>
+    </InvestigationDockProvider>,
+  );
+}
+
+// ADR-014 §2: the most recently saved drawer reopens as the active pane.
+it("IT-CONSOLE-DOCK-001: a saved drawer reopens as the active pane with restored content and a cached-provenance snippet", async () => {
+  await seedDrawer();
+  renderDock();
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+  // Restored content renders (D7 projection) and the entry carries the
+  // cached provenance attribute (D10: restored never presents as live —
+  // the CSS renders the "Last observed ·" wording from it).
+  const snippet = document.querySelector(".kn-dock-entry-snippet");
+  expect(snippet?.getAttribute("data-provenance")).toBe("cached");
+  // The console screen beneath the overlay is still rendered — no reflow.
+  expect(screen.getByText("console screen beneath the dock")).toBeInTheDocument();
+  // Restored rrIds stay presentation-only (D10): no status subscription.
+  expect(subscribeRRStatus).not.toHaveBeenCalled();
+});
+
+// ADR-014 §2: no drawer → no pane; the dock row starts empty.
+it("IT-CONSOLE-DOCK-002: with no saved drawer no pane opens and the dock row starts empty", async () => {
+  renderDock();
+  await waitFor(() => expect(screen.getByText("console screen beneath the dock")).toBeInTheDocument());
+  await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+  expect(document.querySelector(".kn-dock-entry")).toBeNull();
+  // The FAB entry point is present on every screen.
+  expect(screen.getByRole("button", { name: /new investigation/i })).toBeInTheDocument();
+});
+
+// ADR-014 §1: one active panel; opening a new pane minimizes the active one.
+it("IT-CONSOLE-DOCK-003: the FAB opens a new pane, minimizes the restored one, and seeds the prompt as the composer draft", async () => {
+  await seedDrawer();
+  renderDock();
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  const composer = await screen.findByLabelText(/investigation prompt/i);
+  fireEvent.change(composer, { target: { value: "Investigate the memory eater" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+
+  // Exactly one presenter mounts: the new pane's composer carries the prompt
+  // as its draft (seedDraft), the old pane is minimized into an entry.
+  await waitFor(() => {
+    const inputs = screen.getAllByRole("textbox", { name: /type your message/i });
+    expect(inputs).toHaveLength(1);
+    expect((inputs[0] as HTMLTextAreaElement).value).toBe("Investigate the memory eater");
+  });
+  // The minimized pane's entry shows its last-observed snippet.
+  const snippets = Array.from(document.querySelectorAll(".kn-dock-entry-snippet"));
+  expect(snippets.some((el) => el.getAttribute("data-provenance") === "cached" && el.textContent?.includes("Investigation summary"))).toBe(true);
+  // Single-log discipline: only the active presenter is mounted, so only one
+  // transcript region exists.
+  expect(document.querySelectorAll(".kn-chat").length).toBe(1);
+});
+
+// ADR-014 §6: honest refusal at the cap — explicit message, nothing started.
+it("IT-CONSOLE-DOCK-004: a cap-blocked open shows the refusal, creates no pane, and keeps the active pane mounted", async () => {
+  await seedDrawer();
+  renderDock({ maxPanes: 1 });
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  const composer = await screen.findByLabelText(/investigation prompt/i);
+  fireEvent.change(composer, { target: { value: "second investigation" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+
+  await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+  expect(screen.getByRole("alert").textContent).toMatch(/session limit reached/i);
+  expect(screen.getByRole("alert").textContent).toMatch(/close an investigation/i);
+  // Nothing was started: still exactly one presenter and one entry.
+  expect(screen.getAllByRole("textbox", { name: /type your message/i })).toHaveLength(1);
+  expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
+  // The FAB itself renders the disabled state discoverably.
+  expect(screen.getByRole("button", { name: /new investigation unavailable/i })).toBeInTheDocument();
+});
+
+// ADR-014 §4 keyboard contract: the resize handle is operable by keyboard
+// with the 24–75% height cap (WCAG 2.1.1 / ASVS V13 accessibility of the
+// operator surface). Pointer paths are exercised through the same clamp.
+it("IT-CONSOLE-DOCK-006: the resize handle is keyboard-operable with the height cap and live value", async () => {
+  await seedDrawer();
+  renderDock();
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+  const handle = screen.getByRole("separator", { name: /resize investigation pane/i });
+  expect(handle.getAttribute("aria-valuenow")).toBe("40");
+  fireEvent.keyDown(handle, { key: "ArrowUp" });
+  expect(handle.getAttribute("aria-valuenow")).toBe("45");
+  fireEvent.keyDown(handle, { key: "End" });
+  expect(handle.getAttribute("aria-valuenow")).toBe("75");
+  fireEvent.keyDown(handle, { key: "ArrowUp" });
+  expect(handle.getAttribute("aria-valuenow")).toBe("75"); // clamped at the cap
+  fireEvent.keyDown(handle, { key: "Home" });
+  expect(handle.getAttribute("aria-valuenow")).toBe("24");
+  fireEvent.keyDown(handle, { key: "ArrowDown" });
+  expect(handle.getAttribute("aria-valuenow")).toBe("24"); // clamped at the floor
+  expect(handle.getAttribute("aria-valuetext")).toBe("24 percent of viewport height");
+});
+
+// ADR-014 §1: minimize keeps every pane's state; the entry row survives.
+it("IT-CONSOLE-DOCK-007: minimizing the active pane unmounts the presenter but keeps the docked entry live", async () => {
+  await seedDrawer();
+  renderDock();
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+  fireEvent.click(screen.getByRole("button", { name: /minimize/i }));
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: /type your message/i })).not.toBeInTheDocument());
+  // The entry remains with its cached snippet; reopening mounts the
+  // presenter again (state survives by construction in the owner host).
+  expect(document.querySelector(".kn-dock-entry")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /open investigation/i }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+});
+
+// ADR-014 §6: the refusal is dismissible and the FAB recovers — honest
+// refusal, not a stuck state.
+it("IT-CONSOLE-DOCK-008: a cap refusal is dismissed from the dock notice and the FAB re-enables", async () => {
+  await seedDrawer();
+  renderDock({ maxPanes: 1 });
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "x" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: /dismiss/i }));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: /^new investigation$/i })).toBeInTheDocument();
+});
+
+// Review round-2 finding 2 (regression): after a cap refusal, the blocked
+// FAB's own click dismisses the notice, and the subsequent successful open
+// leaves no stale refusal behind.
+it("IT-CONSOLE-DOCK-014: a successful open after a cap refusal leaves no stale notice", async () => {
+  await seedDrawer();
+  renderDock({ maxPanes: 2 });
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+  // Fill the cap.
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "second" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(2));
+  // Refused at the cap: the disabled FAB announces the refusal.
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "third" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+  expect(screen.getByRole("button", { name: /new investigation unavailable/i })).toBeInTheDocument();
+  // Free capacity; the blocked FAB's click dismisses the refusal…
+  fireEvent.click(screen.getByRole("button", { name: /new investigation unavailable/i }));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  // …and the recovered open succeeds with no stale notice anywhere.
+  fireEvent.click(screen.getByRole("button", { name: /^new investigation$/i }));
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "fourth" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => {
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(document.querySelectorAll(".kn-dock-entry").length).toBe(2);
+  });
+});
+
+// Pointer-drag resize (the same 24–75% clamp as the keyboard path) and the
+// FAB Cancel contract: the prompt is discarded, nothing opens.
+it("IT-CONSOLE-DOCK-010: pointer-drag resizes within the cap; FAB Cancel discards the prompt without opening a pane", async () => {
+  await seedDrawer();
+  renderDock();
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+  const handle = screen.getByRole("separator", { name: /resize investigation pane/i });
+  fireEvent.pointerDown(handle, { pointerId: 1 });
+  fireEvent.pointerMove(handle, { pointerId: 1, clientY: 0 }); // drag to the top: clamps at 75
+  expect(handle.getAttribute("aria-valuenow")).toBe("75");
+  fireEvent.pointerMove(handle, { pointerId: 1, clientY: window.innerHeight }); // drag to the bottom: floor
+  expect(handle.getAttribute("aria-valuenow")).toBe("24");
+  fireEvent.pointerUp(handle, { pointerId: 1 });
+
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  const composer = await screen.findByLabelText(/investigation prompt/i);
+  fireEvent.change(composer, { target: { value: "draft that must be discarded" } });
+  fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+  expect(screen.queryByLabelText(/investigation prompt/i)).not.toBeInTheDocument();
+  // No second pane was created.
+  expect(screen.getAllByRole("textbox", { name: /type your message/i })).toHaveLength(1);
+  // Reopening the popover starts from an empty prompt.
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  expect((await screen.findByLabelText(/investigation prompt/i) as HTMLTextAreaElement).value).toBe("");
+});
+
+it("IT-CONSOLE-DOCK-009: a storage-denied scope degrades honestly — no restore, but a new pane opens page-memory", async () => {
+  vi.stubGlobal("crypto", {
+    ...globalThis.crypto,
+    subtle: undefined,
+    randomUUID: globalThis.crypto.randomUUID.bind(globalThis.crypto),
+  });
+  try {
+    renderDock();
+    await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+    expect(document.querySelector(".kn-dock-entry")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "Investigate without storage" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+    // Page-memory pane: nothing persisted.
+    expect(localStorage.length).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+// ADR-014 §3: close is NOT Stop/Cancel — closing a pane discards the
+// conversation, DELETES AND FENCES its drawer (review finding 2), and
+// fires no abandonment without a live RR (D10: restored rrIds are
+// presentation-only). Non-vacuous: the drawer key itself is asserted.
+it("IT-CONSOLE-DOCK-005: closing a pane discards its conversation and drawer; no armed abandonment fires without a live RR", async () => {
+  const drawerKey = await seedDrawer();
+  renderDock();
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+  expect(localStorage.getItem(drawerKey)).not.toBeNull();
+  // Restored rrIds are presentation-only (D10): closing this restored pane
+  // must not dispatch a cancellation.
+  fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
+  await waitFor(() => {
+    expect(document.querySelector(".kn-dock-entry")).toBeNull();
+    // The drawer is GONE — the closed conversation cannot resurrect.
+    expect(localStorage.getItem(drawerKey)).toBeNull();
+  });
+  expect(callMcpTool).not.toHaveBeenCalled();
+  expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument();
+  // A fresh mount restores nothing (previously vacuous — review finding 2).
+  const { unmount } = renderDock();
+  unmount();
+  render(
+    <InvestigationDockProvider scope={SCOPE}>
+      <main>second mount</main>
+    </InvestigationDockProvider>,
+  );
+  await waitFor(() => {
+    expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true");
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument();
+  expect(document.querySelector(".kn-dock-entry")).toBeNull();
+});
+
+// ADR-014 §1 (review finding 3): interleaved opens stay atomic — no
+// orphaned descriptors, every entry activatable and closable.
+it("IT-CONSOLE-DOCK-011: two rapid opens both register atomically; both entries activate and close without throwing", async () => {
+  renderDock();
+  await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+  // Fire two opens without awaiting the first (the derivation race).
+  const fab = screen.getByRole("button", { name: /new investigation/i });
+  fireEvent.click(fab);
+  const composer = await screen.findByLabelText(/investigation prompt/i);
+  fireEvent.change(composer, { target: { value: "first" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  // The first pane's composer appears once its descriptor commits; open the
+  // second immediately.
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "second" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+
+  await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(2));
+  // Exactly one active presenter; both entries carry their own prompt title.
+  expect(screen.getAllByRole("textbox", { name: /type your message/i })).toHaveLength(1);
+  // Activate the first entry, then close both — no "unknown pane" throw.
+  fireEvent.click(screen.getAllByRole("button", { name: /open investigation/i })[0]);
+  await waitFor(() => expect(screen.getAllByRole("textbox", { name: /type your message/i })).toHaveLength(1));
+  const closeButtons = screen.getAllByRole("button", { name: /close docked investigation/i });
+  fireEvent.click(closeButtons[0]);
+  await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1));
+  fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
+  await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(0));
+});
+
+// Review round-2 finding 1 (regression): a pane opened via the FAB INSIDE
+// the async restore window must survive the restore — the restore APPENDS;
+// it must never replace the descriptor list (a replaced list would unmount
+// a live owner without the abandonment dispatch and erase its dock entry).
+it("IT-CONSOLE-DOCK-013: a FAB pane opened before the restore resolves survives it — both panes docked", async () => {
+  await seedDrawer();
+  renderDock();
+  // The FAB renders immediately; the restore's key derivation is still in
+  // flight. Open a pane NOW.
+  fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "racing pane" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+
+  // The FAB pane's composer appears (it was never destroyed)…
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("racing pane"));
+  // …and once the restore resolves, the restored pane docks as a SECOND
+  // entry (appended, not swapped in) with its cached snippet intact.
+  await waitFor(() => {
+    const snippets = Array.from(document.querySelectorAll(".kn-dock-entry-snippet"));
+    expect(snippets.length).toBe(2);
+    expect(snippets.some((el) => el.textContent?.includes("Investigation summary"))).toBe(true);
+  }, { timeout: 8000 });
+  // Both entries carry distinct pane ids; exactly one active presenter.
+  expect(document.querySelectorAll(".kn-dock-entry").length).toBe(2);
+  expect(screen.getAllByRole("textbox", { name: /type your message/i })).toHaveLength(1);
+});
+
+// ADR-014 §3 + FedRAMP AU-2/AU-3 (review finding 10, the N-pane cell): one
+// pagehide with TWO armed panes dispatches ONE keepalive POST per live RR,
+// and each pane's snippet shows its OWN rr_id (pane isolation, M-8 analog).
+// (Long timeout: two full presenter mounts under a loaded parallel suite.)
+it("IT-CONSOLE-DOCK-012: one pagehide dispatches one cancellation POST per armed pane; snippets stay per-pane isolated", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+  const rrIds = ["rr-pane-one", "rr-pane-two"];
+  let call = 0;
+  vi.mocked(streamA2A).mockImplementation(async (_req, opts) => {
+    streams.push(opts);
+    opts.onEvent?.({
+      kind: "status-update",
+      taskId: "t1",
+      contextId: `ctx-${call}`,
+      status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: `Investigating ${rrIds[call]}` }] } },
+      metadata: { type: "rr_update", rr_id: rrIds[call], phase: "Investigating", alert_name: "KubePodCrashLooping" },
+    } as unknown as Parameters<NonNullable<Parameters<typeof streamA2A>[1]["onEvent"]>>[0]);
+    call += 1;
+    opts.onComplete?.();
+  });
+  vi.mocked(subscribeRRStatus).mockImplementation(() => new Promise(() => {}));
+
+  try {
+    renderDock();
+    await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+    // Pane 1: open, submit, stream delivers rr-pane-one.
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "first investigation" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("first investigation"), { timeout: 5000 });
+    fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "go" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /type your message/i }), { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(streams.length).toBe(1), { timeout: 8000 });
+    // Pane 2 (pane 1 minimizes). The FAB prompt seeds the composer, so the
+    // seeded value is the owner-mounted signal: submitting before the pane
+    // finishes mounting silently drops the send (the round-2 flake root
+    // cause — pane 2's stream never fired).
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "second investigation" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("second investigation"), { timeout: 5000 });
+    fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "go" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /type your message/i }), { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(streams.length).toBe(2), { timeout: 8000 });
+
+    // Pane isolation (M-8 analog): each minimized entry shows its OWN rr_id.
+    await waitFor(() => {
+      const titles = Array.from(document.querySelectorAll(".kn-dock-entry-title")).map((el) => el.textContent ?? "");
+      expect(titles.some((t) => t.includes("rr-pane-one"))).toBe(true);
+      expect(titles.some((t) => t.includes("rr-pane-two"))).toBe(true);
+    });
+
+    // One pagehide: BOTH armed panes dispatch (one POST per live RR). The
+    // gate ref updates in an effect, so under load the second dispatch can
+    // land after pagehide — poll the live fetch mock, never a snapshot.
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    const cancelCallsOf = () => fetchMock.mock.calls.filter(([url, init]) =>
+      String(url).includes("/api/v1/console/investigations/") && String(url).endsWith("/cancel") && (init as RequestInit | undefined)?.method !== "DELETE");
+    await waitFor(() => expect(cancelCallsOf().length).toBe(2), { timeout: 8000 });
+    const urls = cancelCallsOf().map(([url]) => String(url)).sort();
+    expect(urls[0]).toContain("rr-pane-one");
+    expect(urls[1]).toContain("rr-pane-two");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}, 20000);

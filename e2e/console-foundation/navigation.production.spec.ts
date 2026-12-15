@@ -1,5 +1,15 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+/**
+ * #358 (ADR-014): the /chat route is retired — the investigation dock is
+ * the console's chat surface on every screen. Opens a fresh pane from the
+ * FAB so composer-level assertions keep their meaning.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  await page.getByRole("button", { name: /start investigation/i }).click();
+  await page.locator("textarea").first().waitFor({ state: "visible" });
+}
 // E2E-CONSOLE-169-NAV: the remaining #169 NAV-01–05 browser-tier evidence the
 // existing production specs do not already pin (see docs/tests/169/EVIDENCE.md
 // for the full per-case mapping). The lane is the mocked production lane: the
@@ -180,8 +190,10 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
     // is keyboard-only, and every focused stop must fit between the sticky
     // shell header and the grown composer (AC-12).
     await page.setViewportSize({ width: 320, height: viewportHeight });
-    await page.goto("/chat");
-    const composer = page.getByRole("textbox", { name: /type your message/i });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
     await composer.fill(
       Array.from({ length: 8 }, (_, index) => `line ${index + 1}: a deliberately grown qualification draft`).join("\n"),

@@ -121,6 +121,9 @@ vi.mock("@kubernaut/ui-core", async () => {
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},
+  // #358: ConsoleApp resolves route labels through screenHeadings; the
+  // retired /chat short-circuit went with the route (ADR-014).
+  screenHeadings: {},
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConsoleRouteNotFound: () => null,
   NotLiveReadyScreen: () => null,

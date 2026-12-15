@@ -1,11 +1,12 @@
 /* eslint-disable react-refresh/only-export-components -- #238: this module is the conversation-surface SEAM (context + types + predicates + boundary + the one extracted component); the mixed exports are the module's contract, not a fast-refresh violation. */
-// #238: the conversation-surface seam between the host-mounted chat
-// (KubernautChat's owner) and the investigations.workspace presentation.
-// The owner (one McpClient, one stream, one draft) stays mounted
-// at host level; only the ChatPresenter is route-scoped and may move
-// between the /chat slot and the workspace conversation region
-// (chat-parity-inventory.md F7). This module is the contract that makes
-// that move honest and fail-closed:
+// #238 + #358 (ADR-014): the conversation-surface seam between the
+// host-mounted chat and the console. The dock is the console's single
+// conversation surface: the phase/D9 surfaces below remain the host-slot
+// contract, but NO presenter moves between a /chat slot and the workspace
+// region anymore — the retired single-chat page took that route with it,
+// and the workspace opens a fresh DOCK pane instead (chat-parity-inventory
+// F7, superseded). This module is the contract that keeps every surface
+// honest and fail-closed:
 //
 // - ChatSurfaceContext exposes the chat's lifecycle phase, its
 //   presenter (only while the chat itself is ready — the workspace

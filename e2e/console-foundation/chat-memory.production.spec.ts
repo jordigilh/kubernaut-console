@@ -1,5 +1,15 @@
 import { expect, test } from "@playwright/test";
 
+/**
+ * #358 (ADR-014): the /chat route is retired — the investigation dock is
+ * the console's chat surface on every screen. Opens a fresh pane from the
+ * FAB so composer-level assertions keep their meaning.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  await page.getByRole("button", { name: /start investigation/i }).click();
+  await page.locator("textarea").first().waitFor({ state: "visible" });
+}
 const LEGACY_MESSAGES = JSON.stringify([{ id: "legacy", role: "user", text: "legacy transcript", timestamp: 1 }]);
 
 const LEGACY_KEYS: Record<string, string> = {
@@ -31,8 +41,10 @@ test("E2E-CONSOLE-170-PROD-001: standalone mounts page-memory chat without trans
     for (const [key, value] of Object.entries(keys)) sessionStorage.setItem(key, value);
   }, { keys: LEGACY_KEYS });
 
-  await page.goto("/chat");
-  const input = page.getByRole("textbox", { name: /type your message/i });
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await openInvestigationPane(page);
+const input = page.getByRole("textbox", { name: /type your message/i });
   await expect(input).toBeVisible();
   await expect(page.getByText("legacy transcript", { exact: true })).not.toBeVisible();
   await expect(page.evaluate((key) => sessionStorage.getItem(key), "kubernaut-console-messages")).resolves.toBe(LEGACY_MESSAGES);

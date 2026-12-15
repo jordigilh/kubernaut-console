@@ -33,10 +33,27 @@ export interface ChatHistoryScope {
 /** Storage seam with enumeration, needed by the sweeps. */
 export type ChatHistoryStorage = ChatStorage & Pick<Storage, "length" | "key">;
 
-export interface ChatHistoryKeys {
+export interface ChatHistoryScopeKeys {
   /** Tombstone scope hash: sha256(json([source, principal])). */
   tombstone: string;
-  /** Full snapshot storage key, includes the tombstone hash as a segment. */
+  /**
+   * This session's drawer segment (ADR-014 §2):
+   * `${CHAT_HISTORY_PREFIX}${tombstone}:${sessionHash}:` — every
+   * conversation drawer of this {source, principal, session} scope starts
+   * with it. The legacy pre-drawer snapshot key lacks the trailing
+   * conversation segment and never matches it.
+   */
+  drawerPrefix: string;
+}
+
+export interface ChatHistoryKeys extends ChatHistoryScopeKeys {
+  /**
+   * Drawer key for ONE conversation (ADR-014 §2):
+   * `${drawerPrefix}${conversationHash}` where
+   * `conversationHash = sha256(json([source, principal, session, conversationId]))`.
+   * The {source, principal} tombstone segment still governs ownership and
+   * the sign-out wipe; the session segment + conversation id choose the drawer.
+   */
   snapshot: string;
 }
 
@@ -47,11 +64,12 @@ function toHex(buffer: ArrayBuffer): string {
 }
 
 /**
- * Eagerly derives both storage keys. Returns null when crypto.subtle is
- * unavailable (non-secure context) or the digest fails — callers must then
- * take the storage-denied page-memory degradation path (fail closed).
+ * Eagerly derives the scope's drawer segment. Returns null when
+ * crypto.subtle is unavailable (non-secure context) or the digest fails —
+ * callers must then take the storage-denied page-memory degradation path
+ * (fail closed).
  */
-export async function deriveChatHistoryKeys(scope: ChatHistoryScope): Promise<ChatHistoryKeys | null> {
+export async function deriveChatHistoryScopeKeys(scope: ChatHistoryScope): Promise<ChatHistoryScopeKeys | null> {
   try {
     const encoder = new TextEncoder();
     const subtle = globalThis.crypto?.subtle;
@@ -61,7 +79,28 @@ export async function deriveChatHistoryKeys(scope: ChatHistoryScope): Promise<Ch
       subtle.digest("SHA-256", encoder.encode(JSON.stringify([scope.source, scope.principal, scope.session]))),
     ]);
     const tombstone = toHex(principalHash);
-    return { tombstone, snapshot: `${CHAT_HISTORY_PREFIX}${tombstone}:${toHex(sessionHash)}` };
+    return { tombstone, drawerPrefix: `${CHAT_HISTORY_PREFIX}${tombstone}:${toHex(sessionHash)}:` };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Derives the full keys for ONE conversation drawer (ADR-014 §2). The
+ * conversation hash extends the same digest discipline by one segment, so
+ * concurrent live chats write separate drawers and never race one snapshot.
+ */
+export async function deriveChatHistoryKeys(scope: ChatHistoryScope, conversationId: string): Promise<ChatHistoryKeys | null> {
+  const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+  if (!scopeKeys) return null;
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return null;
+    const conversationHash = await subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(JSON.stringify([scope.source, scope.principal, scope.session, conversationId])),
+    );
+    return { ...scopeKeys, snapshot: `${scopeKeys.drawerPrefix}${toHex(conversationHash)}` };
   } catch {
     return null;
   }
@@ -482,17 +521,21 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
 
 /**
  * Stale-partition sweep for the same source+principal with an older
- * authSession (run by the successor owner at mount). Tombstones each
- * deleted partition's key — session-level granularity, so the successor's
- * own fresh key is never fenced — blocking an un-notified stale tab of the
- * same principal from refreshing a dead partition (D8/D9).
+ * authSession (run by the successor owner at mount). ADR-014 §2 segment
+ * rule: the sweep dooms every key under this principal's segment that is
+ * NOT under the live session's drawer prefix — other sessions' drawers
+ * (fenced so an un-notified stale tab cannot refresh them, D8/D9) and any
+ * legacy pre-drawer key of this principal (stale by the conversation-keyed
+ * format; the new store reads drawers only). The live session's sibling
+ * drawers are preserved.
  */
-export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHistoryKeys, now: number = Date.now()): void {
-  const ownSegment = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:`;
+export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHistoryScopeKeys, now: number = Date.now()): void {
+  const principalSegment = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:`;
   const doomed: string[] = [];
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
-    if (!key || !key.startsWith(ownSegment) || key === keys.snapshot) continue;
+    if (!key || !key.startsWith(principalSegment)) continue;
+    if (key.startsWith(keys.drawerPrefix)) continue; // this session's drawers stay
     doomed.push(key);
   }
   if (doomed.length === 0) return;
@@ -500,6 +543,96 @@ export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHist
   // fenced even if a later deletion fails.
   writeTombstonesStrict(storage, doomed.map((key) => ({ hash: key, at: now })));
   for (const key of doomed) storage.removeItem(key);
+}
+
+// ---------------------------------------------------------------------------
+// Drawer discovery and session-drawer cleanup (ADR-014 §2)
+// ---------------------------------------------------------------------------
+
+/** A restore candidate drawer discovered under the session's segment. */
+export interface DiscoveredDrawer {
+  /** The drawer's storage key (already includes the conversation hash). */
+  key: string;
+  /** The conversation id stored inside the drawer's snapshot. */
+  conversationId: string;
+  savedAt: number;
+}
+
+/**
+ * ADR-014 §2 dock-restore rule, discovery half: enumerate this session's
+ * drawers and return the most recently saved one — approximating the "most
+ * recently active" conversation. In-TTL and skew-bounded (the same retention
+ * window load() enforces); malformed/oversized entries are skipped, a denied
+ * read aborts discovery (fail closed: no restore rather than a wrong one).
+ * Returns null when no drawer qualifies — the console then opens fresh and
+ * previously-live conversations stay at rest until TTL (v1: no sibling
+ * auto-rehydration).
+ */
+export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: ChatHistoryScopeKeys, now: number = Date.now()): DiscoveredDrawer | null {
+  let best: DiscoveredDrawer | null = null;
+  for (let i = 0; i < storage.length; i += 1) {
+    const key = storage.key(i);
+    if (!key || !key.startsWith(keys.drawerPrefix)) continue;
+    let raw: string | null;
+    try {
+      raw = storage.getItem(key);
+    } catch {
+      return null; // denied read: discovery unavailable — never guess
+    }
+    if (raw === null) continue;
+    // Same oversized-raw guard as load(): a tampered multi-megabyte entry is
+    // never parsed synchronously here.
+    if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+    const snapshot = parsed as StoredSnapshot;
+    if (typeof snapshot.conversationId !== "string" || !UUID_V4.test(snapshot.conversationId)) continue;
+    if (typeof snapshot.savedAt !== "number" || !Number.isFinite(snapshot.savedAt)) continue;
+    if (now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS) continue;
+    if (!best || snapshot.savedAt > best.savedAt) {
+      best = { key, conversationId: snapshot.conversationId, savedAt: snapshot.savedAt };
+    }
+  }
+  return best;
+}
+
+/**
+ * Best-effort removal of EVERY drawer under a session's segment
+ * (auth-session-replaced path): fence first, then delete — the same
+ * D8 discipline as the single-snapshot removal, generalized to N drawers.
+ * Storage denials never throw; the TTL sweep remains the backstop.
+ */
+export function removeSessionDrawers(storage: ChatHistoryStorage, drawerPrefix: string, now: number = Date.now()): void {
+  const doomed: string[] = [];
+  for (let i = 0; i < storage.length; i += 1) {
+    const key = storage.key(i);
+    if (!key || !key.startsWith(drawerPrefix)) continue;
+    doomed.push(key);
+  }
+  if (doomed.length === 0) return;
+  try {
+    writeTombstonesStrict(storage, doomed.map((key) => ({ hash: key, at: now })));
+  } catch {
+    // Fence failed: still delete (the identity-loss intent condemned the
+    // data) but a stale tab may re-persist; the TTL sweep covers.
+  }
+  for (const key of doomed) {
+    try { storage.removeItem(key); } catch { /* best-effort */ }
+  }
+}
+
+/** Fences every drawer under a session's segment (sweep-retry path). */
+export function fenceSessionDrawers(storage: ChatHistoryStorage, drawerPrefix: string, now: number = Date.now()): void {
+  for (let i = 0; i < storage.length; i += 1) {
+    const key = storage.key(i);
+    if (!key || !key.startsWith(drawerPrefix)) continue;
+    try { addChatHistoryFence(storage, key, now); } catch { /* best-effort */ }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -544,17 +677,35 @@ export interface ChatHistoryStore {
   /** Re-opens after StrictMode's simulated cleanup remounts the effect. */
   reopen(): void;
   isClosed(): boolean;
+  /**
+   * ADR-014 §2: re-target this store instance to a NEW conversation's
+   * drawer. The "New conversation" clear path rotates the conversation id,
+   * so the successor conversation must not keep writing the predecessor's
+   * drawer. Call AFTER clearConversationSnapshot() removed the old drawer.
+   * Refused while closed.
+   */
+  retargetKeys(keys: ChatHistoryKeys, conversationId?: string): void;
 }
 
 export function createChatHistoryStore(options: {
   keys: ChatHistoryKeys;
+  /**
+   * #358 (ADR-014 §2, review finding 1b): the conversation this drawer was
+   * keyed for — when supplied, recordAbandonmentCancelled refuses to amend
+   * a snapshot whose conversationId is foreign (the clear-path race where a
+   * successor conversation briefly shares the predecessor's drawer must not
+   * misfile the M-6 marker).
+   */
+  conversationId?: string;
   storage?: ChatHistoryStorage;
   now?: () => number;
   /** One-time notification when persistence degrades (denial/quota). */
   onDegrade?: () => void;
 }): ChatHistoryStore {
-  const { keys, now = Date.now, onDegrade } = options;
+  const { now = Date.now, onDegrade } = options;
   const storage: ChatHistoryStorage = options.storage ?? localStorage;
+  let keys = options.keys;
+  let expectedConversationId = options.conversationId;
   let closed = false;
   let degradedNotified = false;
 
@@ -788,6 +939,10 @@ export function createChatHistoryStore(options: {
       const snapshot = parsed as StoredSnapshot & { abandonmentCancelledRrIds?: unknown };
       // Minimal identity guard: only the store's own shape is amended.
       if (snapshot.version !== CHAT_HISTORY_VERSION || typeof snapshot.conversationId !== "string") return false;
+      // #358 (ADR-014 §2, review finding 1b): a foreign conversation's
+      // snapshot (the clear-path race sharing one drawer) never receives
+      // this conversation's M-6 marker.
+      if (expectedConversationId !== undefined && snapshot.conversationId !== expectedConversationId) return false;
       const existing = Array.isArray(snapshot.abandonmentCancelledRrIds)
         ? snapshot.abandonmentCancelledRrIds.filter((id): id is string => typeof id === "string")
         : [];
@@ -835,6 +990,11 @@ export function createChatHistoryStore(options: {
     close() { closed = true; },
     reopen() { closed = false; },
     isClosed: () => closed,
+    retargetKeys(next: ChatHistoryKeys, conversationId?: string) {
+      if (closed) return;
+      keys = next;
+      if (conversationId !== undefined) expectedConversationId = conversationId;
+    },
   };
 }
 

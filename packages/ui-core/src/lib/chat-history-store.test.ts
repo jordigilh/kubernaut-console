@@ -10,9 +10,13 @@ import {
   clearChatHistoryTombstone,
   createChatHistoryStore,
   deriveChatHistoryKeys,
+  deriveChatHistoryScopeKeys,
+  discoverMostRecentDrawer,
+  fenceSessionDrawers,
   hasChatHistoryTombstone,
   isHistorySnapshotMessage,
   isIdentityLossSweepReason,
+  removeSessionDrawers,
   sweepExpiredChatHistory,
   sweepScopedChatHistory,
   sweepStalePartitions,
@@ -46,6 +50,9 @@ class MemoryStorage implements ChatHistoryStorage {
 
 const SCOPE = { source: "https://af.example", principal: "issuer\u0000subject", session: "sess-1" };
 const OTHER_PRINCIPAL = { source: SCOPE.source, principal: "issuer\u0000other", session: "sess-9" };
+// ADR-014 §2: drawer conversations. UUIDv4, matching createPageChatSession.
+const CONVERSATION_A = "11111111-1111-4111-8111-111111111111";
+const CONVERSATION_B = "22222222-2222-4222-8222-222222222222";
 
 let storage: MemoryStorage;
 let keys: ChatHistoryKeys;
@@ -64,33 +71,183 @@ const message = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
 beforeEach(async () => {
   storage = new MemoryStorage();
   now = 1_000_000;
-  const derived = await deriveChatHistoryKeys(SCOPE);
-  const other = await deriveChatHistoryKeys(OTHER_PRINCIPAL);
+  const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  const other = await deriveChatHistoryKeys(OTHER_PRINCIPAL, CONVERSATION_A);
   if (!derived || !other) throw new Error("key derivation unavailable in test environment");
   keys = derived;
   otherKeys = other;
 });
 
-describe("deriveChatHistoryKeys", () => {
-  it("derives distinct keys per scope and session", async () => {
-    const rotated = await deriveChatHistoryKeys({ ...SCOPE, session: "sess-2" });
+describe("deriveChatHistoryKeys (ADR-014 §2 conversation-keyed drawers)", () => {
+  it("derives distinct drawers per conversation and per session, sharing the session's drawer segment", async () => {
+    const rotated = await deriveChatHistoryKeys({ ...SCOPE, session: "sess-2" }, CONVERSATION_A);
+    const otherConversation = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
     expect(rotated).not.toBeNull();
+    expect(otherConversation).not.toBeNull();
+    // Distinct drawers per conversation (no rewrite races between panes).
+    expect(otherConversation!.snapshot).not.toBe(keys.snapshot);
+    // Distinct per session; same {source, principal} keeps the tombstone
+    // segment (scope ownership), and each session gets its own segment.
     expect(rotated!.snapshot).not.toBe(keys.snapshot);
-    // Same {source, principal} keeps the tombstone segment; only session changes.
     expect(rotated!.tombstone).toBe(keys.tombstone);
+    expect(rotated!.drawerPrefix).not.toBe(keys.drawerPrefix);
+    // Same session: every conversation drawer shares the drawer segment.
+    expect(otherConversation!.drawerPrefix).toBe(keys.drawerPrefix);
+    expect(keys.snapshot.startsWith(keys.drawerPrefix)).toBe(true);
     expect(keys.snapshot.startsWith(CHAT_HISTORY_PREFIX)).toBe(true);
     expect(otherKeys.tombstone).not.toBe(keys.tombstone);
+    // A legacy pre-drawer key (no conversation segment) never matches the
+    // drawer prefix — the old format is treated as absent (ADR-014 §2).
+    const legacy = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:${keys.drawerPrefix.slice(CHAT_HISTORY_PREFIX.length + keys.tombstone.length + 1).replace(/:$/, "")}`;
+    expect(legacy.startsWith(keys.drawerPrefix)).toBe(false);
   });
 
   it("returns null when crypto.subtle is unavailable (non-secure context)", async () => {
     const subtle = globalThis.crypto.subtle;
     vi.stubGlobal("crypto", { ...globalThis.crypto, subtle: undefined });
     try {
-      expect(await deriveChatHistoryKeys(SCOPE)).toBeNull();
+      expect(await deriveChatHistoryKeys(SCOPE, CONVERSATION_A)).toBeNull();
+      expect(await deriveChatHistoryScopeKeys(SCOPE)).toBeNull();
     } finally {
       vi.stubGlobal("crypto", { ...globalThis.crypto, subtle });
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("discoverMostRecentDrawer (ADR-014 §2 dock-restore rule)", () => {
+  const seedDrawer = (key: string, conversationId: string, savedAt: number, text = "saved") => {
+    storage.setItem(key, JSON.stringify({
+      version: 1, conversationId, savedAt, messages: [{ id: "m1", role: "user", text, timestamp: 1 }], draft: "", phase: null, interruptedAtSave: false,
+    }));
+  };
+
+  it("returns the most recently saved drawer and its conversation id", async () => {
+    const drawerA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    const drawerB = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    seedDrawer(drawerA!.snapshot, CONVERSATION_A, now - 1000);
+    seedDrawer(drawerB!.snapshot, CONVERSATION_B, now - 10);
+    const discovered = discoverMostRecentDrawer(storage, keys, now);
+    expect(discovered).not.toBeNull();
+    expect(discovered!.key).toBe(drawerB!.snapshot);
+    expect(discovered!.conversationId).toBe(CONVERSATION_B);
+    expect(discovered!.savedAt).toBe(now - 10);
+  });
+
+  it("skips malformed/oversized drawers, ignores legacy and foreign-scope keys, and returns null when none qualify", () => {
+    // Malformed JSON and a non-UUID conversationId are skipped.
+    storage.setItem(`${keys.drawerPrefix}deadbeef`, "{not json");
+    storage.setItem(`${keys.drawerPrefix}cafebabe`, JSON.stringify({ version: 1, conversationId: "not-a-uuid", savedAt: now }));
+    // A legacy pre-drawer key and another principal's key are not candidates.
+    storage.setItem(`${CHAT_HISTORY_PREFIX}${keys.tombstone}:sessionhash-only`, "{}");
+    storage.setItem(otherKeys.snapshot, "{}");
+    expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
+    // An expired or future-tampered drawer is never a restore candidate.
+    const expired = CHAT_HISTORY_TTL_MS + 1000;
+    storage.setItem(keys.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt: now - expired }));
+    storage.setItem(`${keys.drawerPrefix}ffff`, JSON.stringify({ version: 1, conversationId: CONVERSATION_B, savedAt: now + 10 * 60 * 1000 + 1 }));
+    expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
+    // A denied read aborts discovery (fail closed), never guesses.
+    storage.setItem(keys.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt: now }));
+    storage.failRead = (key) => key === keys.snapshot;
+    expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
+  });
+});
+
+describe("sweepStalePartitions (ADR-014 §2 segment rule)", () => {
+  it("deletes other sessions' drawers and same-principal legacy keys, preserves the live session's sibling drawers", async () => {
+    const staleSession = await deriveChatHistoryKeys({ ...SCOPE, session: "sess-0" }, CONVERSATION_A);
+    const sibling = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    // Same-principal legacy key (stale by the conversation-keyed format).
+    const legacyKey = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:0000000000000000000000000000000000000000000000000000000000000000`;
+    storage.setItem(keys.snapshot, "{}");
+    storage.setItem(sibling!.snapshot, "{}");
+    storage.setItem(staleSession!.snapshot, "{}");
+    storage.setItem(legacyKey, "{}");
+    storage.setItem(otherKeys.snapshot, "{}");
+    sweepStalePartitions(storage, keys, now);
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    expect(storage.getItem(sibling!.snapshot)).not.toBeNull();
+    expect(storage.getItem(staleSession!.snapshot)).toBeNull();
+    expect(storage.getItem(legacyKey)).toBeNull();
+    // A different principal's data is never touched.
+    expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
+    // Deleted partitions are fenced (D8).
+    expect(hasChatHistoryTombstone(storage, staleSession!.snapshot)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, legacyKey)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, sibling!.snapshot)).toBe(false);
+  });
+});
+
+describe("removeSessionDrawers / fenceSessionDrawers (auth-session-replaced path)", () => {
+  it("removes and fences every drawer of the session, leaving other scopes intact", async () => {
+    const sibling = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    storage.setItem(keys.snapshot, "{}");
+    storage.setItem(sibling!.snapshot, "{}");
+    storage.setItem(otherKeys.snapshot, "{}");
+    removeSessionDrawers(storage, keys.drawerPrefix, now);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem(sibling!.snapshot)).toBeNull();
+    expect(storage.getItem(otherKeys.snapshot)).not.toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    expect(hasChatHistoryTombstone(storage, sibling!.snapshot)).toBe(true);
+  });
+
+  it("fenceSessionDrawers fences without deleting", () => {
+    storage.setItem(keys.snapshot, "{}");
+    fenceSessionDrawers(storage, keys.drawerPrefix, now);
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+  });
+});
+
+describe("retargetKeys (ADR-014 §2: New conversation re-keys the drawer)", () => {
+  it("saves after retarget address the new drawer, not the predecessor's", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined });
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    store.clearConversationSnapshot();
+    const nextKeys = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    store.retargetKeys(nextKeys!);
+    store.save({ conversationId: CONVERSATION_B, messages: [message()], draft: "", phase: undefined });
+    // The new conversation wrote its own drawer; the old one stays gone.
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem(nextKeys!.snapshot)).not.toBeNull();
+    expect(JSON.parse(String(storage.getItem(nextKeys!.snapshot))).conversationId).toBe(CONVERSATION_B);
+  });
+
+  it("refuses retarget while closed", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.close();
+    const nextKeys = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    store.retargetKeys(nextKeys!);
+    store.reopen();
+    // Still the original drawer: the closed-cycle retarget never applied.
+    store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined });
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    expect(storage.getItem(nextKeys!.snapshot)).toBeNull();
+  });
+
+  it("ADR-014 §2 (review finding 1b): recordAbandonmentCancelled refuses a FOREIGN conversation's snapshot in this drawer", async () => {
+    // The clear-path race: the successor conversation briefly shares the
+    // predecessor's drawer. With expectedConversationId set, the marker
+    // must not be misfiled into the foreign snapshot.
+    const foreignId = "99999999-9999-4999-8999-999999999999";
+    const store = createChatHistoryStore({ keys, conversationId: CONVERSATION_A, storage, now: clock });
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: 1, conversationId: foreignId, savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false,
+    }));
+    expect(store.recordAbandonmentCancelled("rr-foreign")).toBe(false);
+    const stored = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; conversationId: string };
+    expect(stored.abandonmentCancelledRrIds).toBeUndefined();
+    expect(stored.conversationId).toBe(foreignId); // snapshot untouched
+    // After retarget to the successor id, the successor's own record works.
+    const nextKeys = await deriveChatHistoryKeys(SCOPE, foreignId);
+    store.retargetKeys(nextKeys!, foreignId);
+    storage.setItem(nextKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: foreignId, savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false,
+    }));
+    expect(store.recordAbandonmentCancelled("rr-successor")).toBe(true);
   });
 });
 
@@ -657,6 +814,11 @@ describe("CodeRabbit round 4", () => {
 // discipline (a closed or tombstoned store must never resurrect swept data).
 // ---------------------------------------------------------------------------
 describe("createChatHistoryStore recordAbandonmentCancelled (#340)", () => {
+  // Control objectives (FedRAMP AU-2/AU-3): the abandonment-cancellation
+  // record is the operator-auditable trace of a best-effort cancellation
+  // request; its preserve-on-omit contract keeps the record honest across
+  // automatic saves, and its per-drawer isolation (ADR-014 §2) bounds the
+  // record to the conversation that requested it.
   const CONVERSATION = "33333333-3333-4333-8333-333333333333";
 
   function seededStore() {
@@ -809,6 +971,27 @@ describe("createChatHistoryStore recordAbandonmentCancelled (#340)", () => {
     const after = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; draft: string };
     expect(after.abandonmentCancelledRrIds).toEqual(["rr-1"]);
     expect(after.draft).toBe("typed meanwhile");
+  });
+
+  it("ADR-014 §2: a marker in a SIBLING pane's drawer never bleeds into this pane's save (cross-drawer M-6 isolation)", async () => {
+    const siblingKeys = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    if (!siblingKeys) throw new Error("key derivation unavailable in test environment");
+    // A second pane's drawer carrying a cancellation marker for ITS rr.
+    const sibling = createChatHistoryStore({ keys: siblingKeys, storage, now: clock });
+    sibling.save({ conversationId: CONVERSATION_B, messages: [message()], draft: "", phase: undefined });
+    sibling.recordAbandonmentCancelled("rr-sibling");
+    expect(JSON.parse(String(storage.getItem(siblingKeys.snapshot))).abandonmentCancelledRrIds).toEqual(["rr-sibling"]);
+
+    // This pane saves with the marker OMITTED: its drawer must carry nothing
+    // — the carry-forward read matches drawer AND conversationId.
+    const own = createChatHistoryStore({ keys, storage, now: clock });
+    expect(own.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(true);
+    const ownSnapshot = JSON.parse(String(storage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(ownSnapshot.abandonmentCancelledRrIds).toBeUndefined();
+    // And recording against this pane appends only to its own drawer.
+    own.recordAbandonmentCancelled("rr-own");
+    expect(JSON.parse(String(storage.getItem(keys.snapshot))).abandonmentCancelledRrIds).toEqual(["rr-own"]);
+    expect(JSON.parse(String(storage.getItem(siblingKeys.snapshot))).abandonmentCancelledRrIds).toEqual(["rr-sibling"]);
   });
 
   it("a foreign conversation's stored record never bleeds into this conversation's save (failed clear / second tab)", () => {

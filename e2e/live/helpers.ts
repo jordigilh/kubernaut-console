@@ -4,6 +4,16 @@ import { join } from "node:path";
 import { type Page, expect } from "@playwright/test";
 
 /**
+ * #358 (ADR-014): the /chat route is retired — the investigation dock is
+ * the console's chat surface on every screen. Opens a fresh pane from the
+ * FAB so composer-level assertions keep their meaning.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  await page.getByRole("button", { name: /start investigation/i }).click();
+  await page.locator("textarea").first().waitFor({ state: "visible" });
+}
+/**
  * Real-cluster timing is not instantaneous: KubernautAgent performs
  * real tool calls (kubectl reads, workflow discovery) through a real AF before
  * the configured real LLM response starts streaming back.
@@ -66,8 +76,9 @@ export async function openConsole(page: Page): Promise<void> {
   // is needed or used — the legacy `kubernaut-console-context` key has no
   // reader or writer anymore. Each page load therefore starts with fresh
   // backend-session isolation independent of any browser storage.
-  await page.goto("/chat");
+  await page.goto("/");
   await page.waitForLoadState("networkidle");
+  await openInvestigationPane(page);
   await expect(page.locator(".kn-chat")).toBeVisible();
 }
 

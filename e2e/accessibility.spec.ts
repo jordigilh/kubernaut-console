@@ -1,6 +1,16 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+/**
+ * #358 (ADR-014): the /chat route is retired — the investigation dock is
+ * the console's chat surface on every screen. Opens a fresh pane from the
+ * FAB so composer-level assertions keep their meaning.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  await page.getByRole("button", { name: /start investigation/i }).click();
+  await page.locator("textarea").first().waitFor({ state: "visible" });
+}
 test.describe("Accessibility (WCAG 2.1 AA)", () => {
   // console#48 / console#168: see e2e/standalone.spec.ts for why the access
   // check and public backend-lifecycle contract must be stubbed at the
@@ -75,8 +85,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   test("welcome state has no critical accessibility violations", async ({
     page,
   }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const results = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
@@ -99,8 +110,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("chat input has accessible label", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const textarea = page.locator("textarea").first();
     const ariaLabel = await textarea.getAttribute("aria-label");
@@ -110,8 +122,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("send button has accessible name", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     // Fill input to make send button appear
     const textarea = page.locator("textarea").first();
@@ -125,8 +138,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("color contrast meets AA standards", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const results = await new AxeBuilder({ page })
       .withRules(["color-contrast"])
@@ -139,8 +153,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("keyboard navigation works for message input", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");

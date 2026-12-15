@@ -40,7 +40,7 @@ interface SeedInput {
 }
 
 async function seedSnapshot(scope: ChatHistoryScope, input: SeedInput = {}) {
-  const derived = await deriveChatHistoryKeys(scope);
+  const derived = await deriveChatHistoryKeys(scope, input.conversationId ?? CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
   const { snapshot } = derived;
   localStorage.setItem(snapshot, JSON.stringify({
@@ -198,7 +198,7 @@ it("IT-CONSOLE-167-006: StrictMode double-mount hydrates once and keeps saving",
 
 // FedRAMP CM-6/SI-10; ASVS V5.1: tampered decision-critical content never renders.
 it("IT-CONSOLE-167-007: tampered snapshots fail closed and render nothing", async () => {
-  const derived = await deriveChatHistoryKeys(SCOPE_A);
+  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
   const { snapshot: snapshotKey } = derived;
   localStorage.setItem(snapshotKey, JSON.stringify({
@@ -241,7 +241,7 @@ it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and st
 
 // ASVS V5.1: tampered decision-critical content is rejected at restore.
 it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {
-  const derived = await deriveChatHistoryKeys(SCOPE_A);
+  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable");
   localStorage.setItem(derived.snapshot, JSON.stringify({
     version: 1, conversationId: CONVERSATION, savedAt: Date.now(),

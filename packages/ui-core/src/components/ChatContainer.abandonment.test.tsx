@@ -95,7 +95,7 @@ function pagehide() {
 }
 
 async function seedSnapshot(scope: ChatHistoryScope, messages: unknown[], abandonmentCancelledRrIds?: string[]) {
-  const derived = await deriveChatHistoryKeys(scope);
+  const derived = await deriveChatHistoryKeys(scope, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
   localStorage.setItem(derived.snapshot, JSON.stringify({
     version: 1,

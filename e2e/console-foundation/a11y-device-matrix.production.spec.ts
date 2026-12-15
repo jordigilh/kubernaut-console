@@ -1,6 +1,16 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+/**
+ * #358 (ADR-014): the /chat route is retired — the investigation dock is
+ * the console's chat surface on every screen. Opens a fresh pane from the
+ * FAB so composer-level assertions keep their meaning.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  await page.getByRole("button", { name: /start investigation/i }).click();
+  await page.locator("textarea").first().waitFor({ state: "visible" });
+}
 // #175 first acceptance bullet — browser/device/accessibility qualification
 // evidence against the mocked production lane: the real standalone app
 // (production entrypoint, real ConsoleApp routing and ConsoleShell) with the
@@ -93,8 +103,10 @@ test.beforeEach(async ({ page }) => {
 test.describe("keyboard navigation and focus behavior", () => {
   test("E2E-CONSOLE-175-001: tab traversal reaches shell, chat and composer with visible focus indicators", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.goto("/chat");
-    const composer = page.getByRole("textbox", { name: /type your message/i });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
 
     // Keyboard focus (Tab, not programmatic) so :focus-visible applies. The
@@ -166,8 +178,10 @@ test.describe("keyboard navigation and focus behavior", () => {
   test("E2E-CONSOLE-175-006: phone-width tab traversal shows a focus indicator on every stop", async ({ page }) => {
     await stubWorkflows(page, [contractRecord()]);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/chat");
-    await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
     // Derive the bound from the actual in-page tabbable count so the sweep
     // provably covers the whole order (plus wrap-around slack). Assumptions:
     // offsetParent !== null also excludes position:fixed tabbables (none
@@ -306,8 +320,10 @@ test.describe("zoom and responsive widths", () => {
       test(`E2E-CONSOLE-175-010: ${theme} ${width}px chat and catalog reflow without document overflow`, async ({ page }) => {
         await stubWorkflows(page, [contractRecord()]);
         await page.setViewportSize({ width, height: 844 });
-        await page.goto("/chat");
-        if (theme === "dark") await page.getByRole("button", { name: "Switch to dark theme" }).click();
+        await page.goto("/");
+        await page.waitForLoadState("networkidle");
+        await openInvestigationPane(page);
+if (theme === "dark") await page.getByRole("button", { name: "Switch to dark theme" }).click();
         await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
         await noDocumentOverflow(page);
         // At phone widths the secondary nav sits behind More; the catalog is
@@ -433,8 +449,10 @@ test.describe("virtual keyboard at phone widths", () => {
     // A soft keyboard covers roughly half a phone viewport; the geometry the
     // app must keep is the composer inside the remaining visual space.
     await page.setViewportSize({ width: 390, height: 375 });
-    await page.goto("/chat");
-    const composer = page.getByRole("textbox", { name: /type your message/i });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
     await composer.click();
     await expect(composer).toBeFocused();

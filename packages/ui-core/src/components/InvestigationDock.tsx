@@ -1,0 +1,531 @@
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  addChatHistoryFence,
+  clearChatHistoryTombstone,
+  createChatHistoryStore,
+  deriveChatHistoryKeys,
+  deriveChatHistoryScopeKeys,
+  discoverMostRecentDrawer,
+  sweepExpiredChatHistory,
+  sweepScopedChatHistory,
+  sweepStalePartitions,
+  type ChatHistoryScope,
+  type RestoredChatHistory,
+} from "../lib/chat-history-store";
+import {
+  activatePane,
+  closePane,
+  createPaneRegistryState,
+  generateConversationId,
+  minimizeActivePane,
+  openPane,
+  projectPaneSnippet,
+  type PaneRegistryState,
+  type PaneSnippet,
+} from "../lib/investigation-pane-registry";
+import { ChatPresenter, PaneChatOwnerHost, type ChatOwnerHistory, type PaneOwnerHandle } from "./ChatContainer";
+
+/**
+ * #358 — the investigation dock (ADR-014). `shell.investigation-dock` is a
+ * NEW console surface: a bottom-anchored overlay available on every screen,
+ * with ONE active chat panel, minimized dock entries, and a bottom-right
+ * FAB entry point. It replaces the single-investigation page in this
+ * unreleased product; there is no dual mode and no feature flag.
+ *
+ * Greenfield presentation (ADR-014 §0): the dock's composition is new
+ * (`kn-dock-*`), composing the UNCHANGED control-bearing internals
+ * (useChatOwner semantics, #167 drawer store, #340 abandonment, M-7
+ * fencing). Every pane keeps its own always-mounted owner host; only the
+ * active pane mounts the presenter.
+ */
+
+/** Prepared per-pane persistence + identity (ADR-014 §2: one drawer per pane). */
+interface PaneDescriptor {
+  paneId: string;
+  label: string;
+  history: ChatOwnerHistory;
+}
+
+/** Review finding 3: registry and descriptors transition atomically. */
+interface DockState {
+  registry: PaneRegistryState;
+  descriptors: PaneDescriptor[];
+}
+
+export interface InvestigationDockProps {
+  /** Verified scope (#167); absent = page-memory-only panes (D2). */
+  scope?: ChatHistoryScope;
+  /**
+   * Presentation-only cap precondition (ADR-014 §6). The backend's per-user
+   * session cap is the authority; null disables the client-side refusal and
+   * the honest blocked-open message renders from the open-attempt error path.
+   */
+  maxPanes?: number | null;
+  /** The console screens the dock overlays. */
+  children?: ReactNode;
+}
+
+const PANE_MIN_VH = 24;
+const PANE_MAX_VH = 75;
+const PANE_DEFAULT_VH = 40;
+const RESIZE_STEP_VH = 5;
+
+export function InvestigationDockProvider({ scope, maxPanes = null, children }: InvestigationDockProps) {
+  // Review finding 3: ONE atomic state object — the registry transition and
+  // the descriptor list can never diverge (an orphaned descriptor with no
+  // registry entry would render an entry whose activate/close throws).
+  const [dockState, setDockState] = useState<DockState>(() => ({
+    registry: createPaneRegistryState({ maxPanes }),
+    descriptors: [],
+  }));
+  // Latest committed state for pre-checks in async callbacks (updated in an
+  // effect, never during render).
+  const dockStateRef = useRef(dockState);
+  useEffect(() => { dockStateRef.current = dockState; }, [dockState]);
+  const registry = dockState.registry;
+  const descriptors = dockState.descriptors;
+  const [handles, setHandles] = useState<Record<string, PaneOwnerHandle>>({});
+  const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
+  const [initialPrepared, setInitialPrepared] = useState(!scope);
+  const [paneHeightVh, setPaneHeightVh] = useState(PANE_DEFAULT_VH);
+  const paneIdRef = useRef(0);
+  // Roving tabindex (review round-2 finding 5): COMPONENT STATE owns the
+  // strip's single tab stop; the flat target list covers each entry's main
+  // button and its close affordance.
+  const [roving, setRoving] = useState<{ paneId: string; sub: "main" | "close" } | null>(null);
+  const focusAfterCloseRef = useRef(false);
+
+  const reportHandle = useCallback((paneId: string, handle: PaneOwnerHandle) => {
+    setHandles((prev) => {
+      const current = prev[paneId];
+      if (
+        current &&
+        current.phase === handle.phase &&
+        current.rrId === handle.rrId &&
+        current.streaming === handle.streaming &&
+        current.lastAgentText === handle.lastAgentText &&
+        current.restored === handle.restored &&
+        current.abandon === handle.abandon
+      ) return prev;
+      return { ...prev, [paneId]: handle };
+    });
+  }, []);
+
+  // ADR-014 §2 dock-restore rule: at load, the most recently saved drawer
+  // reopens as the active pane; if none was saved, NO pane opens (the dock
+  // row starts empty; previously-live siblings stay at rest until TTL).
+  useEffect(() => {
+    if (!scope) return;
+    let cancelled = false;
+    void (async () => {
+      const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+      if (cancelled) return;
+      if (!scopeKeys) {
+        setInitialPrepared(true);
+        return; // storage-denied degradation: the FAB still opens page-memory panes
+      }
+      try {
+        sweepExpiredChatHistory(localStorage);
+        sweepStalePartitions(localStorage, scopeKeys);
+      } catch {
+        /* best-effort mount sweeps; TTL covers */
+      }
+      if (cancelled) return;
+      const discovered = discoverMostRecentDrawer(localStorage, scopeKeys);
+      const conversationId = discovered?.conversationId ?? generateConversationId();
+      const keys = discovered
+        ? { ...scopeKeys, snapshot: discovered.key }
+        : await deriveChatHistoryKeys(scope, conversationId);
+      if (cancelled || !keys) {
+        setInitialPrepared(true);
+        return;
+      }
+      try {
+        clearChatHistoryTombstone(localStorage, keys.snapshot);
+      } catch { /* advisory */ }
+      const store = createChatHistoryStore({ keys, conversationId });
+      const restored = store.load();
+      if (cancelled) { store.close(); return; }
+      if (restored || discovered) {
+        paneIdRef.current += 1;
+        const paneId = `pane-${paneIdRef.current}`;
+        const label = restoredLabel(restored);
+        const history: ChatOwnerHistory = {
+          store,
+          restored,
+          keys,
+          conversationId,
+          scope,
+          degraded: false,
+          sweepOnSignOut: () => {
+            sweepScopedChatHistory(localStorage, { mode: "all" });
+            addChatHistoryFence(localStorage, keys.snapshot, Date.now());
+          },
+        };
+        // Review round-2 finding 1: APPEND, never replace — a pane opened
+        // via the FAB inside this async window must survive the restore
+        // (replacing descriptors would unmount its owner without the
+        // abandonment dispatch and erase its dock entry).
+        setDockState((prev) => {
+          if (prev.descriptors.some((d) => d.paneId === paneId)) return prev;
+          const result = openPane({ ...prev.registry, maxPanes }, { id: paneId, label });
+          if (result.status !== "opened") return prev;
+          return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
+        });
+      }
+      setInitialPrepared(true);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scope identity is the preparation input; maxPanes is a presentation precondition read once at restore
+  }, [scope]);
+
+  // FAB (§6): starts a NEW investigation only — no case picker, no reopen.
+  // Atomic against interleaved opens (review finding 3): the registry and
+  // descriptor transitions share ONE functional update, so a double-open or
+  // an FAB+workspace interleave can never leave an orphaned descriptor
+  // whose registry entry (and thus activate/close buttons) is missing.
+  const openNewPane = useCallback(async (prompt: string) => {
+    const label = prompt.trim().length > 0 ? prompt.trim() : "New investigation";
+    // Review finding 4: never crash on a missing randomUUID (non-secure
+    // contexts); generateConversationId falls back gracefully (D2).
+    const conversationId = generateConversationId();
+    // D2 fail-open for the operator, fail-closed for the data: a storage
+    // denial degrades this pane to page-memory — the open is never blocked
+    // by storage problems (only the registry cap refuses, §6).
+    const keys = scope ? await deriveChatHistoryKeys(scope, conversationId) : null;
+    paneIdRef.current += 1;
+    const paneId = `pane-${paneIdRef.current}`;
+    // Honest-refusal pre-check against the latest committed state; the
+    // authoritative re-check happens inside the atomic transition below.
+    const precheck = openPane({ ...dockStateRef.current.registry, maxPanes }, { id: paneId, label });
+    if (precheck.status === "blocked") {
+      setBlockedMessage(precheck.message);
+      return;
+    }
+    const history: ChatOwnerHistory = {
+      store: keys ? createChatHistoryStore({ keys, conversationId }) : undefined,
+      restored: null,
+      keys: keys ?? undefined,
+      conversationId,
+      scope,
+      seedDraft: prompt.trim().length > 0 ? prompt : undefined,
+      degraded: !keys && Boolean(scope),
+      sweepOnSignOut: () => {
+        sweepScopedChatHistory(localStorage, { mode: "all" });
+        if (keys) addChatHistoryFence(localStorage, keys.snapshot, Date.now());
+      },
+    };
+    // Review round-2 finding 2: the precheck passed, so any prior refusal
+    // is stale — clear it unconditionally. The authoritative transition
+    // below is atomic and idempotent per paneId (no `opened` flag read
+    // across the deferred updater).
+    setBlockedMessage(null);
+    setDockState((prev) => {
+      if (prev.descriptors.some((d) => d.paneId === paneId)) return prev;
+      const result = openPane({ ...prev.registry, maxPanes }, { id: paneId, label });
+      if (result.status !== "opened") return prev;
+      return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
+    });
+  }, [scope, maxPanes]);
+
+  const activate = useCallback((paneId: string) => {
+    setDockState((prev) => ({ ...prev, registry: activatePane(prev.registry, paneId) }));
+  }, []);
+
+  const minimize = useCallback(() => {
+    setDockState((prev) => ({ ...prev, registry: minimizeActivePane(prev.registry) }));
+  }, []);
+
+  // §3: closing a pane is NOT Stop and NOT Cancel — the pane's own
+  // abandonment gate (identical to the pagehide path) dispatches the
+  // keepalive cancellation, then the conversation is discarded: the drawer
+  // is cleared AND fenced so it cannot resurrect on reload or be
+  // re-persisted by a stale tab (review finding 2).
+  const close = useCallback((paneId: string) => {
+    handles[paneId]?.abandon();
+    const descriptor = dockStateRef.current.descriptors.find((d) => d.paneId === paneId);
+    if (descriptor?.history.keys && descriptor.history.store) {
+      try {
+        descriptor.history.store.clearConversationSnapshot();
+        addChatHistoryFence(localStorage, descriptor.history.keys.snapshot, Date.now());
+      } catch { /* best-effort; TTL sweep covers */ }
+    }
+    // Focus succession (review round-2 finding 5d): the pane the registry
+    // will activate next becomes the roving target once the strip re-renders.
+    const remaining = dockStateRef.current.descriptors.filter((d) => d.paneId !== paneId);
+    const activeId = dockStateRef.current.registry.activeId;
+    const successor = activeId === paneId
+      ? (remaining.length > 0 ? remaining[remaining.length - 1].paneId : null)
+      : activeId;
+    if (successor) {
+      setRoving({ paneId: successor, sub: "main" });
+      focusAfterCloseRef.current = true;
+    } else {
+      setRoving(null);
+    }
+    setDockState((prev) => ({
+      registry: closePane(prev.registry, paneId),
+      descriptors: prev.descriptors.filter((d) => d.paneId !== paneId),
+    }));
+    setHandles((prev) => {
+      if (!(paneId in prev)) return prev;
+      const next = { ...prev };
+      delete next[paneId];
+      return next;
+    });
+  }, [handles]);
+
+  // Per-pane snippets: projected from each pane's OWN handle only (isolation).
+  const flatTargets = useMemo(
+    () => descriptors.flatMap((descriptor) => ([
+      { paneId: descriptor.paneId, sub: "main" as const },
+      { paneId: descriptor.paneId, sub: "close" as const },
+    ])),
+    [descriptors],
+  );
+  const rovingTarget = roving
+    ?? (registry.activeId ? { paneId: registry.activeId, sub: "main" as const } : flatTargets[0] ?? null);
+  const focusRoving = useCallback((target: { paneId: string; sub: "main" | "close" }) => {
+    setRoving(target);
+    document.querySelector<HTMLButtonElement>(`[data-pane-id="${target.paneId}"][data-sub="${target.sub}"]`)?.focus();
+  }, []);
+  // Closing the active pane must not strand focus on <body>: move it to the
+  // successor entry once the strip re-renders (review round-2 finding 5d).
+  useEffect(() => {
+    if (!focusAfterCloseRef.current) return;
+    focusAfterCloseRef.current = false;
+    if (!rovingTarget) return;
+    document.querySelector<HTMLButtonElement>(`[data-pane-id="${rovingTarget.paneId}"][data-sub="${rovingTarget.sub}"]`)?.focus();
+  }, [rovingTarget]);
+  const snippets = useMemo<PaneSnippet[]>(() => descriptors.map((descriptor) => {
+    const handle = handles[descriptor.paneId];
+    return projectPaneSnippet(descriptor.paneId, {
+      label: descriptor.label,
+      rrId: handle?.rrId,
+      phase: handle?.phase,
+      streaming: handle?.streaming ?? false,
+      lastAgentText: handle?.lastAgentText,
+      active: registry.activeId === descriptor.paneId,
+      restored: handle?.restored ?? false,
+    });
+  }), [descriptors, handles, registry.activeId]);
+
+  return (
+    <InvestigationDockContext.Provider value={{ openNewPane, blockedMessage, setBlockedMessage }}>
+      {children}
+      <div
+        className="kn-dock-overlay"
+        data-prepared={initialPrepared ? "true" : "false"}
+        style={{ "--kn-dock-pane-height": `${paneHeightVh}vh` } as React.CSSProperties}
+      >
+        {/* §6: the honest blocked-open refusal is dock-discoverable, not
+         * buried in a dismissed popover. */}
+        {blockedMessage && (
+          <div className="kn-dock-cap-notice" role="alert">
+            {blockedMessage}
+            <button type="button" className="kn-dock-fab-btn" onClick={() => setBlockedMessage(null)}>Dismiss</button>
+          </div>
+        )}
+        <div
+          className="kn-dock-strip"
+          role="list"
+          aria-label="Docked investigations"
+          onKeyDown={(event) => {
+            // ADR-014 §4 (review rounds 1-2): roving tabindex driven by
+            // COMPONENT STATE — Arrow/Home/End move through the flat group
+            // (each entry's main button, then its close affordance), and
+            // the strip is ONE tab stop. No DOM tabIndex mutation: the
+            // declarative tabIndex derives from the roving state, so
+            // snippet re-renders can never revert the position.
+            if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+            if (flatTargets.length === 0) return;
+            const currentIndex = flatTargets.findIndex((target) =>
+              document.activeElement?.matches(`[data-pane-id="${target.paneId}"][data-sub="${target.sub}"]`));
+            let next = currentIndex;
+            if (event.key === "ArrowRight") next = Math.min(currentIndex + 1, flatTargets.length - 1);
+            if (event.key === "ArrowLeft") next = Math.max(currentIndex - 1, 0);
+            if (event.key === "Home") next = 0;
+            if (event.key === "End") next = flatTargets.length - 1;
+            if (next !== currentIndex && next >= 0) {
+              event.preventDefault();
+              focusRoving(flatTargets[next]);
+            }
+          }}
+        >
+          {snippets.map((snippet) => (
+            <div className="kn-dock-entry" role="listitem" key={snippet.paneId} aria-current={registry.activeId === snippet.paneId ? "true" : undefined}>
+              <button
+                type="button"
+                className="kn-dock-entry-main"
+                data-pane-id={snippet.paneId}
+                data-sub="main"
+                tabIndex={rovingTarget?.paneId === snippet.paneId && rovingTarget.sub === "main" ? 0 : -1}
+                onClick={() => activate(snippet.paneId)}
+                aria-label={`Open investigation ${snippet.rrId ?? snippet.title} in the active pane`}
+              >
+                <span className="kn-dock-entry-title">
+                  {snippet.rrId ?? snippet.title}
+                  {snippet.phase && <span className="kn-dock-phase-pill" data-phase={snippet.phase}>{snippet.phase}</span>}
+                  {snippet.streaming && <span className="kn-dock-phase-pill" data-phase="streaming">Streaming</span>}
+                </span>
+                <span className="kn-dock-entry-snippet" data-provenance={snippet.provenance}>{snippet.excerpt}</span>
+              </button>
+              <button
+                type="button"
+                className="kn-dock-entry-close"
+                data-pane-id={snippet.paneId}
+                data-sub="close"
+                tabIndex={rovingTarget?.paneId === snippet.paneId && rovingTarget.sub === "close" ? 0 : -1}
+                onClick={() => close(snippet.paneId)}
+                aria-label={`Close docked investigation ${snippet.rrId ?? snippet.title} (state discarded)`}
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="kn-dock-pane" style={{ height: `${paneHeightVh}vh` }}>
+          <div className="kn-dock-pane-toolbar">
+            <button type="button" className="kn-dock-pane-btn" onClick={minimize} disabled={registry.activeId === null}>Minimize</button>
+            {registry.activeId && (
+              <button type="button" className="kn-dock-pane-btn" onClick={() => close(registry.activeId!)}>Close</button>
+            )}
+          </div>
+          {descriptors.map((descriptor) => (
+            <PaneChatOwnerHost
+              key={descriptor.paneId}
+              paneId={descriptor.paneId}
+              history={descriptor.history}
+              active={registry.activeId === descriptor.paneId}
+              onHandle={reportHandle}
+            >
+              <ChatPresenter />
+            </PaneChatOwnerHost>
+          ))}
+        </div>
+        <DockResizeHandle paneHeightVh={paneHeightVh} setPaneHeightVh={setPaneHeightVh} />
+        <DockFab blockedMessage={blockedMessage} onOpen={openNewPane} onDismissBlocked={() => setBlockedMessage(null)} />
+      </div>
+    </InvestigationDockContext.Provider>
+  );
+}
+
+function restoredLabel(restored: RestoredChatHistory | null): string {
+  if (!restored) return "New investigation";
+  return restored.messages.find((m) => m.role === "user")?.text.slice(0, 48) ?? "Restored conversation";
+}
+
+/** Keyboard + pointer vertical resize with the ADR-014 §4 height cap. */
+function DockResizeHandle({ paneHeightVh, setPaneHeightVh }: { paneHeightVh: number; setPaneHeightVh: (value: number) => void }) {
+  const draggingRef = useRef(false);
+  const clamp = (value: number) => Math.min(PANE_MAX_VH, Math.max(PANE_MIN_VH, value));
+  return (
+    <div
+      className="kn-dock-resize"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize investigation pane"
+      tabIndex={0}
+      aria-valuenow={Math.round(paneHeightVh)}
+      aria-valuemin={PANE_MIN_VH}
+      aria-valuemax={PANE_MAX_VH}
+      aria-valuetext={`${Math.round(paneHeightVh)} percent of viewport height`}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowUp") { event.preventDefault(); setPaneHeightVh(clamp(paneHeightVh + RESIZE_STEP_VH)); }
+        if (event.key === "ArrowDown") { event.preventDefault(); setPaneHeightVh(clamp(paneHeightVh - RESIZE_STEP_VH)); }
+        if (event.key === "Home") { event.preventDefault(); setPaneHeightVh(PANE_MIN_VH); }
+        if (event.key === "End") { event.preventDefault(); setPaneHeightVh(PANE_MAX_VH); }
+      }}
+      onPointerDown={(event) => {
+        draggingRef.current = true;
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        if (!draggingRef.current) return;
+        const vh = ((window.innerHeight - event.clientY) / window.innerHeight) * 100;
+        setPaneHeightVh(clamp(vh));
+      }}
+      onPointerUp={(event) => {
+        draggingRef.current = false;
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+    />
+  );
+}
+
+/** §6 entry point: Gmail-style FAB co-located with the dock, bottom-right. */
+function DockFab({ blockedMessage, onOpen, onDismissBlocked }: {
+  blockedMessage: string | null;
+  onOpen: (prompt: string) => void;
+  onDismissBlocked: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const blocked = blockedMessage !== null;
+  return (
+    <div className="kn-dock-fab-host">
+      {open && (
+        <div className="kn-dock-fab-popover" role="dialog" aria-labelledby="kn-dock-fab-title">
+          <h3 id="kn-dock-fab-title">New investigation</h3>
+          <p className="kn-dock-fab-note">Describe what to investigate. The case list remains the way to reopen recorded cases.</p>
+          {blocked && <div className="kn-dock-cap-notice" role="alert">{blockedMessage}</div>}
+          <label className="kn-sr-only" htmlFor="kn-dock-fab-composer">Investigation prompt</label>
+          <textarea
+            id="kn-dock-fab-composer"
+            ref={textareaRef}
+            value={prompt}
+            onChange={(event) => setPrompt(event.target.value)}
+            placeholder="Investigate …"
+            disabled={blocked}
+          />
+          <div className="kn-dock-fab-actions">
+            <button type="button" className="kn-dock-fab-btn" onClick={() => { setOpen(false); setPrompt(""); }}>Cancel</button>
+            <button
+              type="button"
+              className="kn-dock-fab-btn kn-dock-fab-btn-primary"
+              disabled={blocked}
+              onClick={() => { setOpen(false); setPrompt(""); void onOpen(prompt); }}
+            >
+              Start investigation
+            </button>
+          </div>
+        </div>
+      )}
+      <button
+        type="button"
+        className="kn-dock-fab"
+        aria-label={blocked ? "New investigation unavailable" : "New investigation"}
+        aria-expanded={open}
+        aria-disabled={blocked || undefined}
+        title={blocked ? blockedMessage : undefined}
+        onClick={() => {
+          if (blocked) { onDismissBlocked(); return; }
+          setOpen((value) => !value);
+          if (!open) setTimeout(() => textareaRef.current?.focus(), 0);
+        }}
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
+/** Host-facing seam for opening panes (e.g. workspace "open in dock"). */
+interface InvestigationDockValue {
+  openNewPane: (prompt: string) => Promise<void>;
+  blockedMessage: string | null;
+  setBlockedMessage: (message: string | null) => void;
+}
+const InvestigationDockContext = React.createContext<InvestigationDockValue | null>(null);
+// eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with ChatContainer (same reason as useChatConversationSnapshot)
+export function useInvestigationDock(): InvestigationDockValue | null {
+  return React.useContext(InvestigationDockContext);
+}

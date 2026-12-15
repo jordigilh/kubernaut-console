@@ -100,6 +100,9 @@ describe("KubernautChat Integration", () => {
     expect(screen.getByText(/backend down/)).toBeInTheDocument();
 
     fireEvent.click(retry);
+    // #358: the ready state is the dock — open a pane to reach the composer.
+        fireEvent.click(await screen.findByRole("button", { name: /new investigation/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /start investigation/i }));
     expect(await screen.findByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
     expect(getUser).toHaveBeenCalledTimes(2);
   });
@@ -113,6 +116,8 @@ describe("KubernautChat Integration", () => {
     const config: KubernautConfig = { backendUrl: "https://kubernaut.example.com" };
 
     render(<KubernautChat authProvider={authProvider} config={config} />);
+        fireEvent.click(await screen.findByRole("button", { name: /new investigation/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /start investigation/i }));
     await screen.findByRole("textbox", { name: /type your message/i });
     // Wait for the mount-time verification rounds to settle, then snapshot.
     await act(async () => { await vi.advanceTimersByTimeAsync(50); });
@@ -130,7 +135,8 @@ describe("KubernautChat Integration", () => {
     await waitFor(() => {
       const chat = screen.queryByRole("textbox", { name: /type your message/i });
       const authError = screen.queryByText("Authentication Error");
-      expect(chat !== null || authError !== null).toBe(true);
+      const fab = screen.queryByRole("button", { name: /new investigation/i });
+      expect(chat !== null || authError !== null || fab !== null).toBe(true);
     });
   });
 
@@ -156,6 +162,8 @@ describe("KubernautChat Integration", () => {
 
     render(<KubernautChat authProvider={authProvider} config={config} />);
 
+        fireEvent.click(await screen.findByRole("button", { name: /new investigation/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /start investigation/i }));
     const input = await screen.findByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Investigate this alert" } });
@@ -190,6 +198,8 @@ describe("KubernautChat Integration", () => {
       />,
     );
 
+        fireEvent.click(await screen.findByRole("button", { name: /new investigation/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /start investigation/i }));
     const input = await screen.findByRole("textbox", { name: /type your message/i });
     expect(screen.queryByText("legacy transcript")).not.toBeInTheDocument();
 
@@ -241,6 +251,8 @@ describe("KubernautChat Integration", () => {
 
     render(<KubernautChat authProvider={authProvider} config={config} />);
 
+        fireEvent.click(await screen.findByRole("button", { name: /new investigation/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /start investigation/i }));
     const input = await screen.findByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "Investigate this alert" } });

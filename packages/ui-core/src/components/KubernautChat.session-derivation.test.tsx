@@ -17,7 +17,7 @@ import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
-import type { ChatHistoryKeys } from "../lib/chat-history-store";
+import type { ChatHistoryScopeKeys } from "../lib/chat-history-store";
 
 vi.mock("./ChatContainer", () => {
   function MockChatPresenter() {
@@ -36,17 +36,28 @@ vi.mock("./ChatContainer", () => {
   };
 });
 
+// #358 (ADR-014): the dock is the chat surface; this suite pins the
+// lifecycle derivation race, not dock internals.
+vi.mock("./InvestigationDock", async () => {
+  const React = await import("react");
+  return {
+    InvestigationDockProvider: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement("div", { "data-testid": "dock-surface" }, children ?? null),
+    useInvestigationDock: () => null,
+  };
+});
+
 // Gate the component's pre-derivation on demand: with `gateNext` set, the
-// next deriveChatHistoryKeys call holds its (already computed) result until
-// the test releases it — deterministically reproducing the rotation racing
-// the derivation. Everything else passes through unchanged.
+// next deriveChatHistoryScopeKeys call holds its (already computed) result
+// until the test releases it — deterministically reproducing the rotation
+// racing the derivation. Everything else passes through unchanged.
 const derivationGate: { gateNext: boolean; release?: () => void } = { gateNext: false };
 vi.mock("../lib/chat-history-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/chat-history-store")>();
   return {
     ...actual,
-    deriveChatHistoryKeys: async (scope: Parameters<typeof actual.deriveChatHistoryKeys>[0]): Promise<ChatHistoryKeys | null> => {
-      const keys = await actual.deriveChatHistoryKeys(scope);
+    deriveChatHistoryScopeKeys: async (scope: Parameters<typeof actual.deriveChatHistoryScopeKeys>[0]): Promise<ChatHistoryScopeKeys | null> => {
+      const keys = await actual.deriveChatHistoryScopeKeys(scope);
       if (derivationGate.gateNext) {
         derivationGate.gateNext = false;
         await new Promise<void>((resolve) => { derivationGate.release = resolve; });
@@ -85,6 +96,11 @@ function makeMockConfig(overrides?: Partial<KubernautConfig>): KubernautConfig {
   return { backendUrl: "https://kubernaut.test", ...overrides };
 }
 
+/** Children probe: the ready state is observable via the dock surface. */
+function ContextProbe() {
+  return <div data-testid="console-children">console under the dock</div>;
+}
+
 describe("KubernautChat #167 D11 derivation race", () => {
   const SCOPE = { source: "https://kubernaut.test", principal: "test:jane" };
   const originalFetch = globalThis.fetch;
@@ -105,7 +121,7 @@ describe("KubernautChat #167 D11 derivation race", () => {
 
   it("removes the outgoing session's snapshot when the rotation races the history-key derivation", async () => {
     // Seed the outgoing (s1) session's persisted conversation.
-    const keys = await deriveChatHistoryKeys({ ...SCOPE, session: "s1" });
+    const keys = await deriveChatHistoryKeys({ ...SCOPE, session: "s1" }, "44444444-4444-4444-8444-444444444444");
     if (!keys) throw new Error("derivation unavailable");
     localStorage.setItem(keys.snapshot, JSON.stringify({
       version: 1, conversationId: "44444444-4444-4444-8444-444444444444", savedAt: Date.now(),
@@ -120,8 +136,8 @@ describe("KubernautChat #167 D11 derivation race", () => {
       .mockResolvedValueOnce(userWith("s2"))
       .mockResolvedValue(userWith("s2"));
     const provider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("mock-token"), getUser };
-    render(<KubernautChat authProvider={provider} config={makeMockConfig()} />);
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()}><ContextProbe /></KubernautChat>);
+    await waitFor(() => expect(screen.getByTestId("dock-surface")).toBeInTheDocument());
     // The s1 verification completed; its pre-derivation is still gated.
 
     // The rotation notification lands BEFORE the derivation settles.

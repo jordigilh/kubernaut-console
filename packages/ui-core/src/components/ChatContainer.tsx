@@ -12,10 +12,13 @@ import {
   clearChatHistoryTombstone,
   createChatHistoryStore,
   deriveChatHistoryKeys,
+  deriveChatHistoryScopeKeys,
+  discoverMostRecentDrawer,
   sweepExpiredChatHistory,
   sweepScopedChatHistory,
   sweepStalePartitions,
   type ChatHistoryKeys,
+  type ChatHistoryScope,
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
 import { isInvestigationEngaged } from "../lib/query-intent";
@@ -28,7 +31,8 @@ import { shouldAnchorToNewRca, userScrolledUpAfterSubmit } from "../lib/chat-scr
 import { formatUserIdentity } from "../lib/user-identity";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
-import type { ChatConversationIdentity } from "./chat-surface";import { UserBubble } from "./UserBubble";
+import type { ChatConversationIdentity } from "./chat-surface";
+import { UserBubble } from "./UserBubble";
 import { AgentBubble } from "./AgentBubble";
 import { InvestigationContext } from "./InvestigationContext";
 import { PhaseIndicator } from "./PhaseIndicator";
@@ -40,14 +44,32 @@ const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Blocked: "failed", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
 };
 
-/** #167: what the scoped owner needs from the resolved history preparation. */
-interface ChatOwnerHistory {
+/** #167 + ADR-014: what a pane owner needs from the resolved history preparation. */
+export interface ChatOwnerHistory {
   /** Absent in the degraded case (derivation/sweep failure): the owner is
    * page-memory-only but sign-out cleanup still runs (mode "all" needs no
    * keys). */
   store?: ReturnType<typeof createChatHistoryStore>;
   restored: RestoredChatHistory | null;
   keys?: ChatHistoryKeys;
+  /**
+   * ADR-014 §2: the conversation id the prepared drawer was keyed for.
+   * Always present when keys are (discovered or fresh); the session seeds
+   * from it so saves address the same drawer.
+   */
+  conversationId?: string;
+  /**
+   * #358: the dock FAB's composer prompt seeds a NEW pane's draft. Used
+   * only when there is no restored draft (a restored conversation always
+   * wins); never sets the restored-read-only flag.
+   */
+  seedDraft?: string;
+  /**
+   * #358 (ADR-014 §2): the verified scope, so "New conversation" can derive
+   * the successor conversation's drawer keys (retargetKeys). Absent for
+   * page-memory owners.
+   */
+  scope?: ChatHistoryScope;
   /** One-time notice: persistence degraded to page-memory (denial/quota). */
   degraded: boolean;
   /** Sign-out sweep (identity loss in this tab; BroadcastChannel never delivers to self). */
@@ -76,10 +98,10 @@ export const APPROVAL_RESYNC_INTERVAL_MS = 30_000;
 export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
 
 function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
-  const draftRef = useRef(history?.restored?.draft ?? "");
+  const draftRef = useRef(history?.restored?.draft ?? history?.seedDraft ?? "");
   const getDraft = useCallback(() => draftRef.current, []);
   const integration = useMemo(
-    () => (history?.store ? { store: history.store, restored: history.restored, getDraft } : undefined),
+    () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope } : undefined),
     [history, getDraft],
   );
   const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
@@ -240,7 +262,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const mcpOptions: McpClientOptions = useMemo(() => ({ client: mcpClient ?? undefined }), [mcpClient]);
   // #167: the draft is owner-layer state seeded from a validated restore.
   // The ref is the pagehide-flush source of truth (never a stale closure).
-  const [input, setInputState] = useState(() => history?.restored?.draft ?? "");
+  const [input, setInputState] = useState(() => history?.restored?.draft ?? history?.seedDraft ?? "");
   const [restoredReadOnly, setRestoredReadOnly] = useState(() => Boolean(history?.restored));
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // #340 M-6: rr_ids that had an abandonment cancellation requested, seeded
@@ -758,6 +780,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       window.removeEventListener("pagehide", onAbandonmentUnload);
     };
   }, [abandonmentSender]);
+  // #358 (ADR-014 §3): pane-close abandonment — the same gate, fence and
+  // M-6 record as the pagehide path, invoked by the dock when the operator
+  // closes a pane with a live investigation. Closing a pane is NOT Stop and
+  // NOT Cancel (O02/M-5); it is the operator abandoning the conversation,
+  // so the keepalive POST fires through the identical discipline.
+  const abandonActiveInvestigation = useCallback(() => {
+    const gate = abandonmentGateRef.current;
+    if (!gate.armed || !gate.rrId) return;
+    if (!(abandonmentLifecycleRef.current?.isCurrent() ?? true)) return;
+    const dispatched = abandonmentSender.send(gate.rrId);
+    if (dispatched) {
+      const recorded = abandonmentCancelledRef.current ?? [];
+      if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
+      gate.store?.recordAbandonmentCancelled(gate.rrId);
+    }
+  }, [abandonmentSender]);
   // Prewarm the bearer token while the page is alive: the unload handler
   // cannot await getToken, and the oauth2-proxy cookie path (empty token)
   // carries the request when no browser token exists. Re-prewarm on
@@ -1056,6 +1094,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const handleClearHistory = useCallback(() => {
     if (messages.length === 0) {
       try {
+        // clearHistory sets its own failure messages (denied snapshot
+        // removal, fresh-context allocation); success clears them.
         if (clearConversation() !== false) setError(null);
       } catch {
         // #294: the only throwable here is the #167 scoped-history sweep;
@@ -1115,6 +1155,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: history?.degraded ?? false,
     restoredAbandonmentCancelled,
+    // #358: pane-close abandonment seam (dock close path).
+    abandonActiveInvestigation,
     // Workflow selection is impossible against the backend (terminal/lost
     // RR, or a read-only restored conversation): blocks the Execute button
     // only — the escape hatches stay on the workflowActionTaken gate so a
@@ -1123,7 +1165,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   };
 }
 
-const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(null);
+/**
+ * The owner-delivery seam (ADR-014 §1). The dock keeps N owners mounted in
+ * a pane-keyed registry; the SINGLE active pane's owner is provided here so
+ * the one mounted presenter consumes it. The context itself stays
+ * single-consumer by construction — the registry, not the context, is
+ * multi-pane aware.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- internal seam shared with InvestigationDock (same reason as useChatConversationSnapshot)
+export const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(null);
 
 /**
  * #238: the live conversation identity for the workspace presentation
@@ -1182,13 +1232,22 @@ interface PreparedHistory {
   store: ReturnType<typeof createChatHistoryStore>;
   restored: RestoredChatHistory | null;
   keys: ChatHistoryKeys;
+  /**
+   * ADR-014 §2: the conversation id this owner's drawer was keyed for —
+   * discovered (restore) or freshly generated (no restore). The session
+   * seeds from it so saves address the same drawer.
+   */
+  conversationId: string;
 }
 
 /**
- * Scoped owner: derives both storage keys eagerly before the chat owner
- * mounts (D8), runs the mount-time sweeps, hydrates the validated snapshot
- * and seeds the conversation id (D3). Without a scope (or when key
- * derivation/storage is unavailable) the owner is page-memory-only (D2).
+ * Scoped owner: derives the scope's drawer segment eagerly before the chat
+ * owner mounts (D8), runs the mount-time sweeps, discovers the most
+ * recently saved drawer of this session (ADR-014 §2 restore rule: the most
+ * recently active investigation reopens; no drawer → fresh conversation,
+ * previously-live siblings stay at rest), and hydrates the validated
+ * snapshot. Without a scope (or when key derivation/storage is unavailable)
+ * the owner is page-memory-only (D2).
  */
 export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwnerScopeProp; children: ReactNode }) {
   // undefined = derivation pending (scope present); null = page-memory owner.
@@ -1203,9 +1262,9 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
     }
     let cancelled = false;
     void (async () => {
-      const keys = await deriveChatHistoryKeys(scope);
+      const scopeKeys = await deriveChatHistoryScopeKeys(scope);
       if (cancelled) return;
-      if (!keys) {
+      if (!scopeKeys) {
         // Non-secure context / digest failure: storage-denied degradation.
         setDegraded(true);
         setPrepared(null);
@@ -1213,9 +1272,7 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
       }
       try {
         sweepExpiredChatHistory(localStorage);
-        sweepStalePartitions(localStorage, keys);
-        // Fresh verified owner activation clears this scope's own fence.
-        clearChatHistoryTombstone(localStorage, keys.snapshot);
+        sweepStalePartitions(localStorage, scopeKeys);
       } catch {
         if (!cancelled) {
           setDegraded(true);
@@ -1224,9 +1281,30 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
         return;
       }
       if (cancelled) return;
-      const store = createChatHistoryStore({ keys, onDegrade: () => { setDegraded(true); } });
+      // ADR-014 §2 dock-restore rule (discovery half): reopen the most
+      // recently saved drawer; a legacy pre-drawer key never matches the
+      // drawer segment and is treated as absent (no back-compat import).
+      const discovered = discoverMostRecentDrawer(localStorage, scopeKeys);
+      const conversationId = discovered?.conversationId ?? crypto.randomUUID();
+      const keys = discovered
+        ? { ...scopeKeys, snapshot: discovered.key }
+        : await deriveChatHistoryKeys(scope, conversationId);
+      if (cancelled) return;
+      if (!keys) {
+        setDegraded(true);
+        setPrepared(null);
+        return;
+      }
+      try {
+        // Fresh verified owner activation clears this drawer's own fence.
+        clearChatHistoryTombstone(localStorage, keys.snapshot);
+      } catch {
+        // Advisory; activation still proceeds.
+      }
+      const store = createChatHistoryStore({ keys, conversationId, onDegrade: () => { setDegraded(true); } });
       const restored = store.load();
-      setPrepared({ store, restored, keys });
+      if (cancelled) { store.close(); return; }
+      setPrepared({ store, restored, keys, conversationId });
     })();
     return () => { cancelled = true; };
   }, [scope]);
@@ -1249,13 +1327,15 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
       store: prepared?.store,
       restored: prepared?.restored ?? null,
       keys: prepared?.keys,
+      conversationId: prepared?.conversationId,
       degraded,
+      scope,
       sweepOnSignOut: () => {
         sweepScopedChatHistory(localStorage, { mode: "all" });
         if (prepared?.keys) addChatHistoryFence(localStorage, prepared.keys.snapshot, Date.now());
       },
     }),
-    [prepared, degraded],
+    [prepared, degraded, scope],
   );
 
   if (prepared === undefined) return null;
@@ -1264,8 +1344,68 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
 }
 
 function ScopedChatOwner({ history, children }: { history: ChatOwnerHistory | undefined; children: ReactNode }) {
-  const [session] = useState(() => createPageChatSession(undefined, history?.restored ? { conversationId: history.restored.conversationId } : undefined));
+  // ADR-014 §2: the session always seeds the conversation id the drawer was
+  // keyed for — the restored id when a drawer rehydrates, the fresh uuid the
+  // provider generated when none did (previously-live siblings stay at rest).
+  const [session] = useState(() => createPageChatSession(undefined, history?.conversationId ? { conversationId: history.conversationId } : undefined));
   const owner = useChatOwner(session, history);
+  return <ChatOwnerContext.Provider value={owner}>{children}</ChatOwnerContext.Provider>;
+}
+
+/**
+ * #358 (ADR-014 §1): one ALWAYS-MOUNTED owner host per docked pane. The
+ * owner (useChatOwner) keeps running while minimized — status subscription,
+ * gates, pagehide abandonment, history persistence — only the presenter
+ * unmounts. When active, the owner is provided through the singleton
+ * context seam so the single mounted presenter consumes it.
+ *
+ * The reported handle is this pane's OWN projection only (pane isolation,
+ * M-8 analog): the dock's entry snippet renders from it and nothing else.
+ */
+export interface PaneOwnerHandle {
+  /** Phase-pill value from the pane's own banner state. */
+  phase: string | undefined;
+  /** The pane's transcript rrId (presentation lineage; D10 applies). */
+  rrId: string | undefined;
+  streaming: boolean;
+  /** Last agent-message text of THIS pane's transcript. */
+  lastAgentText: string | undefined;
+  /** Reload-restored panes project cached provenance (D10). */
+  restored: boolean;
+  /** #358 §3: pane-close abandonment (same gate as the pagehide path). */
+  abandon: () => void;
+}
+
+export function PaneChatOwnerHost({ paneId, history, active, onHandle, children }: {
+  paneId: string;
+  history: ChatOwnerHistory | undefined;
+  active: boolean;
+  onHandle: (paneId: string, handle: PaneOwnerHandle) => void;
+  children: ReactNode;
+}) {
+  const [session] = useState(() => createPageChatSession(undefined, history?.conversationId ? { conversationId: history.conversationId } : undefined));
+  const owner = useChatOwner(session, history);
+  // Per-effect-cycle epoch (D5), same discipline as ScopedChatOwnerProvider:
+  // StrictMode's simulated cleanup closes the store; the replayed effect
+  // reopens it. Production unmount closes it.
+  const store = history?.store;
+  useEffect(() => {
+    store?.reopen();
+    return () => store?.close();
+  }, [store]);
+  const lastAgentText = owner.messages.findLast((m) => m.role === "agent")?.text;
+  const restored = owner.restoredReadOnly;
+  useEffect(() => {
+    onHandle(paneId, {
+      phase: owner.bannerPhase,
+      rrId: owner.rrId,
+      streaming: owner.isStreaming,
+      lastAgentText,
+      restored,
+      abandon: owner.abandonActiveInvestigation,
+    });
+  }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, owner.abandonActiveInvestigation, onHandle]);
+  if (!active) return null;
   return <ChatOwnerContext.Provider value={owner}>{children}</ChatOwnerContext.Provider>;
 }
 
