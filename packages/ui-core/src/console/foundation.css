@@ -1,3 +1,9 @@
+/* #271 review (F1): the crash fallback styles moved to styles/error-boundary.css
+ * so the public styles entry can reach them. This import keeps the documented
+ * shell entry (@kubernaut/ui-core/styles/console-foundation.css) serving them
+ * too — a host following docs/design/console gets the styled fallback. */
+@import "../styles/error-boundary.css";
+
 .kn-foundation {
   --kn-canvas: #F4F7FB; --kn-surface: #FFFFFF; --kn-text: #172B3A; --kn-muted: #526575;
   --kn-edge: #D9E2EE; --kn-primary: #087F8C; --kn-link: #06636D; --kn-tint: #E4F7F7; --kn-focus: #245DD8;
@@ -34,60 +40,6 @@
 .kn-investigation-fixture dt { font-weight: 700; }
 .kn-foundation :focus-visible { outline: 2px solid var(--kn-focus); outline-offset: 2px; }
 
-/* #271 review: unscoped so the boundary also styles itself when it wraps
- * the foundation subtree (standalone App.tsx mounts ErrorBoundary AROUND
- * the shell — the crash fallback renders with no .kn-foundation ancestor,
- * where the old PF EmptyState styled itself via the global base.css).
- * Light values are the defaults; the media block restores dark-canvas
- * readability outside the shell, and .kn-foundation data-theme overrides
- * below keep the shell's explicit theme winning over the OS preference. */
-.kn-error-boundary {
-  --knb-text: var(--kn-text, #172B3A);
-  --knb-muted: var(--kn-muted, #526575);
-  --knb-link: var(--kn-link, #06636D);
-  --knb-surface: var(--kn-surface, #FFFFFF);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: .5rem;
-  padding: 2rem 1.5rem;
-  text-align: center;
-  color: var(--knb-text);
-}
-@media (prefers-color-scheme: dark) {
-  .kn-error-boundary {
-    --knb-text: #E8F0F9;
-    --knb-muted: #A5B5CA;
-    --knb-link: #79E1DB;
-    --knb-surface: #182334;
-  }
-}
-.kn-error-boundary__icon { color: var(--knb-link); width: 2rem; height: 2rem; }
-.kn-error-boundary h2 { margin: 0; font-size: 1.15rem; color: var(--knb-text); }
-.kn-error-boundary p { margin: 0; color: var(--knb-muted); max-width: 48rem; overflow-wrap: anywhere; }
-.kn-error-boundary__retry {
-  font: inherit;
-  min-height: 44px;
-  padding: 0 1rem;
-  border-radius: 5px;
-  border: 1px solid var(--knb-link);
-  color: var(--knb-surface);
-  background: var(--knb-link);
-  cursor: pointer;
-}
-.kn-foundation[data-theme="dark"] .kn-error-boundary {
-  --knb-text: #E8F0F9;
-  --knb-muted: #A5B5CA;
-  --knb-link: #79E1DB;
-  --knb-surface: #182334;
-}
-.kn-foundation[data-theme="light"] .kn-error-boundary {
-  --knb-text: #172B3A;
-  --knb-muted: #526575;
-  --knb-link: #06636D;
-  --knb-surface: #FFFFFF;
-}
 /* #175 dark-theme contrast qualification: controls without component-level
    color rules fall back to UA/PatternFly light palettes (blue links, black
    button text on gray chrome) and become unreadable on the paired dark
