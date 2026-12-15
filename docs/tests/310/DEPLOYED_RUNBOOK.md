@@ -224,11 +224,15 @@ file:
    sends/cancels; the presenter swap is render-only.
 3. **Distinct honest line**: another case's live transcript shows the
    distinct bound-to-another-case line, never the presenter. The other
-   case's conversation must stay mounted: use SPA navigation only and
-   send the second investigation from the workspace page's own chat
-   input — a full reload of a completed RR mounts a fresh empty
-   conversation and renders the generic honest note (also fail-closed;
-   not a defect — see the evidence §3 method note).
+   case's conversation must stay mounted: use SPA navigation only — the
+   recorded run sent the second investigation from the workspace page's
+   own chat input while its conversation was mounted; in a fresh session
+   the fallback chat slot is hidden outside `/chat`, so the template
+   below starts each investigation from `/chat` instead and keeps the
+   new conversation mounted through the cross-case navigation. A full
+   reload of a completed RR mounts a fresh empty conversation and
+   renders the generic honest note (also fail-closed; not a defect —
+   see the evidence §3 method note).
 4. **Reload pre-check**: same-principal reload keeps the session and
    re-presents (the owner's manual pass is the claimable evidence).
    Performed separately, after the SPA-scoped checks above.
@@ -313,12 +317,16 @@ test("deployed flip focused check", async ({ page }) => {
   const rrId = matchCase(process.env.FLIP_CHECK_CASE_A!).id;
   const otherRrId = matchCase(process.env.FLIP_CHECK_CASE_B!).id;
 
-  // 3. Flip, case A: SPA to A's workspace and start A's investigation from
-  //    the workspace page's own chat input (deliberate /a2a/invoke #1);
-  //    the presenter must replace the honest note once the case is live.
-  await spaGoto(page, `/investigations/workspace/${rrId}`);
+  // 3. Flip, case A: start A's investigation from the chat surface
+  //    (the fallback chat slot is hidden outside /chat — before the case
+  //    is live, the workspace shows the honest note and no input);
+  //    deliberate /a2a/invoke #1. Then SPA to A's workspace: the
+  //    presenter must replace the honest note once the case is live.
+  await spaGoto(page, "/chat");
+  await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
   await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_A);
   await page.locator("button[aria-label='Send message']").click();
+  await spaGoto(page, `/investigations/workspace/${rrId}`);
   await expect(
     page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
   ).toBeVisible({ timeout: 180_000 });   // mock-llm investigation latency
@@ -354,12 +362,20 @@ test("deployed flip focused check", async ({ page }) => {
     page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
   ).toBeVisible();
 
-  // 6. Flip, case B: SPA to B's workspace (A's conversation stays mounted)
-  //    and start B's investigation from B's own chat input (deliberate
-  //    /a2a/invoke #2); B's live conversation must present in ITS workspace.
-  await spaGoto(page, `/investigations/workspace/${otherRrId}`);
+  // 6. Flip, case B: start a NEW conversation from /chat (after the
+  //    reload, A's conversation is mounted again — the fallback chat
+  //    slot is hidden outside /chat, so B's workspace has no fillable
+  //    input). Click "New conversation" first so the send starts a
+  //    fresh conversation instead of appending to A's; deliberate
+  //    /a2a/invoke #2. Then SPA to B's workspace, keeping B's
+  //    conversation mounted: B's live conversation must present in ITS
+  //    workspace.
+  await spaGoto(page, "/chat");
+  await page.locator("button[aria-label='New conversation']").click();
+  await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
   await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_B);
   await page.locator("button[aria-label='Send message']").click();
+  await spaGoto(page, `/investigations/workspace/${otherRrId}`);
   await expect(
     page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
   ).toBeVisible({ timeout: 180_000 });
