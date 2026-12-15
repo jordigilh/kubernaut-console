@@ -135,20 +135,25 @@ def strip_source_comments(text):
     """Remove comments so a commented-out className never counts as a
     mount. Block comments (/* ... */, including JSX {/* ... */} and TS
     doc comments) go first so a // inside a block comment cannot eat
-    its closing */; then line comments, stripped only when the // is
-    not preceded by :, a word char, or a quote (protocol and
-    protocol-relative URLs stay intact). Assumptions, all fail-loud
-    (a swallowed mount reads as "not mounted", never a silent green):
-    a string literal containing /* pairs with a later */; a line
-    comment containing /* pairs with a later */; a string containing
-    a bare // after whitespace loses the rest of its line (template
-    literals are protected by the backtick guard); a regex literal
-    containing // (preceded by a backslash) loses the rest of
-    its line. An unterminated /* is left in place -- built source is
-    valid TSX, so it cannot occur.
+    its closing */; then line comments, stripped whenever // is not
+    preceded by : or a quote (protocol and protocol-relative URLs, and
+    template literals starting with //, stay intact) -- there is no //
+    operator outside literals, so an inline comment after code, e.g.
+    `1// <div className="kn-x" />`, is stripped like any other.
+    Assumptions, all fail-loud (a swallowed mount reads as "not
+    mounted", never a silent green): a string literal containing /*
+    pairs with a later */; a line comment containing /* pairs with a
+    later */; a string containing a bare // that does not directly
+    follow : or a quote loses the rest of its line; a regex literal
+    containing // loses the rest of its line; JSX text containing //
+    (literal text, not a comment) likewise loses the rest of its line;
+    a line comment glued to
+    a closing */ (`1/* c *// <div ...>`) keeps one slash and is not
+    stripped -- assumed absent. An unterminated /* is left in place --
+    built source is valid TSX, so it cannot occur.
     """
     text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
-    return re.sub(r'(?<![:\w"\'`])//[^\n]*', '', text)
+    return re.sub(r'(?<![:"\'`])//[^\n]*', '', text)
 
 CLASSNAME_ATTR_RE = re.compile(
     r'(?<![\w.-])className\s*=\s*(?:'

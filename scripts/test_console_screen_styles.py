@@ -208,20 +208,38 @@ class HookContractTests(unittest.TestCase):
         self.assertFalse(CHECK.mounted("kn-x", {"c.tsx": '<div className={"kn-x" && /* c */ "kn-y"}>'}))
 
     def test_documented_loss_assumptions_fail_loud(self) -> None:
-        """strip_source_comments documents three fail-loud loss assumptions;
+        """strip_source_comments documents its fail-loud loss assumptions;
         pin them so a future guard tweak cannot silently flip a loss into
         a green: a string containing /* swallows to a later */, a line
-        comment containing /* swallows to a later */, and a template
-        containing a bare // loses the rest of its line."""
+        comment containing /* swallows to a later */, a template starting
+        with // is protected, and a string containing a bare // that does
+        not directly follow : or a quote loses the rest of its line."""
         # String containing /* eats the real mount up to the next */.
         self.assertFalse(CHECK.mounted("kn-x", {"a.tsx": 'const s = "a /* b";\n<div className="kn-x">\n/* end */'}))
         # Line comment containing /* eats the real mount up to the next */.
         self.assertFalse(CHECK.mounted("kn-x", {"b.tsx": '// note /* below\n<div className="kn-x">\n/* end */'}))
-        # A template containing a bare // is protected by the backtick
-        # guard, so a real mount later in the file survives.
-        self.assertTrue(CHECK.mounted("kn-x", {"c.tsx": 'const t = `a // b`;\n<div className="kn-x">'}))
-        # ...but a double-quoted string containing // still loses its tail.
+        # A template starting with // is protected by the backtick guard.
+        self.assertTrue(CHECK.mounted("kn-x", {"c.tsx": 'const t = `// b`;\n<div className="kn-x">'}))
+        # A double-quoted string containing // still loses its tail.
         self.assertFalse(CHECK.mounted("kn-x", {"d.tsx": 'const s = "a // b"; <div className="kn-x">'}))
+        # A word-adjacent // inside a string loses its tail too (the new
+        # guard strips any // not directly after : or a quote).
+        self.assertFalse(CHECK.mounted("kn-x", {"e.tsx": 'const s = "a//b"; <div className="kn-x">'}))
+
+    def test_inline_comment_after_code_does_not_mount(self) -> None:
+        """CodeRabbit 4936781037: `1// <div className="kn-x" />` is a line
+        comment (no // operator exists outside literals), so the
+        commented-out attribute must not count, while real mounts on
+        later lines still do. URL strings stay intact."""
+        sources = {
+            "a.tsx": 'const value = 1// <div className="kn-x" />\nconst real = <div className="kn-real" />;',
+            "b.tsx": 'const u = "https://example.com";\n<div className="kn-real2">y</div>',
+            "c.tsx": "const p = '//example.com/x';\n<div className=\"kn-real3\">z</div>",
+            "d.tsx": "const t = `//example.com`;\n<div className=\"kn-real4\">w</div>",
+        }
+        self.assertFalse(CHECK.mounted("kn-x", sources))
+        for hook in ("kn-real", "kn-real2", "kn-real3", "kn-real4"):
+            self.assertTrue(CHECK.mounted(hook, sources), hook)
 
     def test_shipped_token_with_non_integer_pending_entry_fails(self) -> None:
         """Fresh-eyes finding: the pending int check must run for tokens
