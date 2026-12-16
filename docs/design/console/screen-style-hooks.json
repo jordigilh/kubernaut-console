@@ -28,7 +28,6 @@
   },
   "shared": ["kn-console-screen"],
   "pending": {
-    "overview": 353,
     "investigations.list": 354,
     "investigations.case": 354,
     "investigations.workspace": 354,
