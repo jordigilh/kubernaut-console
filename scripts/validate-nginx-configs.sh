@@ -39,24 +39,32 @@ work="$(mktemp -d "${root}/.nginx-validate.XXXXXX")"
 container=""
 
 cleanup() {
+    local rc=0
     if [ -n "$container" ]; then
-        "$engine" rm --force "$container" >/dev/null 2>&1 || true
-        container=""
+        "$engine" rm --force "$container" >/dev/null 2>&1 \
+            || { echo "::error::could not remove container ${container}; stop it manually" >&2; rc=1; }
     fi
     rm -rf "$work"
+    return "$rc"
 }
-trap cleanup EXIT
+trap 'cleanup || exit 1' EXIT
 
 # stop_container removes only the running pass container (the work dir must
-# survive between passes; the EXIT trap owns its removal).
+# survive between passes; the EXIT trap owns its removal). On a removal
+# failure the container ID is kept — both for the EXIT trap to retry and so
+# the next pass does not silently race a still-running container for the
+# port — and the pass fails.
 stop_container() {
     if [ -n "$container" ]; then
-        "$engine" rm --force "$container" >/dev/null 2>&1 || true
+        if ! "$engine" rm --force "$container" >/dev/null 2>&1; then
+            echo "::error::failed to remove container ${container}" >&2
+            fail=1
+            return 1
+        fi
         container=""
     fi
 }
 
-port=18080
 fail=0
 
 # Minimal replacement main config: same include points as the base image
@@ -89,7 +97,8 @@ printf 'window.__KUBERNAUT_CONFIG__ = {};' >"$work/docroot/runtime-config.js"
 assert_headers() {
     local label="$1" base="$2" path="$3" want_cc="$4"
     local headers cc_count cc_value rc=0
-    if ! headers="$(curl -fsS --retry 10 --retry-connrefused --retry-all-errors --retry-delay 1 \
+    # --noproxy: an ambient http_proxy must never intercept the loopback probe.
+    if ! headers="$(curl -fsS --noproxy 127.0.0.1 --retry 10 --retry-connrefused --retry-all-errors --retry-delay 1 \
         --retry-max-time 30 -o /dev/null -D - "${base}${path}")"; then
         echo "::error::${label}: GET ${path} failed" >&2
         fail=1
@@ -120,18 +129,27 @@ assert_headers() {
 
 # run_pass <label> <upstream_host> <docroot_mount>
 # The config under test is expected pre-staged under "$work/<label>/nginx.d".
+# No --rm: a container whose nginx dies on a config error must survive until
+# the log dump below, and cleanup/stop_container own removal either way. The
+# mounts carry Z so SELinux-enforcing hosts relabel the generated scratch
+# files (podman); on non-SELinux hosts (CI docker, macOS podman) the flag is
+# inert. The published port is engine-assigned (fixed ports collide with
+# other tooling, e.g. the live-lane diagnostics port-forward).
 run_pass() {
     local label="$1" upstream="$2" docroot="$3"
     shift 3
     local dir="$work/$label"
     mkdir -p "$dir/nginx.d"
-    container="$("$engine" run --rm --detach \
+    container="$("$engine" run --detach \
         --add-host "${upstream}:127.0.0.1" \
-        --publish "127.0.0.1:${port}:8080" \
-        -v "$work/nginx-main.conf:/etc/nginx/nginx.conf:ro" \
-        -v "$dir/nginx.d:/opt/app-root/etc/nginx.d:ro" \
-        -v "$work/docroot:${docroot}:ro" \
+        --publish 127.0.0.1::8080 \
+        -v "$work/nginx-main.conf:/etc/nginx/nginx.conf:ro,Z" \
+        -v "$dir/nginx.d:/opt/app-root/etc/nginx.d:ro,Z" \
+        -v "$work/docroot:${docroot}:ro,Z" \
         "$image" nginx -g "daemon off;")"
+    local address port
+    address="$("$engine" port "$container" 8080/tcp)"
+    port="${address##*:}"
     local base="http://127.0.0.1:${port}"
     local pass_ok=0
     assert_headers "$label" "$base" "/" "no-cache, must-revalidate" || pass_ok=1
@@ -142,7 +160,7 @@ run_pass() {
         # failures — the container is otherwise removed silently.
         "$engine" logs "$container" 2>&1 | sed "s/^/${label}: /" >&2 || true
     fi
-    stop_container
+    stop_container || pass_ok=1
     if [ "$pass_ok" -eq 0 ]; then
         echo "${label}: security headers verified on / , asset and /healthz"
     fi
@@ -190,9 +208,18 @@ grep -q '^server {' "$kind_conf" \
 run_pass kind apifrontend-service.kubernaut-system.svc /usr/share/nginx/html
 
 # --- Parity: security-header lines identical across all copies -------------
+# Two checks per header:
+#   1. value parity — every occurrence is byte-identical across copies;
+#   2. scope parity — each copy declares the header the same number of times
+#      (server level + every add_header-owning location), so a declaration
+#      dropped from one scope in one copy is drift even when the remaining
+#      occurrences are identical and the passes still see the header
+#      re-declared in the probed locations.
 # Cache-Control is excluded: its two per-location values (asset immutable /
-# SPA no-cache) are asserted per-path by the passes above; every other
-# security header must appear byte-identical everywhere it occurs.
+# SPA no-cache) are asserted per-path by the passes above.
+count_occurrences() { # <file> <header-prefix>
+    grep -c "^[[:space:]]*$2" "$1" || true
+}
 extracted_kind="$work/kind/nginx.d/console-kind.conf"
 for header in \
     'add_header Content-Security-Policy ' \
@@ -207,10 +234,18 @@ for header in \
           sed 's/^[[:space:]]*//' "$extracted_kind"
         } | grep "^$header" | sort -u
     )"
-    count="$(printf '%s\n' "$values" | grep -c . || true)"
-    if [ "$count" -ne 1 ]; then
-        echo "::error::security-header drift for '${header}...' — ${count} distinct values across copies:" >&2
+    distinct="$(printf '%s\n' "$values" | grep -c . || true)"
+    if [ "$distinct" -ne 1 ]; then
+        echo "::error::security-header drift for '${header}...' — ${distinct} distinct values across copies:" >&2
         printf '%s\n' "$values" | sed 's/^/    /' >&2
+        fail=1
+        continue
+    fi
+    server_n="$(count_occurrences "$root/deploy/nginx-server.conf" "$header")"
+    standalone_n="$(count_occurrences "$root/deploy/nginx.conf" "$header")"
+    kind_n="$(count_occurrences "$extracted_kind" "$header")"
+    if [ "$server_n" -ne "$standalone_n" ] || [ "$server_n" -ne "$kind_n" ] || [ "$server_n" -eq 0 ]; then
+        echo "::error::security-header scope drift for '${header}...' — occurrences differ: operator-mirror=${server_n} standalone=${standalone_n} kind=${kind_n}" >&2
         fail=1
     fi
 done
