@@ -69,19 +69,25 @@ COPY --from=build /build/packages/standalone/dist /opt/app-root/src
 # shipped image stays stock.
 COPY deploy/nginx-http.conf /opt/app-root/etc/nginx.d/console-probe-http.conf
 COPY deploy/nginx-server.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
-RUN chmod 0644 /opt/app-root/etc/nginx.d/console-probe-http.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
+# nginx resolves static proxy_pass hosts at config load and refuses to
+# start when the host cannot be resolved — and BuildKit mounts /etc/hosts
+# read-only in RUN steps, so the upstream cannot be stubbed there (that
+# variant works under podman but fails under docker/BuildKit). Rewrite only
+# the proxy_pass target to a loopback literal; nothing is listening there,
+# which is fine — the probe never requests the proxied paths. The locations
+# under test (/, hashed assets, /healthz) are byte-untouched. The CI
+# nginx-config job validates the same file with the real upstream name via
+# docker's --add-host, which RUN steps cannot use.
+RUN sed -i 's/apifrontend\.kubernaut-system\.svc:8443/127.0.0.1:8443/g' /opt/app-root/etc/nginx.default.d/console-probe-server.conf \
+    && chmod 0644 /opt/app-root/etc/nginx.d/console-probe-http.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
 
-# The probe runs nginx as root only because it must append the API Frontend
-# upstream to /etc/hosts — nginx resolves static proxy_pass hosts at config
-# load and refuses to start otherwise (each RUN gets a fresh container, so
-# the entry does not persist). The startup-as-USER-1001 behavior is already
-# guarded by the probe above. Serve the real built dist and assert that the
-# SPA shell, a hashed asset and /healthz all carry CSP and nosniff, and that
-# the asset additionally carries the immutable Cache-Control. This fails the
-# build if a location's own add_header ever cancels the inherited
-# server-level security headers again (#362).
-RUN sh -c 'echo "127.0.0.1 apifrontend.kubernaut-system.svc" >> /etc/hosts; \
-    nginx -g "daemon off;" 2>&1 & pid=$!; \
+# Serve the real built dist exactly as the runtime does (USER 1001, daemon
+# off) and assert that the SPA shell, a hashed asset and /healthz all carry
+# the full six-header security set, and that the asset carries exactly one
+# Cache-Control. This fails the build if a location's own add_header ever
+# cancels the inherited server-level security headers again (#362).
+USER 1001
+RUN sh -c 'nginx -g "daemon off;" 2>&1 & pid=$!; \
     fail=0; \
     asset_file="$(ls /opt/app-root/src/assets/*.css 2>/dev/null | head -n1)"; \
     if [ -z "$asset_file" ]; then echo "probe: no hashed css asset found in dist/assets"; fail=1; \
@@ -105,23 +111,12 @@ RUN sh -c 'echo "127.0.0.1 apifrontend.kubernaut-system.svc" >> /etc/hosts; \
     [ "$fail" -eq 0 ] && echo "probe: security headers verified on / , asset and /healthz" || exit 1'
 # Strip the probe config so the shipped image filesystem is stock: cluster
 # installs mount the operator-rendered ConfigMap, and the leftover files
-# would collide with it (duplicate locations) or, for standalone runs,
-# change nothing the base image does not already do. (The probe confs stay
-# present in the intermediate build layers — they are public repo files, so
-# there is nothing to scrub; only the final filesystem matters to the
-# operator mount and the runtime user.)
-# The probe's root-run nginx also re-created /run/nginx.pid and may have
-# written root-owned files under the runtime-writable paths; restore the
-# 1001:0 ownership the container needs to start as USER 1001 (same pattern
-# as the base-image fixup above — without it the image exits at startup
-# with nginx [emerg] open() "/run/nginx.pid" failed (13)).
-RUN rm -f /opt/app-root/etc/nginx.d/console-probe-http.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf \
-    && rm -f /run/nginx.pid \
-    && touch /run/nginx.pid \
-    && chown 1001:0 /run/nginx.pid \
-    && chmod g=u /run/nginx.pid \
-    && chown -R 1001:0 /var/lib/nginx /var/log/nginx \
-    && chmod -R g=u /var/lib/nginx /var/log/nginx
+# would collide with it (duplicate locations). (The probe confs stay present
+# in the intermediate build layers — they are public repo files, so there is
+# nothing to scrub; only the final filesystem matters to the operator mount
+# and the runtime user.)
+USER 0
+RUN rm -f /opt/app-root/etc/nginx.d/console-probe-http.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
 
 USER 1001
 EXPOSE 8080
