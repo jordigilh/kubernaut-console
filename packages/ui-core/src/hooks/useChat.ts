@@ -306,6 +306,13 @@ export interface ChatHistoryIntegration {
    * the same degradation it shows for a storage denial, never silently.
    */
   onDegraded?: () => void;
+  /**
+   * Round 15 A2 (review 6374708954): a destructive op was skipped because
+   * a fresh PEER claim holds the drawer — the local action proceeded; this
+   * surfaces the peer-kept notice (distinct from onDegraded: no storage
+   * problem exists).
+   */
+  onPeerKept?: () => void;
 }
 
 /**
@@ -420,7 +427,9 @@ function rekeyStoreAfterRotation(
         // the honest bound when persistence is off; the server stays the
         // source of truth for cancellation state.
         if (mode === "explicit" && !store.isClosed()) {
-          store.clearConversationSnapshot();
+          // Round 15 A2: a `skipped` result (fresh peer claim) routes the
+          // peer-kept notice instead of the storage message.
+          if (store.clearConversationSnapshot() === "skipped") history.onPeerKept?.();
         }
         if (mode === "automatic" && !store.isClosed()) {
           // Round 10 (r4949584084): the CURRENT key IS the retained drawer
@@ -439,7 +448,7 @@ function rekeyStoreAfterRotation(
     if (rekeyEpochRef.current !== rotationEpoch) return;
     // Same mode-scoped failure contract as the null-derivation branch.
     if (mode === "explicit" && !store.isClosed()) {
-      store.clearConversationSnapshot();
+      if (store.clearConversationSnapshot() === "skipped") history.onPeerKept?.();
     }
     if (mode === "automatic" && !store.isClosed()) {
       // Round 11 (r4949800749): retain the KEY without reading the raw —
@@ -1371,7 +1380,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // #167: "New conversation" abandons the persisted snapshot too. A
     // failed deletion must not report a successful reset — the snapshot
     // would resurrect on reload.
-    if (history && history.store.clearConversationSnapshot() === false) {
+    // Round 15 A2 (review 6374708954): tri-state. `skipped` = a fresh peer
+    // claim kept the drawer — the LOCAL reset proceeds (fresh transcript
+    // and context) with the peer-kept notice; only `failed` aborts.
+    const discard = history?.store.clearConversationSnapshot();
+    if (discard === "failed") {
       // Review round-2 finding 3: a denied snapshot removal must surface,
       // not vanish — the local transcript is already wiped but the drawer
       // stays at rest (it would restore on reload), so the operator is
@@ -1379,6 +1392,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // its own distinct message.)
       setError("Unable to clear conversation history from this browser. Retry clearing history.");
       return false;
+    }
+    if (discard === "skipped") {
+      // Round 15 A2: the peer-kept notice, NOT the storage-degradation one.
+      history.onPeerKept?.();
     }
     contextIdRef.current = session.clearConversation();
     if (!contextIdRef.current) {

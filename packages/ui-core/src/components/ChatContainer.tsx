@@ -105,9 +105,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // the same historyDegraded banner as a storage denial, never silently.
   const [rekeyDegraded, setRekeyDegraded] = useState(false);
   const onRekeyDegraded = useCallback(() => setRekeyDegraded(true), []);
+  const [peerKept, setPeerKept] = useState(false);
+  const onPeerKept = useCallback(() => setPeerKept(true), []);
   const integration = useMemo(
-    () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded } : undefined),
-    [history, getDraft, onRekeyDegraded],
+    () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept } : undefined),
+    [history, getDraft, onRekeyDegraded, onPeerKept],
   );
   const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
@@ -1251,7 +1253,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: (history?.degraded ?? false) || rekeyDegraded,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: (history?.degraded ?? false) || rekeyDegraded, peerKept,
     pendingWorkflowSelection,
     restoredAbandonmentCancelled,
     // #358: pane-close abandonment seam (dock close path).
@@ -1538,7 +1540,7 @@ export function ChatPresenter() {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, restoredAbandonmentCancelled, workflowSelectBlocked,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
   useLayoutEffect(() => {
@@ -1750,6 +1752,18 @@ export function ChatPresenter() {
           <div className="kn-approval-denied-card">
             <strong>History storage unavailable</strong>
             <p>This browser is not persisting conversation history. It will not survive a reload.</p>
+          </div>
+        </div>
+      )}
+      {/* Round 15 A2 (review 6374708954): a destructive op was skipped
+       * because another tab holds this conversation — the local action
+       * proceeded; the drawer was kept. Distinct from the degraded banner:
+       * storage is healthy. */}
+      {peerKept && (
+        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+          <div className="kn-approval-denied-card">
+            <strong>Kept for another tab</strong>
+            <p>This conversation is open in another tab, so it was kept in browser storage instead of being discarded here.</p>
           </div>
         </div>
       )}

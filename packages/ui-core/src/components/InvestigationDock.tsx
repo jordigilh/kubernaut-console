@@ -406,8 +406,18 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     handles[paneId]?.abandon();
     const descriptor = dockStateRef.current.descriptors.find((d) => d.paneId === paneId);
     if (descriptor?.history.store) {
-      const discarded = descriptor.history.store.clearAndFenceCurrent();
-      if (!discarded) setDegradedNotice("Unable to discard this conversation from browser storage. It may reappear on reload.");
+      // Round 15 A2 (review 6374708954): tri-state discard with the
+      // ownership lease. `skipped` = a fresh PEER claim (or unreadable
+      // claims — fail-safe for the peer's work) kept the drawer: nothing
+      // was deleted or fenced, and the operator is told why. `failed`
+      // keeps the existing degraded notice — a denied close with no peer
+      // must not claim one.
+      const result = descriptor.history.store.clearAndFenceCurrent();
+      if (result === "skipped") {
+        setDegradedNotice("Closed locally — kept in browser storage because another tab has this conversation open.");
+      } else if (result === "failed") {
+        setDegradedNotice("Unable to discard this conversation from browser storage. It may reappear on reload.");
+      }
     }
     // Focus succession (review round-2 finding 5d + round 3): the pane the
     // registry will activate next becomes the roving target once the strip
@@ -511,6 +521,19 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
       return next;
     });
   }, [handles, staleSinceMinimize]);
+
+  // Round 15 A2 (review 6374708954): heartbeat — while any pane is open,
+  // refresh this tab's ownership claims every 45s so an idle-open peer
+  // (no recent saves) still reads as live to another tab's destructive
+  // close. Background-tab timer throttling (≥60s) still lands inside the
+  // 90s lease window; the interval stops when no panes remain.
+  useEffect(() => {
+    if (descriptors.length === 0) return;
+    const refresh = () => { for (const d of descriptors) d.history.store?.refreshOwnClaim(); };
+    refresh();
+    const timer = window.setInterval(refresh, 45_000);
+    return () => window.clearInterval(timer);
+  }, [descriptors]);
 
   return (
     <InvestigationDockContext.Provider value={{ openNewPane, blockedMessage, setBlockedMessage }}>

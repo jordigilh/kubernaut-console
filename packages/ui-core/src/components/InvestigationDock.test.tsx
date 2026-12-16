@@ -482,6 +482,27 @@ it("IT-CONSOLE-DOCK-005: closing a pane discards its conversation and drawer; no
   second.unmount();
 });
 
+// Round 15 A2 (review 6374708954): pane close maps the store's tri-state —
+// a fresh PEER claim keeps the drawer and surfaces the peer-kept notice
+// (probe 14: pre-check/store-gate race and notice correctness). Control
+// objective: OWASP ASVS V5.1.
+it("IT-CONSOLE-DOCK-022: closing a pane another tab owns keeps the drawer and explains why", async () => {
+  const drawerKey = await seedDrawer();
+  renderDock();
+  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+  // A fresh peer claim from a different browsing tab.
+  localStorage.setItem("kubernaut-console-history-owners-v1", JSON.stringify({
+    [drawerKey]: { tabId: "peer-tab-id", at: Date.now() },
+  }));
+  fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
+  await waitFor(() => {
+    expect(document.querySelector(".kn-dock-entry")).toBeNull();
+  });
+  // The pane closed locally; the drawer was kept (neither deleted nor fenced).
+  expect(localStorage.getItem(drawerKey)).not.toBeNull();
+  expect(screen.getByText(/kept in browser storage because another tab/i)).toBeInTheDocument();
+});
+
 // ADR-014 §1 (review finding 3): interleaved opens stay atomic — no
 // orphaned descriptors, every entry activatable and closable.
 it("IT-CONSOLE-DOCK-011: two rapid opens both register atomically; both entries activate and close without throwing", async () => {
