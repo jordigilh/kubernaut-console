@@ -242,7 +242,9 @@ describe("KubernautChat auth-session-replaced cleanup under a throwing localStor
     // Best-effort by design: the denied removal left the drawer at rest;
     // the TTL sweep is the backstop.
     expect(original.getItem(keys.snapshot)).not.toBeNull();
-  });
+    // CodeRabbit #360 round 5 (r4938944043): the 5s waitFors need an
+    // enclosing test timeout strictly larger than the default 5s.
+  }, 15000);
 
   it("UT-CONSOLE-167-012: deferred path — the pending-derivation cleanup never rejects when window.localStorage access throws", async () => {
     const keys = await seedOutgoingDrawer();
@@ -275,5 +277,5 @@ describe("KubernautChat auth-session-replaced cleanup under a throwing localStor
       restore();
     }
     expect(original.getItem(keys.snapshot)).not.toBeNull();
-  });
+  }, 15000);
 });

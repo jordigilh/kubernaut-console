@@ -510,21 +510,25 @@ it("IT-CONSOLE-DOCK-011: two rapid opens both register atomically; both entries 
 });
 
 // Review round-2 finding 1 (regression): a pane opened via the FAB INSIDE
-// the async restore window must survive the restore — the restore APPENDS;
-// it must never replace the descriptor list (a replaced list would unmount
-// a live owner without the abandonment dispatch and erase its dock entry).
-// (CodeRabbit #360 round 3: the restore is GATED so the FAB pane provably
-// registers BEFORE the restore commits — otherwise a fast restore followed
-// by the FAB open passes every assertion while a replace-on-restore
-// regression slips through.)
-it("IT-CONSOLE-DOCK-013: a FAB pane opened before the restore resolves survives it — both panes docked", async () => {
+// the async restore window must survive the restore — the restore APPENDS a
+// DISTINCT drawer and must never replace the descriptor list (a replaced
+// list would unmount a live owner without the abandonment dispatch and
+// erase its dock entry). (CodeRabbit #360 round 3: the restore is GATED so
+// the FAB pane provably registers BEFORE the restore commits.) Round 5
+// (r4938944050): the FAB pane's own newer drawer WINS newest-wins discovery,
+// so the discovered key is one an existing descriptor already owns — the
+// restore must SKIP it, keeping ONE owner per drawer (two owners on one
+// snapshot key would overwrite each other's saved state).
+it("IT-CONSOLE-DOCK-013: a FAB pane's own drawer is never double-owned — the restore skips the duplicate, the pane survives", async () => {
   await seedDrawer();
   // Arm the gate BEFORE render: the restore's scope-key derivation parks
   // until released, so the FAB pane provably registers first.
   restoreGate.hold = new Promise<void>((resolve) => { restoreGate.release = resolve; });
   try {
     renderDock();
-    // The FAB renders immediately; the restore is held pending. Open a pane NOW.
+    // The FAB renders immediately; the restore is held pending. Open a pane
+    // WITH a prompt: its draft-only save during the gated window makes its
+    // drawer the NEWEST under the session's segment.
     fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
     fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "racing pane" } });
     fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
@@ -534,21 +538,61 @@ it("IT-CONSOLE-DOCK-013: a FAB pane opened before the restore resolves survives 
     await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i, hidden: true })).toHaveValue("racing pane"));
     expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
 
-    // Release the restore: it must APPEND a second entry, never replace
-    // the registry (the FAB pane's own newer drawer wins newest-wins
-    // discovery — correct ADR-014 §2 semantics; the seeded drawer is older).
+    // Release the restore: discovery selects the FAB pane's OWN drawer —
+    // the duplicate-key skip fires, so still exactly ONE entry and ONE
+    // owner. Nothing was replaced; the unused restored store is closed.
     restoreGate.release!();
+    await act(async () => { await Promise.resolve(); });
     await waitFor(() => {
-      expect(document.querySelectorAll(".kn-dock-entry").length).toBe(2);
+      expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
     }, { timeout: 8000 });
     expect(screen.getAllByRole("textbox", { name: /type your message/i, hidden: true })).toHaveLength(1);
-    // Reactivating the FAB pane preserves its draft — it was never unmounted
-    // and its composer state survived the restore's append.
+    // Reactivating the FAB pane preserves its draft — it was never unmounted.
     const racingEntry = Array.from(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main"))
       .find((el) => (el.textContent ?? "").includes("racing pane"));
     expect(racingEntry).toBeDefined();
     fireEvent.click(racingEntry!);
-    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i, hidden: true })).toHaveValue("racing pane"));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("racing pane"));
+    // The seeded drawer (older, distinct) was never restored: its content
+    // mounts nowhere.
+    expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument();
+  } finally {
+    restoreGate.hold = undefined;
+    restoreGate.release = undefined;
+  }
+}, 20000);
+
+// CodeRabbit #360 round 5 (r4938944050) control: a DISTINCT drawer still
+// APPENDS. An empty-prompt FAB pane persists nothing (SC-28: an empty
+// conversation with no draft is not saved), so discovery finds only the
+// seeded drawer — a key no descriptor owns — and the restore appends a
+// second owner. Distinct conversation identities, not just entry counts.
+it("IT-CONSOLE-DOCK-021: a restore of a DISTINCT drawer still appends a second owner", async () => {
+  await seedDrawer();
+  restoreGate.hold = new Promise<void>((resolve) => { restoreGate.release = resolve; });
+  try {
+    renderDock();
+    // Empty prompt: the pane opens but its owner persists NOTHING — the
+    // seeded drawer remains the session's only saved one.
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getAllByRole("textbox", { name: /type your message/i, hidden: true })).toHaveLength(1));
+    expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
+
+    // Release the restore: the SEEDED drawer (distinct key) appends.
+    restoreGate.release!();
+    await waitFor(() => {
+      expect(document.querySelectorAll(".kn-dock-entry").length).toBe(2);
+    }, { timeout: 8000 });
+    // Distinct identities: the restored entry carries the seeded
+    // conversation's rr id and content (the entry title projects the
+    // transcript's rrId, D10); the empty FAB pane keeps its own.
+    const restoredEntry = Array.from(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main"))
+      .find((el) => (el.textContent ?? "").includes("fixture/rr-dock-1"));
+    expect(restoredEntry).toBeDefined();
+    fireEvent.click(restoredEntry!);
+    await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+    expect(screen.getAllByRole("textbox", { name: /type your message/i, hidden: true })).toHaveLength(1);
   } finally {
     restoreGate.hold = undefined;
     restoreGate.release = undefined;
@@ -737,7 +781,9 @@ it("IT-CONSOLE-DOCK-019: closing one of several minimized panes keeps focus on a
     const remainingMain = document.querySelector<HTMLElement>(".kn-dock-entry-main");
     expect(document.activeElement).toBe(remainingMain);
     expect(document.activeElement).not.toBe(document.body);
-  });
+    // CodeRabbit #360 round 5 (r4938944043 sibling sweep): the open()
+    // helper's 5s waitFors need an enclosing timeout strictly larger.
+  }, 20000);
 });
 
 // CodeRabbit #360 round 3 (r4938697289): two opens batched in ONE host
@@ -784,4 +830,6 @@ it("IT-CONSOLE-DOCK-020: two opens batched in one host event mark BOTH implicitl
   await waitFor(() => expect(snippets()[0].getAttribute("data-provenance")).toBe("cached"));
   fireEvent.click(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main")[1]);
   await waitFor(() => expect(snippets()[1].getAttribute("data-provenance")).toBe("cached"));
-});
+  // CodeRabbit #360 round 5 (r4938944043): same loaded-suite timeout as the
+  // DOCK-012/013/018 siblings.
+}, 20000);

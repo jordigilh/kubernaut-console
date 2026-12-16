@@ -376,31 +376,44 @@ export function hasChatHistoryTombstone(storage: ChatHistoryStorage, hash: strin
  * they cannot READ as present. `hasChatHistoryTombstone` is advisory (a
  * denied read parses as "no fence"), which would let a drawer whose fence
  * was written by another tab (or whose fence list is unreadable) restore,
- * resurrecting a discarded conversation. A DENIED tombstone read returns
- * true here; absent or malformed content stays lenient (tampered entries
- * are ignored, matching every other reader).
+ * resurrecting a discarded conversation. Absent or malformed content stays
+ * lenient (tampered entries are ignored, matching every other reader).
  */
-export function isChatHistoryFenced(storage: ChatHistoryStorage, hash: string): boolean {
+export type FenceReadState = "unfenced" | "fenced" | "unreadable";
+
+/**
+ * Round 5 (r4938944064): the tri-state read behind the boolean — the store
+ * sites need to DISTINGUISH an unreadable fence (fail closed AND notify via
+ * degrade(): persistence is unavailable, never silently) from a real
+ * tombstone (fail closed silently — an intentional discard is not
+ * degradation). Malformed content stays lenient/unfenced.
+ */
+function readFenceState(storage: ChatHistoryStorage, hash: string): FenceReadState {
   let raw: string | null;
   try {
     raw = storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY);
   } catch {
-    return true; // unreadable fence: fail closed
+    return "unreadable";
   }
-  if (!raw) return false;
+  if (!raw) return "unfenced";
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return false;
+    if (!Array.isArray(parsed)) return "unfenced";
     return parsed.some(
       (e): e is TombstoneEntry =>
         !!e && typeof e === "object" &&
         typeof (e as TombstoneEntry).hash === "string" &&
         typeof (e as TombstoneEntry).at === "number" &&
         (e as TombstoneEntry).hash === hash,
-    );
+    ) ? "fenced" : "unfenced";
   } catch {
-    return false; // malformed content: advisory, same as readTombstones
+    return "unfenced"; // malformed content: advisory, same as readTombstones
   }
+}
+
+/** Boolean projection for fail-closed callers that do not notify (discovery). */
+export function isChatHistoryFenced(storage: ChatHistoryStorage, hash: string): boolean {
+  return readFenceState(storage, hash) !== "unfenced";
 }
 
 /** Scope-matched clear on fresh verified owner activation (D8). */
@@ -687,11 +700,26 @@ export function removeSessionDrawers(storage: ChatHistoryStorage, drawerPrefix: 
   }
 }
 
-/** Fences every drawer under a session's segment (sweep-retry path). */
+/**
+ * Fences every drawer under a session's segment (sweep-retry path).
+ * Fresh-eyes round 5: the enumeration is guarded like its twin
+ * removeSessionDrawers — a storage ACCESS exception mid-loop never throws
+ * (best-effort; the TTL sweep covers), instead of escalating to the
+ * auth-error retry gate.
+ */
 export function fenceSessionDrawers(storage: ChatHistoryStorage, drawerPrefix: string, now: number = Date.now()): void {
-  for (let i = 0; i < storage.length; i += 1) {
-    const key = storage.key(i);
-    if (!key || !key.startsWith(drawerPrefix)) continue;
+  const doomed: string[] = [];
+  try {
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(drawerPrefix)) continue;
+      doomed.push(key);
+    }
+  } catch {
+    // Enumeration denied: nothing was fenced, nothing throws.
+    return;
+  }
+  for (const key of doomed) {
     try { addChatHistoryFence(storage, key, now); } catch { /* best-effort */ }
   }
 }
@@ -724,10 +752,14 @@ export interface ChatHistoryStore {
    * currently stored snapshot. Called from the unload handler (after the
    * draft-flush save when that ran first), so it re-reads the store's own storage,
    * refuses when closed or tombstoned, bounds the serialized size, and
-   * refreshes savedAt — the same write discipline as save() (one exception:
-   * a storage-denial or unparsable read returns false WITHOUT degrade(),
-   * because the unload context cannot usefully notify and the next live
-   * save()/load() degrades). Best-effort: returns false without throwing.
+   * refreshes savedAt — the same write discipline as save(). Fence refusals
+   * follow save()'s round-5 semantics: an UNREADABLE fence degrades (the
+   * once-only flag makes the unload-context call harmless and keeps the
+   * next save()/load() refusal consistent), while a real tombstone refuses
+   * silently. A storage-denial or unparsable SNAPSHOT read still returns
+   * false without further degrade (the unload context cannot usefully
+   * notify; the fence check has already degraded). Best-effort: returns
+   * false without throwing.
    */
   recordAbandonmentCancelled(rrId: string): boolean;
   /** False when storage denied the removal (callers must not report a
@@ -783,6 +815,22 @@ export function createChatHistoryStore(options: {
       degradedNotified = true;
       onDegrade?.();
     }
+  };
+
+  /**
+   * CodeRabbit #360 round 5 (r4938944064): the fence check for the store's
+   * decision sites. Fail closed for BOTH a real tombstone and an UNREADABLE
+   * fence — but only unreadability degrades (once-only): a real tombstone is
+   * an intentional discard, not unavailable persistence; an unreadable fence
+   * means persistence is off and the operator must be told, never silently.
+   */
+  const fenceBlocksAndNotifies = (): boolean => {
+    const state = readFenceState(storage, keys.snapshot);
+    if (state === "unreadable") {
+      degrade();
+      return true;
+    }
+    return state === "fenced";
   };
 
   /**
@@ -859,8 +907,10 @@ export function createChatHistoryStore(options: {
     }
     // CodeRabbit #360 round 3 (fence fail-closed): a fence that cannot be
     // READ counts as present — never restore a drawer whose fence state is
-    // unverifiable (another tab may have fenced it after discovery).
-    if (isChatHistoryFenced(storage, keys.snapshot)) return null;
+    // unverifiable (another tab may have fenced it after discovery). Round 5:
+    // an unreadable fence also degrades (once) — the restore refusal is a
+    // persistence-unavailable state the operator must see.
+    if (fenceBlocksAndNotifies()) return null;
     // D7 restore-side rejection runs BEFORE the retention trim: a
     // decision-critical field hidden on an old message (outside the newest
     // 200-message window) still rejects the whole snapshot.
@@ -912,7 +962,10 @@ export function createChatHistoryStore(options: {
     // CodeRabbit #360 round 3 (fence fail-closed): an unreadable fence
     // counts as present — the write is refused (and the store closed,
     // matching the fenced semantics) rather than risking a resurrection.
-    if (isChatHistoryFenced(storage, keys.snapshot)) {
+    // Round 5: an unreadable fence degrades (once) — persistence turning
+    // off must never be silent; a REAL tombstone refuses silently (an
+    // intentional discard is not degradation).
+    if (fenceBlocksAndNotifies()) {
       closed = true;
       return false;
     }
@@ -982,7 +1035,8 @@ export function createChatHistoryStore(options: {
       // If so, remove the write and close so this store can never resurrect
       // a swept scope. Round 3: a fence that cannot be READ fails closed
       // the same way — an unverifiable fence must not keep this write.
-      if (isChatHistoryFenced(storage, keys.snapshot)) {
+      // Round 5: unreadable degrades (once); a real tombstone stays silent.
+      if (fenceBlocksAndNotifies()) {
         try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
         closed = true;
         return false;
@@ -998,8 +1052,11 @@ export function createChatHistoryStore(options: {
     if (closed || !rrId) return false;
     // Fence fail-closed (round 3): same semantics as save() — an unreadable
     // fence is present; the store closes rather than amending a drawer that
-    // another tab may have discarded.
-    if (isChatHistoryFenced(storage, keys.snapshot)) {
+    // another tab may have discarded. Round 5 (r4938944064): unreadable
+    // degrades (once) here too — the unload context cannot render a notice,
+    // but the once-only flag keeps the next save()/load() refusal consistent
+    // and the operator is never left with silently-dead persistence.
+    if (fenceBlocksAndNotifies()) {
       closed = true;
       return false;
     }
@@ -1037,8 +1094,9 @@ export function createChatHistoryStore(options: {
       }
       storage.setItem(keys.snapshot, serialized);
       // Post-write fence re-check, same as save(). Round 3: an unreadable
-      // fence fails closed — undo this write rather than keep it.
-      if (isChatHistoryFenced(storage, keys.snapshot)) {
+      // fence fails closed — undo this write rather than keep it. Round 5:
+      // unreadable degrades (once); a real tombstone stays silent.
+      if (fenceBlocksAndNotifies()) {
         try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
         closed = true;
         return false;

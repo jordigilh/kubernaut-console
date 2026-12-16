@@ -290,7 +290,10 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     // default under a loaded parallel suite — the same generous timeout
     // the dock's loaded-suite cells use.
     await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible(), { timeout: 8000 });
-  });
+    // CodeRabbit #360 round 5 (r4938944043): the enclosing test timeout must
+    // exceed the 8s wait — 15s leaves room for setup and the remaining
+    // assertions under a loaded parallel suite.
+  }, 15000);
 
   it("direct detail links show only the requested reference, never another record", () => {
     window.history.replaceState(null, "", "/approvals/review/rar-9");
@@ -990,7 +993,7 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     expect(screen.queryByLabelText("Query by correlation ID")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Read lifecycle" })).not.toBeInTheDocument();
     expect(auditAdapter.read).toHaveBeenCalledTimes(1);
-  });
+  }, 15000);
 
   it("issues and renders no workflows read while fenced for auth; recovery re-reads (#252)", async () => {
     const read = {

@@ -1158,3 +1158,80 @@ describe("chat-history fence fail-closed and rotation close (CodeRabbit round 3)
     expect(storage.getItem(successor.snapshot)).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// CodeRabbit #360 round 5 (r4938944064): an UNREADABLE fence fails closed
+// AND degrades (once) — persistence turning off must never be silent — while
+// a REAL tombstone refuses silently (an intentional discard is not
+// degradation). Malformed fence content stays lenient.
+// ---------------------------------------------------------------------------
+describe("unreadable-fence degradation (CodeRabbit round 5)", () => {
+  const CONVERSATION = "33333333-3333-4333-8333-333333333333";
+  const snapshot = (messages: unknown[], draft = "") => ({
+    version: 1, conversationId: CONVERSATION, savedAt: now, messages, draft, phase: null, interruptedAtSave: false,
+  });
+
+  it("an unreadable fence degrades ONCE across load, record, and save — persistence off is never silent", () => {
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }])));
+    const onDegrade = vi.fn();
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    // Every operation is refused fail-closed. Order matters (round-5
+    // implementation review): record runs BEFORE save — save's refusal
+    // closes the store, and a closed store's record short-circuits at the
+    // closed guard, never reaching its own fence branches.
+    expect(store.load()).toBeNull();
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(store.save({ conversationId: CONVERSATION, messages: [message()], draft: "", phase: undefined })).toBe(false);
+    // ...but the degradation is reported exactly ONCE (the once-only flag).
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+  });
+
+  it("a REAL tombstone refuses silently — no degradation for an intentional discard", () => {
+    const onDegrade = vi.fn();
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
+    // Record FIRST (open store): its fence branch fires, refuses silently.
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(store.load()).toBeNull();
+    expect(store.save({ conversationId: CONVERSATION, messages: [message()], draft: "", phase: undefined })).toBe(false);
+    expect(onDegrade).not.toHaveBeenCalled();
+  });
+
+  it("a malformed fence list stays lenient — no refusal, no degradation", () => {
+    const onDegrade = vi.fn();
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    storage.setItem(CHAT_HISTORY_TOMBSTONE_KEY, "{not json");
+    expect(store.save({ conversationId: CONVERSATION, messages: [message()], draft: "", phase: undefined })).toBe(true);
+    expect(onDegrade).not.toHaveBeenCalled();
+    expect(store.load()).not.toBeNull();
+  });
+
+  it("the post-write save check removes the write AND degrades when the fence is unreadable", () => {
+    const onDegrade = vi.fn();
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    // The pre-write fence read succeeds (healthy), the post-write read is
+    // denied — the write must be undone and the degradation surfaced.
+    let reads = 0;
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY && (reads += 1) > 1;
+    expect(store.save({ conversationId: CONVERSATION, messages: [message()], draft: "", phase: undefined })).toBe(false);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+    expect(store.isClosed()).toBe(true);
+  });
+
+  it("the PRE-write save fence branch is exercised on its own: refused, closed, degraded once", () => {
+    // Round-2 confirmation finding: in the combined cell above, record runs
+    // before save and its refusal closes the store — save's own pre-write
+    // fence branch never runs there. This cell exercises it on a FRESH
+    // store whose first and only operation is a save against an unreadable
+    // fence.
+    const onDegrade = vi.fn();
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    expect(store.save({ conversationId: CONVERSATION, messages: [message()], draft: "", phase: undefined })).toBe(false);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(store.isClosed()).toBe(true);
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+  });
+});

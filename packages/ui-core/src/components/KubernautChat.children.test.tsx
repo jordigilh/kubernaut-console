@@ -286,5 +286,7 @@ describe("KubernautChat #238 children composition — remaining phases and crash
     await waitFor(() => expect(screen.getByText("Something went wrong")).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByTestId("console-children")).toBeInTheDocument();
     expect(screen.getAllByTestId("dock-surface").length).toBe(1);
-  });
+    // CodeRabbit #360 round 5 (r4938944043): the 5s waitFor needs an
+    // enclosing test timeout strictly larger than the default 5s.
+  }, 15000);
 });

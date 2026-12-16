@@ -129,7 +129,6 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
   // CACHED until a NEW live observation — set when a live pane is minimized,
   // cleared when the pane's handle reports new content after reactivation.
   const [staleSinceMinimize, setStaleSinceMinimize] = useState<Record<string, string>>({});
-  const lastObservedTextRef = useRef<Record<string, string | undefined>>({});
   // Mirror of handles for the minimize callback (the latest committed state
   // without re-creating the callback on every handle report).
   const handlesRef = useRef<Record<string, PaneOwnerHandle>>({});
@@ -208,15 +207,34 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
             degraded: false,
             sweepOnSignOut: () => {
               sweepScopedChatHistory(localStorage, { mode: "all" });
+              // Fresh-eyes round 5 (conscious acceptance): the fence targets
+              // the OPEN-TIME key — after a rotation the store writes the
+              // successor key. The mode-all sweep above is the primary wipe;
+              // this belt-and-braces fence covers the common un-rotated case.
               addChatHistoryFence(localStorage, keys.snapshot, Date.now());
             },
           };
           // Review round-2 finding 1: APPEND, never replace — a pane opened
           // via the FAB inside this async window must survive the restore
           // (replacing descriptors would unmount its owner without the
-          // abandonment dispatch and erase its dock entry).
+          // abandonment dispatch and erase its dock entry). Round 5: the one
+          // exception is a drawer an existing pane ALREADY owns (the FAB
+          // pane's own newer drawer winning newest-wins discovery) — skipped
+          // below, never appended as a second owner.
           setDockState((prev) => {
             if (prev.descriptors.some((d) => d.paneId === paneId)) return prev;
+            // CodeRabbit #360 round 5 (r4938944050): a FAB pane opened inside
+            // the restore window may have saved its OWN newer drawer, which
+            // discovery then selected — the same snapshot key an existing
+            // descriptor already owns. Appending would create a second owner
+            // writing one drawer (mutual overwrite). Skip instead, closing
+            // the unused restored store so it never writes (idempotent under
+            // updater double-invocation — the closed flag; same purity
+            // posture as the pending-marks push below).
+            if (prev.descriptors.some((d) => d.history.keys?.snapshot === keys.snapshot)) {
+              store.close();
+              return prev;
+            }
             const result = openPane({ ...prev.registry, maxPanes }, { id: paneId, label });
             if (result.status !== "opened") return prev;
             // Round 3 (r4937342935): the restore's open implicitly minimizes
@@ -283,6 +301,10 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
       degraded: !keys && Boolean(scope),
       sweepOnSignOut: () => {
         sweepScopedChatHistory(localStorage, { mode: "all" });
+        // Fresh-eyes round 5 (conscious acceptance): the fence targets the
+        // OPEN-TIME key — after a rotation the store writes the successor
+        // key. The mode-all sweep above is the primary wipe; this
+        // belt-and-braces fence covers the common un-rotated case.
         if (keys) addChatHistoryFence(localStorage, keys.snapshot, Date.now());
       },
     };

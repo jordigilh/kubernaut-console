@@ -241,6 +241,155 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getByRole("button", { name: "Cancel investigation" })).toBeInTheDocument();
   });
 
+  // CodeRabbit #360 round 5 (r4938944059), cancel cell (i): a cancellation
+  // retired WITHOUT an explicit clear (stale MCP session) must RELEASE its
+  // pending latch — the same investigation's Cancel still dispatches
+  // (pre-fix the stale early return stranded cancellingInvestigation and
+  // silently disabled Cancel). Fresh-eyes round 5: retiring via Clear
+  // history would pin nothing — the clear path already releases the latch
+  // itself — so this cell drives a STALE MCP RESULT with no clear.
+  it("IT-CONSOLE-CANCEL-003: a stale-MCP cancellation releases its pending latch — Cancel stays usable", async () => {
+    let resolveCancel: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const cancelCalls: Array<unknown[]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_cancel") {
+        cancelCalls.push(rest);
+        if (cancelCalls.length === 1) {
+          return new Promise((resolve) => { resolveCancel = resolve; });
+        }
+        return Promise.resolve({ result: { status: "cancelled" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: "rr-test-001", phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate the workload" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+
+    const cancelButton = await screen.findByRole("button", { name: "Cancel investigation" });
+    await act(async () => {
+      fireEvent.click(cancelButton);
+    });
+    await waitFor(() => expect(resolveCancel).toBeDefined());
+
+    // The MCP session went stale mid-cancel: the result resolves STALE —
+    // no clear, no generation advance. The stale branch releases the
+    // latch (round 5) and does NOT apply the stale result (the stream is
+    // never aborted).
+    await act(async () => {
+      resolveCancel?.({ stale: true });
+      await Promise.resolve();
+    });
+    expect(streams[0].signal?.aborted).toBe(false);
+
+    // The latch is free: the SAME investigation's Cancel dispatches again
+    // — pre-fix the stranded latch made this click a silent no-op.
+    const cancelButtonAgain = await screen.findByRole("button", { name: "Cancel investigation" });
+    await act(async () => {
+      fireEvent.click(cancelButtonAgain);
+    });
+    expect(cancelCalls).toHaveLength(2);
+    expect(cancelCalls[1][0]).toEqual({ rr_id: "rr-test-001" });
+  });
+
+  // CodeRabbit #360 round 5 (r4938944059), cancel cell (ii): a cancellation
+  // landing AFTER the terminal reset is no longer stale — it is APPLIED to
+  // the retiring conversation (the original stream aborts), and the latch
+  // stays free for the next investigation. Pre-fix, the generation bump made
+  // the response stale without releasing the latch.
+  it("IT-CONSOLE-CANCEL-004: a cancellation landing after the terminal reset is APPLIED — and the latch stays free", async () => {
+    let resolveCancel: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const cancelCalls: Array<unknown[]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_cancel") {
+        cancelCalls.push(rest);
+        if (cancelCalls.length === 1) {
+          return new Promise((resolve) => { resolveCancel = resolve; });
+        }
+        return Promise.resolve({ result: { status: "cancelled" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-test-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate the workload" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+
+    const cancelButton = await screen.findByRole("button", { name: "Cancel investigation" });
+    await act(async () => {
+      fireEvent.click(cancelButton);
+    });
+    await waitFor(() => expect(resolveCancel).toBeDefined());
+
+    // Terminal status lands WHILE the cancel is pending: the automatic
+    // rotation fires (round 5: the stream generation does NOT advance).
+    await act(async () => {
+      statusOpts!.onPhaseChange("Completed", {});
+      await Promise.resolve();
+    });
+
+    // The cancel response is no longer stale — APPLIED to the retiring
+    // conversation: cancelStream aborts the ORIGINAL stream.
+    await act(async () => {
+      resolveCancel?.({ result: { status: "cancelled" } });
+      await Promise.resolve();
+    });
+    expect(streams[0].signal?.aborted).toBe(true);
+
+    // The latch is free: a follow-up investigation's Cancel dispatches
+    // again (pre-fix the stranded latch made this click a silent no-op).
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate the follow-up" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    const followUpCancel = await screen.findByRole("button", { name: "Cancel investigation" });
+    await act(async () => {
+      fireEvent.click(followUpCancel);
+    });
+    expect(cancelCalls).toHaveLength(2);
+    expect(cancelCalls[1][0]).toEqual({ rr_id: "rr-test-2" });
+  });
+
   it("IT-CONSOLE-CHAT-170-013: a late dismiss cannot restore state in the successor conversation", async () => {
     let resolveDismiss: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
     let streamCount = 0;

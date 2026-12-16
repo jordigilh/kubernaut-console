@@ -23,22 +23,43 @@ import { createPageChatSession } from "../lib/page-chat-session";
 type DerivedKeys = Awaited<ReturnType<typeof deriveChatHistoryKeys>>;
 const derivationGates: Array<(value: DerivedKeys) => void> = [];
 let gating = false;
+/**
+ * CodeRabbit #360 round 5: forces deriveChatHistoryKeys to resolve NULL
+ * (digest failure) for the 053 rekey-failure probe. Reset per test.
+ */
+let derivationFails = false;
 
 vi.mock("../lib/chat-history-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/chat-history-store")>();
   return {
     ...actual,
-    deriveChatHistoryKeys: (...args: Parameters<typeof actual.deriveChatHistoryKeys>) =>
-      gating
+    deriveChatHistoryKeys: (...args: Parameters<typeof actual.deriveChatHistoryKeys>) => {
+      if (derivationFails) return Promise.resolve(null);
+      return gating
         ? new Promise<DerivedKeys>((resolve) => { derivationGates.push(resolve); })
-        : actual.deriveChatHistoryKeys(...args),
+        : actual.deriveChatHistoryKeys(...args);
+    },
   };
 });
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn(() => ({ jsonrpc: "2.0", method: "message/stream", params: { message: { parts: [{ kind: "text", text: "test" }] } } })),
-  streamA2A: vi.fn(async (_req: unknown, opts: { onComplete?: () => void }) => { opts.onComplete?.(); }),
+  streamA2A: vi.fn(
+    (_req: unknown, opts: { onComplete?: () => void; onError?: (err: Error) => void }) => {
+      if (streamGated) {
+        // Round 5 (054/055/057): hold the stream open so the test controls
+        // when completion/error lands relative to a rotation.
+        return new Promise<void>((resolve) => { streamGates.push({ opts, resolve }); });
+      }
+      opts.onComplete?.();
+      return Promise.resolve();
+    },
+  ),
 }));
+
+/** Round 5: open-stream holders for the mid-stream rotation probes. */
+const streamGates: Array<{ opts: { onComplete?: () => void; onError?: (err: Error) => void }; resolve: () => void }> = [];
+let streamGated = false;
 
 vi.mock("../lib/a2a-mock", () => ({
   mockStreamA2A: vi.fn(async () => {}),
@@ -67,6 +88,9 @@ describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
   beforeEach(() => {
     derivationGates.length = 0;
     gating = false;
+    derivationFails = false;
+    streamGated = false;
+    streamGates.length = 0;
   });
 
   afterEach(() => {
@@ -168,4 +192,212 @@ describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
     expect(storage.getItem(keysB1.snapshot)).toContain("retained draft");
     expect(storage.getItem(keysA.snapshot)).toBeNull();
   });
+});
+
+// ---------------------------------------------------------------------------
+// CodeRabbit #360 round 5 (r4938944059 + fresh-eyes gaps 1A/1B): the rekey
+// epoch is SEPARATE from the stream-generation fence. An automatic terminal
+// rotation (resetContext) must rotate the drawer without invalidating the
+// retiring stream; an explicit clearHistory retires BOTH. Digest failure on
+// the rekey closes the store, clears the predecessor drawer, and reports the
+// degradation through the integration's onDegraded — never silently.
+// ---------------------------------------------------------------------------
+describe("useChat rekey epoch vs stream fence (CodeRabbit #360 round 5)", () => {
+  beforeEach(() => {
+    derivationGates.length = 0;
+    gating = false;
+    derivationFails = false;
+    streamGated = false;
+    streamGates.length = 0;
+  });
+
+  afterEach(() => {
+    gating = false;
+    derivationFails = false;
+    streamGated = false;
+    vi.restoreAllMocks();
+  });
+
+it("UT-CONSOLE-CHAT-053: a FAILED derivation closes the store, clears the predecessor drawer, and reports the degradation (never silently)", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const onDegraded = vi.fn();
+  const integration: ChatHistoryIntegration = {
+    store,
+    restored: null,
+    getDraft: () => "retained draft",
+    scope: SCOPE,
+    onDegraded,
+  };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  // The draft was saved under A before the rotation.
+  act(() => {
+    store.save({ conversationId: CONVERSATION_A, messages: [], draft: "retained draft", phase: undefined });
+  });
+  expect(storage.getItem(keysA.snapshot)).toContain("retained draft");
+
+  // The rotation's derivation FAILS (digest unavailable). The persist effect
+  // fires during the window, landing the SUCCESSOR's id under A — the exact
+  // race artifact the failure path must clear.
+  derivationFails = true;
+  act(() => { result.current.clearHistory(); });
+  await act(async () => {});
+
+  // Persistence turns off — and never silently (gap 1A): the owner's
+  // degradation callback fired exactly once.
+  expect(store.isClosed()).toBe(true);
+  expect(onDegraded).toHaveBeenCalledTimes(1);
+  // Gap 1B: the predecessor drawer is cleared — no artifact carrying the
+  // successor's conversation id survives to discovery.
+  expect(storage.getItem(keysA.snapshot)).toBeNull();
+  // Later saves are refused.
+  expect(store.save({ conversationId: CONVERSATION_A, messages: [], draft: "x", phase: undefined })).toBe(false);
+});
+
+it("UT-CONSOLE-CHAT-054: a terminal resetContext does NOT retire the retiring stream — its completion settles state and persistence follows the rotated id", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "", scope: SCOPE };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  // Start a send whose stream stays open.
+  streamGated = true;
+  act(() => { void result.current.sendMessage("investigate"); });
+  await act(async () => {});
+  expect(result.current.isStreaming).toBe(true);
+
+  // Terminal status fires the automatic rotation MID-STREAM.
+  act(() => { result.current.resetContext(); });
+  const rotatedId = result.current.getConversationId();
+  expect(rotatedId).toBeTruthy();
+  expect(rotatedId).not.toBe(CONVERSATION_A);
+
+  // The stream completes AFTER the rotation: the response tail still
+  // settles streaming state. Pre-fix, the generation bump discarded the
+  // completion and isStreaming stayed true with automatic saves disabled.
+  const gate = streamGates[streamGates.length - 1];
+  await act(async () => {
+    gate.opts.onComplete?.();
+    gate.resolve();
+  });
+  expect(result.current.isStreaming).toBe(false);
+  expect(result.current.connectionStatus).toBe("idle");
+
+  // Persistence follows the rotated id: the rekeyed drawer carries the
+  // settled conversation's save.
+  const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+  if (!keysB) throw new Error("key derivation unavailable in test environment");
+  // The persist effect fires once the completion settles; flush the chain.
+  await act(async () => {});
+  await act(async () => {});
+  expect(storage.getItem(keysB.snapshot)).toContain(rotatedId!);
+});
+
+it("UT-CONSOLE-CHAT-055: an explicit clearHistory STILL retires the stream — a late stream error mutates nothing (the fence the bot said keep)", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "", scope: SCOPE };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  streamGated = true;
+  act(() => { void result.current.sendMessage("investigate"); });
+  await act(async () => {});
+  expect(result.current.isStreaming).toBe(true);
+
+  act(() => { result.current.clearHistory(); });
+  expect(result.current.isStreaming).toBe(false);
+  expect(result.current.messages).toHaveLength(0);
+
+  // The retiring stream's LATE error is discarded by the explicit-clear
+  // fence — a regression that dropped clearHistory's generation bump would
+  // surface it.
+  const gate = streamGates[streamGates.length - 1];
+  await act(async () => {
+    gate.opts.onError?.(new Error("late stream failure"));
+    gate.resolve();
+  });
+  expect(result.current.error).toBeNull();
+  expect(result.current.messages).toHaveLength(0);
+});
+
+it("UT-CONSOLE-CHAT-056: two terminal rotations before the first rekey resolves — the stale first rekey is rejected and never re-saves", async () => {
+  const storage = new MemoryStorage();
+  const [keysA, keysB1, keysB2] = await Promise.all([
+    deriveChatHistoryKeys(SCOPE, CONVERSATION_A),
+    deriveChatHistoryKeys(SCOPE, CONVERSATION_B1),
+    deriveChatHistoryKeys(SCOPE, CONVERSATION_B2),
+  ]);
+  if (!keysA || !keysB1 || !keysB2) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  gating = true;
+  act(() => { result.current.resetContext(); });
+  const firstId = result.current.getConversationId();
+  act(() => { result.current.resetContext(); });
+  const secondId = result.current.getConversationId();
+  expect(firstId).not.toBe(secondId);
+  expect(derivationGates).toHaveLength(2);
+
+  // The FIRST (stale) rekey resolves: the rekey epoch rejects it — no
+  // retarget, no re-save under its conversation id.
+  await act(async () => { derivationGates[0](keysB1); });
+  expect(storage.getItem(keysB1.snapshot)).toBeNull();
+  // The SECOND rotation's rekey wins and re-saves the retained draft.
+  await act(async () => { derivationGates[1](keysB2); });
+  expect(storage.getItem(keysB2.snapshot)).toContain("retained draft");
+});
+
+it("UT-CONSOLE-CHAT-057: a terminal rotation after an explicit clear — the clear's rekey loses to the newer epoch, its stream fence survives, and no degradation fires from the rejected branch", async () => {
+  const storage = new MemoryStorage();
+  const [keysA, keysB1, keysB2] = await Promise.all([
+    deriveChatHistoryKeys(SCOPE, CONVERSATION_A),
+    deriveChatHistoryKeys(SCOPE, CONVERSATION_B1),
+    deriveChatHistoryKeys(SCOPE, CONVERSATION_B2),
+  ]);
+  if (!keysA || !keysB1 || !keysB2) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const onDegraded = vi.fn();
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE, onDegraded };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  streamGated = true;
+  act(() => { void result.current.sendMessage("investigate"); });
+  await act(async () => {});
+
+  // The explicit clear (bumps BOTH epochs, queues rekey 1) is followed
+  // immediately by a terminal rotation (bumps only the rekey epoch, queues
+  // rekey 2).
+  gating = true;
+  act(() => { result.current.clearHistory(); });
+  act(() => { result.current.resetContext(); });
+  expect(derivationGates).toHaveLength(2);
+
+  // The explicit-clear stream fence survives: the retiring stream's late
+  // error is discarded.
+  const gate = streamGates[streamGates.length - 1];
+  await act(async () => {
+    gate.opts.onError?.(new Error("late stream failure"));
+    gate.resolve();
+  });
+  expect(result.current.error).toBeNull();
+
+  // The CLEAR's rekey (older rekey epoch) resolves: rejected — no retarget,
+  // no re-save, and no degradation (the epoch guard returns before the
+  // failure branches).
+  await act(async () => { derivationGates[0](keysB1); });
+  expect(storage.getItem(keysB1.snapshot)).toBeNull();
+  expect(onDegraded).not.toHaveBeenCalled();
+  // The terminal rotation's rekey wins.
+  await act(async () => { derivationGates[1](keysB2); });
+  expect(storage.getItem(keysB2.snapshot)).toContain("retained draft");
+});
 });

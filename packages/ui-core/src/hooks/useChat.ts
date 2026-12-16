@@ -299,29 +299,40 @@ export interface ChatHistoryIntegration {
    * Absent for page-memory owners.
    */
   scope?: ChatHistoryScope;
+  /**
+   * CodeRabbit #360 round 3 (fresh-eyes gap 1A on r4936551292): invoked when
+   * a drawer rotation CANNOT install the successor's keys (digest failure /
+   * non-secure context) — persistence is now off, and the owner must surface
+   * the same degradation it shows for a storage denial, never silently.
+   */
+  onDegraded?: () => void;
 }
 
 /**
  * CodeRabbit #360 round 3: the shared drawer-rekey for every path that
  * rotates the conversation id (clearHistory AND the terminal-status
- * resetContext). Epoch-guarded: a newer rotation rejects this completion.
- * Digest failure closes the store (CodeRabbit finding: never keep writing
- * the successor's conversation id through the predecessor's key) — the
- * operator's draft stays in memory; persistence is simply off.
+ * resetContext). Guarded by the REKEY epoch (round 5, r4938944059): a newer
+ * rotation rejects this completion — this is deliberately a SEPARATE epoch
+ * from the stream/stale-operation generation, so an automatic terminal
+ * reset never invalidates the retiring stream. Digest failure closes the
+ * store (CodeRabbit finding: never keep writing the successor's
+ * conversation id through the predecessor's key) — the operator's draft
+ * stays in memory; the failure is surfaced through history.onDegraded
+ * (fresh-eyes gap 1A), never silently.
  */
 function rekeyStoreAfterRotation(
   history: ChatHistoryIntegration,
   nextConversationId: string,
-  generationRef: { current: number },
+  rekeyEpochRef: { current: number },
   /** Latest transcript/phase read at the ASYNC retarget completion — the
    * re-save must persist the state the hook holds when the successor keys
    * arrive, never a stale closure from the rotation call site. */
   persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined } },
 ): void {
   const store = history.store!;
-  const rotationEpoch = generationRef.current;
+  const rotationEpoch = rekeyEpochRef.current;
   void deriveChatHistoryKeys(history.scope!, nextConversationId).then((keys) => {
-    if (generationRef.current !== rotationEpoch) return; // a newer rotation won
+    if (rekeyEpochRef.current !== rotationEpoch) return; // a newer rotation won
     if (keys) {
       if (!store.isClosed()) {
         store.retargetKeys(keys, nextConversationId);
@@ -340,11 +351,34 @@ function rekeyStoreAfterRotation(
       }
     } else {
       // Digest unavailable (non-secure context / failure): stop writing
-      // through the predecessor's key entirely.
-      store.close();
+      // through the predecessor's key entirely — and never silently
+      // (fresh-eyes gap 1A): the owner surfaces the same degradation notice
+      // as the storage-denied path via onDegraded.
+      // Fresh-eyes gap 1B: a save that raced the digest window may have
+      // landed the SUCCESSOR's conversation id in the predecessor's drawer
+      // (the persist effect already uses the rotated id). The success path
+      // deletes that artifact in retargetKeys; the failure path must too —
+      // clear the predecessor drawer BEFORE closing (the clear respects the
+      // closed flag). Best-effort: a denied removal leaves the artifact to
+      // the TTL sweep, same backstop as everywhere else.
+      // Note (1C): once closed, recordAbandonmentCancelled also refuses, so
+      // the M-6 marker for a live RR is not persisted on this path — the
+      // honest bound when persistence is off; the server stays the source
+      // of truth for cancellation state.
+      if (!store.isClosed()) {
+        store.clearConversationSnapshot();
+        store.close();
+      }
+      history.onDegraded?.();
     }
   }).catch(() => {
-    if (generationRef.current === rotationEpoch) store.close();
+    if (rekeyEpochRef.current !== rotationEpoch) return;
+    // Same failure contract as the null-derivation branch (gaps 1A/1B).
+    if (!store.isClosed()) {
+      store.clearConversationSnapshot();
+      store.close();
+    }
+    history.onDegraded?.();
   });
 }
 
@@ -402,6 +436,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const terminalReceivedRef = useRef(false);
   const pendingContextRef = useRef<string[]>(loadPendingContext(storage));
   const conversationGenerationRef = useRef(0);
+  // CodeRabbit #360 round 5 (r4938944059): the REKEY epoch — bumped by every
+  // drawer rotation (explicit clearHistory AND the terminal-status
+  // resetContext) but used ONLY by rekeyStoreAfterRotation to reject stale
+  // derivation completions. Deliberately SEPARATE from
+  // conversationGenerationRef (the stream/stale-operation fence): an
+  // automatic terminal reset must rotate the drawer without invalidating the
+  // retiring stream, whose response tail and completion still settle
+  // streaming state. Explicit clears bump BOTH (they retire streams too).
+  const rekeyEpochRef = useRef(0);
   const getConversationGeneration = useCallback(() => conversationGenerationRef.current, []);
   const isConversationCurrent = useCallback(
     (generation: number) => conversationGenerationRef.current === generation,
@@ -463,12 +506,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // the OTHER path that changes the conversation id. The retained
     // transcript survives, but the drawer must follow the identity — the
     // same rekey as clearHistory (shared helper below) so the saved
-    // conversation id and its drawer key always agree. The generation bump
-    // is the same invalidation clearHistory applies: a context reset
-    // retires in-flight operations and pending rekeys alike.
-    conversationGenerationRef.current += 1;
+    // conversation id and its drawer key always agree. Round 5
+    // (r4938944059): this is an AUTOMATIC rotation — it advances ONLY the
+    // rekey epoch, never the conversation generation, so the retiring
+    // stream's response tail and completion still settle streaming state;
+    // only stale rekey completions are rejected.
+    rekeyEpochRef.current += 1;
     if (history?.scope && history.store && contextIdRef.current) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, conversationGenerationRef, { messagesRef, phaseRef });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef });
     }
   }, [session, history]);
 
@@ -1223,7 +1268,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // rotateContext()) is therefore mandatory: an explicit reset cannot be
   // silently reattached to the prior user session.
   const clearHistory = useCallback(() => {
+    // An EXPLICIT clear retires streams (the conversationGeneration fence
+    // the terminal reset deliberately does not touch — round 5) AND bumps
+    // the rekey epoch so a pending derivation can never retarget over it.
     conversationGenerationRef.current += 1;
+    rekeyEpochRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
     activeAgentMsgIdRef.current = null;
@@ -1256,11 +1305,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // conversation must not keep writing the predecessor's drawer —
     // re-key the store to the NEW conversation id (retargetKeys, which
     // also clears any race-window artifact from the predecessor drawer).
-    // Shared with the terminal-status resetContext path; epoch-guarded
-    // against newer rotations; digest failure closes the store (no
-    // predecessor writes). Skipped for page-memory owners (no scope).
+    // Shared with the terminal-status resetContext path; both bump and pass
+    // the REKEY epoch (round 5) — rejected when a newer rotation intervened;
+    // digest failure closes the store (no predecessor writes). Skipped for
+    // page-memory owners (no scope).
     if (history?.scope && history.store) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, conversationGenerationRef, { messagesRef, phaseRef });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef });
     }
     return true;
   }, [session, history, storage]);

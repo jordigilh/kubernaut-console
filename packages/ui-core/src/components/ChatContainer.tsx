@@ -99,9 +99,14 @@ export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
 function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? history?.seedDraft ?? "");
   const getDraft = useCallback(() => draftRef.current, []);
+  // CodeRabbit #360 round 3 (fresh-eyes gap 1A): a FAILED drawer rotation
+  // (digest failure) turns persistence off — the owner surfaces it through
+  // the same historyDegraded banner as a storage denial, never silently.
+  const [rekeyDegraded, setRekeyDegraded] = useState(false);
+  const onRekeyDegraded = useCallback(() => setRekeyDegraded(true), []);
   const integration = useMemo(
-    () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope } : undefined),
-    [history, getDraft],
+    () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded } : undefined),
+    [history, getDraft, onRekeyDegraded],
   );
   const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
@@ -691,7 +696,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     const conversationGeneration = getConversationGeneration();
     setCancellingInvestigation(true);
     const res = await callMcpTool("kubernaut_cancel", { rr_id: effectiveRrId }, mcpOptions);
-    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) {
+      // CodeRabbit #360 round 5 (r4938944059): the operation was retired —
+      // an explicit clear advanced the generation, or the MCP session went
+      // stale. Release the pending latch so a later investigation's Cancel
+      // stays usable, and do NOT apply the stale response to the newer
+      // conversation (pre-fix this early return stranded cancellingInvestigation
+      // and disabled Cancel for every subsequent investigation in the pane).
+      setCancellingInvestigation(false);
+      return;
+    }
 
     if (res.error) {
       setError(res.error.message);
@@ -1152,7 +1166,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: history?.degraded ?? false,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: (history?.degraded ?? false) || rekeyDegraded,
     restoredAbandonmentCancelled,
     // #358: pane-close abandonment seam (dock close path).
     abandonActiveInvestigation,
@@ -1330,6 +1344,10 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
       scope,
       sweepOnSignOut: () => {
         sweepScopedChatHistory(localStorage, { mode: "all" });
+        // Fresh-eyes round 5 (conscious acceptance): the fence targets the
+        // OPEN-TIME key — after a rotation the store writes the successor
+        // key. The mode-all sweep above is the primary wipe; this
+        // belt-and-braces fence covers the common un-rotated case.
         if (prepared?.keys) addChatHistoryFence(localStorage, prepared.keys.snapshot, Date.now());
       },
     }),
