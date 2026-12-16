@@ -60,8 +60,11 @@ stop_container() {
         container=""
         return 0
     fi
-    if ! "$engine" container inspect "$container" >/dev/null 2>&1; then
-        # Already gone: treat as removed.
+    # Absent only when the listing succeeds and matches no ID: an engine
+    # error (unreachable daemon) must keep the ID for the EXIT trap.
+    local listed
+    if listed="$("$engine" ps -aq --no-trunc --filter "id=${container}" 2>/dev/null)" \
+        && [ -z "$listed" ]; then
         container=""
         return 0
     fi
