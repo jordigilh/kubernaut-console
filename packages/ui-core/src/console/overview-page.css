@@ -74,6 +74,7 @@
   border: 1px solid var(--kn-edge, #d9e2ee);
   border-radius: 6px;
   color: var(--kn-link, #06636d);
+  overflow-wrap: anywhere;
 }
 
 .kn-overview a:hover {

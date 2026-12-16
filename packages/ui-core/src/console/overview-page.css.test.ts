@@ -11,27 +11,29 @@ import { resolve } from "node:path";
 // button) carry the mock's 44px touch targets, the read tiles render as
 // cards on the theme surface, and the honesty notes (loaded-page /
 // not-live) are demarcated as muted annotations rather than recorded
-// content. Regexes are bounded to their blocks so a sibling rule cannot
-// satisfy a pin. The build-artifact hook contract
-// (scripts/check-console-screen-styles.py,
+// content. Every pin scans the comment-stripped rules text so a prose
+// mention of a selector can never satisfy it (the same fail-safe rule
+// the build tier's checker applies). Regexes are bounded to their
+// blocks so a sibling rule cannot satisfy a pin. The build-artifact hook
+// contract (scripts/check-console-screen-styles.py,
 // docs/design/console/screen-style-hooks.json) proves the stylesheet
 // ships in the standalone bundle; that tier is not duplicated here.
 
 const overview = readFileSync(resolve(process.cwd(), "src/console/overview-page.css"), "utf8");
 // Comments are stripped before every scan so a prose mention of a hook
-// name can never satisfy a pin (the same fail-safe rule the build tier's
-// checker applies).
+// or selector name can never satisfy a pin (the same fail-safe rule the
+// build tier's checker applies).
 const overviewRules = overview.replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("overview screen paired-theme contrast tokens (#353)", () => {
   it("themes links and the retry button through shell tokens instead of UA/PatternFly defaults", () => {
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview a\s*\{[^}]*color: var\(--kn-link, #06636d\);/,
     );
     // #175: the screen's one native control (ReadStatePanel's retry
     // button) must not fall back to the UA light palette on the dark
     // canvas.
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview \.kn-foundation-read button\s*\{[^}]*color: var\(--kn-text, #172b3a\);[^}]*background: var\(--kn-surface, #fff\);[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);/,
     );
   });
@@ -41,38 +43,42 @@ describe("overview screen paired-theme contrast tokens (#353)", () => {
     // canvases: a hardcoded light-palette ink would vanish on the dark
     // theme (WCAG 1.4.3), and without the accent bar the caveat reads as
     // recorded content.
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview-loaded-note,\s*\n\.kn-overview-not-live-note\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*border-left: 3px solid var\(--kn-primary, #087f8c\);[^}]*padding-left: 12px;/,
     );
   });
 
   it("resolves every card, row and hover surface through the paired surface/edge/tint tokens", () => {
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview \.kn-foundation-read,\s*\n\.kn-overview-explore\s*\{[^}]*background: var\(--kn-surface, #fff\);[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);/,
     );
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview-attention > li\s*\{[^}]*border-bottom: 1px solid var\(--kn-edge, #d9e2ee\);/,
     );
     // Hover tint must come from the themed token, never a literal fill.
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview a:hover\s*\{[^}]*background: var\(--kn-tint, #e4f7f7\);/,
     );
-    expect(overview).not.toMatch(/#F4F7FB|#172B3A|background:\s*#fff/);
+    // No color-ish declaration may bypass the tokens: every painted
+    // property must resolve through var(--kn-*), in any theme.
+    expect(overviewRules).not.toMatch(
+      /(?:^|;)\s*(?:background(?:-color)?|color|border(?:-top|-right|-bottom|-left|-color)?):\s*#/,
+    );
   });
 });
 
 describe("overview screen recorded-work presentation (#353)", () => {
   it("renders the attention list as separator-based queue rows, not an unstyled marker list", () => {
-    expect(overview).toMatch(/\.kn-overview-attention\s*\{[^}]*list-style: none;/);
+    expect(overviewRules).toMatch(/\.kn-overview-attention\s*\{[^}]*list-style: none;/);
     // Long recorded identifiers must wrap inside the row instead of
     // overflowing the card (the shell's anywhere-wrap contract).
-    expect(overview).toMatch(/\.kn-overview-attention > li\s*\{[^}]*overflow-wrap: anywhere;/);
+    expect(overviewRules).toMatch(/\.kn-overview-attention > li\s*\{[^}]*overflow-wrap: anywhere;/);
     // The alert summary line is the row's lead text; the rest of the row
     // reads as detail at the shell's small size.
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview-attention > li > p:first-child\s*\{[^}]*font-weight: 600;/,
     );
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview-attention > li > p,\s*\n\.kn-overview-attention > li > a\s*\{[^}]*font-size: 0\.875rem;/,
     );
   });
@@ -81,10 +87,10 @@ describe("overview screen recorded-work presentation (#353)", () => {
     // The mock's chip treatment (console-ux.css .study-queue>li>a): the
     // link is the interactive element, so it carries the target height,
     // hairline border and radius; the retry button matches it.
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview a\s*\{[^}]*min-height: 44px;[^}]*padding: 8px 10px;[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);[^}]*border-radius: 6px;/,
     );
-    expect(overview).toMatch(
+    expect(overviewRules).toMatch(
       /\.kn-overview \.kn-foundation-read button\s*\{[^}]*min-height: 44px;/,
     );
   });
