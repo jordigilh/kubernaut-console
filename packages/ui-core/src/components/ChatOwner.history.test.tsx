@@ -92,7 +92,9 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft with zero netw
   expect(callMcpTool).not.toHaveBeenCalled();
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
-  expect(keys.snapshot.startsWith("kubernaut-console-history-v1:")).toBe(true);
+  // Round 15 A1 (review 6374708954): the drawer lives under the v2 drawer
+  // prefix — invisible to the merge-base console's v1 sweep predicate.
+  expect(keys.snapshot.startsWith("kubernaut-console-history-v2:")).toBe(true);
 });
 
 // FedRAMP IA-2; ASVS V3.1: isolation by verified scope, never another owner's data.
@@ -210,8 +212,13 @@ it("IT-CONSOLE-167-007: tampered snapshots fail closed and render nothing", asyn
   await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByText("tampered")).not.toBeInTheDocument();
-  // Rejected, deleted, and (minimization) not replaced by an empty snapshot.
-  expect(localStorage.getItem(snapshotKey)).toBeNull();
+  // Round 15 M5 (review 6374708954): a snapshot load() would reject now
+  // fails DISCOVERY's loadable-shape check, so no store ever binds it — the
+  // drawer renders nothing and is left at rest until TTL (deletion stays
+  // load-scoped: only a BOUND drawer is rejected-and-deleted). Not replaced
+  // by an empty snapshot either.
+  const remaining = JSON.parse(String(localStorage.getItem(snapshotKey))) as { messages: unknown[] };
+  expect(remaining.messages).toEqual([{ id: "evil", role: "agent", text: "tampered", timestamp: "not-a-number" }]);
 });
 
 // D7 handler guards: operational commands are refused while restored, even

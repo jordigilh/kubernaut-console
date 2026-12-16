@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../hooks/useChat";
 import {
+  CHAT_HISTORY_DRAWER_PREFIX,
   CHAT_HISTORY_MAX_BYTES,
   CHAT_HISTORY_MAX_MESSAGES,
   CHAT_HISTORY_PREFIX,
@@ -94,12 +95,42 @@ describe("deriveChatHistoryKeys (ADR-014 §2 conversation-keyed drawers)", () =>
     // Same session: every conversation drawer shares the drawer segment.
     expect(otherConversation!.drawerPrefix).toBe(keys.drawerPrefix);
     expect(keys.snapshot.startsWith(keys.drawerPrefix)).toBe(true);
-    expect(keys.snapshot.startsWith(CHAT_HISTORY_PREFIX)).toBe(true);
+    // Round 15 A1 (review 6374708954): drawers live under their OWN prefix —
+    // the merge-base console's sweep predicate
+    // (`startsWith("kubernaut-console-history-v1:")`) can never match, fence,
+    // or delete them (rollback data loss).
+    expect(keys.snapshot.startsWith(CHAT_HISTORY_DRAWER_PREFIX)).toBe(true);
+    expect(keys.snapshot.startsWith(CHAT_HISTORY_PREFIX)).toBe(false);
+    expect(keys.drawerPrefix.startsWith(CHAT_HISTORY_PREFIX)).toBe(false);
     expect(otherKeys.tombstone).not.toBe(keys.tombstone);
     // A legacy pre-drawer key (no conversation segment) never matches the
     // drawer prefix — the old format is treated as absent (ADR-014 §2).
     const legacy = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:${keys.drawerPrefix.slice(CHAT_HISTORY_PREFIX.length + keys.tombstone.length + 1).replace(/:$/, "")}`;
     expect(legacy.startsWith(keys.drawerPrefix)).toBe(false);
+  });
+
+  it("rollback boundary: a merge-base sweep predicate cannot delete v2 drawers (round 15 A1)", async () => {
+    // UT-CONSOLE-CHS-101 — control objective: OWASP ASVS V4.1.2 (client-side
+    // data at rest survives reader-version rollback).
+    const drawer = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    storage.setItem(drawer!.snapshot, JSON.stringify({
+      version: 1, conversationId: CONVERSATION_A, savedAt: now,
+      messages: [], draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const legacyKey = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:${"a".repeat(64)}`;
+    storage.setItem(legacyKey, "{}");
+    // The merge-base console's sweep predicate, replicated verbatim: every
+    // key matching the v1 prefix is condemned on mount/principal sweep.
+    const doomedByLegacyReader: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key && key.startsWith("kubernaut-console-history-v1:")) doomedByLegacyReader.push(key);
+    }
+    for (const key of doomedByLegacyReader) storage.removeItem(key);
+    // The drawer SURVIVES the rolled-back reader; the legacy entry is gone
+    // exactly as the old console would have swept it.
+    expect(storage.getItem(drawer!.snapshot)).not.toBeNull();
+    expect(storage.getItem(legacyKey)).toBeNull();
   });
 
   it("returns null when crypto.subtle is unavailable (non-secure context)", async () => {
@@ -156,23 +187,26 @@ describe("discoverMostRecentDrawer (ADR-014 §2 dock-restore rule)", () => {
     storage.setItem(`${keys.drawerPrefix}ffff`, JSON.stringify({ version: 1, conversationId: CONVERSATION_B, savedAt: now + 10 * 60 * 1000 + 1 }));
     expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
     // An oversized snapshot is skipped by the byte cap (a valid shape under
-    // it still restores).
+    // it still restores). Round 15 M6 (review 6374708954): the rejected
+    // drawer is STRICTLY NEWER and the winner is a COMPLETE, load-eligible
+    // snapshot — the case fails if the byte-cap check is removed.
     const oversized = `${keys.drawerPrefix}aaaa`;
     storage.setItem(oversized, JSON.stringify({
       version: 1, conversationId: CONVERSATION_A, savedAt: now,
       messages: [{ id: "m1", role: "user", text: "x".repeat(CHAT_HISTORY_MAX_BYTES), timestamp: 1 }],
       draft: "", phase: null, interruptedAtSave: false,
     }));
-    storage.setItem(keys.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt: now }));
+    const eligibleOlder = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    seedDrawer(eligibleOlder!.snapshot, CONVERSATION_B, now - 5000);
     const discoveredWithSibling = discoverMostRecentDrawer(storage, keys, now);
     expect(discoveredWithSibling).not.toBeNull();
-    expect(discoveredWithSibling!.key).toBe(keys.snapshot);
+    expect(discoveredWithSibling!.key).toBe(eligibleOlder!.snapshot);
     // A FENCED drawer is never a candidate (CodeRabbit #360 round 3): it
     // was discarded by close — and a fenced NEWER drawer must not mask a
     // valid older sibling.
-    writeChatHistoryTombstone(storage, keys.snapshot, now);
-    const older = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
-    seedDrawer(older!.snapshot, CONVERSATION_B, now - 5000);
+    writeChatHistoryTombstone(storage, eligibleOlder!.snapshot, now);
+    const older = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    seedDrawer(older!.snapshot, CONVERSATION_A, now - 6000);
     const discoveredPastFence = discoverMostRecentDrawer(storage, keys, now);
     expect(discoveredPastFence).not.toBeNull();
     expect(discoveredPastFence!.key).toBe(older!.snapshot);
@@ -182,10 +216,44 @@ describe("discoverMostRecentDrawer (ADR-014 §2 dock-restore rule)", () => {
     expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
     storage.failRead = undefined;
     // A WRONG-VERSION newer drawer must not mask a valid older sibling.
-    storage.setItem(keys.snapshot, JSON.stringify({ version: 2, conversationId: CONVERSATION_A, savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+    // Round 15 M6: the sibling stays UNFENCED and discovery must RETURN it —
+    // removing the version check makes the strictly-newer drawer win.
+    // (CONVERSATION_C: a distinct key — CONVERSATION_A's key was fenced above.)
+    const CONVERSATION_C = "33333333-3333-4333-8333-333333333333";
+    const CONVERSATION_D = "44444444-4444-4444-8444-444444444444";
+    storage.setItem(`${keys.drawerPrefix}vvvv`, JSON.stringify({ version: 2, conversationId: CONVERSATION_C, savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false }));
     writeChatHistoryTombstone(storage, older!.snapshot, now);
+    const versionSibling = await deriveChatHistoryKeys(SCOPE, CONVERSATION_C);
+    seedDrawer(versionSibling!.snapshot, CONVERSATION_C, now - 7000);
     const discoveredPastVersion = discoverMostRecentDrawer(storage, keys, now);
-    expect(discoveredPastVersion).toBeNull();
+    expect(discoveredPastVersion).not.toBeNull();
+    expect(discoveredPastVersion!.key).toBe(versionSibling!.snapshot);
+    // Round 15 M5 (review 6374708954): a snapshot load() would REJECT
+    // (messages: null) can never WIN ranking — the older eligible sibling
+    // restores instead. Control objective: FedRAMP AU-3 (recovered records
+    // must be complete and accurate).
+    storage.setItem(`${keys.drawerPrefix}mmmm`, JSON.stringify({ version: 1, conversationId: CONVERSATION_D, savedAt: now, messages: null, draft: "", phase: null, interruptedAtSave: false }));
+    writeChatHistoryTombstone(storage, versionSibling!.snapshot, now);
+    const eligibleOldest = await deriveChatHistoryKeys(SCOPE, CONVERSATION_D);
+    seedDrawer(eligibleOldest!.snapshot, CONVERSATION_D, now - 8000);
+    const discoveredPastNullMessages = discoverMostRecentDrawer(storage, keys, now);
+    expect(discoveredPastNullMessages).not.toBeNull();
+    expect(discoveredPastNullMessages!.key).toBe(eligibleOldest!.snapshot);
+    // A legacy v1 key is never a restore candidate (round 15 A1): the
+    // reason is the PREFIX MISMATCH — the drawer prefix excludes it.
+    storage.setItem(`${CHAT_HISTORY_PREFIX}${keys.tombstone}:${"b".repeat(64)}`, JSON.stringify({
+      version: 1, conversationId: CONVERSATION_D, savedAt: now - 100,
+      messages: [], draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const discoveredPastLegacy = discoverMostRecentDrawer(storage, keys, now);
+    expect(discoveredPastLegacy).not.toBeNull();
+    expect(discoveredPastLegacy!.key).toBe(eligibleOldest!.snapshot);
+    // TTL boundary (round 15 A1 probe): exactly-at-TTL is EXPIRED (>=).
+    storage.setItem(eligibleOldest!.snapshot, JSON.stringify({
+      version: 1, conversationId: CONVERSATION_D, savedAt: now - CHAT_HISTORY_TTL_MS,
+      messages: [], draft: "", phase: null, interruptedAtSave: false,
+    }));
+    expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
   });
 });
 
@@ -1156,6 +1224,23 @@ describe("chat-history fence fail-closed and rotation close (CodeRabbit round 3)
     // The second owner's next save is refused — B stays discarded.
     expect(second.save({ conversationId: CONVERSATION_B, messages: [message()], draft: "", phase: undefined })).toBe(false);
     expect(storage.getItem(successor.snapshot)).toBeNull();
+  });
+
+  it("clearAndFenceCurrent proceeds when the fence list holds malformed JSON (round 15 M4)", () => {
+    // UT-CONSOLE-CHS-102 — review 6374708954: a corrupt fence blob must not
+    // block pane close. Consistent with the store's lenient fence reader,
+    // malformed content is treated as ABSENT and overwritten; only a DENIED
+    // read/write still fails closed. Control objective: FedRAMP AU-2
+    // (audit-record integrity must not depend on a corrupt client store).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined });
+    storage.setItem(CHAT_HISTORY_TOMBSTONE_KEY, "{not json");
+    expect(store.clearAndFenceCurrent()).toBe(true);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    // The corrupt blob was overwritten with a clean fence for the drawer.
+    expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
+    const parsed = JSON.parse(String(storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY))) as unknown[];
+    expect(Array.isArray(parsed)).toBe(true);
   });
 });
 

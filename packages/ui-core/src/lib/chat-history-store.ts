@@ -12,6 +12,14 @@ import type { ChatStorage } from "./session-state";
  */
 
 export const CHAT_HISTORY_PREFIX = "kubernaut-console-history-v1:"; // pre-commit:allow-sensitive (storage key name)
+// CodeRabbit review 6374708954 (round 15, A1): drawers live under their OWN
+// prefix so the merge-base console — whose sweeps match every
+// `kubernaut-console-history-v1:` key of the principal — can never fence or
+// delete a drawer (rollback data loss). Legacy v1 keys remain in the
+// namespace ONLY as pre-upgrade leftovers; every sweep enumerates BOTH
+// prefixes (legacy entries are swept as normal namespace members per
+// ADR-014's migration boundary).
+export const CHAT_HISTORY_DRAWER_PREFIX = "kubernaut-console-history-v2:"; // pre-commit:allow-sensitive (storage key name)
 export const CHAT_HISTORY_TOMBSTONE_KEY = "kubernaut-console-history-logout"; // pre-commit:allow-sensitive (storage key name)
 
 export const CHAT_HISTORY_VERSION = 1;
@@ -37,11 +45,13 @@ export interface ChatHistoryScopeKeys {
   /** Tombstone scope hash: sha256(json([source, principal])). */
   tombstone: string;
   /**
-   * This session's drawer segment (ADR-014 §2):
-   * `${CHAT_HISTORY_PREFIX}${tombstone}:${sessionHash}:` — every
+   * This session's drawer segment (ADR-014 §2, round 15 A1):
+   * `${CHAT_HISTORY_DRAWER_PREFIX}${tombstone}:${sessionHash}:` — every
    * conversation drawer of this {source, principal, session} scope starts
    * with it. The legacy pre-drawer snapshot key lacks the trailing
-   * conversation segment and never matches it.
+   * conversation segment and never matches it; the drawer prefix is
+   * deliberately a namespace older readers cannot enumerate, so a rolled
+   * back console cannot sweep new drawers.
    */
   drawerPrefix: string;
 }
@@ -79,7 +89,7 @@ export async function deriveChatHistoryScopeKeys(scope: ChatHistoryScope): Promi
       subtle.digest("SHA-256", encoder.encode(JSON.stringify([scope.source, scope.principal, scope.session]))),
     ]);
     const tombstone = toHex(principalHash);
-    return { tombstone, drawerPrefix: `${CHAT_HISTORY_PREFIX}${tombstone}:${toHex(sessionHash)}:` };
+    return { tombstone, drawerPrefix: `${CHAT_HISTORY_DRAWER_PREFIX}${tombstone}:${toHex(sessionHash)}:` };
   } catch {
     return null;
   }
@@ -121,10 +131,24 @@ export async function derivePrincipalHash(source: string, principal: string): Pr
   }
 }
 
-/** A namespace key is `<prefix><principalHash>:<sessionHash>`. */
+/**
+ * A history-namespace key: legacy v1 (pre-upgrade leftovers) or a v2
+ * drawer/sentinel key. Sweeps enumerate BOTH prefixes (round 15 A1): legacy
+ * entries are swept as normal namespace members (ADR-014 migration
+ * boundary), drawers under their own prefix.
+ */
+function isHistoryNamespaceKey(key: string): boolean {
+  return key.startsWith(CHAT_HISTORY_PREFIX) || key.startsWith(CHAT_HISTORY_DRAWER_PREFIX);
+}
+
+/** A namespace key is `<prefix><principalHash>:<sessionHash>` (any prefix). */
 function principalSegmentOf(key: string): string | undefined {
-  if (!key.startsWith(CHAT_HISTORY_PREFIX)) return undefined;
-  const rest = key.slice(CHAT_HISTORY_PREFIX.length);
+  const rest = key.startsWith(CHAT_HISTORY_PREFIX)
+    ? key.slice(CHAT_HISTORY_PREFIX.length)
+    : key.startsWith(CHAT_HISTORY_DRAWER_PREFIX)
+      ? key.slice(CHAT_HISTORY_DRAWER_PREFIX.length)
+      : undefined;
+  if (rest === undefined) return undefined;
   const idx = rest.indexOf(":");
   if (idx <= 0) return undefined;
   return rest.slice(0, idx);
@@ -284,6 +308,28 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   return out;
 }
 
+/**
+ * CodeRabbit review 6374708954 (round 15, M5): the snapshot-shape validation
+ * load() enforces (version, UUID conversation id, finite savedAt, message
+ * array, draft, phase, interruptedAtSave) — shared with discovery so a
+ * drawer load() would REJECT can never WIN ranking and then poison the
+ * restore with a paneless dock (an older eligible sibling must win instead).
+ * TTL/skew windows and fence checks stay at their own call sites.
+ */
+function isLoadableStoredSnapshotShape(parsed: unknown): parsed is StoredSnapshot {
+  if (typeof parsed !== "object" || parsed === null) return false;
+  const snapshot = parsed as StoredSnapshot;
+  return (
+    snapshot.version === CHAT_HISTORY_VERSION &&
+    typeof snapshot.conversationId === "string" && UUID_V4.test(snapshot.conversationId) &&
+    typeof snapshot.savedAt === "number" && Number.isFinite(snapshot.savedAt) &&
+    Array.isArray(snapshot.messages) && snapshot.messages.every(isHistorySnapshotMessage) &&
+    typeof snapshot.draft === "string" &&
+    (snapshot.phase === null || (typeof snapshot.phase === "string" && PHASES.has(snapshot.phase))) &&
+    typeof snapshot.interruptedAtSave === "boolean"
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Tombstone (D8): logout-epoch markers keyed by the deleted snapshot keys
 // (already hashed — no raw principal data at rest); capped; distinct from
@@ -313,9 +359,19 @@ function readTombstones(storage: ChatHistoryStorage): TombstoneEntry[] {
 
 /** Read that distinguishes a denied read from absent/malformed data. */
 function readTombstonesStrict(storage: ChatHistoryStorage): TombstoneEntry[] {
-  const raw = storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY); // throws on denial
+  const raw = storage.getItem(CHAT_HISTORY_TOMBSTONE_KEY); // throws on denial (fail closed)
   if (!raw) return [];
-  const parsed: unknown = JSON.parse(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // CodeRabbit review 6374708954 (round 15): malformed fence JSON is
+    // treated as ABSENT — consistent with the store's advisory fence reader
+    // — so writeTombstonesStrict can overwrite the corrupt blob and the
+    // pane-close discard proceeds. Only a denied READ (the getItem above)
+    // stays a hard failure: unreadable fences fail closed.
+    return [];
+  }
   if (!Array.isArray(parsed)) return [];
   return parsed.filter(
     (e): e is TombstoneEntry =>
@@ -494,7 +550,7 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
   const doomed: string[] = [];
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
-    if (!key || !key.startsWith(CHAT_HISTORY_PREFIX)) continue;
+    if (!key || !isHistoryNamespaceKey(key)) continue;
     if (options.mode === "restricted") {
       const segment = principalSegmentOf(key);
       if (segment !== undefined && segment !== options.principalHash) {
@@ -549,7 +605,7 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
   const doomed: string[] = [];
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
-    if (!key || !key.startsWith(CHAT_HISTORY_PREFIX)) continue;
+    if (!key || !isHistoryNamespaceKey(key)) continue;
     const savedAt = readSavedAt(storage, key, now);
     if (savedAt === null) continue; // unreadable: never delete what we cannot read
     if (savedAt === undefined || now - savedAt >= CHAT_HISTORY_TTL_MS) doomed.push(key);
@@ -576,11 +632,14 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
  * drawers are preserved.
  */
 export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHistoryScopeKeys, now: number = Date.now()): void {
-  const principalSegment = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:`;
   const doomed: string[] = [];
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
-    if (!key || !key.startsWith(principalSegment)) continue;
+    if (!key || !isHistoryNamespaceKey(key)) continue;
+    // Same principal's segment only — under EITHER prefix (round 15 A1:
+    // legacy v1 leftovers of this principal are swept exactly as the
+    // legacy console swept them; v2 covers other sessions' drawers).
+    if (principalSegmentOf(key) !== keys.tombstone) continue;
     if (key.startsWith(keys.drawerPrefix)) continue; // this session's drawers stay
     doomed.push(key);
   }
@@ -645,14 +704,13 @@ export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: Chat
         continue;
       }
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      // Same validation load() applies (round 15 M5): a candidate the store
+      // would REJECT is skipped BEFORE ranking instead of winning as the
+      // newest and then poisoning the restore with an empty pane — the
+      // decision-critical message checks included, so `messages: null`
+      // cannot outrank a restorable older sibling.
+      if (!isLoadableStoredSnapshotShape(parsed)) continue;
       const snapshot = parsed as StoredSnapshot;
-      // Same validation load() applies: a candidate the store would REJECT
-      // (wrong version, malformed conversation id) is skipped BEFORE
-      // ranking instead of winning as the newest and then poisoning the
-      // restore with an empty pane.
-      if (snapshot.version !== CHAT_HISTORY_VERSION) continue;
-      if (typeof snapshot.conversationId !== "string" || !UUID_V4.test(snapshot.conversationId)) continue;
-      if (typeof snapshot.savedAt !== "number" || !Number.isFinite(snapshot.savedAt)) continue;
       if (now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS) continue;
       if (!best || snapshot.savedAt > best.savedAt) {
         best = { key, conversationId: snapshot.conversationId, savedAt: snapshot.savedAt };
@@ -914,23 +972,13 @@ export function createChatHistoryStore(options: {
       return null;
     }
     const snapshot = parsed as StoredSnapshot;
+    // Round 15 (M5): the shape checks live in the shared predicate; load()
+    // keeps its delete-on-reject behavior and its own TTL/fence windows.
     if (
-      snapshot === null || typeof snapshot !== "object" ||
-      snapshot.version !== CHAT_HISTORY_VERSION ||
-      typeof snapshot.conversationId !== "string" || !UUID_V4.test(snapshot.conversationId) ||
-      typeof snapshot.savedAt !== "number" || !Number.isFinite(snapshot.savedAt) ||
-      !Array.isArray(snapshot.messages) || !snapshot.messages.every(isHistorySnapshotMessage) ||
-      typeof snapshot.draft !== "string" ||
-      (snapshot.phase !== null && !(typeof snapshot.phase === "string" && PHASES.has(snapshot.phase))) ||
-      typeof snapshot.interruptedAtSave !== "boolean"
+      !isLoadableStoredSnapshotShape(parsed) ||
+      now() - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now() + CLOCK_SKEW_MS
     ) {
       // Fail closed: malformed/out-of-scope data is deleted, never displayed.
-      try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
-      return null;
-    }
-    if (now() - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now() + CLOCK_SKEW_MS) {
-      // Expired, or a tampered future timestamp attempting to extend
-      // retention (CodeRabbit round 4): reject and delete either way.
       try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
       return null;
     }

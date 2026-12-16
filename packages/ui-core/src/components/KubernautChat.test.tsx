@@ -192,6 +192,9 @@ describe("KubernautChat", () => {
     // pre-navigation fence now clears the #167 scoped conversation
     // history (identity-loss sweep), while the retired keys are untouched.
     sessionStorage.setItem("kubernaut-console-messages", "residual legacy data");
+    // Round 15 A1: the v1 literal is a LEGACY namespace entry
+    // (pre-upgrade leftover) — the sweep still enumerates the legacy
+    // prefix per ADR-014's migration boundary.
     localStorage.setItem("kubernaut-console-history-v1:fixture/scope", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ id: "m", role: "user", text: "private", timestamp: 1 }], phase: "complete", draft: "" }));
     const redirect = vi.fn();
     const realWindow = window;
@@ -264,6 +267,7 @@ describe("KubernautChat", () => {
   it("IT-CONSOLE-168-035: changed host identity from a cross-tab notification fences, clears, and redirects", async () => {
     vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
     sessionStorage.setItem("kubernaut-console-messages", "residual successor data");
+    // Round 15 A1: v1 literal = LEGACY namespace entry (pre-upgrade leftover).
     localStorage.setItem("kubernaut-console-history-v1:fixture/scope", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ id: "m", role: "user", text: "private", timestamp: 1 }], phase: "complete", draft: "" }));
     const redirect = vi.fn();
     const realWindow = window;
