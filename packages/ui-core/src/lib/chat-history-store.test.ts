@@ -1591,6 +1591,45 @@ describe("session-wide D9 fence (round 15 M7)", () => {
       Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: original });
     }
   });
+
+  it("a denied claims read never fails the save it follows (advisory refresh)", () => {
+    // UT-CONSOLE-CHS-125: refreshClaim is advisory — readOwners returning
+    // null (denied read) skips the refresh silently; the drawer write
+    // itself succeeds and stays.
+    seedDrawerAt(keys);
+    const store = createChatHistoryStore({ keys, storage, now: clock, tabId: "tab-A" });
+    storage.failRead = (key) => key === CHAT_HISTORY_OWNERS_KEY;
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(true);
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    storage.failRead = undefined;
+  });
+
+  it("a claim write keeps entries whose existence cannot be verified", () => {
+    // UT-CONSOLE-CHS-126: writeOwners' existence probe is denied for ANOTHER
+    // tab's stale claim — the entry survives the prune (never drop what you
+    // cannot verify), while this tab's claim is written.
+    const otherKey = `${keys.drawerPrefix}unverifiable`;
+    storage.setItem(CHAT_HISTORY_OWNERS_KEY, JSON.stringify({
+      [otherKey]: { tabId: "tab-X", at: now - 91_000 },
+    }));
+    storage.failRead = (key) => key === otherKey;
+    seedDrawerAt(keys);
+    const store = createChatHistoryStore({ keys, storage, now: clock, tabId: "tab-A" });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(true);
+    storage.failRead = undefined;
+    const owners = JSON.parse(String(storage.getItem(CHAT_HISTORY_OWNERS_KEY))) as Record<string, unknown>;
+    expect(owners[otherKey]).toBeDefined(); // unverifiable: kept
+    expect(owners[keys.snapshot]).toBeDefined(); // this tab's claim written
+  });
+
+  it("a future-tampered sentinel timestamp does not block (skew-bounded)", () => {
+    // UT-CONSOLE-CHS-127: a sentinel stamped beyond the clock-skew tolerance
+    // is treated as unfenced — a tampered future timestamp must not extend
+    // the save-fence window.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now + 10 * 60 * 1000 + 1);
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
