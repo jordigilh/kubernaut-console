@@ -723,9 +723,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       !isConversationCurrent(conversationGeneration) ||
       // CodeRabbit #360 round 6 (r4939583120): fence the response to the
       // investigation it was dispatched for — a newer investigation's
-      // stream must never be aborted by RR A's late Cancel. (The retiring
-      // conversation still accepts its own response: its rrId is unchanged
-      // until the next send's rr is live-observed.)
+      // stream must never be aborted by RR A's late Cancel. (Round 8: the
+      // rrId clause below only holds until B's rr is live-observed; the
+      // STREAM clause is what blocks the earlier window — after ANY new
+      // send, A's response is stale even while the rrId still matches.)
       !isSameInvestigation(effectiveRrId) ||
       // Round 6 (r4939633150): the stream fence — the rrId above still
       // identifies A until B's rr event lands; the epoch blocks the abort
@@ -1007,6 +1008,18 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     async (rarName: string, decision: "Approved" | "Rejected", reason: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
       const conversationGeneration = getConversationGeneration();
+      // Recovered CodeRabbit finding (round 8): the decision DISPATCH is
+      // RAR-scoped and records server-side regardless of rotation — but the
+      // LOCAL response handling mutates the live conversation (setError
+      // banners, handleDecline's phase flip). Fence those to the
+      // investigation the decision was made in: once a newer investigation
+      // took over (rrId or stream epoch changed), suppress the local
+      // feedback (return undefined; both callers skip their mutations) —
+      // the decision itself was already recorded.
+      const dispatchedRrId = effectiveRrId;
+      const dispatchedStreamEpoch = getStreamEpoch();
+      const stillSameInvestigation = () =>
+        isSameInvestigation(dispatchedRrId) && getStreamEpoch() === dispatchedStreamEpoch;
       // The token of the read the reviewer saw: cached when the status-path
       // fetch or a binding refresh rendered the card, or carried on the card
       // itself when the chat artifact supplied it. Never derived here.
@@ -1015,6 +1028,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       const reviewToken = approvalReviewTokensRef.current[rarName];
       if (!reviewToken?.trim()) {
         const refreshed = await refreshApprovalBinding(rarName, conversationGeneration);
+        if (!stillSameInvestigation()) return;
         setError(refreshed
           ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
           : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
@@ -1029,6 +1043,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         review_token: reviewToken,
       }, mcpOptions);
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      if (!stillSameInvestigation()) return;
       if (res.error) {
         if (isReviewBindingDenial(res.error.message)) {
           // Definitive denial (kubernaut#2760): nothing was recorded. Drop the
@@ -1046,7 +1061,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       return res;
     },
-    [setError, getConversationGeneration, refreshApprovalBinding, mcpOptions, lifecycle, isConversationCurrent, restoredReadOnly, messages],
+    [setError, getConversationGeneration, getStreamEpoch, refreshApprovalBinding, mcpOptions, lifecycle, isConversationCurrent, isSameInvestigation, restoredReadOnly, messages, effectiveRrId],
   );
 
   const handleApprove = useCallback(

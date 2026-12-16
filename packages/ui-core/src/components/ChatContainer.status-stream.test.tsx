@@ -1261,6 +1261,86 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
+  // Recovered CodeRabbit finding (round 8, rate-limited post): the approval
+  // DECISION dispatch is RAR-scoped and records server-side, but its LOCAL
+  // response handling (setError) must never surface A's outcome in a newer
+  // investigation — the same invariant CANCEL-005/006 pin for Cancel.
+  it("IT-CONSOLE-APPROVAL-DECISION-001: a late approval-decision outcome never surfaces in a newer investigation", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      if (toolName === "kubernaut_approve") return new Promise((resolve) => { resolveApprove = resolve; });
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-test-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      if (rrId === "rr-test-001" || rrId === "rr-test-1") {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      } else {
+        opts.onPhaseChange("Investigating", {});
+      }
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // The operator approves A: the decision DISPATCHES (server records it).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
+
+    // Terminal rotation fires mid-decision; A's stream completes.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Completed", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      streams[0].onComplete?.();
+      await Promise.resolve();
+    });
+
+    // B starts; its rr becomes live-observed.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // A's late decision outcome arrives with an ERROR: the server recorded
+    // the decision, but its error banner must NOT surface in B.
+    await act(async () => {
+      resolveApprove?.({ error: { code: -32000, message: "permission denied: active driver required" } });
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/permission denied/i)).not.toBeInTheDocument();
+    // B's own investigation is untouched.
+    expect(streams[1].signal?.aborted).toBe(false);
+  });
+
   // #254: a JSON-scalar payload (e.g. literal `null`) must map to "no data",
   // never throw out of the read path as an unhandled rejection.
   it("IT-CONSOLE-CHAT-254-001: a JSON literal-null read payload fails closed without throwing", async () => {
