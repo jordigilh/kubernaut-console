@@ -50,19 +50,24 @@ cleanup() {
 trap 'cleanup || exit 1' EXIT
 
 # stop_container removes only the running pass container (the work dir must
-# survive between passes; the EXIT trap owns its removal). On a removal
-# failure the container ID is kept — both for the EXIT trap to retry and so
-# the next pass does not silently race a still-running container for the
-# port — and the pass fails.
+# survive between passes; the EXIT trap owns its removal). A container
+# confirmed absent counts as removed; any other removal failure keeps the
+# ID for the EXIT trap to retry and aborts the run — otherwise the next
+# pass would overwrite the ID and leak the still-running container.
 stop_container() {
-    if [ -n "$container" ]; then
-        if ! "$engine" rm --force "$container" >/dev/null 2>&1; then
-            echo "::error::failed to remove container ${container}" >&2
-            fail=1
-            return 1
-        fi
+    [ -n "$container" ] || return 0
+    if "$engine" rm --force "$container" >/dev/null 2>&1; then
         container=""
+        return 0
     fi
+    if ! "$engine" container inspect "$container" >/dev/null 2>&1; then
+        # Already gone: treat as removed.
+        container=""
+        return 0
+    fi
+    echo "::error::failed to remove container ${container}" >&2
+    fail=1
+    return 1
 }
 
 fail=0
@@ -147,8 +152,18 @@ run_pass() {
         -v "$dir/nginx.d:/opt/app-root/etc/nginx.d:ro,Z" \
         -v "$work/docroot:${docroot}:ro,Z" \
         "$image" nginx -g "daemon off;")"
+    # A container whose nginx dies at config load can release its port
+    # mapping before this lookup; without the guard the set -e abort would
+    # remove the container via the EXIT trap before any log is printed.
     local address port
-    address="$("$engine" port "$container" 8080/tcp)"
+    address="$("$engine" port "$container" 8080/tcp 2>/dev/null || true)"
+    if [ -z "$address" ]; then
+        echo "::error::${label}: container exited before publishing a port" >&2
+        "$engine" logs "$container" 2>&1 | sed "s/^/${label}: /" >&2 || true
+        fail=1
+        stop_container || true
+        return 1
+    fi
     port="${address##*:}"
     local base="http://127.0.0.1:${port}"
     local pass_ok=0
@@ -160,7 +175,12 @@ run_pass() {
         # failures — the container is otherwise removed silently.
         "$engine" logs "$container" 2>&1 | sed "s/^/${label}: /" >&2 || true
     fi
-    stop_container || pass_ok=1
+    if ! stop_container; then
+        # Retain the ID for the EXIT trap and stop: a later pass would
+        # overwrite the variable and leak this container.
+        echo "::error::${label}: aborting (container ${container} retained for EXIT cleanup)" >&2
+        exit 1
+    fi
     if [ "$pass_ok" -eq 0 ]; then
         echo "${label}: security headers verified on / , asset and /healthz"
     fi
@@ -207,48 +227,58 @@ grep -q '^server {' "$kind_conf" \
     || { echo "::error::failed to extract console-nginx-config default.conf" >&2; exit 1; }
 run_pass kind apifrontend-service.kubernaut-system.svc /usr/share/nginx/html
 
-# --- Parity: security-header lines identical across all copies -------------
-# Two checks per header:
-#   1. value parity — every occurrence is byte-identical across copies;
-#   2. scope parity — each copy declares the header the same number of times
-#      (server level + every add_header-owning location), so a declaration
-#      dropped from one scope in one copy is drift even when the remaining
-#      occurrences are identical and the passes still see the header
-#      re-declared in the probed locations.
+# --- Parity: security-header declarations identical per scope -------------
+# A count comparison cannot catch scope drift (a server-level declaration
+# moved into /healthz keeps the count while proxy locations lose CSP).
+# Instead every declaration is emitted as <scope>\t<line> via brace-depth
+# tracking — "server" for anything outside a location block, otherwise the
+# location matcher — and the three copies must produce byte-identical
+# multisets. That enforces, per copy, that each header is declared at every
+# expected scope with the same value, and flags duplication as well as
+# omission or relocation.
 # Cache-Control is excluded: its two per-location values (asset immutable /
 # SPA no-cache) are asserted per-path by the passes above.
-count_occurrences() { # <file> <header-prefix>
-    grep -c "^[[:space:]]*$2" "$1" || true
+scope_lines() {
+    awk '
+    function reset() { ctx = "server" }
+    BEGIN { depth = 0; ctx = "server" }
+    {
+        line = $0
+        t = line; opens = gsub(/\{/, "{", t)
+        t = line; closes = gsub(/\}/, "}", t)
+        if (line ~ /^[[:space:]]*location[[:space:]]/ && opens > 0) {
+            m = line
+            sub(/^[[:space:]]*location[[:space:]]*/, "", m)
+            sub(/\{.*/, "", m)
+            gsub(/[[:space:]]+/, " ", m)
+            ctx = "location " m
+            locdepth = depth + opens - closes
+        }
+        depth += opens - closes
+        if (ctx != "server" && depth < locdepth) reset()
+        if (line ~ /^[[:space:]]*add_header[[:space:]]+(Content-Security-Policy|X-Content-Type-Options|X-Frame-Options|Referrer-Policy|Permissions-Policy|Strict-Transport-Security)[[:space:]]/) {
+            h = line
+            sub(/^[[:space:]]*/, "", h)
+            sub(/[[:space:]]+$/, "", h)
+            print ctx "\t" h
+        }
+    }' "$1"
 }
 extracted_kind="$work/kind/nginx.d/console-kind.conf"
-for header in \
-    'add_header Content-Security-Policy ' \
-    'add_header X-Content-Type-Options ' \
-    'add_header X-Frame-Options ' \
-    'add_header Referrer-Policy ' \
-    'add_header Permissions-Policy ' \
-    'add_header Strict-Transport-Security '; do
-    values="$(
-        { sed 's/^[[:space:]]*//' "$root/deploy/nginx-server.conf"
-          sed 's/^[[:space:]]*//' "$root/deploy/nginx.conf"
-          sed 's/^[[:space:]]*//' "$extracted_kind"
-        } | grep "^$header" | sort -u
-    )"
-    distinct="$(printf '%s\n' "$values" | grep -c . || true)"
-    if [ "$distinct" -ne 1 ]; then
-        echo "::error::security-header drift for '${header}...' — ${distinct} distinct values across copies:" >&2
-        printf '%s\n' "$values" | sed 's/^/    /' >&2
-        fail=1
-        continue
-    fi
-    server_n="$(count_occurrences "$root/deploy/nginx-server.conf" "$header")"
-    standalone_n="$(count_occurrences "$root/deploy/nginx.conf" "$header")"
-    kind_n="$(count_occurrences "$extracted_kind" "$header")"
-    if [ "$server_n" -ne "$standalone_n" ] || [ "$server_n" -ne "$kind_n" ] || [ "$server_n" -eq 0 ]; then
-        echo "::error::security-header scope drift for '${header}...' — occurrences differ: operator-mirror=${server_n} standalone=${standalone_n} kind=${kind_n}" >&2
+scope_lines "$root/deploy/nginx-server.conf" | sort >"$work/scope-operator-mirror.txt"
+scope_lines "$root/deploy/nginx.conf" | sort >"$work/scope-standalone.txt"
+scope_lines "$extracted_kind" | sort >"$work/scope-kind.txt"
+for copy in standalone kind; do
+    if ! diff -u "$work/scope-operator-mirror.txt" "$work/scope-$copy.txt" >"$work/scope-diff.txt"; then
+        echo "::error::security-header scope drift between the operator-mirror copy and the ${copy} copy:" >&2
+        sed 's/^/    /' "$work/scope-diff.txt" >&2
         fail=1
     fi
 done
+if [ ! -s "$work/scope-operator-mirror.txt" ]; then
+    echo "::error::no security-header declarations found in the operator-mirror copy" >&2
+    fail=1
+fi
 
 [ "$fail" -eq 0 ] || exit 1
 echo "nginx config copies: headers, context and parity OK"
