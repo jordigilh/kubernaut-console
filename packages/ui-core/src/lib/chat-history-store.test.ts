@@ -1234,4 +1234,37 @@ describe("unreadable-fence degradation (CodeRabbit round 5)", () => {
     expect(store.isClosed()).toBe(true);
     expect(onDegrade).toHaveBeenCalledTimes(1);
   });
+
+  // CodeRabbit #360 round 7 (r4939587212): the record's fence branches in
+  // ISOLATION — in the combined cell above, load() consumes the once-only
+  // degrade first, so the record's own notification was unprovable there.
+  it("the record PRE-write fence check degrades on its own: refused, closed, drawer untouched", () => {
+    const onDegrade = vi.fn();
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }])));
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    // The record is the store's FIRST operation: the notification is
+    // provably its own pre-write fence branch.
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(store.isClosed()).toBe(true);
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+    // Boundary probe: the refusal left the drawer's data untouched (a
+    // pre-write refusal must not delete anything).
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+  });
+
+  it("the record POST-write fence check undoes the amendment and degrades on its own", () => {
+    const onDegrade = vi.fn();
+    storage.setItem(keys.snapshot, JSON.stringify(snapshot([{ id: "m1", role: "user", text: "t", timestamp: 1 }])));
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    // The FIRST tombstone read (the pre-write check) succeeds; the SECOND
+    // (the post-write check after setItem) is denied — the amendment must
+    // be undone and the degradation surfaced.
+    let tombstoneReads = 0;
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY && (tombstoneReads += 1) > 1;
+    expect(store.recordAbandonmentCancelled("rr-1")).toBe(false);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(store.isClosed()).toBe(true);
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+  });
 });

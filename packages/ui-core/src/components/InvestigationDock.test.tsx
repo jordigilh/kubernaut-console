@@ -73,10 +73,13 @@ beforeEach(() => {
 function seedDrawer() {
   return deriveChatHistoryKeys(SCOPE, CONVERSATION).then((derived) => {
     if (!derived) throw new Error("key derivation unavailable in test environment");
+    // Backdated 1s: DOCK-013's savedAt-newer assertion compares this against
+    // the FAB pane's real Date.now() save — backdating removes the same-ms
+    // flake while staying far inside the TTL/skew windows.
     localStorage.setItem(derived.snapshot, JSON.stringify({
       version: 1,
       conversationId: CONVERSATION,
-      savedAt: Date.now(),
+      savedAt: Date.now() - 1000,
       messages: [
         { id: "m1", role: "user", text: "Investigate the crashloop", timestamp: 1 },
         { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: "fixture/rr-dock-1", phase: "decision" },
@@ -520,7 +523,12 @@ it("IT-CONSOLE-DOCK-011: two rapid opens both register atomically; both entries 
 // restore must SKIP it, keeping ONE owner per drawer (two owners on one
 // snapshot key would overwrite each other's saved state).
 it("IT-CONSOLE-DOCK-013: a FAB pane's own drawer is never double-owned — the restore skips the duplicate, the pane survives", async () => {
-  await seedDrawer();
+  const seededKey = await seedDrawer();
+  // The session's drawer segment: everything up to and including the last
+  // ":" of the drawer key (the trailing part is the conversation hash).
+  const drawerPrefixOf = (key: string) => key.slice(0, key.lastIndexOf(":") + 1);
+  const drawerKeys = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+    .filter((k): k is string => k !== null && k.startsWith(drawerPrefixOf(seededKey)));
   // Arm the gate BEFORE render: the restore's scope-key derivation parks
   // until released, so the FAB pane provably registers first.
   restoreGate.hold = new Promise<void>((resolve) => { restoreGate.release = resolve; });
@@ -538,14 +546,32 @@ it("IT-CONSOLE-DOCK-013: a FAB pane's own drawer is never double-owned — the r
     await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i, hidden: true })).toHaveValue("racing pane"));
     expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
 
+    // CodeRabbit #360 round 7 (r4939586752): prove the FAB pane's drawer is
+    // SAVED and is the NEWEST under the segment — waitFor because the save
+    // fires in the pane's mount effect and must not race effect flushing.
+    // This is the precondition for discovery selecting the FAB key.
+    const seededRaw = localStorage.getItem(seededKey);
+    await waitFor(() => expect(drawerKeys()).toHaveLength(2));
+    const fabKey = drawerKeys().find((k) => k !== seededKey);
+    expect(fabKey).toBeDefined();
+    const fabSnapshot = JSON.parse(String(localStorage.getItem(fabKey!))) as { draft: string; savedAt: number };
+    const seededSnapshot = JSON.parse(String(seededRaw)) as { savedAt: number };
+    expect(fabSnapshot.draft).toContain("racing pane");
+    expect(fabSnapshot.savedAt).toBeGreaterThan(seededSnapshot.savedAt);
+
     // Release the restore: discovery selects the FAB pane's OWN drawer —
     // the duplicate-key skip fires, so still exactly ONE entry and ONE
     // owner. Nothing was replaced; the unused restored store is closed.
     restoreGate.release!();
-    await act(async () => { await Promise.resolve(); });
-    await waitFor(() => {
-      expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
-    }, { timeout: 8000 });
+    // CodeRabbit #360 round 7: the COMPLETION check — data-prepared flips
+    // true only when the restore effect settles, so the count assertion
+    // below can no longer pass before the restore ran.
+    await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"), { timeout: 8000 });
+    expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1);
+    // Post-prepared hardening: the restore neither resurrected the seeded
+    // drawer nor deleted the FAB one.
+    expect(drawerKeys()).toHaveLength(2);
+    expect(localStorage.getItem(seededKey)).toBe(seededRaw);
     expect(screen.getAllByRole("textbox", { name: /type your message/i, hidden: true })).toHaveLength(1);
     // Reactivating the FAB pane preserves its draft — it was never unmounted.
     const racingEntry = Array.from(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main"))
