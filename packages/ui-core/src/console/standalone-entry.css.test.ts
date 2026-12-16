@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // #355: the standalone entry is the only shipping path for ui-core authored
 // stylesheets -- the standalone consumes ui-core's dist JS, so CSS imported
@@ -26,14 +27,18 @@ import { resolve } from "node:path";
 // Comments are stripped before EVERY scan (the guard's fail-safe rule) so
 // a prose mention of a selector can never satisfy a pin.
 
-const entry = readFileSync(resolve(process.cwd(), "../standalone/src/index.css"), "utf8");
+// Resolve from this file's location, not process.cwd(): the root
+// vitest.config.ts also includes this tree, and a cwd-based read would
+// fail there with a confusing ENOENT instead of resolving correctly.
+const uiCoreRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const entry = readFileSync(resolve(uiCoreRoot, "../standalone/src/index.css"), "utf8");
 const entryRules = entry.replace(/\/\*[\s\S]*?\*\//g, "");
 
 // Resolve the ui-core stylesheets through the package exports map -- the
 // same resolution the build-tier guard uses -- instead of hard-coded
 // paths, so a relocation surfaces as a missing-exports error rather than
 // a confusing ENOENT.
-const pkg = JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")) as {
+const pkg = JSON.parse(readFileSync(resolve(uiCoreRoot, "package.json"), "utf8")) as {
   exports: Record<string, string>;
 };
 function styleSheet(specifier: string): string {
@@ -42,7 +47,7 @@ function styleSheet(specifier: string): string {
     throw new Error(`no exports entry for @kubernaut/ui-core/styles/${specifier}`);
   }
   // Comment-stripped once here: every scan below runs on the rules text.
-  return readFileSync(resolve(process.cwd(), target), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  return readFileSync(resolve(uiCoreRoot, target), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 }
 const investigations = styleSheet("fixture-investigations.css");
 const scopeVisual = styleSheet("fixture-scope-visual.css");
