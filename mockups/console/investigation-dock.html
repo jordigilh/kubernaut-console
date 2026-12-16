@@ -24,7 +24,10 @@
 </style>
 <link rel="stylesheet" href="investigation-dock.css">
 </head>
-<body>
+<!-- Round 16 R16-6: the pane-height variable lives on <body> (the common
+     ancestor of #dock and the FAB host) so setPaneHeight's updates reach
+     both; the initial 40vh is seeded here. -->
+<body style="--dock-pane-height: 40vh;">
 <details id="prototype-controls" class="prototype-controls" open>
   <summary>Prototype controls · synthetic data · #358 design study</summary>
   <div class="rail-preview-tools">
@@ -75,7 +78,12 @@
 </div>
 
 <!-- Fixed bottom dock overlay: one active pane + minimized entries. -->
-<section class="dock-overlay" id="dock" aria-label="Investigation dock" data-resizing="false" style="--dock-pane-height: 40vh;">
+<!-- Round 16 R16-6 (closure review): NO inline --dock-pane-height here — an
+     element's own inline declaration beats inheritance, so a pinned 40vh
+     would keep the pane frozen while setPaneHeight updates the variable on
+     <body> (the common ancestor the FAB host also reads). The initial 40vh
+     is seeded on <body> below. -->
+<section class="dock-overlay" id="dock" aria-label="Investigation dock" data-resizing="false">
   <div class="dock-resize" id="dock-resize" role="separator" aria-orientation="horizontal"
        aria-label="Resize investigation pane" aria-controls="active-pane" tabindex="0"
        aria-valuenow="40" aria-valuemin="24" aria-valuemax="75" aria-valuetext="40 percent of viewport height"></div>
