@@ -231,7 +231,10 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
             // the unused restored store so it never writes (idempotent under
             // updater double-invocation — the closed flag; same purity
             // posture as the pending-marks push below).
-            if (prev.descriptors.some((d) => d.history.keys?.snapshot === keys.snapshot)) {
+            // Round 15 M14 (review 6374708954): compare each owner's
+            // CURRENT discard target — retained-aware and rotation-aware —
+            // not the open-time key a rotated pane has since left behind.
+            if (prev.descriptors.some((d) => (d.history.store?.peekDiscardTargetKey() ?? d.history.keys?.snapshot) === keys.snapshot)) {
               store.close();
               return prev;
             }
@@ -678,12 +681,29 @@ function restoredLabel(restored: RestoredChatHistory | null): string {
  * need resize. */
 function DockResizeHandle({ paneHeightVh, setPaneHeightVh }: { paneHeightVh: number; setPaneHeightVh: (value: number) => void }) {
   const draggingRef = useRef(false);
+  // Round 15 M12: viewport changes re-render the handle so the announced
+  // value tracks the pixel floor as the viewport resizes.
+  const [, setViewportTick] = useState(0);
+  useEffect(() => {
+    const onResize = () => setViewportTick((tick) => tick + 1);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   // CodeRabbit #360 round 3: pointer drags apply a DELTA from the drag's
   // starting position — deriving height from the pointer's absolute Y made
   // a small upward drag from the bottom CLAMP DOWN (the separator starts
   // near the viewport bottom, so its absolute height is near zero).
   const dragStartRef = useRef<{ pointerY: number; startVh: number } | null>(null);
   const clamp = (value: number) => Math.min(PANE_MAX_VH, Math.max(PANE_MIN_VH, value));
+  // Round 15 M12 (review 6374708954): the announced value mirrors the
+  // RENDERED pane — the same 260px floor and 75vh cap the CSS expression
+  // applies. At short viewports the floor lifts the real height above the
+  // raw vh state, and the announcement must not lie to assistive
+  // technology (WCAG 4.1.2); the 24–75 bounds are preserved whenever the
+  // floor does not constrain them.
+  const viewportH = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 0;
+  const floorVh = viewportH > 0 ? Math.min(100, (260 / viewportH) * 100) : PANE_MIN_VH;
+  const effectiveVh = Math.min(PANE_MAX_VH, Math.max(paneHeightVh, floorVh));
   return (
     <div
       className="kn-dock-resize"
@@ -691,10 +711,10 @@ function DockResizeHandle({ paneHeightVh, setPaneHeightVh }: { paneHeightVh: num
       aria-orientation="horizontal"
       aria-label="Resize investigation pane"
       tabIndex={0}
-      aria-valuenow={Math.round(paneHeightVh)}
+      aria-valuenow={Math.round(effectiveVh)}
       aria-valuemin={PANE_MIN_VH}
       aria-valuemax={PANE_MAX_VH}
-      aria-valuetext={`${Math.round(paneHeightVh)} percent of viewport height`}
+      aria-valuetext={`${Math.round(effectiveVh)} percent of viewport height`}
       onKeyDown={(event) => {
         if (event.key === "ArrowUp") { event.preventDefault(); setPaneHeightVh(clamp(paneHeightVh + RESIZE_STEP_VH)); }
         if (event.key === "ArrowDown") { event.preventDefault(); setPaneHeightVh(clamp(paneHeightVh - RESIZE_STEP_VH)); }
@@ -744,7 +764,23 @@ function DockFab({ blockedMessage, onOpen, onDismissBlocked, dockEmpty }: {
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fabRef = useRef<HTMLButtonElement | null>(null);
   const blocked = blockedMessage !== null;
+  // Round 15 M13 (review 6374708954): closing the prompt must never strand
+  // focus on <body>. Cancel returns focus to the FAB; Start moves it to the
+  // new pane's composer once it mounts, falling back to the FAB when the
+  // open is refused (cap/blocked) or the composer is hidden (minimized).
+  const focusComposerOrFab = () => {
+    setTimeout(() => {
+      const composers = document.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Type your message"]');
+      const composer = composers[composers.length - 1];
+      if (composer && !composer.disabled) {
+        composer.focus();
+      } else {
+        fabRef.current?.focus();
+      }
+    }, 0);
+  };
   return (
     <div className="kn-dock-fab-host" data-empty={dockEmpty ? "true" : undefined}>
       {open && (
@@ -762,12 +798,12 @@ function DockFab({ blockedMessage, onOpen, onDismissBlocked, dockEmpty }: {
             disabled={blocked}
           />
           <div className="kn-dock-fab-actions">
-            <button type="button" className="kn-dock-fab-btn" onClick={() => { setOpen(false); setPrompt(""); }}>Cancel</button>
+            <button type="button" className="kn-dock-fab-btn" onClick={() => { setOpen(false); setPrompt(""); fabRef.current?.focus(); }}>Cancel</button>
             <button
               type="button"
               className="kn-dock-fab-btn kn-dock-fab-btn-primary"
               disabled={blocked}
-              onClick={() => { setOpen(false); setPrompt(""); void onOpen(prompt); }}
+              onClick={() => { setOpen(false); setPrompt(""); void onOpen(prompt).then(focusComposerOrFab, () => fabRef.current?.focus()); }}
             >
               Start investigation
             </button>
@@ -777,6 +813,7 @@ function DockFab({ blockedMessage, onOpen, onDismissBlocked, dockEmpty }: {
       <button
         type="button"
         className="kn-dock-fab"
+        ref={fabRef}
         aria-label={blocked ? "New investigation unavailable" : "New investigation"}
         aria-expanded={open}
         aria-disabled={blocked || undefined}

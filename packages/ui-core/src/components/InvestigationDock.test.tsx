@@ -189,10 +189,16 @@ it("IT-CONSOLE-DOCK-006: the resize handle is keyboard-operable with the height 
   fireEvent.keyDown(handle, { key: "ArrowUp" });
   expect(handle.getAttribute("aria-valuenow")).toBe("75"); // clamped at the cap
   fireEvent.keyDown(handle, { key: "Home" });
-  expect(handle.getAttribute("aria-valuenow")).toBe("24");
+  // Round 15 M12 (review 6374708954): at this viewport (jsdom 768px) the
+  // 260px pixel floor lifts the RENDERED pane above the raw 24vh state —
+  // the announcement mirrors what is rendered (34%), not the clamp state.
+  const floorVh = Math.round((260 / window.innerHeight) * 100);
+  expect(handle.getAttribute("aria-valuenow")).toBe(String(floorVh));
   fireEvent.keyDown(handle, { key: "ArrowDown" });
-  expect(handle.getAttribute("aria-valuenow")).toBe("24"); // clamped at the floor
-  expect(handle.getAttribute("aria-valuetext")).toBe("24 percent of viewport height");
+  expect(handle.getAttribute("aria-valuenow")).toBe(String(floorVh)); // the pixel floor holds
+  expect(handle.getAttribute("aria-valuetext")).toBe(`${floorVh} percent of viewport height`);
+  expect(handle.getAttribute("aria-valuemin")).toBe("24");
+  expect(handle.getAttribute("aria-valuemax")).toBe("75");
 });
 
 // ADR-014 §1: minimize keeps every pane's state; the entry row survives.
@@ -403,13 +409,16 @@ it("IT-CONSOLE-DOCK-010: pointer-drag resizes within the cap; FAB Cancel discard
   fireEvent.pointerMove(handle, { pointerId: 1, clientY: 0 }); // +500px up: clamps at 75
   expect(handle.getAttribute("aria-valuenow")).toBe("75");
   fireEvent.pointerMove(handle, { pointerId: 1, clientY: 900 }); // down past start: floor
-  expect(handle.getAttribute("aria-valuenow")).toBe("24");
+  // Round 15 M12: the rendered pane is pixel-floored — the announcement
+  // mirrors it (34% at this viewport), not the raw 24vh clamp state.
+  const floorVh = Math.round((260 / window.innerHeight) * 100);
+  expect(handle.getAttribute("aria-valuenow")).toBe(String(floorVh));
   fireEvent.pointerUp(handle, { pointerId: 1 });
   // A cancelled touch disarms the drag (round 3): hover-moves never resize.
   fireEvent.pointerDown(handle, { pointerId: 2, clientY: 500 });
   fireEvent.pointerCancel(handle, { pointerId: 2 });
   fireEvent.pointerMove(handle, { pointerId: 2, clientY: 0 });
-  expect(handle.getAttribute("aria-valuenow")).toBe("24");
+  expect(handle.getAttribute("aria-valuenow")).toBe(String(floorVh));
 
   fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
   const composer = await screen.findByLabelText(/investigation prompt/i);
@@ -450,36 +459,47 @@ it("IT-CONSOLE-DOCK-009: a storage-denied scope degrades honestly — no restore
 // presentation-only). Non-vacuous: the drawer key itself is asserted.
 it("IT-CONSOLE-DOCK-005: closing a pane discards its conversation and drawer; no armed abandonment fires without a live RR", async () => {
   const drawerKey = await seedDrawer();
-  renderDock();
-  await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
-  expect(localStorage.getItem(drawerKey)).not.toBeNull();
-  // Restored rrIds are presentation-only (D10): closing this restored pane
-  // must not dispatch a cancellation.
-  fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
-  await waitFor(() => {
+  // Round 15 M15 (review 6374708954): pane-close abandonment travels through
+  // keepalive fetch, not callMcpTool — assert against the transport close
+  // actually uses (DOCK-012 covers pagehide; this covers CLOSE).
+  const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    renderDock();
+    await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
+    expect(localStorage.getItem(drawerKey)).not.toBeNull();
+    // Restored rrIds are presentation-only (D10): closing this restored pane
+    // must not dispatch a cancellation.
+    fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
+    await waitFor(() => {
+      expect(document.querySelector(".kn-dock-entry")).toBeNull();
+      // The drawer is GONE — the closed conversation cannot resurrect.
+      expect(localStorage.getItem(drawerKey)).toBeNull();
+    });
+    expect(callMcpTool).not.toHaveBeenCalled();
+    // No cancellation request on the close path either (transport parity).
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/cancel"))).toHaveLength(0);
+    expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument();
+    // A fresh mount restores nothing (CodeRabbit #360 round 3: unmount the
+    // ORIGINAL provider first — the global readiness query can otherwise be
+    // satisfied by the still-mounted first overlay).
+    const first = renderDock();
+    first.unmount();
+    const second = render(
+      <InvestigationDockProvider scope={SCOPE}>
+        <main>second mount</main>
+      </InvestigationDockProvider>,
+    );
+    await waitFor(() => {
+      expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true");
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument();
     expect(document.querySelector(".kn-dock-entry")).toBeNull();
-    // The drawer is GONE — the closed conversation cannot resurrect.
-    expect(localStorage.getItem(drawerKey)).toBeNull();
-  });
-  expect(callMcpTool).not.toHaveBeenCalled();
-  expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument();
-  // A fresh mount restores nothing (CodeRabbit #360 round 3: unmount the
-  // ORIGINAL provider first — the global readiness query can otherwise be
-  // satisfied by the still-mounted first overlay).
-  const first = renderDock();
-  first.unmount();
-  const second = render(
-    <InvestigationDockProvider scope={SCOPE}>
-      <main>second mount</main>
-    </InvestigationDockProvider>,
-  );
-  await waitFor(() => {
-    expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true");
-  });
-  await act(async () => { await Promise.resolve(); });
-  expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument();
-  expect(document.querySelector(".kn-dock-entry")).toBeNull();
-  second.unmount();
+    second.unmount();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 // Round 15 A2 (review 6374708954): pane close maps the store's tri-state —
@@ -550,6 +570,56 @@ it("IT-CONSOLE-DOCK-023: a presenter crash degrades only its pane; siblings and 
     fireEvent.click(screen.getAllByRole("button", { name: /close docked investigation/i })[0]);
     await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1));
 });
+
+// Round 15 M12 (review 6374708954): the resize separator announces the
+// RENDERED pane height — the same 260px floor and 75vh cap the CSS applies.
+// WCAG 4.1.2.
+it("IT-CONSOLE-DOCK-024: the separator's announced value mirrors the rendered pane height at short viewports", async () => {
+  renderDock();
+  const open = async (prompt: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: prompt } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue(prompt), { timeout: 5000 });
+  };
+  const originalHeight = window.innerHeight;
+  // Short viewport (720×360): the 260px floor lifts the rendered pane to
+  // ~72% — the announcement must say so, not the raw 40vh state.
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
+  await open("short viewport pane");
+  const separator = document.querySelector<HTMLElement>(".kn-dock-resize");
+  expect(separator?.getAttribute("aria-valuenow")).toBe("72");
+  expect(separator?.getAttribute("aria-valuetext")).toBe("72 percent of viewport height");
+  // Tall viewport: no floor constraint — the announced value tracks the state.
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+  act(() => { window.dispatchEvent(new Event("resize")); });
+  await waitFor(() => expect(separator?.getAttribute("aria-valuenow")).toBe("40"));
+  expect(separator?.getAttribute("aria-valuemin")).toBe("24");
+  expect(separator?.getAttribute("aria-valuemax")).toBe("75");
+}, 20000);
+
+// Round 15 M13 (review 6374708954): closing the FAB prompt must not strand
+// focus on <body> — Cancel returns to the FAB, Start lands in the new pane's
+// composer. WCAG 2.4.3.
+it("IT-CONSOLE-DOCK-025: the FAB prompt hands focus off on Cancel and Start", async () => {
+  renderDock();
+  const fab = screen.getByRole("button", { name: /new investigation/i });
+  // Cancel: focus returns to the FAB (the invoking control's host).
+  fireEvent.click(fab);
+  const composer = await screen.findByLabelText(/investigation prompt/i);
+  composer.focus();
+  fireEvent.click(screen.getByRole("button", { name: /^cancel$/i }));
+  await waitFor(() => expect(document.activeElement).toBe(fab));
+  // Start: focus lands in the new pane's composer once it mounts.
+  fireEvent.click(fab);
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "focus target" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => {
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    expect(input).toHaveValue("focus target");
+    expect(document.activeElement).toBe(input);
+  });
+}, 20000);
 
 // ADR-014 §1 (review finding 3): interleaved opens stay atomic — no
 // orphaned descriptors, every entry activatable and closable.
@@ -876,10 +946,10 @@ it("IT-CONSOLE-DOCK-019: closing one of several minimized panes keeps focus on a
     const remainingMain = document.querySelector<HTMLElement>(".kn-dock-entry-main");
     expect(document.activeElement).toBe(remainingMain);
     expect(document.activeElement).not.toBe(document.body);
-    // CodeRabbit #360 round 5 (r4938944043 sibling sweep): the open()
-    // helper's 5s waitFors need an enclosing timeout strictly larger.
-  }, 20000);
-});
+  });
+  // Round 15 M16 (review 6374708954): the open() helpers' 5s waits need an
+  // ENCLOSING test timeout — 20000 belongs here, not on the final waitFor.
+}, 20000);
 
 // CodeRabbit #360 round 3 (r4938697289): two opens batched in ONE host
 // event each implicitly minimize a DIFFERENT pane (pane-2 minimizes pane-1,
