@@ -390,6 +390,92 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(cancelCalls[1][0]).toEqual({ rr_id: "rr-test-2" });
   });
 
+  // CodeRabbit #360 round 6 (r4939583120): a pending Cancel for RR A whose
+  // response arrives AFTER investigation B started must never touch B —
+  // pre-fence it passed the unchanged generation check and cancelStream()
+  // aborted B's stream. The rrId fence blocks it, releases the latch, and
+  // B's own Cancel stays usable.
+  it("IT-CONSOLE-CANCEL-005: a late Cancel for A never aborts B's stream — the response is fenced to its investigation", async () => {
+    let resolveCancel: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const cancelCalls: Array<unknown[]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_cancel") {
+        cancelCalls.push(rest);
+        if (cancelCalls.length === 1) {
+          return new Promise((resolve) => { resolveCancel = resolve; });
+        }
+        return Promise.resolve({ result: { status: "cancelled" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-test-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+
+    const cancelButton = await screen.findByRole("button", { name: "Cancel investigation" });
+    await act(async () => {
+      fireEvent.click(cancelButton);
+    });
+    await waitFor(() => expect(resolveCancel).toBeDefined());
+
+    // Terminal status fires the automatic rotation mid-cancel (round 5: the
+    // stream generation does NOT advance), and A's stream completes.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Completed", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      streams[0].onComplete?.();
+      await Promise.resolve();
+    });
+
+    // Investigation B starts — its rr becomes live-observed.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // A's late Cancel response arrives: the rrId fence blocks it — B's
+    // stream is never aborted, no error is surfaced into B, and the latch
+    // is released so B's own Cancel dispatches.
+    await act(async () => {
+      resolveCancel?.({ result: { status: "cancelled" } });
+      await Promise.resolve();
+    });
+    expect(streams[1].signal?.aborted).toBe(false);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const bCancel = await screen.findByRole("button", { name: "Cancel investigation" });
+    await act(async () => {
+      fireEvent.click(bCancel);
+    });
+    expect(cancelCalls).toHaveLength(2);
+    expect(cancelCalls[1][0]).toEqual({ rr_id: "rr-test-2" });
+  });
+
   it("IT-CONSOLE-CHAT-170-013: a late dismiss cannot restore state in the successor conversation", async () => {
     let resolveDismiss: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
     let streamCount = 0;
