@@ -76,9 +76,15 @@ class MemoryStorage {
   /** Round 10 (r4949149947): simulates a storage that permits removals but
    * rejects writes for matching keys (QuotaExceededError). */
   quotaOn?: (key: string) => boolean;
+  /** Round 12 (r4949885668): simulates a DENIED READ for matching keys
+   * (SecurityError) — the rotation tests' capture-denial cells. */
+  failRead?: (key: string) => boolean;
   get length() { return this.values.size; }
   key(index: number): string | null { return Array.from(this.values.keys())[index] ?? null; }
-  getItem(key: string): string | null { return this.values.get(key) ?? null; }
+  getItem(key: string): string | null {
+    if (this.failRead?.(key)) throw new DOMException("denied", "SecurityError");
+    return this.values.get(key) ?? null;
+  }
   setItem(key: string, value: string): void {
     if (this.quotaOn?.(key)) throw new DOMException("quota", "QuotaExceededError");
     this.values.set(key, value);
@@ -625,14 +631,14 @@ it("UT-CONSOLE-CHAT-062: a denied read + a failed successor save — the explici
   await act(async () => { derivationGates[0](keysB!); });
 
   // The save failed with the capture read denied — the REAL key A is still
-  // marked retained (not dropped, not "").
+  // marked retained (not dropped, not ""). Clear the denial before reading.
+  storage.failRead = undefined;
   expect(store.isClosed()).toBe(true);
   expect(onDegraded).toHaveBeenCalledTimes(1);
   expect(storage.getItem(keysA.snapshot)).not.toBeNull();
 
   // The explicit discard removes the RETAINED drawer A (the current key is
   // B — the discard must not target it instead).
-  storage.failRead = undefined;
   storage.quotaOn = undefined;
   expect(result.current.clearHistory()).toBe(true);
   expect(storage.getItem(keysA.snapshot)).toBeNull();
