@@ -376,7 +376,12 @@ def check():
         sys.exit(1)
     tokens = {**manifest['hooks'], **{t: [t] for t in manifest.get('shared', [])}}
     green = [t for t, hs in tokens.items() if all(selector_rules(css, h) > 0 for h in hs)]
-    print(json.dumps({'passed': True, 'hookTokens': len(tokens), 'shipped': len(green), 'pending': len(manifest['pending']),
+    # A pending token can have rules (partial CSS, e.g. investigations.list's
+    # shared phase chips); counting it as "shipped" would overstate the hard
+    # contract, so the summary separates the two.
+    pending_green = [t for t in green if t in manifest['pending']]
+    print(json.dumps({'passed': True, 'hookTokens': len(tokens), 'shipped': len(green) - len(pending_green),
+                      'pendingWithShippedCss': len(pending_green), 'pending': len(manifest['pending']),
                       'unbundled': len(manifest['unbundled']), 'bundle': bundles[0].name}, indent=2))
 
 if __name__ == '__main__':
