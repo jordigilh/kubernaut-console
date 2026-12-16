@@ -234,6 +234,9 @@ class HookContractTests(unittest.TestCase):
         # code as a string, so comments in that span are NOT stripped --
         # a commented-out attribute there still counts (documented caveat).
         self.assertTrue(CHECK.mounted("kn-x", {"d.tsx": '<p>don"t</p> // <div className="kn-x">'}))
+        # A line comment glued to a closing */ keeps one slash -- the
+        # attribute after it still counts (documented caveat).
+        self.assertTrue(CHECK.mounted("kn-x", {"e.tsx": 'const a = 1/* c *// <div className="kn-x">'}))
 
     def test_interpolation_comments_do_not_mount(self) -> None:
         """CodeRabbit 4938474161: comments inside ${...} interpolations are
@@ -292,7 +295,7 @@ class HookContractTests(unittest.TestCase):
         must fail loudly instead of silently retiring the shell contract."""
         manifest = manifest_with(shared=[], drop_pending={"kn-console-screen"})
         errors = evaluate(manifest, GREEN_CSS)
-        self.assertTrue(any("kn-console-screen" in e for e in errors), errors)
+        self.assertTrue(any("shared must list" in e for e in errors), errors)
 
     def test_story_only_mount_is_not_a_live_mount(self) -> None:
         """CodeRabbit 4938293795: a hook that appears only in a *.stories.tsx

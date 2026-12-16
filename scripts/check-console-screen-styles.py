@@ -155,7 +155,8 @@ def strip_source_comments(text):
     character in JSX text (e.g. 'tis) opens a string; an unterminated
     /*, template or interpolation swallows to end of file; JSX text
     containing // loses the rest of its line; a line comment glued to
-    a closing */ (`1/* c *// <div ...>`) keeps one slash. An
+    a closing */ (`1/* c *// <div ...>`) keeps one slash. HTML comments
+    (<!-- ... -->) are not stripped -- invalid in TSX, assumed absent. An
     interpolation over-extends only on invalid/unusual input -- an
     unbalanced brace inside a regex literal, or a line comment
     consuming the closing brace -- assumed absent.
