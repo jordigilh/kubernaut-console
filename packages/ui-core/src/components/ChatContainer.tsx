@@ -128,7 +128,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // approval DECISION paths stay RAR-scoped by design: the operator's
   // decision belongs to its RAR and must record server-side regardless.)
   const effectiveRrIdRef = useRef(effectiveRrId);
-  useEffect(() => { effectiveRrIdRef.current = effectiveRrId; });
+  // Round 15 M3 (review 6374708954): a LAYOUT effect — the ref must hold the
+  // COMMITTED rr before any pending continuation (a status-driven approval
+  // fetch for the previous RR resolving in the one-render gap) runs its
+  // guard; a passive effect left the ref one commit behind. Same-RR
+  // watchdog retries still pass.
+  useLayoutEffect(() => { effectiveRrIdRef.current = effectiveRrId; });
   const isSameInvestigation = useCallback(
     (dispatchedRrId: string | undefined) => effectiveRrIdRef.current === dispatchedRrId,
     [],
@@ -354,6 +359,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [cancellingInvestigation, setCancellingInvestigation] = useState(false);
+  /**
+   * Round 15 M2 (review 6374708954): per-Cancel request token. Dispatch
+   * increments it; a clear invalidates it. A settling request releases the
+   * pending flag ONLY while it still owns the token — A's late response
+   * must not re-enable Cancel for B's in-flight request — but a stale
+   * request that still owns the flag (no newer dispatch, no clear) always
+   * can.
+   */
+  const cancelRequestTokenRef = useRef(0);
   const [investigationCancelled, setInvestigationCancelled] = useState(false);
   const [workflowResetToken, setWorkflowResetToken] = useState(0);
   // configCtx.enableRawThinking undefined => enabled (backward-compatible
@@ -403,6 +417,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       lastRarFetchErrorRef.current = null;
       approvalReviewTokensRef.current = {};
       setApprovalDenied(false);
+      // Round 15 M2: invalidate the in-flight Cancel's token so its late
+      // settlement cannot release a newer request's pending flag.
+      cancelRequestTokenRef.current += 1;
       setCancellingInvestigation(false);
       setInvestigationCancelled(false);
       // #340 M-6: the new conversation gets a fresh conversation id — the
@@ -723,7 +740,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // investigation's stream starts before its rr is live-observed, so the
     // rrId fence alone cannot cover that window.
     const dispatchedStreamEpoch = getStreamEpoch();
+    // Round 15 M2: this request owns the pending flag until a newer request
+    // or an explicit clear invalidates the token.
+    cancelRequestTokenRef.current += 1;
+    const cancelToken = cancelRequestTokenRef.current;
     setCancellingInvestigation(true);
+    const releaseIfOwned = () => {
+      if (cancelRequestTokenRef.current === cancelToken) setCancellingInvestigation(false);
+    };
     const res = await callMcpTool("kubernaut_cancel", { rr_id: effectiveRrId }, mcpOptions);
     if (
       isStaleMcpResult(res) ||
@@ -744,24 +768,25 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     ) {
       // Round 5 (r4938944059): the operation was retired — an explicit
       // clear advanced the generation, the MCP session went stale, or a
-      // newer investigation took over. Release the pending latch so a
-      // later investigation's Cancel stays usable, and do NOT apply the
-      // stale response to the newer conversation (pre-fix this early
+      // newer investigation took over. Release the pending latch ONLY if
+      // this request still owns it (round 15 M2: an invalidation from a
+      // clear, or a newer dispatch, means it does not), and do NOT apply
+      // the stale response to the newer conversation (pre-fix this early
       // return stranded cancellingInvestigation and disabled Cancel for
       // every subsequent investigation in the pane).
-      setCancellingInvestigation(false);
+      releaseIfOwned();
       return;
     }
     if (res.error) {
       setError(res.error.message);
-      setCancellingInvestigation(false);
+      releaseIfOwned();
       return;
     }
 
     cancelStream();
     setInvestigationCancelled(true);
     setCurrentPhase("complete");
-    setCancellingInvestigation(false);
+    releaseIfOwned();
   }, [effectiveRrId, cancellingInvestigation, investigationCancelled, mcpOptions, setError, cancelStream, setCurrentPhase, lifecycle, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
 
   // #340 (kubernaut#2370 / PR #2785): the browser-safe abandonment
@@ -1001,7 +1026,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // nothing was recorded and the only way forward is a fresh read.
   // Returns true only when the re-read succeeded and supplied a binding.
   const refreshApprovalBinding = useCallback(
-    async (rarName: string, conversationGeneration: number): Promise<boolean> => {
+    async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<boolean> => {
       let res: Awaited<ReturnType<typeof callMcpTool>>;
       try {
         res = await callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions);
@@ -1009,7 +1034,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // Transport failure: no binding was obtained.
         return false;
       }
+      // Round 15 M1 (review 6374708954): the caller's CAPTURED fence
+      // (lifecycle, conversation, RR, stream epoch) gates the card and
+      // token-cache mutations BELOW — a newer investigation starting while
+      // the refresh was pending must not receive this refresh's writes.
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return false;
+      if (fence && !fence()) return false;
       if (res.error) return false;
       const approvalData = toApprovalRequest(parseApprovalToolResult(res.result), rarName);
       if (!approvalData.reviewToken) return false;
@@ -1053,7 +1083,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (cardToken) approvalReviewTokensRef.current[rarName] = cardToken;
       const reviewToken = approvalReviewTokensRef.current[rarName];
       if (!reviewToken?.trim()) {
-        const refreshed = await refreshApprovalBinding(rarName, conversationGeneration);
+        const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
         if (!stillSameInvestigation()) return;
         setError(refreshed
           ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
@@ -1076,7 +1106,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // stale binding and re-read so the next decision binds to the
           // current reviewed content, instead of dead-ending on the raw error.
           delete approvalReviewTokensRef.current[rarName];
-          const refreshed = await refreshApprovalBinding(rarName, conversationGeneration);
+          const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
+          // Round 15 M1 (review 6374708954): the post-refresh fence — a
+          // newer investigation that started during the re-read must not
+          // receive A's "No decision was recorded" banner (the missing-token
+          // branch already re-checks; this branch did not).
+          if (!stillSameInvestigation()) return;
           setError(refreshed
             ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
             : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");

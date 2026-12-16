@@ -606,6 +606,101 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // STREAM-epoch fence closes it. A's late Cancel arrives while B's stream
   // is open but B's rr event has not fired: B is never aborted, and once
   // B's rr lands its own Cancel dispatches.
+  // Round 15 M2 (review 6374708954): each Cancel owns a request token.
+  // A's late settlement must not release B's in-flight pending flag — only
+  // the request that still owns the token releases the latch.
+  it("IT-CONSOLE-CANCEL-007: a settling Cancel for A never releases B's pending latch", async () => {
+    const resolvers: Array<(value: Awaited<ReturnType<typeof callMcpTool>>) => void> = [];
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_cancel") {
+        return new Promise((resolve) => { resolvers.push(resolve); });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-test-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    // Cancel A hangs.
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel investigation" }));
+    });
+    await waitFor(() => expect(resolvers).toHaveLength(1));
+
+    // A's stream completes (the standard rotation flow in this suite).
+    await act(async () => {
+      statusOpts!.onPhaseChange("Completed", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      streams[0].onComplete?.();
+      await Promise.resolve();
+    });
+
+    // Clear the conversation (New conversation → confirm when prompted):
+    // the in-flight Cancel's token is invalidated and the latch resets.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+      await Promise.resolve();
+    });
+    const confirmButton = screen.queryByRole("button", { name: "Clear history" });
+    if (confirmButton) {
+      await act(async () => {
+        fireEvent.click(confirmButton);
+        await Promise.resolve();
+      });
+    }
+
+    // Investigation B starts; its Cancel hangs too.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel investigation" }));
+    });
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(screen.getByRole("button", { name: "Cancelling investigation" })).toBeDisabled();
+
+    // A's late response arrives while B's request is pending: the stale
+    // branch must NOT release B's latch (pre-fix it cleared it here).
+    await act(async () => {
+      resolvers[0]?.({ result: { status: "cancelled" } });
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "Cancelling investigation" })).toBeDisabled();
+
+    // B's own settlement releases its latch.
+    await act(async () => {
+      resolvers[1]?.({ result: { status: "cancelled" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Cancelling investigation" })).not.toBeInTheDocument());
+  });
+
   it("IT-CONSOLE-CANCEL-006: a late Cancel never aborts B's PRE-RR stream — the stream-epoch fence", async () => {
     let resolveCancel: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
@@ -1463,6 +1558,163 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText(/permission denied/i)).not.toBeInTheDocument();
     // B's own investigation is untouched.
+    expect(streams[1].signal?.aborted).toBe(false);
+  });
+
+  // Round 15 M1 (review 6374708954): A's binding-denial refresh must not
+  // write its card, token cache, or "No decision was recorded" banner into
+  // B — the CAPTURED fence gates both the refresh's mutations and the
+  // post-refresh banner. The approval DISPATCH stays RAR-scoped.
+  it("IT-CONSOLE-APPROVAL-DECISION-002: a binding-denial refresh completing after B started never surfaces in B", async () => {
+    let resolveRefresh: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    let reads = 0;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        reads += 1;
+        if (reads === 1) return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+        return new Promise((resolve) => { resolveRefresh = resolve; });
+      }
+      if (toolName === "kubernaut_approve") {
+        // kubernaut#2760 definitive binding denial: nothing was recorded.
+        return Promise.resolve({ error: { code: -32000, message: "invalid input: reviewed content is stale: binding rotated" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-test-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      if (rrId === "rr-test-001" || rrId === "rr-test-1") {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      } else {
+        opts.onPhaseChange("Investigating", {});
+      }
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    // The binding-denial path re-reads; that refresh hangs.
+    await waitFor(() => expect(resolveRefresh).toBeDefined());
+
+    // Terminal rotation; B starts and its rr becomes live-observed.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Completed", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      streams[0].onComplete?.();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // A's refresh completes — its re-read card and banner must stay in A's
+    // retired turn: B sees neither the banner nor the refreshed card.
+    await act(async () => {
+      const refreshedCard = approvalDetailPayload("v2:" + "bb".repeat(32));
+      (refreshedCard.result.content[0] as { text: string }).text = JSON.stringify({
+        metadata: { name: "rar-binding", namespace: "kubernaut-system" },
+        spec: { confidence: 0.95, confidenceLevel: "High", reason: "Refreshed binding content", requiredBy: new Date(Date.now() + 300_000).toISOString(), review_token: "v2:" + "bb".repeat(32) },
+      });
+      resolveRefresh?.(refreshedCard);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/No decision was recorded/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("Refreshed binding content")).not.toBeInTheDocument();
+    expect(streams[1].signal?.aborted).toBe(false);
+  });
+
+  // Round 15 M3 (review 6374708954): the effectiveRrIdRef syncs in a LAYOUT
+  // effect, so a status-driven approval fetch for A resolving after B's
+  // commit can never write A's card or decision phase into B.
+  it("IT-CONSOLE-APPROVAL-PICKUP-009 [console#295]: a pending approval fetch for A resolving after B commits never renders in B", async () => {
+    let resolveFetch: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return new Promise((resolve) => { resolveFetch = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-test-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      if (rrId === "rr-test-001" || rrId === "rr-test-1") {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-late" });
+      } else {
+        opts.onPhaseChange("Investigating", {});
+      }
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // A's status-driven RAR fetch hangs.
+    await waitFor(() => expect(resolveFetch).toBeDefined());
+
+    // Terminal rotation; B starts and its rr becomes live-observed.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Completed", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      streams[0].onComplete?.();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // A's fetch resolves with a card — B must never see it.
+    await act(async () => {
+      resolveFetch?.(approvalDetailPayload("v1:" + "cc".repeat(32)));
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();
     expect(streams[1].signal?.aborted).toBe(false);
   });
 
