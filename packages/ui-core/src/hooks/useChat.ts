@@ -319,6 +319,17 @@ export interface ChatHistoryIntegration {
  * conversation id through the predecessor's key) — the operator's draft
  * stays in memory; the failure is surfaced through history.onDegraded
  * (fresh-eyes gap 1A), never silently.
+ *
+ * Round 9 (r4948673737) — mode-aware transcript preservation. The store's
+ * writes are SUSPENDED for the whole rekey window (suspendForRekey), so no
+ * path — the hook's persist effect, the owner's debounced draft flush, or
+ * the pagehide flush — can land the successor's id through the
+ * predecessor's key. AUTOMATIC rotations (terminal reset) preserve the
+ * last valid snapshot: the predecessor is captured before retarget and
+ * RESTORED if the successor save fails, and a derivation failure leaves it
+ * untouched — reload recovers the pre-terminal transcript. EXPLICIT
+ * "New conversation" keeps the discard intent (its predecessor was already
+ * cleared by clearHistory) and still re-saves the retained draft.
  */
 function rekeyStoreAfterRotation(
   history: ChatHistoryIntegration,
@@ -328,56 +339,86 @@ function rekeyStoreAfterRotation(
    * re-save must persist the state the hook holds when the successor keys
    * arrive, never a stale closure from the rotation call site. */
   persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined } },
+  /** Round 9: automatic (terminal-status rotation) preserves the last
+   * transcript; explicit (New conversation) discards it. */
+  mode: "explicit" | "automatic",
 ): void {
   const store = history.store!;
   const rotationEpoch = rekeyEpochRef.current;
+  // Suspend writes for the whole window (round 9): nothing may land the
+  // successor's id through the predecessor's key while the rekey is
+  // pending. Resume is UNCONDITIONAL on every completion exit below (the
+  // epoch check's early return included — a superseded resume is a no-op
+  // against a newer epoch's suspension) so a reopened store (StrictMode
+  // replay) can never inherit a stuck suspension.
+  store.suspendForRekey(rotationEpoch);
   void deriveChatHistoryKeys(history.scope!, nextConversationId).then((keys) => {
-    if (rekeyEpochRef.current !== rotationEpoch) return; // a newer rotation won
+    if (rekeyEpochRef.current !== rotationEpoch) {
+      store.resumeFromRekey(rotationEpoch); // no-op if a newer rotation suspended
+      return; // a newer rotation won
+    }
+    // (No inner try: every store method catches internally; a residual
+    // throw propagates to the outer .catch, which resumes the suspension.)
     if (keys) {
-      if (!store.isClosed()) {
-        store.retargetKeys(keys, nextConversationId);
-        // CodeRabbit #360 round 3 (draft residual): the retained draft and
-        // transcript were last saved under the PREDECESSOR's key, which
-        // retargetKeys just deleted — re-persist under the successor's key
-        // NOW. Waiting for the next change-triggered save would leave the
-        // draft unsaved indefinitely (a retained-but-unchanged draft fires
-        // no effect). Same SC-28 minimization as the persist effect: an
-        // empty conversation with no draft is not persisted.
-        const messages = persistState.messagesRef.current;
-        const draft = history.getDraft();
-        if (messages.length > 0 || draft !== "") {
-          store.save({ conversationId: nextConversationId, messages, draft, phase: persistState.phaseRef.current });
+        if (!store.isClosed()) {
+          // Round 9: capture the predecessor (suspension in effect — the
+          // raw is provably free of successor-id artifacts) BEFORE the
+          // retarget deletes it.
+          const predecessor = mode === "automatic" ? store.captureCurrentSnapshot() : null;
+          store.retargetKeys(keys, nextConversationId);
+          store.resumeFromRekey(rotationEpoch);
+          // CodeRabbit #360 round 3 (draft residual): the retained draft and
+          // transcript were last saved under the PREDECESSOR's key, which
+          // retargetKeys just deleted — re-persist under the successor's key
+          // NOW. Waiting for the next change-triggered save would leave the
+          // draft unsaved indefinitely (a retained-but-unchanged draft fires
+          // no effect). Same SC-28 minimization as the persist effect: an
+          // empty conversation with no draft is not persisted.
+          const messages = persistState.messagesRef.current;
+          const draft = history.getDraft();
+          if ((messages.length > 0 || draft !== "") &&
+            !store.save({ conversationId: nextConversationId, messages, draft, phase: persistState.phaseRef.current }) &&
+            mode === "automatic" && predecessor
+          ) {
+            // Round 9: the successor save FAILED — restore the captured
+            // predecessor snapshot so the last valid transcript stays
+            // recoverable on reload, then surface the degradation.
+            store.restoreSnapshot(predecessor);
+            store.close();
+            history.onDegraded?.();
+          }
+        } else {
+          store.resumeFromRekey(rotationEpoch);
         }
-      }
-    } else {
-      // Digest unavailable (non-secure context / failure): stop writing
-      // through the predecessor's key entirely — and never silently
-      // (fresh-eyes gap 1A): the owner surfaces the same degradation notice
-      // as the storage-denied path via onDegraded.
-      // Fresh-eyes gap 1B: a save that raced the digest window may have
-      // landed the SUCCESSOR's conversation id in the predecessor's drawer
-      // (the persist effect already uses the rotated id). The success path
-      // deletes that artifact in retargetKeys; the failure path must too —
-      // clear the predecessor drawer BEFORE closing (the clear respects the
-      // closed flag). Best-effort: a denied removal leaves the artifact to
-      // the TTL sweep, same backstop as everywhere else.
-      // Note (1C): once closed, recordAbandonmentCancelled also refuses, so
-      // the M-6 marker for a live RR is not persisted on this path — the
-      // honest bound when persistence is off; the server stays the source
-      // of truth for cancellation state.
-      if (!store.isClosed()) {
-        store.clearConversationSnapshot();
+      } else {
+        store.resumeFromRekey(rotationEpoch);
+        // Digest unavailable (non-secure context / failure): stop writing
+        // through the predecessor's key entirely — and never silently
+        // (fresh-eyes gap 1A): the owner surfaces the same degradation
+        // notice as the storage-denied path via onDegraded.
+        // Round 9: AUTOMATIC rotations leave the predecessor UNTOUCHED —
+        // the suspension guaranteed no artifact landed, and the last valid
+        // snapshot must stay recoverable. EXPLICIT clears keep the gap-1B
+        // clear (the discard intent; clearHistory already removed the
+        // drawer, so this only sweeps any residue).
+        // Note (1C): once closed, recordAbandonmentCancelled also refuses,
+        // so the M-6 marker for a live RR is not persisted on this path —
+        // the honest bound when persistence is off; the server stays the
+        // source of truth for cancellation state.
+        if (mode === "explicit" && !store.isClosed()) {
+          store.clearConversationSnapshot();
+        }
         store.close();
+        history.onDegraded?.();
       }
-      history.onDegraded?.();
-    }
   }).catch(() => {
+    store.resumeFromRekey(rotationEpoch);
     if (rekeyEpochRef.current !== rotationEpoch) return;
-    // Same failure contract as the null-derivation branch (gaps 1A/1B).
-    if (!store.isClosed()) {
+    // Same mode-scoped failure contract as the null-derivation branch.
+    if (mode === "explicit" && !store.isClosed()) {
       store.clearConversationSnapshot();
-      store.close();
     }
+    store.close();
     history.onDegraded?.();
   });
 }
@@ -516,7 +557,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // only stale rekey completions are rejected.
     rekeyEpochRef.current += 1;
     if (history?.scope && history.store && contextIdRef.current) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "automatic");
     }
   }, [session, history]);
 
@@ -1321,7 +1362,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // digest failure closes the store (no predecessor writes). Skipped for
     // page-memory owners (no scope).
     if (history?.scope && history.store) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "explicit");
     }
     return true;
   }, [session, history, storage]);

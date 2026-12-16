@@ -786,6 +786,16 @@ export interface ChatHistoryStore {
    * Refused while closed.
    */
   retargetKeys(keys: ChatHistoryKeys, conversationId?: string): void;
+  /** Round 9 (r4948673737): suspend/resume writes around a pending rekey
+   * (epoch-aware; silent — see the implementation comment). */
+  suspendForRekey(epoch: number): void;
+  resumeFromRekey(epoch: number): void;
+  /** Round 9: capture the current drawer's key+raw before a retarget
+   * (suspension in effect — artifact-free); refuses when closed. */
+  captureCurrentSnapshot(): { key: string; raw: string | null } | null;
+  /** Round 9: best-effort recovery write of a captured snapshot
+   * (closed-agnostic; see the implementation comment). */
+  restoreSnapshot(captured: { key: string; raw: string | null }): void;
 }
 
 export function createChatHistoryStore(options: {
@@ -809,6 +819,7 @@ export function createChatHistoryStore(options: {
   let expectedConversationId = options.conversationId;
   let closed = false;
   let degradedNotified = false;
+  let rekeySuspendedEpoch: number | null = null;
 
   const degrade = () => {
     if (!degradedNotified) {
@@ -959,6 +970,11 @@ export function createChatHistoryStore(options: {
 
   const save = (input: ChatHistorySaveInput): boolean => {
     if (closed) return false;
+    // CodeRabbit #360 round 9: a pending drawer rekey suspends writes —
+    // silently (no degrade; the completion re-save persists the final
+    // state). This gates every write path: the hook's persist effect, the
+    // owner's debounced draft flush, and the pagehide flush.
+    if (rekeySuspendedEpoch !== null) return false;
     // CodeRabbit #360 round 3 (fence fail-closed): an unreadable fence
     // counts as present — the write is refused (and the store closed,
     // matching the fenced semantics) rather than risking a resurrection.
@@ -1050,6 +1066,10 @@ export function createChatHistoryStore(options: {
 
   const recordAbandonmentCancelled = (rrId: string): boolean => {
     if (closed || !rrId) return false;
+    // Round 9: suspended while a rekey is pending (the M-6 marker fired
+    // mid-window is refused and not re-written — the honest bound, same
+    // class as a closed store; see suspendForRekey's receipt).
+    if (rekeySuspendedEpoch !== null) return false;
     // Fence fail-closed (round 3): same semantics as save() — an unreadable
     // fence is present; the store closes rather than amending a drawer that
     // another tab may have discarded. Round 5 (r4938944064): unreadable
@@ -1128,14 +1148,64 @@ export function createChatHistoryStore(options: {
     close() { closed = true; },
     reopen() { closed = false; },
     isClosed: () => closed,
+    // CodeRabbit #360 round 9 (r4948673737): write suspension for a pending
+    // drawer rekey. EPOCH-AWARE: a superseded rekey's resume cannot clear a
+    // newer one's suspension (two overlapping rotations leave no stuck
+    // flag). Suspension is SILENT (no degrade): it is a pause, not a denial
+    // — the completion re-save persists the final state. Receipt: a
+    // pagehide abandonment marker (recordAbandonmentCancelled) fired
+    // mid-window is refused and NOT re-written later — the same honest
+    // bound as a closed store (the M-6 marker's server-side truth stands;
+    // only the local record is skipped). Also receipted: a derivation that
+    // neither resolves nor rejects leaves the suspension up with no
+    // degrade — the same hung-call class the workflow-selection finding
+    // accepts; the TTL sweep and the next explicit clear both recover.
+    suspendForRekey(epoch: number) { rekeySuspendedEpoch = epoch; },
+    resumeFromRekey(epoch: number) {
+      if (rekeySuspendedEpoch === epoch) rekeySuspendedEpoch = null;
+    },
+    /**
+     * Round 9: captures the CURRENT (predecessor) drawer's key and raw
+     * immediately before a retarget, with the write suspension in effect —
+     * the captured raw is provably free of successor-id artifacts. Used by
+     * the automatic-rotation failure path to keep the last valid snapshot
+     * recoverable. Refuses when closed.
+     */
+    captureCurrentSnapshot(): { key: string; raw: string | null } | null {
+      if (closed) return null;
+      try {
+        return { key: keys.snapshot, raw: storage.getItem(keys.snapshot) };
+      } catch {
+        return null;
+      }
+    },
+    /**
+     * Round 9: best-effort recovery write of a captured predecessor
+     * snapshot — CLOSED-AGNOSTIC by design (save() may have closed the
+     * store on a fence in the very failure this recovers from; writing the
+     * predecessor's key directly must not deadlock behind that close).
+     * Accepted risk: if ANOTHER tab fenced the predecessor during the
+     * window, this restore resurrects a cross-tab-discarded drawer — a
+     * narrow window, backstopped by the TTL/fence sweep.
+     */
+    restoreSnapshot(captured: { key: string; raw: string | null }): void {
+      if (captured.raw === null) return;
+      try {
+        storage.setItem(captured.key, captured.raw);
+      } catch { /* best-effort; TTL sweep covers */ }
+    },
     retargetKeys(next: ChatHistoryKeys, conversationId?: string) {
       if (closed) return;
-      // CodeRabbit #360 (finding 6): a save racing the asynchronous
-      // rotation can write the SUCCESSOR conversation's draft through the
-      // PREDECESSOR's drawer. The predecessor was already cleared by the
-      // caller's clearHistory; any content that re-landed there in the race
-      // window is an artifact that must not survive the rotation (it would
-      // be rediscovered as the most-recent drawer on reload).
+      // CodeRabbit #360 round 9 (r4948673737): the save-suspension (see
+      // suspendForRekey) closes the race this deletion was guarding — a
+      // save can no longer land the successor's draft through the
+      // predecessor's key while the rekey is pending. The deletion REMAINS
+      // for the automatic path's ordering: the predecessor is removed here
+      // and the completion re-save writes the successor; if THAT save
+      // fails, the caller restores the captured predecessor snapshot (see
+      // restoreSnapshot), so the last valid transcript stays recoverable.
+      // Explicit clears keep the discard intent (clearHistory already
+      // removed the drawer; this is a no-op for them).
       if (next.snapshot !== keys.snapshot) {
         try { storage.removeItem(keys.snapshot); } catch { /* best-effort; TTL sweep covers */ }
       }

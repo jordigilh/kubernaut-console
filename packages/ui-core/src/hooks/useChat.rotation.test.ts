@@ -5,6 +5,7 @@ import { useChatWithSession, type ChatHistoryIntegration } from "./useChat";
 import {
   createChatHistoryStore,
   deriveChatHistoryKeys,
+  writeChatHistoryTombstone,
   type ChatHistoryScope,
 } from "../lib/chat-history-store";
 import { createPageChatSession } from "../lib/page-chat-session";
@@ -399,5 +400,140 @@ it("UT-CONSOLE-CHAT-057: a terminal rotation after an explicit clear — the cle
   // The terminal rotation's rekey wins.
   await act(async () => { derivationGates[1](keysB2); });
   expect(storage.getItem(keysB2.snapshot)).toContain("retained draft");
+});
+});
+
+// ---------------------------------------------------------------------------
+// CodeRabbit #360 round 9 (r4948673737): AUTOMATIC rotations preserve the
+// last valid snapshot. Writes are SUSPENDED for the whole rekey window (no
+// path can land the successor's id through the predecessor's key), the
+// predecessor is captured before the retarget, and derivation/save failure
+// leaves the pre-terminal transcript recoverable. EXPLICIT contracts
+// (052/053) are unchanged.
+// ---------------------------------------------------------------------------
+describe("useChat automatic-rotation transcript preservation (CodeRabbit round 9)", () => {
+  beforeEach(() => {
+    derivationGates.length = 0;
+    gating = false;
+    derivationFails = false;
+    streamGated = false;
+    streamGates.length = 0;
+  });
+
+  afterEach(() => {
+    gating = false;
+    derivationFails = false;
+    streamGated = false;
+    vi.restoreAllMocks();
+  });
+
+it("UT-CONSOLE-CHAT-058: an automatic rotation whose derivation FAILS leaves the predecessor's snapshot recoverable", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const onDegraded = vi.fn();
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE, onDegraded };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  // The pre-terminal transcript is saved under A.
+  act(() => {
+    store.save({ conversationId: CONVERSATION_A, messages: [], draft: "pre-terminal", phase: undefined });
+  });
+  const preTerminalRaw = storage.getItem(keysA.snapshot);
+
+  // The automatic rotation's derivation FAILS.
+  derivationFails = true;
+  act(() => { result.current.resetContext(); });
+  await act(async () => {});
+
+  expect(store.isClosed()).toBe(true);
+  expect(onDegraded).toHaveBeenCalledTimes(1);
+  // Round 9's contract: A's last valid snapshot SURVIVES — reload recovers
+  // the pre-terminal transcript. (Explicit failures still clear — 053.)
+  expect(storage.getItem(keysA.snapshot)).toBe(preTerminalRaw);
+  // The store resumed (a post-failure save returns false because closed,
+  // not because suspended).
+  derivationFails = false;
+  expect(store.save({ conversationId: CONVERSATION_A, messages: [], draft: "x", phase: undefined })).toBe(false);
+});
+
+it("UT-CONSOLE-CHAT-059: an automatic rotation whose successor SAVE fails restores the captured predecessor snapshot", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const onDegraded = vi.fn();
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE, onDegraded };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  act(() => {
+    store.save({ conversationId: CONVERSATION_A, messages: [], draft: "pre-terminal", phase: undefined });
+  });
+  const preTerminalRaw = storage.getItem(keysA.snapshot);
+
+  // The rotation is gated pending.
+  gating = true;
+  act(() => { result.current.resetContext(); });
+  const rotatedId = result.current.getConversationId();
+  expect(rotatedId).not.toBe(CONVERSATION_A);
+  expect(derivationGates).toHaveLength(1);
+  // Compute the successor's keys UNGATED (gating only queues rekey
+  // derivations; flip it off for the direct derivation).
+  gating = false;
+  const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+  gating = true;
+
+  // Fence B's key BEFORE the completion resolves: the successor save hits
+  // the fence and fails (the store closes internally).
+  writeChatHistoryTombstone(storage as never, keysB!.snapshot, Date.now());
+
+  await act(async () => { derivationGates[0](keysB!); });
+
+  expect(store.isClosed()).toBe(true);
+  expect(onDegraded).toHaveBeenCalledTimes(1);
+  // Round 9's contract: A's captured raw is RESTORED — the last valid
+  // transcript stays recoverable.
+  expect(storage.getItem(keysA.snapshot)).toBe(preTerminalRaw);
+  // No B write survives (the fence refused it before setItem).
+  expect(storage.getItem(keysB!.snapshot)).toBeNull();
+});
+
+it("UT-CONSOLE-CHAT-060: writes are SUSPENDED for the whole rekey window — no artifact lands through the predecessor's key", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  act(() => {
+    store.save({ conversationId: CONVERSATION_A, messages: [], draft: "pre-rotation", phase: undefined });
+  });
+  const rawBefore = storage.getItem(keysA.snapshot);
+
+  // The rotation is gated pending.
+  gating = true;
+  act(() => { result.current.resetContext(); });
+  const rotatedId = result.current.getConversationId()!;
+  // A write attempt mid-window (the owner's debounced draft flush / the
+  // pagehide flush both route through store.save): the store refuses
+  // while the rekey is pending — NOTHING lands through A.
+  act(() => {
+    const refused = store.save({ conversationId: rotatedId, messages: [], draft: "mid-window", phase: undefined });
+    expect(refused).toBe(false);
+  });
+  expect(storage.getItem(keysA.snapshot)).toBe(rawBefore);
+
+  // Compute the successor's keys ungated, then release the gate.
+  gating = false;
+  const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId);
+  gating = true;
+  await act(async () => { derivationGates[0](keysB!); });
+
+  // The completion re-saves under the SUCCESSOR's key; A was removed by
+  // the retarget (the success path needs no restore).
+  expect(storage.getItem(keysB!.snapshot)).toContain("retained draft");
+  expect(storage.getItem(keysA.snapshot)).toBeNull();
 });
 });
