@@ -361,12 +361,14 @@ function rekeyStoreAfterRotation(
     // throw propagates to the outer .catch, which resumes the suspension.)
     if (keys) {
         if (!store.isClosed()) {
-          // Round 9/10 (r4949149947): capture the predecessor (suspension in
-          // effect — the raw is provably free of successor-id artifacts).
-          // AUTOMATIC rotations retarget with keepPredecessor and remove A
-          // only AFTER the successor save succeeds — a storage permitting
-          // removals but rejecting writes can never lose the transcript.
-          const predecessor = mode === "automatic" ? store.captureCurrentSnapshot() : null;
+          // Round 9/10/12 (r4949149947, r4949885668): capture the
+          // predecessor's KEY — read-independent (a denied raw read must
+          // not drop A from the failure bookkeeping). AUTOMATIC rotations
+          // retarget with keepPredecessor and remove A only AFTER the
+          // successor save succeeds — a storage permitting removals but
+          // rejecting writes can never lose the transcript, and a failed
+          // save still marks the REAL key as retained.
+          const predecessor = mode === "automatic" ? store.peekCurrentSnapshotKey() : null;
           store.retargetKeys(keys, nextConversationId, mode === "automatic" ? { keepPredecessor: true } : undefined);
           store.resumeFromRekey(rotationEpoch);
           // CodeRabbit #360 round 3 (draft residual): the retained draft and
@@ -386,13 +388,13 @@ function rekeyStoreAfterRotation(
               // drawer so an explicit discard (pane close / New
               // conversation) can fence and remove it even on the closed
               // store (r4949584084). Then surface the degradation.
-              store.markRetainedSnapshot(predecessor.key);
+              store.markRetainedSnapshot(predecessor);
               store.close();
               history.onDegraded?.();
             } else if (saved && predecessor) {
               // Round 10: the deferred deletion — only now is A safe to
               // remove (the successor's save is durable).
-              store.removeCapturedSnapshot(predecessor.key);
+              store.removeCapturedSnapshot(predecessor);
             }
           }
           // (Empty-conversation case: no successor save — per the

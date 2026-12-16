@@ -805,6 +805,9 @@ export interface ChatHistoryStore {
   /** Round 11 (r4949800749): retains the current drawer's key without
    * reading its raw (a denied read must not degrade the retained key). */
   retainCurrentSnapshot(): void;
+  /** Round 12 (r4949885668): the current drawer's key without reading its
+   * raw (the automatic-rotation capture; read-independent). */
+  peekCurrentSnapshotKey(): string | null;
 }
 
 export function createChatHistoryStore(options: {
@@ -1283,6 +1286,12 @@ export function createChatHistoryStore(options: {
      * vacuously, leaving the real drawer at rest). */
     retainCurrentSnapshot() {
       retainedSnapshotKey = keys.snapshot;
+    },
+    /** Round 12 (r4949885668): the CURRENT drawer's key WITHOUT reading
+     * its raw — the automatic-rotation capture. A denied read must not
+     * drop the predecessor from the failure paths' bookkeeping. */
+    peekCurrentSnapshotKey(): string | null {
+      return closed ? null : keys.snapshot;
     },
   };
 }

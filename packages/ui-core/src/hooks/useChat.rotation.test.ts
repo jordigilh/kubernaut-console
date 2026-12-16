@@ -589,3 +589,67 @@ it("UT-CONSOLE-CHAT-061: a denied snapshot read still retains the real key — a
   // And a third, proving the loop is gone.
   expect(result.current.clearHistory()).toBe(true);
 });
+
+// CodeRabbit #360 round 12 (r4949885668): a denied read of predecessor A
+// during the automatic-rotation capture must not drop A from the failure
+// bookkeeping — a subsequent successor-save failure still marks the REAL
+// key as retained, so an explicit discard removes it (no reload
+// resurrection of a drawer the operator meant to throw away).
+it("UT-CONSOLE-CHAT-062: a denied read + a failed successor save — the explicit discard still removes A", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const onDegraded = vi.fn();
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE, onDegraded };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  act(() => {
+    store.save({ conversationId: CONVERSATION_A, messages: [], draft: "pre-terminal", phase: undefined });
+  });
+  expect(storage.getItem(keysA.snapshot)).not.toBeNull();
+
+  // Gate the rotation; deny reads of A's snapshot (the capture path).
+  gating = true;
+  storage.failRead = (key) => key === keysA.snapshot;
+  act(() => { result.current.resetContext(); });
+  const rotatedId = result.current.getConversationId();
+  expect(rotatedId).not.toBe(CONVERSATION_A);
+  gating = false;
+  const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+  gating = true;
+  // Keep A's read denied through the completion; refuse B's WRITE so the
+  // successor save fails.
+  storage.quotaOn = (key) => key === keysB!.snapshot;
+
+  await act(async () => { derivationGates[0](keysB!); });
+
+  // The save failed with the capture read denied — the REAL key A is still
+  // marked retained (not dropped, not "").
+  expect(store.isClosed()).toBe(true);
+  expect(onDegraded).toHaveBeenCalledTimes(1);
+  expect(storage.getItem(keysA.snapshot)).not.toBeNull();
+
+  // The explicit discard removes the RETAINED drawer A (the current key is
+  // B — the discard must not target it instead).
+  storage.failRead = undefined;
+  storage.quotaOn = undefined;
+  expect(result.current.clearHistory()).toBe(true);
+  expect(storage.getItem(keysA.snapshot)).toBeNull();
+});
+
+// Round 11/12 tail tests are top-level cells — their state resets live here
+// (vitest applies top-level hooks to top-level tests only).
+beforeEach(() => {
+  derivationGates.length = 0;
+  gating = false;
+  derivationFails = false;
+  streamGated = false;
+  streamGates.length = 0;
+});
+afterEach(() => {
+  gating = false;
+  derivationFails = false;
+  streamGated = false;
+  vi.restoreAllMocks();
+});
