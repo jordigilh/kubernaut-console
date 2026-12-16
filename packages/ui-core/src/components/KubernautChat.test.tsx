@@ -436,7 +436,7 @@ describe("KubernautChat", () => {
     );
 
     await waitFor(() => expect(screen.getByText("Backend lifecycle check returned an invalid incarnation")).toBeInTheDocument());
-    expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
   });
 
   it("UT-CONSOLE-KC-005: auth context exposes the authProvider instance", async () => {
@@ -531,7 +531,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Access Denied")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-011 [console#48]: fails closed -- a network error on the access check does not render ChatContainer", async () => {
@@ -545,7 +545,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Unable to Verify Access")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-012 [console#48]: fails closed -- a 5xx from the access check does not render ChatContainer", async () => {
@@ -559,7 +559,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Unable to Verify Access")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-013 [console#48]: does not call the access check until getUser() resolves", async () => {
