@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
@@ -1488,6 +1488,41 @@ export interface PaneOwnerHandle {
   abandon: () => void;
 }
 
+/**
+ * Round 15 A3 (CodeRabbit review 6374708954): a presenter crash in ONE pane
+ * must not cross the owner boundary and take the whole dock down (sibling
+ * panes keep their controls; this pane's OWNER stays mounted — its
+ * subscriptions, pagehide/close handlers, McpClient and drawer persistence
+ * survive; the dock strip keeps the pane closable). The fallback is static:
+ * no mid-session reset, so a crash cannot loop. Only a pane REMOUNT (key
+ * change) re-attempts the subtree.
+ */
+export class PanePresenterBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error, info: { componentStack?: string | null }) {
+    console.error("[PanePresenterBoundary]", error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="kn-chat" data-pane-surface-failed="true">
+        <a href="#chat-input" className="kn-sr-only">Skip to chat input</a>
+        <header className="kn-header">
+          <img src="/logo.svg" alt="Kubernaut" style={{ height: 28, width: 28, borderRadius: 6 }} />
+          <h1 className="kn-header-title">Kubernaut Console</h1>
+        </header>
+        <div className="kn-error" role="alert">This conversation surface failed. Reload to retry.</div>
+      </div>
+    );
+  }
+}
+
 export function PaneChatOwnerHost({ paneId, history, active, onHandle, children }: {
   paneId: string;
   history: ChatOwnerHistory | undefined;
@@ -1523,7 +1558,15 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children 
     });
   }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, owner.abandonActiveInvestigation, onHandle]);
   if (!active) return null;
-  return <ChatOwnerContext.Provider value={owner}>{children}</ChatOwnerContext.Provider>;
+  // Round 15 A3: the pane-local boundary sits INSIDE the owner provider so
+  // a presenter crash degrades exactly this pane; the dock-wide
+  // ChatOwnerBoundary (KubernautChat) stays as the backstop for provider-
+  // layer crashes above the children.
+  return (
+    <ChatOwnerContext.Provider value={owner}>
+      <PanePresenterBoundary>{children}</PanePresenterBoundary>
+    </ChatOwnerContext.Provider>
+  );
 }
 
 /** Presentation may unmount while its owning provider remains mounted. */

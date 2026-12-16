@@ -503,6 +503,54 @@ it("IT-CONSOLE-DOCK-022: closing a pane another tab owns keeps the drawer and ex
   expect(screen.getByText(/kept in browser storage because another tab/i)).toBeInTheDocument();
 });
 
+// Round 15 A3 (review 6374708954): a presenter crash in ONE pane must not
+// cross the owner boundary — the pane-local PanePresenterBoundary degrades
+// exactly that pane while sibling panes keep working, the owner stays
+// mounted, and the dock strip keeps the pane closable. Control objectives:
+// FedRAMP AC-12 (session availability across component failures), WCAG 4.1.3
+// (status messages).
+const presenterCrash = vi.hoisted(() => ({ enabled: false, thrown: false }));
+vi.mock("./ChatContainer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ChatContainer")>();
+  return {
+    ...actual,
+    ChatPresenter: () => {
+      if (presenterCrash.enabled) throw new Error("presenter render failed");
+      return actual.ChatPresenter();
+    },
+  };
+});
+afterEach(() => {
+  presenterCrash.enabled = false;
+  presenterCrash.thrown = false;
+});
+
+it("IT-CONSOLE-DOCK-023: a presenter crash degrades only its pane; siblings and the strip keep working", async () => {
+  // Pane A's presenter throws on EVERY render (persistent) so React's
+  // concurrent-recovery retry cannot "succeed" past the boundary; the flag
+  // is disabled before pane B opens.
+  presenterCrash.enabled = true;
+  presenterCrash.thrown = false;
+  renderDock();
+    // Pane A opens via the FAB and crashes into the per-pane fallback.
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    const composer = await screen.findByLabelText(/investigation prompt/i);
+    fireEvent.change(composer, { target: { value: "pane a" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByText("This conversation surface failed. Reload to retry.")).toBeInTheDocument());
+    // Pane B opens and renders its composer normally — no dock-wide reset.
+    presenterCrash.enabled = false;
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    const composerB = await screen.findByLabelText(/investigation prompt/i);
+    fireEvent.change(composerB, { target: { value: "pane b" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+    // The strip keeps both entries; the crashed pane stays closable.
+    expect(document.querySelectorAll(".kn-dock-entry").length).toBe(2);
+    fireEvent.click(screen.getAllByRole("button", { name: /close docked investigation/i })[0]);
+    await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1));
+});
+
 // ADR-014 §1 (review finding 3): interleaved opens stay atomic — no
 // orphaned descriptors, every entry activatable and closable.
 it("IT-CONSOLE-DOCK-011: two rapid opens both register atomically; both entries activate and close without throwing", async () => {
