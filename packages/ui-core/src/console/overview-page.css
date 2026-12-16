@@ -1,0 +1,84 @@
+/* #353 Overview landing screen — production route styles.
+   Scoped under .kn-overview; complements the shared foundation
+   stylesheet (console-foundation.css) already loaded by the standalone
+   entry. The presentation follows the accepted mock look-and-feel
+   (mockups/console/console-wave4.js overview composition): each read
+   renders as a bordered card on the theme surface, recorded-work rows
+   render as queue rows with touch-sized targets, and honesty notes
+   (loaded-page / not-live) render as muted small text — carried into the
+   implementation without inventing a new design language. Every color
+   resolves through the shell's paired light/dark --kn-* tokens (the
+   #175 dark-theme contrast rationale), so the screen stays readable on
+   both canvases. */
+
+.kn-overview { display: grid; gap: 1rem; }
+
+/* The recorded-work tile and the explore panel render as cards: the
+   mock's `.card` treatment (surface background, hairline edge, 9px
+   radius) on the actual semantic markup. */
+.kn-overview .kn-foundation-read,
+.kn-overview-explore {
+  background: var(--kn-surface, #fff);
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 9px;
+  padding: 1rem;
+}
+
+.kn-overview-explore h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+/* Recorded work renders as the mock's queue rows: list-disc reset, one
+   bordered row per case, generous padding, and a hover tint that keeps
+   the row's link legible (44px minimum target height per the mock's
+   touch sizing). */
+.kn-overview-attention {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.kn-overview-attention > li {
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 6px;
+  padding: 0.5rem 0.625rem;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.kn-overview-attention > li:hover {
+  background: var(--kn-tint, #e4f7f7);
+}
+
+.kn-overview-attention > li > p:first-child {
+  margin: 0;
+  font-weight: 600;
+}
+
+.kn-overview-attention > li > p {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+/* #175: bare links take PatternFly base blue and fail on the dark canvas;
+   the shell token keeps both themes' contrast (WCAG 1.4.3 adjunct). */
+.kn-overview a { color: var(--kn-link, #06636d); }
+
+/* Honesty notes (loaded-page-is-not-a-total, navigation-only, not-live)
+   render as muted small text — demarcated from data rows so the caveat
+   reads as an annotation, not recorded content. */
+.kn-overview-loaded-note,
+.kn-overview-not-live-note {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+}
+
+.kn-overview > p {
+  margin: 0;
+}
