@@ -263,7 +263,7 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
   // descriptor transitions share ONE functional update, so a double-open or
   // an FAB+workspace interleave can never leave an orphaned descriptor
   // whose registry entry (and thus activate/close buttons) is missing.
-  const openNewPane = useCallback(async (prompt: string) => {
+  const openNewPane = useCallback(async (prompt: string): Promise<boolean> => {
     const label = prompt.trim().length > 0 ? prompt.trim() : "New investigation";
     // Review finding 4: never crash on a missing randomUUID (non-secure
     // contexts); generateConversationId falls back gracefully (D2).
@@ -292,7 +292,7 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     const precheck = openPane({ ...dockStateRef.current.registry, maxPanes }, { id: paneId, label });
     if (precheck.status === "blocked") {
       setBlockedMessage(precheck.message);
-      return;
+      return false;
     }
     const history: ChatOwnerHistory = {
       store: keys ? createChatHistoryStore({ keys, conversationId, onDegrade: () => { setDegradedNotice(DEGRADED_STORAGE_NOTICE); } }) : undefined,
@@ -335,6 +335,15 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
         pendingMinimizeMarksRef.current.push(prev.registry.activeId);
       }
       return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
+    });
+    // Round 15 M13 (implementation review): resolve AFTER the transition
+    // commits (the same setTimeout(0) cadence the composer-focus handoff
+    // uses) so the caller can distinguish a refused open — the cap race
+    // inside the atomic transition — from a committed pane.
+    return new Promise<boolean>((resolve) => {
+      setTimeout(() => {
+        resolve(dockStateRef.current.descriptors.some((d) => d.paneId === paneId));
+      }, 0);
     });
   }, [scope, maxPanes]);
 
@@ -409,16 +418,15 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     handles[paneId]?.abandon();
     const descriptor = dockStateRef.current.descriptors.find((d) => d.paneId === paneId);
     if (descriptor?.history.store) {
-      // Round 15 A2 (review 6374708954): tri-state discard with the
-      // ownership lease. `skipped` = a fresh PEER claim (or unreadable
-      // claims — fail-safe for the peer's work) kept the drawer: nothing
-      // was deleted or fenced, and the operator is told why. `failed`
-      // keeps the existing degraded notice — a denied close with no peer
-      // must not claim one.
+      // Round 15 A2 (review 6374708954): the discard outcome carries the
+      // operator message. `skipped-peer` = a fresh claim from another tab
+      // kept the drawer. `skipped-unreadable`/`failed` = the discard could
+      // not be verified or performed — the EXISTING degraded notice, never
+      // the peer one (no peer is known to exist).
       const result = descriptor.history.store.clearAndFenceCurrent();
-      if (result === "skipped") {
+      if (result === "skipped-peer") {
         setDegradedNotice("Closed locally — kept in browser storage because another tab has this conversation open.");
-      } else if (result === "failed") {
+      } else if (result === "skipped-unreadable" || result === "failed") {
         setDegradedNotice("Unable to discard this conversation from browser storage. It may reappear on reload.");
       }
     }
@@ -760,7 +768,7 @@ function dragStartStartSafe(start: { pointerY: number; startVh: number } | null)
 /** §6 entry point: Gmail-style FAB co-located with the dock, bottom-right. */
 function DockFab({ blockedMessage, onOpen, onDismissBlocked, dockEmpty }: {
   blockedMessage: string | null;
-  onOpen: (prompt: string) => void;
+  onOpen: (prompt: string) => Promise<boolean>;
   onDismissBlocked: () => void;
   /** Empty dock: the FAB rides the entry strip, not the pane height. */
   dockEmpty: boolean;
@@ -772,17 +780,15 @@ function DockFab({ blockedMessage, onOpen, onDismissBlocked, dockEmpty }: {
   const blocked = blockedMessage !== null;
   // Round 15 M13 (review 6374708954): closing the prompt must never strand
   // focus on <body>. Cancel returns focus to the FAB; Start moves it to the
-  // new pane's composer once it mounts, falling back to the FAB when the
-  // open is refused (cap/blocked) or the composer is hidden (minimized).
-  const focusComposerOrFab = () => {
+  // new pane's composer once it mounts. Implementation-review round: a
+  // HIDDEN composer (the pane got minimized before the handoff timer fired)
+  // leaves focus where the operator put it — never steals it back to the
+  // FAB; only the REFUSED open forces the FAB.
+  const focusComposer = () => {
     setTimeout(() => {
       const composers = document.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Type your message"]');
       const composer = composers[composers.length - 1];
-      if (composer && !composer.disabled) {
-        composer.focus();
-      } else {
-        fabRef.current?.focus();
-      }
+      if (composer && !composer.disabled) composer.focus();
     }, 0);
   };
   return (
@@ -807,7 +813,14 @@ function DockFab({ blockedMessage, onOpen, onDismissBlocked, dockEmpty }: {
               type="button"
               className="kn-dock-fab-btn kn-dock-fab-btn-primary"
               disabled={blocked}
-              onClick={() => { setOpen(false); setPrompt(""); void onOpen(prompt).then(focusComposerOrFab, () => fabRef.current?.focus()); }}
+              onClick={() => {
+                setOpen(false);
+                setPrompt("");
+                void onOpen(prompt).then((opened) => {
+                  if (opened) focusComposer();
+                  else fabRef.current?.focus();
+                }, () => fabRef.current?.focus());
+              }}
             >
               Start investigation
             </button>
@@ -851,7 +864,7 @@ function scrollStripEntryIntoView(button: HTMLButtonElement | null): void {
 
 /** Host-facing seam for opening panes (e.g. workspace "open in dock"). */
 interface InvestigationDockValue {
-  openNewPane: (prompt: string) => Promise<void>;
+  openNewPane: (prompt: string) => Promise<boolean>;
   blockedMessage: string | null;
   setBlockedMessage: (message: string | null) => void;
 }

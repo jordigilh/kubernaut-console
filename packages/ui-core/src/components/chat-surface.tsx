@@ -246,6 +246,11 @@ interface ChatOwnerBoundaryProps {
  * cannot loop) plus a degraded surface: the slot shows the error
  * surface instead of a presenter with a dead owner, and the console
  * screens re-mount fresh and fail closed through their normal reads.
+ * Round 15 A3 (review 6374708954): presenter crashes are contained ONE
+ * LEVEL LOWER — each dock pane wraps its presenter in
+ * PanePresenterBoundary inside the owner provider, so this boundary is
+ * now the backstop for PROVIDER-layer crashes only; a single pane's
+ * presenter failure no longer replaces the whole dock.
  */
 export class ChatOwnerBoundary extends Component<ChatOwnerBoundaryProps, { failed: boolean }> {
   state = { failed: false };

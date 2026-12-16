@@ -107,9 +107,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const onRekeyDegraded = useCallback(() => setRekeyDegraded(true), []);
   const [peerKept, setPeerKept] = useState(false);
   const onPeerKept = useCallback(() => setPeerKept(true), []);
+  const onPeerKeptReset = useCallback(() => setPeerKept(false), []);
   const integration = useMemo(
-    () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept } : undefined),
-    [history, getDraft, onRekeyDegraded, onPeerKept],
+    () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
+    [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
   const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
@@ -1545,9 +1546,11 @@ export class PanePresenterBoundary extends Component<{ children: ReactNode }, { 
 
   render() {
     if (!this.state.failed) return this.props.children;
+    // Fresh-eyes round 1: no skip link — the fallback has no #chat-input
+    // target (that id exists only in the live presenter); a dead link is
+    // worse than none.
     return (
       <div className="kn-chat" data-pane-surface-failed="true">
-        <a href="#chat-input" className="kn-sr-only">Skip to chat input</a>
         <header className="kn-header">
           <img src="/logo.svg" alt="Kubernaut" style={{ height: 28, width: 28, borderRadius: 6 }} />
           <h1 className="kn-header-title">Kubernaut Console</h1>

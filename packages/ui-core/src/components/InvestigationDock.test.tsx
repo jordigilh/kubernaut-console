@@ -558,6 +558,11 @@ it("IT-CONSOLE-DOCK-023: a presenter crash degrades only its pane; siblings and 
     fireEvent.change(composer, { target: { value: "pane a" } });
     fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
     await waitFor(() => expect(screen.getByText("This conversation surface failed. Reload to retry.")).toBeInTheDocument());
+    // A3 probes 2-3: the crash never crossed the owner boundary — the dock
+    // overlay is NOT remounted (prepared stays set, the console children
+    // beneath are the same tree) and the fallback is static (no reset loop).
+    expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true");
+    expect(screen.getByText("console screen beneath the dock")).toBeInTheDocument();
     // Pane B opens and renders its composer normally — no dock-wide reset.
     presenterCrash.enabled = false;
     fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
@@ -586,16 +591,22 @@ it("IT-CONSOLE-DOCK-024: the separator's announced value mirrors the rendered pa
   // Short viewport (720×360): the 260px floor lifts the rendered pane to
   // ~72% — the announcement must say so, not the raw 40vh state.
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
-  await open("short viewport pane");
-  const separator = document.querySelector<HTMLElement>(".kn-dock-resize");
-  expect(separator?.getAttribute("aria-valuenow")).toBe("72");
-  expect(separator?.getAttribute("aria-valuetext")).toBe("72 percent of viewport height");
-  // Tall viewport: no floor constraint — the announced value tracks the state.
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
-  act(() => { window.dispatchEvent(new Event("resize")); });
-  await waitFor(() => expect(separator?.getAttribute("aria-valuenow")).toBe("40"));
-  expect(separator?.getAttribute("aria-valuemin")).toBe("24");
-  expect(separator?.getAttribute("aria-valuemax")).toBe("75");
+  try {
+    await open("short viewport pane");
+    const separator = document.querySelector<HTMLElement>(".kn-dock-resize");
+    expect(separator?.getAttribute("aria-valuenow")).toBe("72");
+    expect(separator?.getAttribute("aria-valuetext")).toBe("72 percent of viewport height");
+    // Tall viewport: no floor constraint — the announced value tracks the state.
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    await waitFor(() => expect(separator?.getAttribute("aria-valuenow")).toBe("40"));
+    expect(separator?.getAttribute("aria-valuemin")).toBe("24");
+    expect(separator?.getAttribute("aria-valuemax")).toBe("75");
+  } finally {
+    // Fresh-eyes round 1: restore the viewport even on failure — a leaked
+    // 360px would poison every later test in this file.
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+  }
 }, 20000);
 
 // Round 15 M13 (review 6374708954): closing the FAB prompt must not strand
@@ -619,6 +630,70 @@ it("IT-CONSOLE-DOCK-025: the FAB prompt hands focus off on Cancel and Start", as
     expect(input).toHaveValue("focus target");
     expect(document.activeElement).toBe(input);
   });
+}, 20000);
+
+// Round 15 A2 (review 6374708954): the 45s heartbeat keeps idle-open panes
+// live to another tab's destructive close. Control objective: OWASP ASVS
+// V5.1.
+it("IT-CONSOLE-DOCK-026: the heartbeat refreshes open drawers' claims and stops when no panes remain", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    renderDock();
+    fireEvent.click(screen.getByRole("button", { name: /new investigation/i }));
+    fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "heartbeat pane" } });
+    fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("heartbeat pane"), { timeout: 5000 });
+    // The heartbeat's immediate refresh wrote this tab's claim.
+    const ownersKey = "kubernaut-console-history-owners-v1";
+    await waitFor(() => expect(localStorage.getItem(ownersKey)).not.toBeNull());
+    const drawerKey = Object.keys(JSON.parse(String(localStorage.getItem(ownersKey))))[0];
+    const ageClaim = () => {
+      const owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, { tabId: string; at: number }>;
+      owners[drawerKey].at = Date.now() - 91_000;
+      localStorage.setItem(ownersKey, JSON.stringify(owners));
+    };
+    ageClaim();
+    await act(async () => { vi.advanceTimersByTime(46_000); });
+    let owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, { at: number }>;
+    expect(Date.now() - owners[drawerKey].at).toBeLessThan(90_000);
+    // Close the pane: the heartbeat stops with it. Plant a stale claim the
+    // heartbeat WOULD refresh if it were still running (the real claim was
+    // removed by the discard) and prove nothing touches it.
+    fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
+    await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(0));
+    localStorage.setItem(ownersKey, JSON.stringify({ [drawerKey]: { tabId: "tab-gone", at: Date.now() - 91_000 } }));
+    await act(async () => { vi.advanceTimersByTime(46_000); });
+    owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, { at: number }>;
+    expect(Date.now() - owners[drawerKey].at).toBeGreaterThanOrEqual(91_000);
+  } finally {
+    vi.useRealTimers();
+  }
+}, 20000);
+
+// Round 15 M13 (implementation review): a REFUSED open (cap) hands focus to
+// the FAB, never an unrelated pane's composer.
+it("IT-CONSOLE-DOCK-027: a refused Start focuses the FAB, not another pane's composer", async () => {
+  render(<InvestigationDockProvider scope={SCOPE} maxPanes={1}><main>capped dock</main></InvestigationDockProvider>);
+  await waitFor(() => expect(document.querySelector(".kn-dock-overlay")?.getAttribute("data-prepared")).toBe("true"));
+  const fab = screen.getByRole("button", { name: /new investigation/i });
+  // Open the one allowed pane.
+  fireEvent.click(fab);
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "first pane" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("first pane"), { timeout: 5000 });
+  const input = screen.getByRole("textbox", { name: /type your message/i });
+  // The second open is refused by the cap (precheck against committed
+  // state): focus must return to the FAB, not stay/land in the existing
+  // pane's composer.
+  input.focus();
+  fireEvent.click(fab);
+  fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "second pane" } });
+  fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
+  await waitFor(() => {
+    expect(screen.getByRole("alert")).toBeInTheDocument(); // honest cap refusal
+    expect(document.activeElement).toBe(fab);
+    expect(document.activeElement).not.toBe(input);
+  }, { timeout: 5000 });
 }, 20000);
 
 // ADR-014 §1 (review finding 3): interleaved opens stay atomic — no

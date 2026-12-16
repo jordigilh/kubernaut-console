@@ -393,7 +393,9 @@ function writeTombstones(storage: ChatHistoryStorage, entries: TombstoneEntry[])
  * sweep is rare and bounded by the partition count) and propagates storage
  * failures so a sweep never deletes snapshots it could not fence. Reads are
  * strict too: a denied read aborts the write rather than replacing the
- * existing fence list with an empty one.
+ * existing fence list with an empty one. Round 15 M4 exception: MALFORMED
+ * fence JSON is treated as absent (matching the lenient readers), so a
+ * corrupt blob is overwritten instead of bricking every fence write.
  */
 function writeTombstonesStrict(storage: ChatHistoryStorage, entries: TombstoneEntry[]): void {
   const merged = readTombstonesStrict(storage);
@@ -463,10 +465,21 @@ export function getChatHistoryTabId(): string {
 }
 const fallbackTabId = generateConversationId();
 
-/** Reads the claims map; null when the read itself fails (fail-safe skip). */
+/**
+ * Reads the claims map; null when the read itself is DENIED (fail-safe
+ * skip). Malformed JSON content is treated as ABSENT — the same leniency as
+ * the tombstone readers (round 15 fresh-eyes: a corrupt blob must not brick
+ * every local discard until TTL; the next claim write overwrites it) — so a
+ * corrupt map never blocks a discard, only a true access denial does.
+ */
 function readOwners(storage: ChatHistoryStorage): OwnersMap | null {
+  let raw: string | null;
   try {
-    const raw = storage.getItem(CHAT_HISTORY_OWNERS_KEY);
+    raw = storage.getItem(CHAT_HISTORY_OWNERS_KEY);
+  } catch {
+    return null;
+  }
+  try {
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
@@ -480,7 +493,8 @@ function readOwners(storage: ChatHistoryStorage): OwnersMap | null {
     }
     return out;
   } catch {
-    return null;
+    // Malformed content: absent, same as the tombstone readers.
+    return {};
   }
 }
 
@@ -880,13 +894,14 @@ export interface DiscoveredDrawer {
 
 /**
  * ADR-014 §2 dock-restore rule, discovery half: enumerate this session's
- * drawers and return the most recently saved one — approximating the "most
- * recently active" conversation. In-TTL and skew-bounded (the same retention
- * window load() enforces); malformed/oversized entries are skipped, a denied
- * read aborts discovery (fail closed: no restore rather than a wrong one).
- * Returns null when no drawer qualifies — the console then opens fresh and
- * previously-live conversations stay at rest until TTL (v1: no sibling
- * auto-rehydration).
+ * drawers and return the one with the GREATEST savedAt (the shipped
+ * latest-saved rule — restoration is not tied to any active-at-unload
+ * signal, and minimize state never suppresses it). In-TTL and skew-bounded
+ * (the same retention window load() enforces); malformed/oversized entries
+ * are skipped, a denied read aborts discovery (fail closed: no restore
+ * rather than a wrong one). Returns null when no drawer qualifies — the
+ * console then opens fresh and previously-live conversations stay at rest
+ * until TTL (v1: no sibling auto-rehydration).
  */
 export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: ChatHistoryScopeKeys, now: number = Date.now()): DiscoveredDrawer | null {
   let best: DiscoveredDrawer | null = null;
@@ -1027,6 +1042,18 @@ export interface ChatHistorySaveInput {
   abandonmentCancelledRrIds?: readonly string[];
 }
 
+/**
+ * Round 15 A2 (review 6374708954): the discard outcome. `removed` — gone
+ * and fenced; `skipped-peer` — a fresh PEER claim holds the drawer, so
+ * NOTHING was deleted or fenced (a kept drawer needs no fence) and this
+ * tab's own claim was removed; `skipped-unreadable` — the claims map
+ * itself could not be READ (denied storage access), so the discard was
+ * skipped fail-safe for the peer's work WITHOUT claiming a peer exists;
+ * `failed` — storage denied the discard (the caller must not report a
+ * successful reset).
+ */
+export type DiscardResult = "removed" | "skipped-peer" | "skipped-unreadable" | "failed";
+
 export interface ChatHistoryStore {
   load(): RestoredChatHistory | null;
   save(input: ChatHistorySaveInput): boolean;
@@ -1047,11 +1074,7 @@ export interface ChatHistoryStore {
    */
   recordAbandonmentCancelled(rrId: string): boolean;
   /**
-   * Round 15 A2 (review 6374708954): tri-state discard. `removed` — gone and
-   * fenced; `skipped` — a fresh PEER claim holds the drawer (or claims were
-   * unreadable), so NOTHING was deleted or fenced (a kept drawer needs no
-   * fence) and this tab's own claim was removed; `failed` — storage denied
-   * the discard (the caller must not report a successful reset).
+   * Round 15 A2 (review 6374708954): tri-state discard — see DiscardResult.
    */
   clearConversationSnapshot(): DiscardResult;
   /** Fences this instance: post-close reads/writes are refused (D5). */
@@ -1483,8 +1506,11 @@ export function createChatHistoryStore(options: {
     const target = retainedSnapshotKey ?? keys.snapshot;
     const lease = leaseDecision(storage, target, tabId, now());
     if (lease !== "proceed") {
+      // Fresh-eyes round 1: the two skip reasons carry DIFFERENT operator
+      // messages — a peer exists vs claims were merely unreadable — so the
+      // return value distinguishes them (removed the collapse).
       removeOwnClaim(storage, target, tabId);
-      return "skipped";
+      return lease === "skip-peer" ? "skipped-peer" : "skipped-unreadable";
     }
     try {
       storage.removeItem(target);
@@ -1599,7 +1625,7 @@ export function createChatHistoryStore(options: {
       const lease = leaseDecision(storage, target, tabId, now());
       if (lease !== "proceed") {
         removeOwnClaim(storage, target, tabId);
-        return "skipped";
+        return lease === "skip-peer" ? "skipped-peer" : "skipped-unreadable";
       }
       try {
         writeTombstonesStrict(storage, [{ hash: target, at: now() }]);

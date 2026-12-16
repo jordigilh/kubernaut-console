@@ -27,8 +27,11 @@
  * 6374708954): a SINGLE horizontally scrollable row — wrapping without a
  * height cap let many entries grow the strip past the viewport top over the
  * console. Keyboard focus keeps entries visible via focusRoving's
- * scrollIntoView. */
+ * strip-scrolling (position:relative makes the strip its entries'
+ * offsetParent, so the scroll math below stays in the strip's coordinate
+ * space). */
 .kn-dock-strip {
+  position: relative;
   display: flex;
   gap: 8px;
   padding: 8px 12px 4px;
