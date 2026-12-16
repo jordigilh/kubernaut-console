@@ -493,7 +493,10 @@ it("UT-CONSOLE-CHAT-059: removal-succeeds-writes-fail storage never loses the tr
   // A cannot succeed either, so the final equality assertion proves A was
   // never removed (never needing a rewrite), not that it was rewritten.
   storage.quotaOn = (key) => key === keysB!.snapshot || key === keysA.snapshot;
-  // A must be present BEFORE the gate releases (the pre-condition).
+  // A must be present — and NON-NULL — BEFORE the gate releases (the
+  // pre-condition; r4949771014: the equality alone passes if the raw were
+  // null, which would make the final assertion vacuous).
+  expect(storage.getItem(keysA.snapshot)).not.toBeNull();
   expect(storage.getItem(keysA.snapshot)).toBe(preTerminalRaw);
 
   await act(async () => { derivationGates[0](keysB!); });
