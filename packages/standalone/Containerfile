@@ -56,6 +56,72 @@ USER 1001
 RUN sh -c 'nginx -g "daemon off;" 2>&1 & pid=$!; sleep 3; if kill -0 "$pid" 2>/dev/null; then echo "nginx: still running after 3s (OK)"; kill "$pid"; else echo "nginx: EXITED at startup"; exit 1; fi'
 USER 0
 COPY --from=build /build/packages/standalone/dist /opt/app-root/src
+# Security-control probe (#362, OWASP ASVS V3.4/V14.4). The image ships NO
+# nginx config of its own: cluster installs subPath-mount the ConfigMap
+# rendered by kubernaut-operator (kubernaut-operator#638) into this exact
+# image at /opt/app-root/etc/nginx.d/ and /opt/app-root/etc/nginx.default.d/,
+# and a baked conf would coexist with the mounted file in the same server
+# context (duplicate location blocks -> nginx [emerg] -> crash-loop).
+# Instead the build wires the operator-mirror sources — deploy/nginx-http.conf
+# at http level and deploy/nginx-server.conf inside the base image's default
+# server block, the same two include points the operator mounts into —
+# asserts the security headers, and then removes the injected files so the
+# shipped image stays stock.
+COPY deploy/nginx-http.conf /opt/app-root/etc/nginx.d/console-probe-http.conf
+COPY deploy/nginx-server.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
+RUN chmod 0644 /opt/app-root/etc/nginx.d/console-probe-http.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
+
+# The probe runs nginx as root only because it must append the API Frontend
+# upstream to /etc/hosts — nginx resolves static proxy_pass hosts at config
+# load and refuses to start otherwise (each RUN gets a fresh container, so
+# the entry does not persist). The startup-as-USER-1001 behavior is already
+# guarded by the probe above. Serve the real built dist and assert that the
+# SPA shell, a hashed asset and /healthz all carry CSP and nosniff, and that
+# the asset additionally carries the immutable Cache-Control. This fails the
+# build if a location's own add_header ever cancels the inherited
+# server-level security headers again (#362).
+RUN sh -c 'echo "127.0.0.1 apifrontend.kubernaut-system.svc" >> /etc/hosts; \
+    nginx -g "daemon off;" 2>&1 & pid=$!; \
+    fail=0; \
+    asset_file="$(ls /opt/app-root/src/assets/*.css 2>/dev/null | head -n1)"; \
+    if [ -z "$asset_file" ]; then echo "probe: no hashed css asset found in dist/assets"; fail=1; \
+    else \
+      asset_uri="/assets/$(basename "$asset_file")"; \
+      for uri in / "$asset_uri" /healthz; do \
+        headers="$(curl -fsS --retry 5 --retry-connrefused -o /dev/null -D - "http://127.0.0.1:8080${uri}")" || { echo "probe: GET $uri failed"; fail=1; continue; }; \
+        for h in "^content-security-policy:" "^x-content-type-options: nosniff" "^x-frame-options: deny" "^referrer-policy: strict-origin-when-cross-origin" "^permissions-policy: camera=\(\), microphone=\(\), geolocation=\(\)" "^strict-transport-security: max-age=31536000; includesubdomains"; do \
+          printf "%s\n" "$headers" | grep -qiE "$h" || { echo "probe: $uri missing $h"; fail=1; }; \
+        done; \
+      done; \
+      asset_headers="$(curl -fsS -o /dev/null -D - "http://127.0.0.1:8080${asset_uri}")" || { echo "probe: asset re-request failed"; fail=1; }; \
+      echo "$asset_headers" | grep -qi "^cache-control: public, max-age=31536000, immutable" || { echo "probe: asset missing Cache-Control: public, max-age=31536000, immutable"; fail=1; }; \
+      asset_cc_count="$(printf "%s\n" "$asset_headers" | grep -ci "^cache-control:")"; \
+      [ "$asset_cc_count" -eq 1 ] || { echo "probe: asset carries ${asset_cc_count} Cache-Control headers (expected exactly 1 — check for a reintroduced expires directive)"; fail=1; }; \
+      index_headers="$(curl -fsS -o /dev/null -D - "http://127.0.0.1:8080/")" || { echo "probe: index re-request failed"; fail=1; }; \
+      echo "$index_headers" | grep -qi "^cache-control: no-cache" || { echo "probe: index missing Cache-Control: no-cache"; fail=1; }; \
+    fi; \
+    if ! kill -0 "$pid" 2>/dev/null; then echo "probe: nginx EXITED during probe"; fail=1; fi; \
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; \
+    [ "$fail" -eq 0 ] && echo "probe: security headers verified on / , asset and /healthz" || exit 1'
+# Strip the probe config so the shipped image filesystem is stock: cluster
+# installs mount the operator-rendered ConfigMap, and the leftover files
+# would collide with it (duplicate locations) or, for standalone runs,
+# change nothing the base image does not already do. (The probe confs stay
+# present in the intermediate build layers — they are public repo files, so
+# there is nothing to scrub; only the final filesystem matters to the
+# operator mount and the runtime user.)
+# The probe's root-run nginx also re-created /run/nginx.pid and may have
+# written root-owned files under the runtime-writable paths; restore the
+# 1001:0 ownership the container needs to start as USER 1001 (same pattern
+# as the base-image fixup above — without it the image exits at startup
+# with nginx [emerg] open() "/run/nginx.pid" failed (13)).
+RUN rm -f /opt/app-root/etc/nginx.d/console-probe-http.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf \
+    && rm -f /run/nginx.pid \
+    && touch /run/nginx.pid \
+    && chown 1001:0 /run/nginx.pid \
+    && chmod g=u /run/nginx.pid \
+    && chown -R 1001:0 /var/lib/nginx /var/log/nginx \
+    && chmod -R g=u /var/lib/nginx /var/log/nginx
 
 USER 1001
 EXPOSE 8080

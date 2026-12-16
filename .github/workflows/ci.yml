@@ -127,6 +127,26 @@ jobs:
           fi
           rm -rf "$fixture"
 
+  nginx-config:
+    # #362 (OWASP ASVS V3.4/V14.4): cluster-free validation of the deploy/
+    # nginx config copies. Starts each copy in the pinned runtime base image
+    # with a dummy docroot and asserts CSP + nosniff on / , a hashed-style
+    # asset and /healthz, exactly-one Cache-Control per location, valid
+    # directive context (nginx refuses to start on e.g. limit_req_zone
+    # inside server{}), and byte parity of the security-header lines across
+    # the copies. The operator-mirror pair is additionally probed against
+    # the real built dist by the Containerfile build in security-scan.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Shellcheck the validator
+        run: shellcheck scripts/validate-nginx-configs.sh
+
+      - name: Validate nginx config copies
+        run: scripts/validate-nginx-configs.sh
+
   security-scan:
     runs-on: ubuntu-latest
     permissions:
