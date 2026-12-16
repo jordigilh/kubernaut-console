@@ -118,15 +118,20 @@ conversation.
 
 Keying scheme (extends `deriveChatHistoryKeys`):
 
-- **Snapshot (drawer) key** = `<prefix>:<principalHash>:<sessionHash>:<conversationHash>`
+- **Snapshot (drawer) key** = `<drawer prefix>:<principalHash>:<sessionHash>:<conversationHash>`
   where `conversationHash = sha256([source, principal, session, conversationId])`
   — the same digest discipline as today, one more segment. The drawer is
   chosen by the **session segment + conversation id**; the **scope key
   `{source, principal}` still governs ownership**: every drawer carries the
   principal hash segment, so the sign-out sweep (mode `"all"`) and the
   restricted sweep (principal replacement) operate on the same
-  `prefix:principalHash` namespace match as today — sign-out wipes ALL
-  conversations for the principal, unchanged.
+  `principalHash` namespace match as today — sign-out wipes ALL
+  conversations for the principal, unchanged. **Drawers live under their own
+  prefix** (`kubernaut-console-history-v2:`, CodeRabbit review 6374708954):
+  the new console's sweeps enumerate BOTH prefixes (legacy v1 leftovers are
+  swept as normal namespace members), while the merge-base console's
+  v1-prefix sweeps can never match, fence, or delete a drawer — a rollback
+  cannot erase new work.
 - Every pane — including the conversation active at load — owns a
   `createChatHistoryStore` instance over its own drawer. A pane's saves can
   never clobber another pane's drawer (the rewrite race the single snapshot
@@ -161,18 +166,25 @@ read-only fallback path is built (maintainer amendment, 2026-12-15). The new
 store treats a stored old-format snapshot under the legacy key as **absent**
 (the legacy `prefix:principalHash:sessionHash` key simply never matches a
 drawer key, and the legacy entry is swept under the existing scope lifecycle
-as a normal namespace member). Consequence, accepted as a product decision
+as a normal namespace member). The inverse also holds (CodeRabbit review
+6374708954): the drawer prefix is NEW, so an older reader — a rolled-back
+console mounting with the same origin, backend source, and principal — can
+never match, fence, or delete a drawer; its sweeps pass straight over them.
+Consequence, accepted as a product decision
 and stated plainly: **a user reloading after the upgrade loses their previous
 single-conversation restore — the chat renders as a fresh conversation with
 no restored notice.** This is not a bug; the 24h TTL already made such
 restores ephemeral, and no data beyond that window is affected.
 
-**Dock restore rule on reload (maintainer decision, v1):** the **most
-recently active investigation reopens as the active pane** — its drawer
-hydrates through the normal restore path (D10: restored content labeled
-last-observed; no `session_replay` handback for an M-6-marked rr_id). If no
-conversation was active at unload, **no pane opens**: the dock row stays
-empty until the operator opens one. Other previously-live conversations do
+**Dock restore rule on reload (maintainer decision, v1; reworded per
+CodeRabbit review 6374708954):** after a successful load, the eligible
+drawer with the **greatest `savedAt`** is restored as the active pane — its
+drawer hydrates through the normal restore path (D10: restored content
+labeled last-observed; no `session_replay` handback for an M-6-marked
+rr_id). Restoration is NOT suppressed by minimize state: minimized owners
+keep saving and flushing their drawers, so **minimizing all panes does not
+stop a drawer from restoring** — the restore signal is snapshot recency,
+not an active-at-unload flag. Other previously-live conversations do
 **not** auto-rehydrate as minimized entries in v1 — their drawers simply
 stay at rest until TTL (auto-rehydrate of siblings is a v2 candidate, not
 committed here).
@@ -381,20 +393,27 @@ itself a reason not to pay the complexity now.
   active pane), **N-pane abandonment dispatch** (one pagehide, N keepalive
   POSTs), and **pane close vs Cancel/Stop distinctness** (closing a pane
   discards the conversation and fires abandonment for a live RR; it is not
-  Stop, not Cancel).
+  Stop, not Cancel — and since CodeRabbit review 6374708954 the discard is
+  **lease-gated**: a fresh ownership claim from another tab keeps the drawer,
+  and the pane closes locally with a peer-kept notice. Security sweeps
+  (logout/principal) are never gated — the D8/D9 wipe outranks leases).
 - `useChatOwner` is unchanged in behavior; the registry, active-pane bridge,
   dock strip and snippet projections are new, mostly pure and unit-testable
   logic (pyramid invariant: UT on the registry/projection state machine, IT
-  on the dock wiring — open/minimize/restore/close over a presenter).
+  on the dock wiring — open/minimize/restore/close over a presenter). Each
+  pane's presenter is wrapped in a **pane-local error boundary** (CodeRabbit
+  review 6374708954): a render failure degrades exactly that pane; sibling
+  owners keep their controls and the dock-wide owner boundary stays as the
+  provider-layer backstop.
 - Minimize/restore remounts the presenter: scroll position and composer draft
   of the active pane reset on restore. Accepted for this slice (the draft-flush
   and scroll-anchor behaviors are presenter-local); revisited only if
   qualification flags it.
-- Reload restores per §2's dock rule (v1): the most recently active
-  investigation reopens as the active pane; if none was active, the dock row
-  starts empty. Sibling drawers stay at rest until TTL, and their RRs keep
-  running server-side — the same recovery posture as any interrupted
-  conversation under ADR-013.
+- Reload restores per §2's dock rule (v1, latest-saved): the eligible drawer
+  with the greatest `savedAt` reopens as the active pane; minimizing all
+  panes does not suppress restoration. Sibling drawers stay at rest until
+  TTL, and their RRs keep running server-side — the same recovery posture as
+  any interrupted conversation under ADR-013.
 
 ## Non-goals (unchanged unless amended above)
 
