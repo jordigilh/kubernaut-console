@@ -23,6 +23,9 @@ interface Props {
   workflowActionTaken?: boolean;
   /** Workflow selection is impossible against the backend (terminal/lost RR): blocks Execute, not the escape hatches. */
   workflowSelectBlocked?: boolean;
+  /** CodeRabbit #360 round 10 (r4949584032): the rrId a workflow selection
+   * is PENDING for — scoped per-message against message.rrId by the caller. */
+  workflowSelectionPending?: string | null;
   /** Bumped after a failed workflow selection; re-enables the decision card for a retry. */
   workflowResetToken?: number;
   /** console#53: forwarded to ThinkingPanel to gate the raw-thinking content stream. Defaults to true. */
@@ -34,7 +37,7 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
+export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowSelectionPending, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
   const hasContent = message.text.trim().length > 0;
   const hasThinking = message.thinking && message.thinking.length > 0;
   const hasRCA = !!message.rca;
@@ -125,6 +128,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
             targetDivergence={message.targetDivergence}
             actionTaken={workflowActionTaken}
             selectBlocked={workflowSelectBlocked}
+            selectionPending={message.rrId !== undefined && workflowSelectionPending === message.rrId}
             resetToken={workflowResetToken}
           />
         )}
@@ -137,6 +141,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
             recoverySignal={recoverySignal}
             targetDivergence={message.targetDivergence}
             actionTaken={workflowActionTaken}
+            selectionPending={message.rrId !== undefined && workflowSelectionPending === message.rrId}
           />
         )}
 

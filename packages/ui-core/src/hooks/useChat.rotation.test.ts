@@ -488,10 +488,13 @@ it("UT-CONSOLE-CHAT-059: removal-succeeds-writes-fail storage never loses the tr
   const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
   gating = true;
 
-  // Round 10 (r4949149947): removals succeed but WRITES fail (quota) —
-  // the successor save cannot persist, and the restore would also fail.
-  // A was never removed (keepPredecessor), so the transcript survives.
-  storage.quotaOn = (key) => key === keysB!.snapshot;
+  // Round 10/11 (r4949584049): removals succeed but WRITES fail for BOTH
+  // drawers — the successor save cannot persist AND a recovery rewrite of
+  // A cannot succeed either, so the final equality assertion proves A was
+  // never removed (never needing a rewrite), not that it was rewritten.
+  storage.quotaOn = (key) => key === keysB!.snapshot || key === keysA.snapshot;
+  // A must be present BEFORE the gate releases (the pre-condition).
+  expect(storage.getItem(keysA.snapshot)).toBe(preTerminalRaw);
 
   await act(async () => { derivationGates[0](keysB!); });
 

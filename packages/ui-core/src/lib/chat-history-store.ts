@@ -785,7 +785,7 @@ export interface ChatHistoryStore {
    * drawer. Call AFTER clearConversationSnapshot() removed the old drawer.
    * Refused while closed.
    */
-  retargetKeys(keys: ChatHistoryKeys, conversationId?: string): void;
+  retargetKeys(keys: ChatHistoryKeys, conversationId?: string, options?: { keepPredecessor?: boolean }): void;
   /** Round 9 (r4948673737): suspend/resume writes around a pending rekey
    * (epoch-aware; silent — see the implementation comment). */
   suspendForRekey(epoch: number): void;
@@ -796,6 +796,12 @@ export interface ChatHistoryStore {
   /** Round 9: best-effort recovery write of a captured snapshot
    * (closed-agnostic; see the implementation comment). */
   restoreSnapshot(captured: { key: string; raw: string | null }): void;
+  /** Round 10: best-effort removal of a CAPTURED predecessor key after
+   * its successor save succeeded (completes the deferred deletion). */
+  removeCapturedSnapshot(key: string): void;
+  /** Round 10 (r4949584084): marks the drawer a failed automatic rotation
+   * preserved — explicit discard targets it even on a closed store. */
+  markRetainedSnapshot(key: string): void;
 }
 
 export function createChatHistoryStore(options: {
@@ -820,6 +826,12 @@ export function createChatHistoryStore(options: {
   let closed = false;
   let degradedNotified = false;
   let rekeySuspendedEpoch: number | null = null;
+  // Round 10 (r4949584084): the RETAINED drawer after a failed automatic
+  // rotation — the predecessor that was preserved (derivation failure: the
+  // current key; save failure: the captured predecessor's key). Explicit
+  // discard (pane close / New conversation) must fence and remove THIS key
+  // even though the store is closed and writes are disabled.
+  let retainedSnapshotKey: string | null = null;
 
   const degrade = () => {
     if (!degradedNotified) {
@@ -970,6 +982,12 @@ export function createChatHistoryStore(options: {
 
   const save = (input: ChatHistorySaveInput): boolean => {
     if (closed) return false;
+    // CodeRabbit #360 round 10 (r4949584068): a save whose conversation id
+    // does not match the store's BOUND drawer is an artifact of a rotation
+    // race — refuse it rather than landing B's id under A's key (the
+    // bound id is only set for discovered/rotated stores; page-memory
+    // owners and fresh drawers are unaffected).
+    if (expectedConversationId !== undefined && input.conversationId !== expectedConversationId) return false;
     // CodeRabbit #360 round 9: a pending drawer rekey suspends writes —
     // silently (no degrade; the completion re-save persists the final
     // state). This gates every write path: the hook's persist effect, the
@@ -1130,9 +1148,17 @@ export function createChatHistoryStore(options: {
   /** Deletes the conversation snapshot; false when storage denied the
    * removal (the caller must not report a successful reset). */
   const clearConversationSnapshot = (): boolean => {
-    if (closed) return false;
+    // Round 10 (r4949584084): the discard must work on a CLOSED store —
+    // a failed automatic rotation closes the store but leaves the retained
+    // drawer at rest; "New conversation" must still discard it (failure
+    // loops were possible: closed -> false -> retry error -> still closed).
+    // When no retained key exists and the store is closed there is nothing
+    // this call can discard through the normal path.
+    if (closed && retainedSnapshotKey === null) return false;
+    const target = retainedSnapshotKey ?? keys.snapshot;
     try {
-      storage.removeItem(keys.snapshot);
+      storage.removeItem(target);
+      retainedSnapshotKey = null;
       return true;
     } catch {
       degrade();
@@ -1216,21 +1242,30 @@ export function createChatHistoryStore(options: {
       try { storage.removeItem(key); } catch { /* best-effort; TTL sweep covers */ }
     },
     clearAndFenceCurrent() {
-      if (closed) return false;
-      // Fence FIRST (a fence-write failure means a stale tab could
-      // re-persist the drawer — the caller reports the failure); then
-      // remove. Both target the CURRENT keys, whatever rotation set.
+      // Round 10 (r4949584084): works on a CLOSED store — the retained
+      // drawer (a failed automatic rotation's preserved predecessor) must
+      // be fenced and removed on pane close, or it would restore on
+      // reload. Fence FIRST; both target the RETAINED key when set
+      // (whatever rotation left at rest), else the current keys.
+      if (closed && retainedSnapshotKey === null) return false;
+      const target = retainedSnapshotKey ?? keys.snapshot;
       try {
-        writeTombstonesStrict(storage, [{ hash: keys.snapshot, at: now() }]);
+        writeTombstonesStrict(storage, [{ hash: target, at: now() }]);
       } catch {
         return false;
       }
       try {
-        storage.removeItem(keys.snapshot);
+        storage.removeItem(target);
+        retainedSnapshotKey = null;
       } catch {
         return false;
       }
       return true;
+    },
+    /** Round 10: marks the drawer a failed automatic rotation preserved —
+     * explicit discard targets it even on a closed store. */
+    markRetainedSnapshot(key: string) {
+      retainedSnapshotKey = key;
     },
   };
 }

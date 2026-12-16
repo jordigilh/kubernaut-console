@@ -382,8 +382,11 @@ function rekeyStoreAfterRotation(
             const saved = store.save({ conversationId: nextConversationId, messages, draft, phase: persistState.phaseRef.current });
             if (!saved && mode === "automatic" && predecessor) {
               // Round 10: A was never removed (keepPredecessor) — the last
-              // valid transcript is still at rest. Just surface the
-              // degradation; no restore needed.
+              // valid transcript is still at rest. Track it as the RETAINED
+              // drawer so an explicit discard (pane close / New
+              // conversation) can fence and remove it even on the closed
+              // store (r4949584084). Then surface the degradation.
+              store.markRetainedSnapshot(predecessor.key);
               store.close();
               history.onDegraded?.();
             } else if (saved && predecessor) {
@@ -417,6 +420,13 @@ function rekeyStoreAfterRotation(
         if (mode === "explicit" && !store.isClosed()) {
           store.clearConversationSnapshot();
         }
+        if (mode === "automatic" && !store.isClosed()) {
+          // Round 10 (r4949584084): the CURRENT key IS the retained drawer
+          // (no retarget happened on the derivation-failure path) — mark it
+          // so an explicit discard can fence and remove it on the closed
+          // store.
+          store.markRetainedSnapshot(store.captureCurrentSnapshot()?.key ?? "");
+        }
         store.close();
         history.onDegraded?.();
       }
@@ -426,6 +436,9 @@ function rekeyStoreAfterRotation(
     // Same mode-scoped failure contract as the null-derivation branch.
     if (mode === "explicit" && !store.isClosed()) {
       store.clearConversationSnapshot();
+    }
+    if (mode === "automatic" && !store.isClosed()) {
+      store.markRetainedSnapshot(store.captureCurrentSnapshot()?.key ?? "");
     }
     store.close();
     history.onDegraded?.();
@@ -1330,10 +1343,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // silently reattached to the prior user session.
   const clearHistory = useCallback(() => {
     // An EXPLICIT clear retires streams (the conversationGeneration fence
-    // the terminal reset deliberately does not touch — round 5) AND bumps
-    // the rekey epoch so a pending derivation can never retarget over it.
+    // the terminal reset deliberately does not touch — round 5). The
+    // REKEY epoch is NOT bumped here: round 10 (r4949584068) — a FAILED
+    // clear (denied removal / no fresh context) must not supersede an
+    // in-flight rekey, which would otherwise resume writes on the
+    // predecessor with the new context id. The rekey epoch advances only
+    // when the clear COMMITS a new context (below), so a successful
+    // second clear still supersedes the first.
     conversationGenerationRef.current += 1;
-    rekeyEpochRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
     activeAgentMsgIdRef.current = null;
@@ -1362,6 +1379,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       setError(FRESH_CONTEXT_ERROR);
       return false;
     }
+    // Round 10 (r4949584068): the clear has COMMITTED a new context — NOW
+    // the rekey epoch advances, superseding any in-flight derivation.
+    rekeyEpochRef.current += 1;
     // #358 (ADR-014 §2) + CodeRabbit #360 finding 6: the rotated
     // conversation must not keep writing the predecessor's drawer —
     // re-key the store to the NEW conversation id (retargetKeys, which

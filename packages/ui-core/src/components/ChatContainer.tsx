@@ -1684,10 +1684,14 @@ export function ChatPresenter() {
                 recoverySignal={recoverySignal}
                 showRawThinking={showRawThinking}
                 rcaAnchorRef={msg.id === lastRcaMessageId ? rcaAnchorRef : undefined}
-                // CodeRabbit #360 round 10 (r4949162253): the pending
-                // selection is scoped to the MESSAGE's rrId — a hung
-                // selection for RR A must not latch B's card.
-                workflowActionTaken={workflowActionTaken || restoredReadOnly || (msg.rrId !== undefined && pendingWorkflowSelection === msg.rrId)}
+                // CodeRabbit #360 round 10 (r4949584032): pending is a
+                // SEPARATE prop — it must NOT enter actionTaken (WorkflowCards
+                // latches `executed` from actionTaken, and a stale result
+                // would strand the card on "Executed"). actionTaken stays a
+                // COMPLETED-action signal; the rrId-scoped pending prop
+                // disables Execute without latching.
+                workflowActionTaken={workflowActionTaken || restoredReadOnly}
+                workflowSelectionPending={pendingWorkflowSelection}
                 workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
                 workflowResetToken={workflowResetToken}
               />
