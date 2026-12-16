@@ -2,14 +2,15 @@
    Scoped under .kn-overview; complements the shared foundation
    stylesheet (console-foundation.css) already loaded by the standalone
    entry. The presentation follows the accepted mock look-and-feel
-   (mockups/console/console-wave4.js overview composition): each read
-   renders as a bordered card on the theme surface, recorded-work rows
-   render as queue rows with touch-sized targets, and honesty notes
-   (loaded-page / not-live) render as muted small text — carried into the
-   implementation without inventing a new design language. Every color
-   resolves through the shell's paired light/dark --kn-* tokens (the
-   #175 dark-theme contrast rationale), so the screen stays readable on
-   both canvases. */
+   (mockups/console/console-wave4.js overview composition, console-ux.css
+   and console-wave4.css primitives): each read renders as a bordered
+   card on the theme surface, recorded-work rows render as
+   border-bottom-separated rows whose LINKS carry the 44px chip target,
+   and honesty notes (loaded-page / not-live) render as muted small text
+   with a primary-color accent bar — carried into the implementation
+   without inventing a new design language. Every color resolves through
+   the shell's paired light/dark --kn-* tokens (the #175 dark-theme
+   contrast rationale), so the screen stays readable on both canvases. */
 
 .kn-overview { display: grid; gap: 1rem; }
 
@@ -30,30 +31,25 @@
 }
 
 /* Recorded work renders as the mock's queue rows: list-disc reset, one
-   bordered row per case, generous padding, and a hover tint that keeps
-   the row's link legible (44px minimum target height per the mock's
-   touch sizing). */
+   row per case separated by hairline borders (the mock's .study-queue
+   li treatment), content wrapping for long server identifiers. */
 .kn-overview-attention {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  gap: 0.5rem;
 }
 
 .kn-overview-attention > li {
-  border: 1px solid var(--kn-edge, #d9e2ee);
-  border-radius: 6px;
-  padding: 0.5rem 0.625rem;
-  min-height: 44px;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--kn-edge, #d9e2ee);
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
   overflow-wrap: anywhere;
 }
 
-.kn-overview-attention > li:hover {
-  background: var(--kn-tint, #e4f7f7);
+.kn-overview-attention > li:last-child {
+  border-bottom: none;
 }
 
 .kn-overview-attention > li > p:first-child {
@@ -61,22 +57,53 @@
   font-weight: 600;
 }
 
-.kn-overview-attention > li > p {
+.kn-overview-attention > li > p,
+.kn-overview-attention > li > a {
   margin: 0;
   font-size: 0.875rem;
 }
 
-/* #175: bare links take PatternFly base blue and fail on the dark canvas;
-   the shell token keeps both themes' contrast (WCAG 1.4.3 adjunct). */
-.kn-overview a { color: var(--kn-link, #06636d); }
+/* Links carry the mock's chip treatment: the interactive element gets
+   the 44px minimum target height, the hairline border and the 6px
+   radius (mockups/console/console-ux.css .study-queue>li>a). */
+.kn-overview a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 6px;
+  color: var(--kn-link, #06636d);
+}
+
+.kn-overview a:hover {
+  background: var(--kn-tint, #e4f7f7);
+}
+
+/* The retry control (the screen's one native button, rendered by
+   ReadStatePanel inside the card): #175 — a native control without
+   component-level color rules falls back to the UA light palette and
+   becomes unreadable on the dark canvas. Theme it through the tokens. */
+.kn-overview .kn-foundation-read button {
+  color: var(--kn-text, #172b3a);
+  background: var(--kn-surface, #fff);
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 6px;
+  min-height: 44px;
+  padding: 8px 10px;
+}
 
 /* Honesty notes (loaded-page-is-not-a-total, navigation-only, not-live)
-   render as muted small text — demarcated from data rows so the caveat
-   reads as an annotation, not recorded content. */
+   render as the mock's .study-note: muted small text with a primary
+   accent bar — demarcated from data rows so the caveat reads as an
+   annotation, not recorded content. */
 .kn-overview-loaded-note,
 .kn-overview-not-live-note {
   color: var(--kn-muted, #526575);
   font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0.75rem 0 0;
 }
 
 .kn-overview > p {
