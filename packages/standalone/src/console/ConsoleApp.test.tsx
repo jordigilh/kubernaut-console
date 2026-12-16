@@ -285,7 +285,11 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     await act(async () => {
       screen.getByRole("button", { name: "Read lifecycle" }).click();
     });
-    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible());
+    // CI-load flake cell (seen on the e3a78a8 push): the adapter resolves
+    // immediately but the read→render settle can exceed waitFor's 1s
+    // default under a loaded parallel suite — the same generous timeout
+    // the dock's loaded-suite cells use.
+    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible(), { timeout: 8000 });
   });
 
   it("direct detail links show only the requested reference, never another record", () => {
@@ -974,7 +978,8 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     await act(async () => {
       screen.getByRole("button", { name: "Read lifecycle" }).click();
     });
-    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible());
+    // Same CI-load flake cell as the renderer-context test above.
+    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible(), { timeout: 8000 });
     expect(auditAdapter.read).toHaveBeenCalledTimes(1);
 
     // Auth fence: the adapter is withdrawn — the honest not-live-ready
