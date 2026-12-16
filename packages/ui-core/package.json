@@ -24,7 +24,8 @@
     "./styles/investigation-dock.css": "./src/styles/investigation-dock.css",
     "./styles/approval-console.css": "./src/styles/approval-console.css",
     "./styles/console-foundation.css": "./src/console/foundation.css",
-    "./styles/workflows-page.css": "./src/console/workflows-page.css"
+    "./styles/workflows-page.css": "./src/console/workflows-page.css",
+    "./styles/overview-page.css": "./src/console/overview-page.css"
   },
   "scripts": {
     "build": "vite build",
