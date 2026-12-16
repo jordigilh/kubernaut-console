@@ -170,12 +170,19 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
     await page.waitForLoadState("networkidle");
     await openInvestigationPane(page);
 
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
-
-    const focused = page.locator(":focus");
-    await expect(focused).toBeVisible();
+    // Round 16 R16-1 (CodeRabbit): the helper ends with blur(), so focus
+    // sits on <body> and Chromium's sequential navigation from there is not
+    // a stable contract — establish a KNOWN focus position first, then
+    // assert a visible focus target after every Tab.
+    const composer = page.locator("textarea[aria-label='Type your message']");
+    await expect(composer).toBeVisible();
+    await composer.focus();
+    await expect(page.locator(":focus")).toBeVisible();
+    for (let i = 0; i < 3; i += 1) {
+      await page.keyboard.press("Tab");
+      const focused = page.locator(":focus");
+      await expect(focused).toBeVisible();
+    }
   });
 
   // #113: the routed Workflows catalog reads the #2751 contract through the

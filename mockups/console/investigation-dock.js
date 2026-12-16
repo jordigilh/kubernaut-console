@@ -105,8 +105,10 @@
 
       const snippet = document.createElement("div");
       snippet.className = "dock-entry-snippet";
-      // Round 15 M21: the cached-content flag, not active/minimized state.
-      snippet.dataset.provenance = pane.cached ? "cached" : "live";
+      // Round 15 M21 + Round 16 R16-7: live provenance requires BOTH fresh
+      // content AND the active pane — a minimized entry stays
+      // cached/"last observed" even after a late update delivers new text.
+      snippet.dataset.provenance = !pane.cached && pane.id === activeId ? "live" : "cached";
       snippet.textContent = excerptOf(pane);
       main.appendChild(snippet);
       li.appendChild(main);
@@ -255,7 +257,9 @@
   const resize = document.getElementById("dock-resize");
   function setPaneHeight(vh) {
     const clamped = Math.min(PANE_MAX_VH, Math.max(PANE_MIN_VH, vh));
-    dock.style.setProperty("--dock-pane-height", clamped + "vh");
+    // Round 16 R16-6 (CodeRabbit re-review): the FAB host is #dock's SIBLING —
+    // set the variable on the common ancestor so both read the live value.
+    document.body.style.setProperty("--dock-pane-height", clamped + "vh");
     resize.setAttribute("aria-valuenow", String(clamped));
     resize.setAttribute("aria-valuetext", clamped + " percent of viewport height");
   }
@@ -369,7 +373,12 @@
     pane.cached = false;
     pane.excerpt = "Workflow 'restart-rollout' selected; waiting for operator approval.";
     const snippet = document.querySelector("#dock-entry-" + pane.id + " .dock-entry-snippet");
-    if (snippet) { snippet.textContent = excerptOf(pane); snippet.dataset.provenance = "live"; }
+    // Round 16 R16-7 (CodeRabbit re-review): the MINIMIZED snippet keeps its
+    // last-rendered cached/"last observed" label even as the excerpt updates
+    // — late updates arrive politely and stay labeled cached (screen
+    // contracts); the new observation clears pane.cached for the pane
+    // message view on reactivation, not for the minimized snippet.
+    if (snippet) snippet.textContent = excerptOf(pane);
     const pill = document.querySelector("#dock-entry-" + pane.id + " .phase-pill");
     if (pill) {
       pill.dataset.phase = pane.phase;
