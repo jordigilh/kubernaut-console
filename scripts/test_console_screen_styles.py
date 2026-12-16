@@ -108,8 +108,9 @@ def evaluate(manifest, css, sources=None, screen_ids=None, css_files=None, reach
 
 class GreenPathTests(unittest.TestCase):
     def test_current_manifest_and_partial_bundle_pass_landing_green(self) -> None:
-        """Today's reality: 18 screens remain pending (15 with no CSS yet,
-        3 -- investigations.list, workflows.catalog, workflows.detail -- with
+        """Today's reality: 18 pending tokens remain (17 screens plus the
+        shared kn-console-screen class; 15 tokens with no CSS yet, 3 --
+        investigations.list, workflows.catalog, workflows.detail -- with
         partial shipped CSS tracked for their screen-level styling).
         investigations.case and clusters.list/detail graduated in #355 (their
         hooks are styled by the fixture-investigations / fixture-scope-visual
