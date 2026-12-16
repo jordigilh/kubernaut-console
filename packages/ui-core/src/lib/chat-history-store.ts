@@ -802,6 +802,9 @@ export interface ChatHistoryStore {
   /** Round 10 (r4949584084): marks the drawer a failed automatic rotation
    * preserved — explicit discard targets it even on a closed store. */
   markRetainedSnapshot(key: string): void;
+  /** Round 11 (r4949800749): retains the current drawer's key without
+   * reading its raw (a denied read must not degrade the retained key). */
+  retainCurrentSnapshot(): void;
 }
 
 export function createChatHistoryStore(options: {
@@ -1154,7 +1157,11 @@ export function createChatHistoryStore(options: {
     // loops were possible: closed -> false -> retry error -> still closed).
     // When no retained key exists and the store is closed there is nothing
     // this call can discard through the normal path.
-    if (closed && retainedSnapshotKey === null) return false;
+    // Round 11 (r4949800749): a closed store with NO retained key has
+    // nothing left to discard — SUCCESS (idempotent), so repeated "New
+    // conversation" attempts after a failed rotation never loop on the
+    // retry error.
+    if (closed && retainedSnapshotKey === null) return true;
     const target = retainedSnapshotKey ?? keys.snapshot;
     try {
       storage.removeItem(target);
@@ -1247,7 +1254,10 @@ export function createChatHistoryStore(options: {
       // be fenced and removed on pane close, or it would restore on
       // reload. Fence FIRST; both target the RETAINED key when set
       // (whatever rotation left at rest), else the current keys.
-      if (closed && retainedSnapshotKey === null) return false;
+      // Round 11 (r4949800749): idempotent on a closed store with no
+      // retained key — pane close after a successful discard must not
+      // fabricate a failure.
+      if (closed && retainedSnapshotKey === null) return true;
       const target = retainedSnapshotKey ?? keys.snapshot;
       try {
         writeTombstonesStrict(storage, [{ hash: target, at: now() }]);
@@ -1266,6 +1276,13 @@ export function createChatHistoryStore(options: {
      * explicit discard targets it even on a closed store. */
     markRetainedSnapshot(key: string) {
       retainedSnapshotKey = key;
+    },
+    /** Round 11 (r4949800749): retains the CURRENT drawer's key WITHOUT
+     * reading its raw — a denied read during a failed rotation must not
+     * degrade the retained key to "" (which a later discard would "remove"
+     * vacuously, leaving the real drawer at rest). */
+    retainCurrentSnapshot() {
+      retainedSnapshotKey = keys.snapshot;
     },
   };
 }

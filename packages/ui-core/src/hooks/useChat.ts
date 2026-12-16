@@ -425,7 +425,9 @@ function rekeyStoreAfterRotation(
           // (no retarget happened on the derivation-failure path) — mark it
           // so an explicit discard can fence and remove it on the closed
           // store.
-          store.markRetainedSnapshot(store.captureCurrentSnapshot()?.key ?? "");
+          // Round 11 (r4949800749): retain the KEY without reading the raw —
+          // a denied read must not degrade the retained key to "".
+          store.retainCurrentSnapshot();
         }
         store.close();
         history.onDegraded?.();
@@ -438,7 +440,9 @@ function rekeyStoreAfterRotation(
       store.clearConversationSnapshot();
     }
     if (mode === "automatic" && !store.isClosed()) {
-      store.markRetainedSnapshot(store.captureCurrentSnapshot()?.key ?? "");
+      // Round 11 (r4949800749): retain the KEY without reading the raw —
+          // a denied read must not degrade the retained key to "".
+          store.retainCurrentSnapshot();
     }
     store.close();
     history.onDegraded?.();

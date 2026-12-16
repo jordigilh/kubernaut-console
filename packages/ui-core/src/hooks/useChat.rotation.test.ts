@@ -547,3 +547,45 @@ it("UT-CONSOLE-CHAT-060: writes are SUSPENDED for the whole rekey window — no 
   expect(storage.getItem(keysA.snapshot)).toBeNull();
 });
 });
+
+// CodeRabbit #360 round 11 (r4949800749): a denied snapshot READ during a
+// failed automatic rotation must not degrade the retained key — and
+// repeated "New conversation" attempts after the failure must never loop
+// on the retry error (the discard is idempotent on the closed store).
+it("UT-CONSOLE-CHAT-061: a denied snapshot read still retains the real key — and repeated clears never loop", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const onDegraded = vi.fn();
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE, onDegraded };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  act(() => {
+    store.save({ conversationId: CONVERSATION_A, messages: [], draft: "pre-terminal", phase: undefined });
+  });
+  const preTerminalRaw = storage.getItem(keysA.snapshot);
+  expect(preTerminalRaw).not.toBeNull();
+
+  // The rotation's derivation fails WHILE the snapshot read is denied —
+  // the retained key must still be the REAL key, not "".
+  derivationFails = true;
+  storage.failRead = (key) => key === keysA.snapshot;
+  act(() => { result.current.resetContext(); });
+  await act(async () => {});
+  storage.failRead = undefined;
+
+  expect(store.isClosed()).toBe(true);
+  expect(onDegraded).toHaveBeenCalledTimes(1);
+
+  // First explicit clear on the closed store: the retained key is the REAL
+  // key — the discard removes it and succeeds.
+  expect(result.current.clearHistory()).toBe(true);
+  expect(storage.getItem(keysA.snapshot)).toBeNull();
+
+  // Second clear (repeated New conversation): the store is closed and the
+  // retained key is spent — the discard is IDEMPOTENT (success, no loop).
+  expect(result.current.clearHistory()).toBe(true);
+  // And a third, proving the loop is gone.
+  expect(result.current.clearHistory()).toBe(true);
+});
