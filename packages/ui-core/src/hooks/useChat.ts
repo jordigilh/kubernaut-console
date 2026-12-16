@@ -436,6 +436,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const terminalReceivedRef = useRef(false);
   const pendingContextRef = useRef<string[]>(loadPendingContext(storage));
   const conversationGenerationRef = useRef(0);
+  // CodeRabbit #360 round 6 (r4939633150): the STREAM epoch — see
+  // sendMessage for the increment and the fence rationale.
+  const streamEpochRef = useRef(0);
   // CodeRabbit #360 round 5 (r4938944059): the REKEY epoch — bumped by every
   // drawer rotation (explicit clearHistory AND the terminal-status
   // resetContext) but used ONLY by rekeyStoreAfterRotation to reject stale
@@ -584,6 +587,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const request = buildStreamRequest(effectiveText, contextIdRef.current);
     const controller = new AbortController();
     abortRef.current = controller;
+    // CodeRabbit #360 round 6 (r4939633150): the stream epoch — bumped on
+    // EVERY send. Investigation-scoped responses that were pending across
+    // a rotation are fenced to their rrId (round 6), but a newer
+    // investigation's stream starts BEFORE its rr is live-observed; the
+    // epoch closes that window by fencing the response to the exact
+    // stream it was dispatched against (cancelStream is unrecoverable —
+    // it aborts whatever stream is current).
+    streamEpochRef.current += 1;
 
     const updateAgent = (updates: Partial<ChatMessage>) => {
       if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
@@ -1335,6 +1346,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     isConversationCurrent,
     /** #167: the current backend conversation/context id (snapshot carrier). */
     getConversationId: () => contextIdRef.current,
+    /** CodeRabbit #360 round 6 (r4939633150): the stream epoch — bumped per
+     * send; investigation-scoped responses fence to it (see sendMessage). */
+    getStreamEpoch: () => streamEpochRef.current,
     /** D10: increments whenever a new rrId becomes live-observed. */
     liveRrIdVersion,
     /** D10: true only for rrIds observed on the live stream (or a new send). */

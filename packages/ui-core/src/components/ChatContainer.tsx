@@ -108,7 +108,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded } : undefined),
     [history, getDraft, onRekeyDegraded],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -420,7 +420,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (!rarName || approvalFetchedRef.current === rarName) return;
     approvalFetchedRef.current = rarName;
     const conversationGeneration = getConversationGeneration();
-
+    // (No stream-epoch fence here: this fetch is STATUS-driven — a #295
+    // watchdog replay legitimately retries it across streams; the rrId
+    // fence above is the right scope for a RAR-keyed transcript card.)
     callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions).then((res) => {
       // #295: a stale result means the backend incarnation changed mid-read —
       // the RR/RAR survive the restart and this conversation is still live,
@@ -709,6 +711,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (!effectiveRrId || cancellingInvestigation || investigationCancelled) return;
 
     const conversationGeneration = getConversationGeneration();
+    // Round 6 (r4939633150): fence to the STREAM as well — a newer
+    // investigation's stream starts before its rr is live-observed, so the
+    // rrId fence alone cannot cover that window.
+    const dispatchedStreamEpoch = getStreamEpoch();
     setCancellingInvestigation(true);
     const res = await callMcpTool("kubernaut_cancel", { rr_id: effectiveRrId }, mcpOptions);
     if (
@@ -720,7 +726,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // stream must never be aborted by RR A's late Cancel. (The retiring
       // conversation still accepts its own response: its rrId is unchanged
       // until the next send's rr is live-observed.)
-      !isSameInvestigation(effectiveRrId)
+      !isSameInvestigation(effectiveRrId) ||
+      // Round 6 (r4939633150): the stream fence — the rrId above still
+      // identifies A until B's rr event lands; the epoch blocks the abort
+      // the moment ANY new send replaced the stream the Cancel was
+      // dispatched against.
+      getStreamEpoch() !== dispatchedStreamEpoch
     ) {
       // Round 5 (r4938944059): the operation was retired — an explicit
       // clear advanced the generation, the MCP session went stale, or a
@@ -742,7 +753,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     setInvestigationCancelled(true);
     setCurrentPhase("complete");
     setCancellingInvestigation(false);
-  }, [effectiveRrId, cancellingInvestigation, investigationCancelled, mcpOptions, setError, cancelStream, setCurrentPhase, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
+  }, [effectiveRrId, cancellingInvestigation, investigationCancelled, mcpOptions, setError, cancelStream, setCurrentPhase, lifecycle, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
 
   // #340 (kubernaut#2370 / PR #2785): the browser-safe abandonment
   // cancellation — the third and last cancellation path (O02, M-5). It fires
@@ -894,6 +905,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         return;
       }
       const conversationGeneration = getConversationGeneration();
+      // Round 6 (r4939633150): the stream-epoch fence (see handleCancelInvestigation).
+      const dispatchedStreamEpoch = getStreamEpoch();
       // Select directly from the presented decision when one exists. The
       // model's kubernaut_discover_workflows turn can be skipped entirely
       // when the session enters presentation recovery (the checkpoint tool
@@ -915,12 +928,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }, mcpOptions);
       // Round 6 (r4939583120): the rrId fence — a late response for this
       // investigation must not mutate a newer one (see isSameInvestigation).
-      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId)) return;
+      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
       if (res.error && discoveryRequired(res.error.message)) {
         // The session had no usable discovery result (presentation
         // recovery): refresh discovery once and retry the select.
         const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: rrId }, mcpOptions);
-        if (isStaleMcpResult(discovery) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId)) return;
+        if (isStaleMcpResult(discovery) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
         if (discovery.error) {
           setError(discovery.error.message);
           setWorkflowResetToken((token) => token + 1);
@@ -930,7 +943,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           rr_id: effectiveRrId,
           workflow_id: workflowId,
         }, mcpOptions);
-        if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId)) return;
+        if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
       }
       if (res.error) {
         setError(res.error.message);
@@ -950,7 +963,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setCurrentPhase((prev) => maxChatPhase(prev, mapped) ?? mapped);
       }
     },
-    [effectiveRrId, workflowActionTaken, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, isSameInvestigation, restoredReadOnly],
+    [effectiveRrId, workflowActionTaken, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly],
   );
 
   // kubernaut#2760: re-read the approval request so a fresh review_token is
@@ -1077,12 +1090,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         return;
       }
       const conversationGeneration = getConversationGeneration();
+      // Round 6 (r4939633150): the stream-epoch fence (see handleCancelInvestigation).
+      const dispatchedStreamEpoch = getStreamEpoch();
       const res = await callMcpTool("kubernaut_complete_no_action", {
         rr_id: effectiveRrId,
         reason: "Dismissed by operator: no action needed",
       }, mcpOptions);
       // Round 6 (r4939583120): the rrId fence (see isSameInvestigation).
-      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId)) return;
+      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
       if (res.error) {
         setError(res.error.message);
         return;
@@ -1096,7 +1111,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }]);
       setCurrentPhase("complete");
     },
-    [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, isSameInvestigation, restoredReadOnly],
+    [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly],
   );
 
   const handleEscalate = useCallback(async (reason: string) => {
@@ -1112,13 +1127,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       return;
     }
     const conversationGeneration = getConversationGeneration();
+    // Round 6 (r4939633150): the stream-epoch fence (see handleCancelInvestigation).
+    const dispatchedStreamEpoch = getStreamEpoch();
     const res = await callMcpTool("kubernaut_complete_no_action", {
       rr_id: effectiveRrId,
       reason: "Escalated by operator",
       escalation_reason: reason,
     }, mcpOptions);
     // Round 6 (r4939583120): the rrId fence (see isSameInvestigation).
-    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId)) return;
+    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
     if (res.error) {
       setError(res.error.message);
       return;
@@ -1131,7 +1148,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       timestamp: Date.now(),
     }]);
     setCurrentPhase("complete");
-  }, [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
+  }, [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
 
   const handleClearHistory = useCallback(() => {
     if (messages.length === 0) {
