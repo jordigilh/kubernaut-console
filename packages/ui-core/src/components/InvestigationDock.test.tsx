@@ -510,9 +510,9 @@ it("IT-CONSOLE-DOCK-022: closing a pane another tab owns keeps the drawer and ex
   const drawerKey = await seedDrawer();
   renderDock();
   await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
-  // A fresh peer claim from a different browsing tab.
+  // A fresh peer claim from a different browsing tab (per-tab claim shape).
   localStorage.setItem("kubernaut-console-history-owners-v1", JSON.stringify({
-    [drawerKey]: { tabId: "peer-tab-id", at: Date.now() },
+    [drawerKey]: { "peer-tab-id": Date.now() },
   }));
   fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
   await waitFor(() => {
@@ -572,6 +572,17 @@ it("IT-CONSOLE-DOCK-023: a presenter crash degrades only its pane; siblings and 
     await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
     // The strip keeps both entries; the crashed pane stays closable.
     expect(document.querySelectorAll(".kn-dock-entry").length).toBe(2);
+    // Round 16 R16-10 probe: while pane A is INACTIVE (B holds the shell)
+    // the failed fallback renders NOTHING — neither presenter nor error
+    // surface; minimizing B too keeps it that way; reactivating A shows
+    // the FAILED fallback again (the boundary was never remounted, so
+    // there is no retry).
+    await waitFor(() => expect(document.querySelector("[data-pane-surface-failed]")).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /minimize/i }));
+    await waitFor(() => expect(document.querySelector(".kn-dock-pane")).toHaveAttribute("data-empty", "true"));
+    expect(document.querySelector("[data-pane-surface-failed]")).toBeNull();
+    fireEvent.click(document.querySelectorAll<HTMLElement>(".kn-dock-entry-main")[0]);
+    await waitFor(() => expect(screen.getByText("This conversation surface failed. Reload to retry.")).toBeInTheDocument());
     fireEvent.click(screen.getAllByRole("button", { name: /close docked investigation/i })[0]);
     await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(1));
 });
@@ -648,23 +659,26 @@ it("IT-CONSOLE-DOCK-026: the heartbeat refreshes open drawers' claims and stops 
     await waitFor(() => expect(localStorage.getItem(ownersKey)).not.toBeNull());
     const drawerKey = Object.keys(JSON.parse(String(localStorage.getItem(ownersKey))))[0];
     const ageClaim = () => {
-      const owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, { tabId: string; at: number }>;
-      owners[drawerKey].at = Date.now() - 91_000;
+      const owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, Record<string, number>>;
+      // Round 16 R16-3: claims are per-tab — age the pane's REAL tab id
+      // (the first entry the heartbeat wrote), not a hardcoded one.
+      const [realTabId] = Object.keys(owners[drawerKey]);
+      owners[drawerKey] = { [realTabId]: Date.now() - 91_000 };
       localStorage.setItem(ownersKey, JSON.stringify(owners));
     };
     ageClaim();
     await act(async () => { vi.advanceTimersByTime(46_000); });
-    let owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, { at: number }>;
-    expect(Date.now() - owners[drawerKey].at).toBeLessThan(90_000);
+    let owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, Record<string, number>>;
+    expect(Date.now() - Object.values(owners[drawerKey])[0]).toBeLessThan(90_000);
     // Close the pane: the heartbeat stops with it. Plant a stale claim the
     // heartbeat WOULD refresh if it were still running (the real claim was
     // removed by the discard) and prove nothing touches it.
     fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
     await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(0));
-    localStorage.setItem(ownersKey, JSON.stringify({ [drawerKey]: { tabId: "tab-gone", at: Date.now() - 91_000 } }));
+    localStorage.setItem(ownersKey, JSON.stringify({ [drawerKey]: { "tab-gone": Date.now() - 91_000 } }));
     await act(async () => { vi.advanceTimersByTime(46_000); });
-    owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, { at: number }>;
-    expect(Date.now() - owners[drawerKey].at).toBeGreaterThanOrEqual(91_000);
+    owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, Record<string, number>>;
+    expect(Date.now() - Object.values(owners[drawerKey])[0]).toBeGreaterThanOrEqual(91_000);
   } finally {
     vi.useRealTimers();
   }

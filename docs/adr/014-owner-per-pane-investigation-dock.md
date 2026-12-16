@@ -395,7 +395,9 @@ itself a reason not to pay the complexity now.
   discards the conversation and fires abandonment for a live RR; it is not
   Stop, not Cancel — and since CodeRabbit review 6374708954 the discard is
   **lease-gated**: a fresh ownership claim from another tab keeps the drawer,
-  and the pane closes locally with a peer-kept notice. Security sweeps
+  and the pane closes locally with a peer-kept notice. Claims are tracked
+  per drawer AND per browsing tab (CodeRabbit re-review), so one tab's
+  writes never erase another tab's claim. Security sweeps
   (logout/principal) are never gated — the D8/D9 wipe outranks leases).
 - `useChatOwner` is unchanged in behavior; the registry, active-pane bridge,
   dock strip and snippet projections are new, mostly pure and unit-testable

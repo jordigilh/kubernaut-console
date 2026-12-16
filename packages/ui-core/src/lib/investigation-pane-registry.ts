@@ -179,9 +179,16 @@ export interface PaneSnippetInput {
  * pane's own owner state only (pane isolation, M-8 analog). D10 honesty:
  * `cached` whenever the content is minimized or restored — the dock row
  * renders it with last-observed wording, never as a live stream.
+ * Round 16 R16-17 (CodeRabbit re-review): the streaming excerpt and pill
+ * are LIVE signals — a cached entry (minimized or restored, including a
+ * reactivation whose streaming flag never changed) shows the last observed
+ * excerpt with no streaming indicators; active panes with live provenance
+ * keep them.
  */
 export function projectPaneSnippet(paneId: string, input: PaneSnippetInput): PaneSnippet {
-  const excerpt = input.streaming
+  const live = input.active && !input.restored;
+  const streaming = input.streaming && live;
+  const excerpt = streaming
     ? STREAMING_EXCERPT
     : input.lastAgentText === undefined || input.lastAgentText.length === 0
       ? EMPTY_EXCERPT
@@ -193,8 +200,8 @@ export function projectPaneSnippet(paneId: string, input: PaneSnippetInput): Pan
     title: input.label,
     rrId: input.rrId,
     phase: input.phase,
-    streaming: input.streaming,
+    streaming,
     excerpt,
-    provenance: input.active && !input.restored ? "live" : "cached",
+    provenance: live ? "live" : "cached",
   };
 }

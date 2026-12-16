@@ -601,6 +601,120 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
+  // Round 16 R16-8 (CodeRabbit re-review): an options message WITHOUT an
+  // rrId associates with the owner's EFFECTIVE RR, so its card receives the
+  // pending/release lifecycle — a fenced response that ends the selection
+  // without a completed action releases the card's `executed` latch.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-002: a no-rrId options card releases its latch after a fenced selection response", async () => {
+    let resolveSelect: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_select_workflow") {
+        return new Promise((resolve) => { resolveSelect = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      const rrId = `rr-test-${streams.length}`;
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: rrId, phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      if (streams.length === 1) {
+        // The options artifact carries NO rr_id — the card's message has no
+        // rrId and must associate with the owner's effective RR.
+        opts.onEvent?.({
+          kind: "artifact-update",
+          taskId: "task-1",
+          contextId: "ctx-1",
+          artifact: {
+            artifactId: "a-1",
+            parts: [{
+              kind: "data",
+              data: {
+                signal_name: "KubePodCrashLooping",
+                summary: "Decision required.",
+                rca: {
+                  severity: "critical",
+                  confidence: 0.95,
+                  causal_chain: ["Signal"],
+                  target: "demo/app",
+                  tool_calls_count: 4,
+                  llm_turns: 2,
+                  prompt_tokens: 100,
+                  completion_tokens: 25,
+                  total_tokens: 125,
+                },
+                options: [
+                  { workflow_id: "git-revert-v2", name: "git-revert-v2", description: "Reverts the most recent commit.", risk: "low", recommended: true, parameters: {} },
+                ],
+              },
+              mediaType: "application/json",
+            }],
+            metadata: { schema: "investigation_summary" },
+          },
+          lastChunk: true,
+          append: false,
+        });
+      }
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /execute git-revert-v2/i }));
+      for (let i = 0; i < 11; i += 1) {
+        vi.advanceTimersByTime(1_000);
+        await Promise.resolve();
+      }
+    });
+    await waitFor(() => expect(resolveSelect).toBeDefined());
+    // The no-rrId card is latched while its (effective-RR-scoped) selection
+    // is pending.
+    await waitFor(() => expect(screen.getByRole("button", { name: /workflow executed/i })).toBeDisabled());
+
+    // B starts; A's selection settles STALE (the stream epoch advanced) —
+    // the guards return before applying the result, but the finally clears
+    // the pending state and the card's release effect must fire.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Completed", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      streams[0].onComplete?.();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    await act(async () => {
+      resolveSelect?.({ result: { status: "selected" } });
+      await Promise.resolve();
+    });
+    // Pre-fix: the card never saw the pending state (AgentBubble passed
+    // selectionPending=false for rrId-less messages), so the latch stuck.
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeEnabled());
+  });
+
   // CodeRabbit #360 round 6 (r4939633150): the rrId fence cannot cover the
   // window where B is streaming but has not yet reported its RR — the
   // STREAM-epoch fence closes it. A's late Cancel arrives while B's stream

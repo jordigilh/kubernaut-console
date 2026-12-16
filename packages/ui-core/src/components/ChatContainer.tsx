@@ -1232,7 +1232,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       try {
         // clearHistory sets its own failure messages (denied snapshot
         // removal, fresh-context allocation); success clears them.
-        if (clearConversation() !== false) setError(null);
+        if (clearConversation() !== false) {
+          setError(null);
+          // Round 16 R16-9 (CodeRabbit): a SUCCESSFUL explicit clear starts
+          // a fresh conversation — the restored marker must not survive it
+          // (the empty conversation is not restored). The live-RR guard
+          // (sessionResetRef) keeps restored rrIds inert until re-observed.
+          setRestoredReadOnly(false);
+        }
       } catch {
         // #294: the only throwable here is the #167 scoped-history sweep;
         // the legacy console-session-storage clear retired with the legacy path.
@@ -1246,7 +1253,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const confirmClear = useCallback(() => {
     setClearConfirmOpen(false);
     try {
-      if (clearConversation() !== false) setError(null);
+      if (clearConversation() !== false) {
+        setError(null);
+        // Round 16 R16-9: same reset on the confirmed clear.
+        setRestoredReadOnly(false);
+      }
     } catch {
       setError("Unable to clear conversation history from this browser. Retry clearing history.");
     }
@@ -1525,15 +1536,18 @@ export interface PaneOwnerHandle {
 }
 
 /**
- * Round 15 A3 (CodeRabbit review 6374708954): a presenter crash in ONE pane
- * must not cross the owner boundary and take the whole dock down (sibling
- * panes keep their controls; this pane's OWNER stays mounted — its
- * subscriptions, pagehide/close handlers, McpClient and drawer persistence
- * survive; the dock strip keeps the pane closable). The fallback is static:
- * no mid-session reset, so a crash cannot loop. Only a pane REMOUNT (key
- * change) re-attempts the subtree.
+ * Round 15 A3 + Round 16 R16-10 (CodeRabbit review 6374708954): a presenter
+ * crash in ONE pane must not cross the owner boundary and take the whole
+ * dock down (sibling panes keep their controls; this pane's OWNER stays
+ * mounted — its subscriptions, pagehide/close handlers, McpClient and
+ * drawer persistence survive; the dock strip keeps the pane closable).
+ * The boundary itself stays mounted with the owner across pane switches
+ * (inactive renders NEITHER presenter nor fallback), so the failed state
+ * persists — no retry on reactivation; only closing the pane (or a full
+ * remount via key change) discards it. The fallback is static: no
+ * mid-session reset, so a crash cannot loop.
  */
-export class PanePresenterBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+export class PanePresenterBoundary extends Component<{ children: ReactNode; inactive?: boolean }, { failed: boolean }> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
@@ -1545,10 +1559,11 @@ export class PanePresenterBoundary extends Component<{ children: ReactNode }, { 
   }
 
   render() {
+    // Round 16 R16-10: the failed state PERSISTS across pane switches — no
+    // retry on reactivation (the owner never remounts) — but neither the
+    // presenter nor the fallback renders while the pane is inactive.
     if (!this.state.failed) return this.props.children;
-    // Fresh-eyes round 1: no skip link — the fallback has no #chat-input
-    // target (that id exists only in the live presenter); a dead link is
-    // worse than none.
+    if (this.props.inactive) return null;
     return (
       <div className="kn-chat" data-pane-surface-failed="true">
         <header className="kn-header">
@@ -1595,14 +1610,15 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children 
       abandon: owner.abandonActiveInvestigation,
     });
   }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, owner.abandonActiveInvestigation, onHandle]);
-  if (!active) return null;
-  // Round 15 A3: the pane-local boundary sits INSIDE the owner provider so
-  // a presenter crash degrades exactly this pane; the dock-wide
-  // ChatOwnerBoundary (KubernautChat) stays as the backstop for provider-
-  // layer crashes above the children.
+  // Round 16 R16-10 (CodeRabbit re-review): the boundary stays MOUNTED with
+  // the owner across pane switches — rendering neither the presenter nor
+  // the fallback while inactive — so a failed presenter keeps its fallback
+  // instead of being retried on every reactivation (the owner never
+  // remounts, so the boundary must not either). A healthy pane mounts its
+  // presenter when active, as before.
   return (
     <ChatOwnerContext.Provider value={owner}>
-      <PanePresenterBoundary>{children}</PanePresenterBoundary>
+      <PanePresenterBoundary inactive={!active}>{active ? children : null}</PanePresenterBoundary>
     </ChatOwnerContext.Provider>
   );
 }
@@ -1775,6 +1791,11 @@ export function ChatPresenter() {
                 // disables Execute without latching.
                 workflowActionTaken={workflowActionTaken || restoredReadOnly}
                 workflowSelectionPending={pendingWorkflowSelection}
+                // Round 16 R16-8 (CodeRabbit re-review): an options message
+                // without an rrId is associated with the owner's EFFECTIVE
+                // RR, so its card receives the pending/release lifecycle;
+                // cards carrying an explicit rrId keep their exact match.
+                effectiveRrId={effectiveRrId}
                 workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
                 workflowResetToken={workflowResetToken}
               />

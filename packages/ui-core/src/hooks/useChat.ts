@@ -354,6 +354,12 @@ function rekeyStoreAfterRotation(
   /** Round 9: automatic (terminal-status rotation) preserves the last
    * transcript; explicit (New conversation) discards it. */
   mode: "explicit" | "automatic",
+  /** Round 16 R16-12 (CodeRabbit re-review): the synchronous clear already
+   * SKIPPED the predecessor drawer (fresh peer claim or unreadable
+   * claims) — the rekey must not evaluate the lease again: the explicit
+   * retarget keeps the predecessor and the derivation-failure handlers
+   * skip their clear retry. One action = at most one lease evaluation. */
+  options?: { predecessorKept?: boolean },
 ): void {
   const store = history.store!;
   const rotationEpoch = rekeyEpochRef.current;
@@ -381,7 +387,9 @@ function rekeyStoreAfterRotation(
           // rejecting writes can never lose the transcript, and a failed
           // save still marks the REAL key as retained.
           const predecessor = mode === "automatic" ? store.peekCurrentSnapshotKey() : null;
-          store.retargetKeys(keys, nextConversationId, mode === "automatic" ? { keepPredecessor: true } : undefined);
+          // Round 16 R16-12: a skipped predecessor is NOT touched again —
+          // keepPredecessor for explicit retargets too.
+          store.retargetKeys(keys, nextConversationId, mode === "automatic" || options?.predecessorKept ? { keepPredecessor: true } : undefined);
           store.resumeFromRekey(rotationEpoch);
           // CodeRabbit #360 round 3 (draft residual): the retained draft and
           // transcript were last saved under the PREDECESSOR's key —
@@ -431,9 +439,11 @@ function rekeyStoreAfterRotation(
         // so the M-6 marker for a live RR is not persisted on this path —
         // the honest bound when persistence is off; the server stays the
         // source of truth for cancellation state.
-        if (mode === "explicit" && !store.isClosed()) {
+        if (mode === "explicit" && !store.isClosed() && !options?.predecessorKept) {
           // Round 15 A2: a peer-kept skip routes the peer notice; an
           // unreadable-claims skip falls through to the degradation below.
+          // Round 16 R16-12: skipped already by the synchronous clear — no
+          // second lease evaluation here.
           const discard = store.clearConversationSnapshot();
           if (discard === "skipped-peer") history.onPeerKept?.();
         }
@@ -453,7 +463,7 @@ function rekeyStoreAfterRotation(
     store.resumeFromRekey(rotationEpoch);
     if (rekeyEpochRef.current !== rotationEpoch) return;
     // Same mode-scoped failure contract as the null-derivation branch.
-    if (mode === "explicit" && !store.isClosed()) {
+    if (mode === "explicit" && !store.isClosed() && !options?.predecessorKept) {
       const discard = store.clearConversationSnapshot();
       if (discard === "skipped-peer") history.onPeerKept?.();
     }
@@ -1429,7 +1439,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // digest failure closes the store (no predecessor writes). Skipped for
     // page-memory owners (no scope).
     if (history?.scope && history.store) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "explicit");
+      // Round 16 R16-12: a skipped discard (peer-kept or unreadable) means
+      // the predecessor drawer stays — the rekey must not evaluate its
+      // lease again (no retarget removal, no failure-path clear retry).
+      const predecessorKept = discard === "skipped-peer" || discard === "skipped-unreadable";
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "explicit", { predecessorKept });
     }
     return true;
   }, [session, history, storage]);

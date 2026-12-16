@@ -156,6 +156,29 @@ it("IT-CONSOLE-167-004: the draft is persisted debounced and flushed on pagehide
   }
 });
 
+// Round 16 R16-9 (CodeRabbit re-review): a successful New conversation on
+// a RESTORED pane resets the restored marker — the empty conversation is
+// not reported as restored, and the restored notices disappear while the
+// live-RR guard (restored rrIds) stays inert until re-observed.
+it("IT-CONSOLE-167-016: New conversation on a restored pane clears the restored marker", async () => {
+  const keys = await seedSnapshot(SCOPE_A);
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+  expect(screen.getAllByText(/Restored from this browser/i).length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear history" }));
+  await waitFor(() => expect(localStorage.getItem(keys.snapshot)).toBeNull());
+
+  // The fresh conversation is NOT restored: no restored notice, no
+  // read-only gating (the restored banner and draft notice are gone).
+  await waitFor(() => expect(screen.queryAllByText(/Restored from this browser/i)).toHaveLength(0));
+  expect(screen.queryByText(/live connection was interrupted/i)).not.toBeInTheDocument();
+  // The live-RR guard keeps a restored rrId inert: no operational controls
+  // render for it (no Cancel) until a live observation.
+  expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
+});
+
 // ASVS V3.3: session termination deletes the snapshot; the tombstone fences
 // the pagehide flush from re-persisting it mid-sign-out.
 it("IT-CONSOLE-167-005: new conversation drops the snapshot; sign-out sweeps and tombstones", async () => {
@@ -259,7 +282,12 @@ it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionabl
   await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByText("looks fine")).not.toBeInTheDocument();
-  expect(localStorage.getItem(derived.snapshot)).toBeNull();
+  // Round 16 R16-15: the decision-field rejection runs at DISCOVERY now —
+  // no store ever binds this drawer, so it renders nothing and stays at
+  // rest until TTL (deletion is load-scoped: only a BOUND drawer is
+  // rejected-and-deleted). Never rendered, never actionable either way.
+  const remaining = JSON.parse(String(localStorage.getItem(derived.snapshot))) as { messages: { id: string }[] };
+  expect(remaining.messages).toEqual([{ id: "evil", role: "agent", text: "looks fine", timestamp: 1, approvalRequest: expect.any(Object) }]);
 });
 
 // Round-2 review finding: owners without history (page-memory, degraded

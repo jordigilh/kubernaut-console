@@ -8,7 +8,7 @@ import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/
 import { type ChatOwnerScopeProp } from "./ChatContainer";
 import { InvestigationDockProvider } from "./InvestigationDock";
 import { ChatOwnerBoundary, ChatSurface, ChatSurfaceContext, type ChatSurfacePhase, type ChatSurfaceValue } from "./chat-surface";
-import { deriveChatHistoryScopeKeys, derivePrincipalHash, fenceSessionDrawers, isIdentityLossSweepReason, removeSessionDrawers, sweepScopedChatHistory, writeSessionFenceStrict, type ChatHistoryScopeKeys } from "../lib/chat-history-store";
+import { deriveChatHistoryScopeKeys, derivePrincipalHash, fenceSessionDrawers, isIdentityLossSweepReason, removeSessionDrawers, sweepScopedChatHistory, writeSessionFenceThenSweep, type ChatHistoryScopeKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
@@ -173,13 +173,19 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
               return;
             }
           } else {
-            // Round 15 M7 (review 6374708954): the session-wide fence FIRST —
-            // strictly, BEFORE any deletion — so a peer tab's unsaved draft
-            // timer cannot write a NEW drawer key the sweep never saw. A
-            // throw here propagates to the outer catch with the pending
-            // retry ref still set (it is cleared only on success below).
-            if (ownScopeKeys) writeSessionFenceStrict(localStorage, ownScopeKeys.drawerPrefix, Date.now());
-            sweepScopedChatHistory(localStorage, { mode: "all" });
+            // Round 15 M7 + Round 16 R16-4 (CodeRabbit re-review): the
+            // session-wide fence FIRST, then the sweep — with QUOTA
+            // recovery: when a full origin rejects the fence write, the
+            // sweep runs first (its own recovery reclaims the condemned
+            // drawers' space, as the merge base did) and the fence write
+            // retries; any failure throws BEFORE cleanup reports success
+            // (the pending retry ref stays set — it is cleared only on
+            // success below). Non-quota denials never sweep.
+            if (ownScopeKeys) {
+              writeSessionFenceThenSweep(localStorage, ownScopeKeys.drawerPrefix, Date.now(), () => sweepScopedChatHistory(localStorage, { mode: "all" }));
+            } else {
+              sweepScopedChatHistory(localStorage, { mode: "all" });
+            }
           }
           // Own-scope fence via the strict merge helper: the capped
           // writeChatHistoryTombstone would rewrite the list at 16 entries
@@ -331,15 +337,24 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
         pendingHistorySweepRetryRef.current = undefined;
         if (retrySweep) {
           try {
-            // Round 15 M7 (review 6374708954): the session-wide fence FIRST,
-            // inside THIS try so a sentinel-write failure re-registers the
-            // pending sweep (the retry ref was cleared above; only this
-            // catch restores it) — cleanup fails BEFORE any deletion.
-            if (retrySweep.ownDrawerPrefix) writeSessionFenceStrict(localStorage, retrySweep.ownDrawerPrefix, Date.now());
-            if (retrySweep.mode === "restricted" && retrySweep.principalHash) {
-              sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: retrySweep.principalHash });
-            } else if (retrySweep.mode === "all") {
-              sweepScopedChatHistory(localStorage, { mode: "all" });
+            // Round 15 M7 + Round 16 R16-4: the session-wide fence first,
+            // inside THIS try so a fence-write failure (or a quota-recovery
+            // sweep failure) re-registers the pending sweep (the retry ref
+            // was cleared above; only this catch restores it) — cleanup
+            // fails BEFORE any fence claim of success. Non-quota denials
+            // never sweep; quota errors reclaim via the sweep then retry
+            // the fence.
+            const sweepForRetry = () => {
+              if (retrySweep.mode === "restricted" && retrySweep.principalHash) {
+                sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: retrySweep.principalHash });
+              } else if (retrySweep.mode === "all") {
+                sweepScopedChatHistory(localStorage, { mode: "all" });
+              }
+            };
+            if (retrySweep.ownDrawerPrefix) {
+              writeSessionFenceThenSweep(localStorage, retrySweep.ownDrawerPrefix, Date.now(), sweepForRetry);
+            } else {
+              sweepForRetry();
             }
             // ADR-014 §2: fence every drawer of the outgoing session (the
             // single own-snapshot fence generalized to N drawers).

@@ -522,8 +522,10 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
   // Round 3 (r4937342935): prune ONLY on a content advance
   // (lastAgentText changed since the minimize). A pane already STREAMING
   // when minimized keeps its mark until its text actually moves — the
-  // streaming flag alone is not a new observation (the excerpt already
-  // shows the live "Streaming response…" wording independently).
+  // streaming flag alone is not a new observation. Round 16 R16-17: while
+  // the mark holds, projectPaneSnippet suppresses the streaming excerpt
+  // and pill entirely — a cached entry shows the last observed excerpt,
+  // never live streaming indicators.
   useEffect(() => {
     const stale = Object.keys(staleSinceMinimize).filter((paneId) => {
       const handle = handles[paneId];

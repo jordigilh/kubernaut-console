@@ -533,10 +533,13 @@ it("UT-CONSOLE-CHAT-060: writes are SUSPENDED for the whole rekey window — no 
   act(() => { result.current.resetContext(); });
   const rotatedId = result.current.getConversationId()!;
   // A write attempt mid-window (the owner's debounced draft flush / the
-  // pagehide flush both route through store.save): the store refuses
-  // while the rekey is pending — NOTHING lands through A.
+  // pagehide flush both route through store.save). Round 16 R16-11
+  // (CodeRabbit): save with the store's OWN bound id (CONVERSATION_A) so
+  // the refusal is exercised by the SUSPENSION, not the id guard — a save
+  // with the rotated id is rejected before the suspension check and proves
+  // nothing. A's stored value must not change.
   act(() => {
-    const refused = store.save({ conversationId: rotatedId, messages: [], draft: "mid-window", phase: undefined });
+    const refused = store.save({ conversationId: CONVERSATION_A, messages: [], draft: "mid-window", phase: undefined });
     expect(refused).toBe(false);
   });
   expect(storage.getItem(keysA.snapshot)).toBe(rawBefore);
