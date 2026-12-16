@@ -89,7 +89,7 @@ printf 'window.__KUBERNAUT_CONFIG__ = {};' >"$work/docroot/runtime-config.js"
 assert_headers() {
     local label="$1" base="$2" path="$3" want_cc="$4"
     local headers cc_count cc_value rc=0
-    if ! headers="$(curl -fsS --retry 10 --retry-connrefused --retry-delay 1 \
+    if ! headers="$(curl -fsS --retry 10 --retry-connrefused --retry-all-errors --retry-delay 1 \
         --retry-max-time 30 -o /dev/null -D - "${base}${path}")"; then
         echo "::error::${label}: GET ${path} failed" >&2
         fail=1
