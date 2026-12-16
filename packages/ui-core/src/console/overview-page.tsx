@@ -42,6 +42,7 @@ import { plainClick } from "./plain-click";
 import { validCaseReference, type InvestigationListRead, type InvestigationCaseRow, type InvestigationsReadService } from "./investigations-read";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import type { NavigationId, Topology } from "./registry";
+import "./overview-page.css";
 
 /** Data-free denied outcome shown immediately on a cross-tab sign-out. */
 const SIGNOUT_DENIED: InvestigationListRead = {
