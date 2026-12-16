@@ -64,11 +64,13 @@
       const msg = document.createElement("div");
       msg.className = "dock-msg";
       msg.dataset.role = "agent";
-      // D10: a minimized pane's retained content is cached, not live.
-      msg.dataset.provenance = pane.minimized ? "cached" : "live";
+      // Round 15 M21 (review 6374708954): provenance tracks whether the
+      // content is CACHED, independently of the minimized/active state —
+      // reactivating a pane must not relabel retained content as live.
+      msg.dataset.provenance = pane.cached ? "cached" : "live";
       msg.textContent = excerptOf(pane);
       paneLog.appendChild(msg);
-      paneFootnote.textContent = pane.minimized
+      paneFootnote.textContent = pane.cached
         ? "Restored from minimized: cached content above is labeled last observed, not a live replay."
         : "Single active panel: opening another investigation minimizes this one; its status subscription and gates stay live.";
     } else {
@@ -103,7 +105,8 @@
 
       const snippet = document.createElement("div");
       snippet.className = "dock-entry-snippet";
-      snippet.dataset.provenance = pane.id === activeId ? "live" : "cached";
+      // Round 15 M21: the cached-content flag, not active/minimized state.
+      snippet.dataset.provenance = pane.cached ? "cached" : "live";
       snippet.textContent = excerptOf(pane);
       main.appendChild(snippet);
       li.appendChild(main);
@@ -145,9 +148,12 @@
       phase: "investigating",
       streaming: false,
       excerpt: data.excerpt,
+      // Round 15 M21: cached-content flag, cleared only when NEW content is
+      // observed — independent of minimized/active state.
+      cached: false,
     };
     // Opening a new pane minimizes the active one; nothing tears down.
-    if (activeId) panes.get(activeId).minimized = true;
+    if (activeId) { panes.get(activeId).minimized = true; panes.get(activeId).cached = true; }
     panes.set(pane.id, pane);
     activeId = pane.id;
     rovingId = pane.id;
@@ -157,8 +163,10 @@
 
   function activate(id) {
     if (!panes.has(id)) return;
-    if (activeId && activeId !== id) panes.get(activeId).minimized = true;
+    if (activeId && activeId !== id) { panes.get(activeId).minimized = true; panes.get(activeId).cached = true; }
     const pane = panes.get(id);
+    // Round 15 M21: reactivation clears ONLY the minimized flag — retained
+    // content stays labeled cached until a NEW observation arrives.
     pane.minimized = false;
     activeId = id;
     render();
@@ -169,10 +177,25 @@
     panes.delete(id);
     if (activeId === id) {
       activeId = panes.size ? panes.keys().next().value : null;
+      // Round 15 M21: the successor's retained content keeps its cached
+      // label — closePane must not relabel it live either.
       if (activeId) panes.get(activeId).minimized = false;
     }
-    if (rovingId === id) rovingId = activeId;
+    // Round 15 M20 (review 6374708954): keep a roving target when no pane
+    // is active — with all panes minimized (activeId null) the closed pane's
+    // roving slot must move to a REMAINING entry, and with no panes left
+    // focus lands on the FAB (the only entry point); otherwise every strip
+    // button gets tabIndex=-1 and keyboard users cannot restore anything.
+    if (rovingId === id) {
+      rovingId = activeId || (panes.size ? panes.keys().next().value : null);
+    }
     render();
+    if (rovingId) {
+      const nextButton = strip.querySelector("#dock-entry-" + rovingId + " button:first-of-type");
+      if (nextButton && document.activeElement === document.body) nextButton.focus();
+    } else if (panes.size === 0 && document.activeElement === document.body) {
+      fab.focus();
+    }
   }
 
   // --- Roving tabindex keyboard navigation between dock entries ---
@@ -212,6 +235,7 @@
     if (!activeId) return;
     const pane = panes.get(activeId);
     pane.minimized = true;
+    pane.cached = true;
     activeId = null;
     render();
     // Focus moves into the strip, not lost to the document.
@@ -339,11 +363,13 @@
     }
     // Only the minimized entry's snippet changes; the active pane's DOM and
     // state are untouched (the registry updates one pane's projection).
+    // Round 15 M21: a NEW observation clears the cached-content label.
     pane.phase = "awaiting-approval";
     pane.streaming = false;
+    pane.cached = false;
     pane.excerpt = "Workflow 'restart-rollout' selected; waiting for operator approval.";
     const snippet = document.querySelector("#dock-entry-" + pane.id + " .dock-entry-snippet");
-    if (snippet) snippet.textContent = excerptOf(pane);
+    if (snippet) { snippet.textContent = excerptOf(pane); snippet.dataset.provenance = "live"; }
     const pill = document.querySelector("#dock-entry-" + pane.id + " .phase-pill");
     if (pill) {
       pill.dataset.phase = pane.phase;
@@ -354,11 +380,22 @@
   // --- In-pane modal stacking (clear-history confirmation analog) ---
   const modalToggle = document.getElementById("modal-toggle");
   let modal = null;
-  function hideModal() { if (modal) { modal.remove(); modal = null; } }
+  let modalInvoker = null;
+  // Round 15 M22 (review 6374708954): the dialog promised to trap focus —
+  // now it does: Tab/Shift+Tab cycle within it, and hideModal() restores
+  // focus to the invoking control (WCAG 2.4.3).
+  function hideModal() {
+    if (!modal) return;
+    modal.remove();
+    modal = null;
+    if (modalInvoker && document.activeElement === document.body) modalInvoker.focus();
+    modalInvoker = null;
+  }
   confirmBtn.addEventListener("click", () => { if (activeId) showModal(); });
   modalToggle.addEventListener("click", showModal);
   function showModal() {
     hideModal();
+    modalInvoker = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     modal = document.createElement("div");
     modal.className = "dock-modal-backdrop";
     modal.innerHTML =
@@ -372,7 +409,18 @@
       if (event.target === modal || event.target.dataset.variant) hideModal();
     });
     modal.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") hideModal();
+      if (event.key === "Escape") { hideModal(); return; }
+      if (event.key !== "Tab") return;
+      const focusables = Array.from(modal.querySelectorAll("button"));
+      if (focusables.length === 0) return;
+      const idx = focusables.indexOf(document.activeElement);
+      event.preventDefault();
+      const backwards = event.shiftKey;
+      let next = backwards ? idx - 1 : idx + 1;
+      if (idx === -1) next = backwards ? focusables.length - 1 : 0;
+      if (next < 0) next = focusables.length - 1;
+      if (next >= focusables.length) next = 0;
+      focusables[next].focus();
     });
     document.body.appendChild(modal);
     modal.querySelector("button").focus();

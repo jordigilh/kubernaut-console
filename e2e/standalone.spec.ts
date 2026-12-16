@@ -134,11 +134,14 @@ test.describe("Standalone Mode E2E", () => {
     await page.goto("/");
     await page.waitForLoadState("networkidle");
 
-    // #358: the signed-out surface has no conversation (the dock is empty;
-    // the FAB is the entry point once a session verifies) — the private
-    // transcript never renders after sign-out.
+    // Round 15 M19 (review 6374708954): absence checks alone pass even when
+    // NO conversation can render — prove the post-logout surface still
+    // OPENS a blank authenticated conversation (openInvestigationPane fails
+    // if the FAB/console cannot), THEN assert the private transcript is
+    // gone. Control objectives: FedRAMP AC-12/SC-7, OWASP ASVS V3.3.
+    await openInvestigationPane(page);
+    await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
     await expect(page.getByText(previousText)).not.toBeVisible();
-    await expect(page.getByRole("textbox", { name: /type your message/i })).toHaveCount(0);
   });
 
   test("sending a message shows user bubble and triggers agent response", async ({

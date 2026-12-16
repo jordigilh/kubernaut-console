@@ -30,7 +30,10 @@
   <div class="rail-preview-tools">
     <label>Late event for a minimized pane
       <select id="late-event-target">
-        <option value="pane-b" selected>Minimized pane (RR-B · crashloop)</option>
+        <!-- Round 15 M23 (review 6374708954): openPane() generates ids like
+             pane-1 and the lookup matches a pane id or an RR id exactly —
+             pane-b matched nothing. RR-B resolves after opening RR-B. -->
+        <option value="RR-B" selected>Minimized pane (RR-B · crashloop)</option>
       </select>
     </label>
     <button type="button" id="late-event-fire">Fire late status event</button>

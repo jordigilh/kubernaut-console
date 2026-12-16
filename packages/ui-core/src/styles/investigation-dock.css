@@ -23,13 +23,17 @@
   visibility: hidden;
 }
 
-/* Dock entry strip (minimized investigations). */
+/* Dock entry strip (minimized investigations). Round 15 M17 (review
+ * 6374708954): a SINGLE horizontally scrollable row — wrapping without a
+ * height cap let many entries grow the strip past the viewport top over the
+ * console. Keyboard focus keeps entries visible via focusRoving's
+ * scrollIntoView. */
 .kn-dock-strip {
   display: flex;
   gap: 8px;
   padding: 8px 12px 4px;
   overflow-x: auto;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-height: 8px;
 }
 
@@ -306,9 +310,12 @@
   cursor: pointer;
 }
 
+/* Round 15 M18 (review 6374708954): white on #006064 measures ≈6.3:1 —
+ * the old #0097A7 pair was ≈3.5:1, below the 4.5:1 WCAG AA minimum for
+ * normal-size text. Both themes render this pair. */
 .kn-dock-fab-btn-primary {
-  background: var(--kn-teal-600, #0097A7);
-  border-color: var(--kn-teal-600, #0097A7);
+  background: var(--kn-teal-800, #006064);
+  border-color: var(--kn-teal-800, #006064);
   color: #FFFFFF;
 }
 

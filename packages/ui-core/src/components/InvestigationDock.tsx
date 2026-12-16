@@ -465,7 +465,9 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     ?? (registry.activeId ? { paneId: registry.activeId, sub: "main" as const } : flatTargets[0] ?? null);
   const focusRoving = useCallback((target: { paneId: string; sub: "main" | "close" }) => {
     setRoving(target);
-    document.querySelector<HTMLButtonElement>(`[data-pane-id="${target.paneId}"][data-sub="${target.sub}"]`)?.focus();
+    const button = document.querySelector<HTMLButtonElement>(`[data-pane-id="${target.paneId}"][data-sub="${target.sub}"]`);
+    button?.focus();
+    scrollStripEntryIntoView(button);
   }, []);
   // Closing the active pane must not strand focus on <body>: move it to the
   // successor entry once the strip re-renders (review round-2 finding 5d),
@@ -474,7 +476,9 @@ export function InvestigationDockProvider({ scope, maxPanes = null, children }: 
     if (focusAfterCloseRef.current) {
       focusAfterCloseRef.current = false;
       if (rovingTarget) {
-        document.querySelector<HTMLButtonElement>(`[data-pane-id="${rovingTarget.paneId}"][data-sub="${rovingTarget.sub}"]`)?.focus();
+        const button = document.querySelector<HTMLButtonElement>(`[data-pane-id="${rovingTarget.paneId}"][data-sub="${rovingTarget.sub}"]`);
+        button?.focus();
+        scrollStripEntryIntoView(button);
         return;
       }
     }
@@ -828,6 +832,21 @@ function DockFab({ blockedMessage, onOpen, onDismissBlocked, dockEmpty }: {
       </button>
     </div>
   );
+}
+
+/** Round 15 M17 (review 6374708954): keep the focused entry visible inside
+ * the single-row horizontally scrollable strip. Scrolls the STRIP CONTAINER
+ * (never element.scrollIntoView, which can scroll page-level ancestors —
+ * the minimize→restore remount stays quiet per IT-CONSOLE-238-133). */
+function scrollStripEntryIntoView(button: HTMLButtonElement | null): void {
+  if (!button) return;
+  const strip = document.querySelector<HTMLElement>(".kn-dock-strip");
+  if (!strip) return;
+  const left = button.offsetLeft;
+  if (left < strip.scrollLeft) strip.scrollTo({ left });
+  else if (left + button.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+    strip.scrollTo({ left: left + button.offsetWidth - strip.clientWidth });
+  }
 }
 
 /** Host-facing seam for opening panes (e.g. workspace "open in dock"). */

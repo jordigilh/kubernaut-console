@@ -276,6 +276,10 @@
 }
 
 /* Popover: the standard investigate composer, v1 = new investigation only. */
+/* Round 15 M24 (review 6374708954): the author-level display:flex overrode
+   the browser's [hidden] presentation — the popover showed initially and
+   popover.hidden=true did not hide it. The scoped rule restores it. */
+.dock-fab-popover[hidden] { display: none; }
 .dock-fab-popover {
   width: 300px;
   background: var(--ds-surface);
