@@ -361,32 +361,41 @@ function rekeyStoreAfterRotation(
     // throw propagates to the outer .catch, which resumes the suspension.)
     if (keys) {
         if (!store.isClosed()) {
-          // Round 9: capture the predecessor (suspension in effect — the
-          // raw is provably free of successor-id artifacts) BEFORE the
-          // retarget deletes it.
+          // Round 9/10 (r4949149947): capture the predecessor (suspension in
+          // effect — the raw is provably free of successor-id artifacts).
+          // AUTOMATIC rotations retarget with keepPredecessor and remove A
+          // only AFTER the successor save succeeds — a storage permitting
+          // removals but rejecting writes can never lose the transcript.
           const predecessor = mode === "automatic" ? store.captureCurrentSnapshot() : null;
-          store.retargetKeys(keys, nextConversationId);
+          store.retargetKeys(keys, nextConversationId, mode === "automatic" ? { keepPredecessor: true } : undefined);
           store.resumeFromRekey(rotationEpoch);
           // CodeRabbit #360 round 3 (draft residual): the retained draft and
-          // transcript were last saved under the PREDECESSOR's key, which
-          // retargetKeys just deleted — re-persist under the successor's key
-          // NOW. Waiting for the next change-triggered save would leave the
-          // draft unsaved indefinitely (a retained-but-unchanged draft fires
-          // no effect). Same SC-28 minimization as the persist effect: an
-          // empty conversation with no draft is not persisted.
+          // transcript were last saved under the PREDECESSOR's key —
+          // re-persist under the successor's key NOW. Waiting for the next
+          // change-triggered save would leave the draft unsaved
+          // indefinitely (a retained-but-unchanged draft fires no effect).
+          // Same SC-28 minimization as the persist effect: an empty
+          // conversation with no draft is not persisted.
           const messages = persistState.messagesRef.current;
           const draft = history.getDraft();
-          if ((messages.length > 0 || draft !== "") &&
-            !store.save({ conversationId: nextConversationId, messages, draft, phase: persistState.phaseRef.current }) &&
-            mode === "automatic" && predecessor
-          ) {
-            // Round 9: the successor save FAILED — restore the captured
-            // predecessor snapshot so the last valid transcript stays
-            // recoverable on reload, then surface the degradation.
-            store.restoreSnapshot(predecessor);
-            store.close();
-            history.onDegraded?.();
+          if (messages.length > 0 || draft !== "") {
+            const saved = store.save({ conversationId: nextConversationId, messages, draft, phase: persistState.phaseRef.current });
+            if (!saved && mode === "automatic" && predecessor) {
+              // Round 10: A was never removed (keepPredecessor) — the last
+              // valid transcript is still at rest. Just surface the
+              // degradation; no restore needed.
+              store.close();
+              history.onDegraded?.();
+            } else if (saved && predecessor) {
+              // Round 10: the deferred deletion — only now is A safe to
+              // remove (the successor's save is durable).
+              store.removeCapturedSnapshot(predecessor.key);
+            }
           }
+          // (Empty-conversation case: no successor save — per the
+          // directive, A is NOT removed; the TTL sweep covers the stale
+          // key, and reload recovering the pre-terminal transcript is the
+          // honest recoverability.)
         } else {
           store.resumeFromRekey(rotationEpoch);
         }

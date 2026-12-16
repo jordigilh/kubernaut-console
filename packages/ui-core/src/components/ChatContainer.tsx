@@ -1684,7 +1684,10 @@ export function ChatPresenter() {
                 recoverySignal={recoverySignal}
                 showRawThinking={showRawThinking}
                 rcaAnchorRef={msg.id === lastRcaMessageId ? rcaAnchorRef : undefined}
-                workflowActionTaken={workflowActionTaken || restoredReadOnly || pendingWorkflowSelection !== null}
+                // CodeRabbit #360 round 10 (r4949162253): the pending
+                // selection is scoped to the MESSAGE's rrId — a hung
+                // selection for RR A must not latch B's card.
+                workflowActionTaken={workflowActionTaken || restoredReadOnly || (msg.rrId !== undefined && pendingWorkflowSelection === msg.rrId)}
                 workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
                 workflowResetToken={workflowResetToken}
               />

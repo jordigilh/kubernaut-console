@@ -476,6 +476,131 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(cancelCalls[1][0]).toEqual({ rr_id: "rr-test-2" });
   });
 
+  // CodeRabbit #360 round 10 (r4949162253): the pending-selection UI state
+  // is scoped to the MESSAGE's rrId — a hung selection for RR A must not
+  // latch B's card. B's Execute stays available while A is pending.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-001: a hung selection for A does not disable B's Execute", async () => {
+    let resolveSelect: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const selectCalls: Array<unknown[]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_select_workflow") {
+        selectCalls.push(rest);
+        if (selectCalls.length === 1) {
+          return new Promise((resolve) => { resolveSelect = resolve; });
+        }
+        return Promise.resolve({ result: { status: "selected" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      const rrId = `rr-test-${streams.length}`;
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: rrId, phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      opts.onEvent?.({
+        kind: "artifact-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        artifact: {
+          artifactId: `a-${streams.length}`,
+          parts: [{
+            kind: "data",
+            data: {
+              rr_id: rrId,
+              signal_name: "KubePodCrashLooping",
+              summary: "Decision required.",
+              rca: {
+                severity: "critical",
+                confidence: 0.95,
+                causal_chain: ["Signal"],
+                target: "demo/app",
+                tool_calls_count: 4,
+                llm_turns: 2,
+                prompt_tokens: 100,
+                completion_tokens: 25,
+                total_tokens: 125,
+              },
+              options: [
+                {
+                  workflow_id: "git-revert-v2",
+                  name: "git-revert-v2",
+                  description: "Reverts the most recent commit.",
+                  risk: "low",
+                  recommended: true,
+                  parameters: {},
+                },
+              ],
+            },
+            mediaType: "application/json",
+          }],
+          metadata: { schema: "investigation_summary" },
+        },
+        lastChunk: true,
+        append: false,
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeInTheDocument());
+    // Execute arms the 10s countdown; advance to auto-fire the selection.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /execute git-revert-v2/i }));
+      // Tick second-by-second: each countdown change re-creates the
+      // interval (the effect deps include countdown), so one big advance
+      // would only fire the first interval.
+      for (let i = 0; i < 11; i += 1) {
+        vi.advanceTimersByTime(1_000);
+        await Promise.resolve();
+      }
+    });
+    await waitFor(() => expect(resolveSelect).toBeDefined());
+    expect(selectCalls).toHaveLength(1);
+
+    // B starts while A's selection is hung. B's rr is live-observed; B's
+    // decision card renders — its Execute must remain AVAILABLE.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // B's Execute button (from B's decision card) must remain AVAILABLE
+    // while A's selection is pending — the latch is scoped to A's rrId.
+    // (B's card shares the workflow id, so scope to the LAST render's
+    // buttons and assert at least one enabled Execute.)
+    const enabledExecutes = () => screen.getAllByRole("button", { name: /execute git-revert-v2|workflow executed/i })
+      .filter((btn) => !(btn as HTMLButtonElement).disabled);
+    await waitFor(() => expect(enabledExecutes().length).toBeGreaterThan(0));
+
+    // A's selection settles: the pending state clears (finally).
+    await act(async () => {
+      resolveSelect?.({ result: { status: "selected" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      // B's Execute is still enabled — never latched by A's hung request.
+      expect(enabledExecutes().length).toBeGreaterThan(0);
+    });
+  });
+
   // CodeRabbit #360 round 6 (r4939633150): the rrId fence cannot cover the
   // window where B is streaming but has not yet reported its RR — the
   // STREAM-epoch fence closes it. A's late Cancel arrives while B's stream

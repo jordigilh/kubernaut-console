@@ -73,10 +73,16 @@ const CONVERSATION_B2 = "33333333-3333-4333-8333-333333333333";
 
 class MemoryStorage {
   private values = new Map<string, string>();
+  /** Round 10 (r4949149947): simulates a storage that permits removals but
+   * rejects writes for matching keys (QuotaExceededError). */
+  quotaOn?: (key: string) => boolean;
   get length() { return this.values.size; }
   key(index: number): string | null { return Array.from(this.values.keys())[index] ?? null; }
   getItem(key: string): string | null { return this.values.get(key) ?? null; }
-  setItem(key: string, value: string): void { this.values.set(key, value); }
+  setItem(key: string, value: string): void {
+    if (this.quotaOn?.(key)) throw new DOMException("quota", "QuotaExceededError");
+    this.values.set(key, value);
+  }
   removeItem(key: string): void { this.values.delete(key); }
 }
 
@@ -458,7 +464,7 @@ it("UT-CONSOLE-CHAT-058: an automatic rotation whose derivation FAILS leaves the
   expect(store.save({ conversationId: CONVERSATION_A, messages: [], draft: "x", phase: undefined })).toBe(false);
 });
 
-it("UT-CONSOLE-CHAT-059: an automatic rotation whose successor SAVE fails restores the captured predecessor snapshot", async () => {
+it("UT-CONSOLE-CHAT-059: removal-succeeds-writes-fail storage never loses the transcript — A survives a failed successor save", async () => {
   const storage = new MemoryStorage();
   const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
   if (!keysA) throw new Error("key derivation unavailable in test environment");
@@ -478,24 +484,22 @@ it("UT-CONSOLE-CHAT-059: an automatic rotation whose successor SAVE fails restor
   const rotatedId = result.current.getConversationId();
   expect(rotatedId).not.toBe(CONVERSATION_A);
   expect(derivationGates).toHaveLength(1);
-  // Compute the successor's keys UNGATED (gating only queues rekey
-  // derivations; flip it off for the direct derivation).
   gating = false;
   const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
   gating = true;
 
-  // Fence B's key BEFORE the completion resolves: the successor save hits
-  // the fence and fails (the store closes internally).
-  writeChatHistoryTombstone(storage as never, keysB!.snapshot, Date.now());
+  // Round 10 (r4949149947): removals succeed but WRITES fail (quota) —
+  // the successor save cannot persist, and the restore would also fail.
+  // A was never removed (keepPredecessor), so the transcript survives.
+  storage.quotaOn = (key) => key === keysB!.snapshot;
 
   await act(async () => { derivationGates[0](keysB!); });
 
   expect(store.isClosed()).toBe(true);
   expect(onDegraded).toHaveBeenCalledTimes(1);
-  // Round 9's contract: A's captured raw is RESTORED — the last valid
-  // transcript stays recoverable.
+  // A's snapshot is INTACT — never removed, never needing a restore.
   expect(storage.getItem(keysA.snapshot)).toBe(preTerminalRaw);
-  // No B write survives (the fence refused it before setItem).
+  // No B write survived (quota refused it).
   expect(storage.getItem(keysB!.snapshot)).toBeNull();
 });
 

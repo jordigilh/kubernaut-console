@@ -1194,23 +1194,26 @@ export function createChatHistoryStore(options: {
         storage.setItem(captured.key, captured.raw);
       } catch { /* best-effort; TTL sweep covers */ }
     },
-    retargetKeys(next: ChatHistoryKeys, conversationId?: string) {
+    retargetKeys(next: ChatHistoryKeys, conversationId?: string, options?: { keepPredecessor?: boolean }) {
       if (closed) return;
-      // CodeRabbit #360 round 9 (r4948673737): the save-suspension (see
-      // suspendForRekey) closes the race this deletion was guarding — a
-      // save can no longer land the successor's draft through the
-      // predecessor's key while the rekey is pending. The deletion REMAINS
-      // for the automatic path's ordering: the predecessor is removed here
-      // and the completion re-save writes the successor; if THAT save
-      // fails, the caller restores the captured predecessor snapshot (see
-      // restoreSnapshot), so the last valid transcript stays recoverable.
-      // Explicit clears keep the discard intent (clearHistory already
-      // removed the drawer; this is a no-op for them).
-      if (next.snapshot !== keys.snapshot) {
+      // CodeRabbit #360 round 9/10 (r4949149947): the save-suspension (see
+      // suspendForRekey) closes the race this deletion was guarding. For
+      // AUTOMATIC rotations the deletion is now DEFERRED: the caller
+      // retargets with keepPredecessor, saves the successor, and removes
+      // the predecessor only after that save succeeds — a storage that
+      // permits removals but rejects writes can never lose the last
+      // transcript. EXPLICIT clears keep the discard intent inline
+      // (clearHistory already removed the drawer).
+      if (next.snapshot !== keys.snapshot && !options?.keepPredecessor) {
         try { storage.removeItem(keys.snapshot); } catch { /* best-effort; TTL sweep covers */ }
       }
       keys = next;
       if (conversationId !== undefined) expectedConversationId = conversationId;
+    },
+    /** Round 10: best-effort removal of a CAPTURED predecessor key after
+     * its successor save succeeded (completes the deferred deletion). */
+    removeCapturedSnapshot(key: string): void {
+      try { storage.removeItem(key); } catch { /* best-effort; TTL sweep covers */ }
     },
     clearAndFenceCurrent() {
       if (closed) return false;
