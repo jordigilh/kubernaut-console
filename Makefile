@@ -1,6 +1,7 @@
 .PHONY: dev build docker-build kind-load deploy copy-dist clean \
        standalone-build standalone-push \
-       visual-regenerate visual-push visual-update
+       visual-regenerate visual-push visual-update \
+       check-screen-styles
 
 CONSOLE_IMAGE ?= kubernaut-demo-console:latest
 STANDALONE_IMAGE ?= ghcr.io/jordigilh/kubernaut-demo-console
@@ -15,6 +16,9 @@ dev:
 
 build:
 	pnpm build
+
+check-screen-styles: build ## Verify the screen-style hook contract against the built bundle (#357)
+	python3 scripts/check-console-screen-styles.py
 
 ## ─── Standalone Image ────────────────────────────────────────────────────────
 
