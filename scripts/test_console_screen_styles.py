@@ -27,6 +27,8 @@ GREEN_CSS = """.kn-console-screen{padding:1rem}
 .kn-approval-panel{border:1px solid}
 .kn-workflows-page table{width:100%}
 .kn-chat{color:red}
+.kn-inv-case{display:grid}
+.kn-scope-visual{display:block}
 """
 # Every screen's hooks plus the shared token; used as the all-green baseline.
 FULL_CSS = GREEN_CSS + "".join(
@@ -106,7 +108,12 @@ def evaluate(manifest, css, sources=None, screen_ids=None, css_files=None, reach
 
 class GreenPathTests(unittest.TestCase):
     def test_current_manifest_and_partial_bundle_pass_landing_green(self) -> None:
-        """Today's reality: 19 screens have no CSS yet; pending keeps CI green."""
+        """Today's reality: 18 screens remain pending (15 with no CSS yet,
+        3 -- investigations.list, workflows.catalog, workflows.detail -- with
+        partial shipped CSS tracked for their screen-level styling).
+        investigations.case and clusters.list/detail graduated in #355 (their
+        hooks are styled by the fixture-investigations / fixture-scope-visual
+        stylesheets bundled from the standalone entry)."""
         self.assertEqual(evaluate(manifest_with(), GREEN_CSS), [])
 
     def test_fully_shipped_bundle_passes_without_pending(self) -> None:
@@ -415,10 +422,39 @@ class ReachabilityTests(unittest.TestCase):
         self.assertTrue(any("screen-x.css" in e for e in errors), errors)
 
     def test_stale_unbundled_entry_for_a_bundled_file_fails(self) -> None:
-        reachable = {"console/foundation.css", "console/workflows-page.css", "styles/approval-console.css",
-                     "styles/kubernaut-chat.css", "console/fixture-scope-visual.css"}
-        errors = evaluate(manifest_with(), GREEN_CSS, reachable=reachable)
+        # #355: fixture-scope-visual.css is genuinely bundled now, so the
+        # stale-entry simulation uses the REAL reachable set (evaluate's
+        # default) and injects only the stale unbundled entry into the
+        # manifest. Using the real default also pins that the file is truly
+        # reachable: if the @import regressed away, the injected entry
+        # would no longer collide and this test would fail.
+        manifest = manifest_with()
+        manifest["unbundled"] = {**manifest["unbundled"], "console/fixture-scope-visual.css": 355}
+        errors = evaluate(manifest, GREEN_CSS)
         self.assertTrue(any("actually bundled" in e and "fixture-scope-visual.css" in e for e in errors), errors)
+
+    def test_dropped_fixture_import_fails_by_name(self) -> None:
+        """#355 companion: with either @import regressed away, the real
+        manifest must fail naming the file (not with an opaque empty list,
+        which is how the stale-entry test above would fail). The graduated
+        unbundled removal is what turns the regression loud."""
+        repo = Path(__file__).resolve().parents[1]
+        entry = repo / "packages/standalone/src/index.css"
+        entry_text = entry.read_text()
+        exports = CHECK.exports_map(json.loads((repo / "packages/ui-core/package.json").read_text()))
+        for spec in ("@kubernaut/ui-core/styles/fixture-investigations.css",
+                     "@kubernaut/ui-core/styles/fixture-scope-visual.css"):
+            with self.subTest(spec=spec):
+                reduced = _entry_without(entry_text, spec)
+                self.assertNotEqual(reduced, entry_text, "the real entry must import " + spec)
+                with tempfile.TemporaryDirectory() as directory:
+                    probe = Path(directory) / "entry.css"
+                    probe.write_text(reduced)
+                    reachable = CHECK.reachable_css(
+                        probe, (repo / "packages/ui-core/src").resolve(), exports)
+                errors = evaluate(manifest_with(), GREEN_CSS, reachable=reachable)
+                filename = spec.rsplit("/", 1)[1]
+                self.assertTrue(any("not reachable" in e and filename in e for e in errors), errors)
 
     def test_unbundled_entry_for_missing_file_fails(self) -> None:
         css_files = ui_core_css() - {"console/fixture-workflows.css"}

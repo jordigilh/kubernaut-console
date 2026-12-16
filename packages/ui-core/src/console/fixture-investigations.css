@@ -13,11 +13,20 @@
 .kn-investigation-fixture button { min-height: 44px; margin: 0; padding: .55rem .75rem; border: 1px solid var(--kn-edge, #D9E2EE); border-radius: 5px; color: var(--kn-link, #06636D); background: var(--kn-surface, #fff); font: inherit; cursor: pointer; }
 .kn-investigation-fixture button:hover { background: var(--kn-tint, #E4F7F7); }
 .kn-investigation-fixture button:focus-visible { outline: 2px solid var(--kn-focus, #245DD8); outline-offset: 2px; }
-.kn-investigation-fixture .kn-inv-phase { display: inline-block; padding: .3rem .5rem; border-radius: 4px; background: var(--kn-canvas, #F4F7FB); font-weight: 700; }
-.kn-investigation-fixture .kn-inv-case { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: .75rem; margin: 1rem 0; }
-.kn-investigation-fixture .kn-inv-case > p { grid-column: 1 / -1; margin: 0; }
-.kn-investigation-fixture .kn-inv-scope { padding: 1rem; border: 1px solid var(--kn-edge, #D9E2EE); border-radius: 6px; }
-.kn-investigation-fixture .kn-inv-scope h3 { margin: 0 0 .75rem; font-size: 1rem; }
-.kn-investigation-fixture .kn-inv-scope dl { margin: 0; }
-.kn-investigation-fixture .kn-inv-scope dt { color: var(--kn-muted, #526575); font-size: .75rem; }
+/* #355: the case-view classes mount on BOTH wrappers -- the fixture root
+ * (.kn-investigation-fixture, investigations-page's fallback view and the
+ * demo) and the live screen root (.kn-investigations-live: kn-inv-case and
+ * kn-inv-scope via the live CaseView, kn-inv-phase via the live LIST
+ * table's phase chips). Scoping them to the fixture wrapper alone would
+ * ship rules the live screens' markup can never match -- a false green
+ * for the investigations.case hook contract. The list-view chrome (table
+ * suite, buttons, notices) stays fixture-scoped: the live list screen's styling
+ * remains pending #354, tracked by its own kn-investigations-live hook. */
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase { display: inline-block; padding: .3rem .5rem; border-radius: 4px; background: var(--kn-canvas, #F4F7FB); font-weight: 700; }
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-case { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: .75rem; margin: 1rem 0; }
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-case > p { grid-column: 1 / -1; margin: 0; }
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-scope { padding: 1rem; border: 1px solid var(--kn-edge, #D9E2EE); border-radius: 6px; }
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-scope h3 { margin: 0 0 .75rem; font-size: 1rem; }
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-scope dl { margin: 0; }
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-scope dt { color: var(--kn-muted, #526575); font-size: .75rem; }
 @media (max-width: 699px) { .kn-investigation-fixture .kn-foundation-read { padding: .85rem; } .kn-investigation-fixture h1 { font-size: 1.5rem; } }
