@@ -544,6 +544,87 @@ function leaseDecision(storage: ChatHistoryStorage, key: string, tabId: string, 
   return "proceed";
 }
 
+// ---------------------------------------------------------------------------
+// Session-wide D9 fence (CodeRabbit review 6374708954, round 15 M7): the
+// strict sign-out/source-change paths must block drawer saves for drawers
+// they could NOT enumerate — a peer tab's unsaved drawer whose draft timer
+// fires after cleanup. The fence is a SENTINEL key under the drawer prefix
+// with exactly two segments (`<drawerPrefix minus trailing colon>`), value
+// `{"kind":"session-fence","at":<ms>}`, written STRICTLY (fence-first)
+// BEFORE the sweeps so a write failure fails cleanup before any deletion.
+// Enumeration treatment (per consumer, review-verified):
+//  - sweepScopedChatHistory (both modes) and sweepStalePartitions SKIP
+//    sentinel keys (no freshness read; a successor session must not remove
+//    a live session's save-fence).
+//  - sweepExpiredChatHistory hosts the sentinel-TTL branch: expired or
+//    malformed sentinels are doomed with the sweep's fail-closed
+//    discipline; fresh foreign-session sentinels stay.
+//  - removeSessionDrawers DELETES its own session's sentinel (receipted:
+//    the per-key D8 tombstones cover re-saves of existing keys; the
+//    residual unsaved-draft window is bounded by the successor's mount
+//    sweeps and the sentinel's TTL expiry).
+//  - discoverMostRecentDrawer never matches it (three-segment drawer keys
+//    only); fenceSessionDrawers never matches it (own prefix ends ":").
+// ---------------------------------------------------------------------------
+
+/** The sentinel key for a session's drawer prefix. */
+export function sessionFenceKeyOf(drawerPrefix: string): string {
+  return drawerPrefix.slice(0, -1); // drop the trailing ":"
+}
+
+/** Two segments after the drawer prefix = a session-fence sentinel. */
+export function isSessionFenceKey(key: string): boolean {
+  if (!key.startsWith(CHAT_HISTORY_DRAWER_PREFIX)) return false;
+  return key.slice(CHAT_HISTORY_DRAWER_PREFIX.length).split(":").length === 2;
+}
+
+/** Strict write (throws on denial): fence BEFORE the sweep deletes. */
+export function writeSessionFenceStrict(storage: ChatHistoryStorage, drawerPrefix: string, now: number): void {
+  storage.setItem(sessionFenceKeyOf(drawerPrefix), JSON.stringify({ kind: "session-fence", at: now }));
+}
+
+/** The session-fence read behind the store's save-time block. */
+function readSessionFenceState(storage: ChatHistoryStorage, drawerPrefix: string, now: number): FenceReadState {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(sessionFenceKeyOf(drawerPrefix));
+  } catch {
+    return "unreadable";
+  }
+  if (raw === null) return "unfenced";
+  try {
+    const parsed = JSON.parse(raw) as { kind?: unknown; at?: unknown };
+    if (parsed && typeof parsed === "object" && parsed.kind === "session-fence" && typeof parsed.at === "number") {
+      // Fresh within the history TTL and skew-bounded: the session was
+      // swept and this store must not re-persist into it.
+      if (now - parsed.at < CHAT_HISTORY_TTL_MS && parsed.at <= now + CLOCK_SKEW_MS) return "fenced";
+    }
+  } catch {
+    // Malformed sentinel content: lenient, same as the fence reader.
+  }
+  return "unfenced";
+}
+
+/** Sentinel-expiry read for sweepExpiredChatHistory's TTL branch. */
+function sessionFenceExpired(storage: ChatHistoryStorage, key: string, now: number): boolean | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(key);
+  } catch {
+    return null; // unreadable: never delete what we cannot read
+  }
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as { kind?: unknown; at?: unknown };
+    if (parsed && typeof parsed === "object" && parsed.kind === "session-fence" && typeof parsed.at === "number") {
+      return now - parsed.at >= CHAT_HISTORY_TTL_MS || parsed.at > now + CLOCK_SKEW_MS;
+    }
+  } catch {
+    // Malformed sentinel: expired garbage, doomed.
+  }
+  return true;
+}
+
 export function hasChatHistoryTombstone(storage: ChatHistoryStorage, hash: string): boolean {
   return readTombstones(storage).some((e) => e.hash === hash);
 }
@@ -673,6 +754,7 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
     if (!key || !isHistoryNamespaceKey(key)) continue;
+    if (isSessionFenceKey(key)) continue; // round 15 M7: sentinels survive; the TTL sweep owns their expiry
     if (options.mode === "restricted") {
       const segment = principalSegmentOf(key);
       if (segment !== undefined && segment !== options.principalHash) {
@@ -728,6 +810,16 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
     if (!key || !isHistoryNamespaceKey(key)) continue;
+    // Round 15 M7: the sentinel-TTL branch — expired or malformed sentinels
+    // are doomed with the sweep's fail-closed discipline; fresh foreign-
+    // session sentinels stay (a successor session must not remove a live
+    // session's save-fence).
+    if (isSessionFenceKey(key)) {
+      const expired = sessionFenceExpired(storage, key, now);
+      if (expired === null) continue; // unreadable: never delete what we cannot read
+      if (expired) doomed.push(key);
+      continue;
+    }
     const savedAt = readSavedAt(storage, key, now);
     if (savedAt === null) continue; // unreadable: never delete what we cannot read
     if (savedAt === undefined || now - savedAt >= CHAT_HISTORY_TTL_MS) doomed.push(key);
@@ -762,6 +854,7 @@ export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHist
     // legacy v1 leftovers of this principal are swept exactly as the
     // legacy console swept them; v2 covers other sessions' drawers).
     if (principalSegmentOf(key) !== keys.tombstone) continue;
+    if (isSessionFenceKey(key)) continue; // round 15 M7: sentinels survive; the TTL sweep owns their expiry
     if (key.startsWith(keys.drawerPrefix)) continue; // this session's drawers stay
     doomed.push(key);
   }
@@ -878,6 +971,17 @@ export function removeSessionDrawers(storage: ChatHistoryStorage, drawerPrefix: 
   for (const key of doomed) {
     try { storage.removeItem(key); } catch { /* best-effort */ }
   }
+  // Round 15 M7: the dying session's OWN sentinel goes with it (receipted
+  // in the review reply): the per-key D8 tombstones above cover re-saves
+  // of existing keys; the residual unsaved-draft window is bounded by the
+  // successor's mount sweeps and the sentinel's TTL expiry.
+  try {
+    const sentinel = sessionFenceKeyOf(drawerPrefix);
+    if (storage.getItem(sentinel) !== null) {
+      writeTombstonesStrict(storage, [{ hash: sentinel, at: now }]);
+      storage.removeItem(sentinel);
+    }
+  } catch { /* best-effort; TTL sweep covers */ }
 }
 
 /**
@@ -1062,14 +1166,19 @@ export function createChatHistoryStore(options: {
    * fence — but only unreadability degrades (once-only): a real tombstone is
    * an intentional discard, not unavailable persistence; an unreadable fence
    * means persistence is off and the operator must be told, never silently.
+   * Round 15 M7 (review 6374708954): the SESSION-WIDE D9 fence is checked
+   * the same way — a fresh sentinel means the session was swept and this
+   * store (or a peer's unsaved draft timer) must not re-persist into it;
+   * an unreadable sentinel degrades like any other unverifiable fence.
    */
   const fenceBlocksAndNotifies = (): boolean => {
     const state = readFenceState(storage, keys.snapshot);
-    if (state === "unreadable") {
+    const sessionState = readSessionFenceState(storage, keys.drawerPrefix, now());
+    if (state === "unreadable" || sessionState === "unreadable") {
       degrade();
       return true;
     }
-    return state === "fenced";
+    return state === "fenced" || sessionState === "fenced";
   };
 
   /**

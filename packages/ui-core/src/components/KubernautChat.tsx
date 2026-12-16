@@ -8,7 +8,7 @@ import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/
 import { type ChatOwnerScopeProp } from "./ChatContainer";
 import { InvestigationDockProvider } from "./InvestigationDock";
 import { ChatOwnerBoundary, ChatSurface, ChatSurfaceContext, type ChatSurfacePhase, type ChatSurfaceValue } from "./chat-surface";
-import { deriveChatHistoryScopeKeys, derivePrincipalHash, fenceSessionDrawers, isIdentityLossSweepReason, removeSessionDrawers, sweepScopedChatHistory, type ChatHistoryScopeKeys } from "../lib/chat-history-store";
+import { deriveChatHistoryScopeKeys, derivePrincipalHash, fenceSessionDrawers, isIdentityLossSweepReason, removeSessionDrawers, sweepScopedChatHistory, writeSessionFenceStrict, type ChatHistoryScopeKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
@@ -173,6 +173,12 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
               return;
             }
           } else {
+            // Round 15 M7 (review 6374708954): the session-wide fence FIRST —
+            // strictly, BEFORE any deletion — so a peer tab's unsaved draft
+            // timer cannot write a NEW drawer key the sweep never saw. A
+            // throw here propagates to the outer catch with the pending
+            // retry ref still set (it is cleared only on success below).
+            if (ownScopeKeys) writeSessionFenceStrict(localStorage, ownScopeKeys.drawerPrefix, Date.now());
             sweepScopedChatHistory(localStorage, { mode: "all" });
           }
           // Own-scope fence via the strict merge helper: the capped
@@ -325,6 +331,11 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
         pendingHistorySweepRetryRef.current = undefined;
         if (retrySweep) {
           try {
+            // Round 15 M7 (review 6374708954): the session-wide fence FIRST,
+            // inside THIS try so a sentinel-write failure re-registers the
+            // pending sweep (the retry ref was cleared above; only this
+            // catch restores it) — cleanup fails BEFORE any deletion.
+            if (retrySweep.ownDrawerPrefix) writeSessionFenceStrict(localStorage, retrySweep.ownDrawerPrefix, Date.now());
             if (retrySweep.mode === "restricted" && retrySweep.principalHash) {
               sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: retrySweep.principalHash });
             } else if (retrySweep.mode === "all") {

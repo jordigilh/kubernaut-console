@@ -21,10 +21,12 @@ import {
   isHistorySnapshotMessage,
   isIdentityLossSweepReason,
   removeSessionDrawers,
+  sessionFenceKeyOf,
   sweepExpiredChatHistory,
   sweepScopedChatHistory,
   sweepStalePartitions,
   writeChatHistoryTombstone,
+  writeSessionFenceStrict,
   type ChatHistoryKeys,
   type ChatHistoryStorage,
 } from "./chat-history-store";
@@ -1416,6 +1418,99 @@ describe("drawer ownership lease (round 15 A2)", () => {
     const second = getChatHistoryTabId();
     expect(first).toBe(second);
     expect(first).toMatch(/^[0-9a-f-]{36}$/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Round 15 M7 (review 6374708954): the session-wide D9 fence — the strict
+// sign-out paths must block drawer saves for drawers they could NOT
+// enumerate (a peer tab's unsaved draft timer). Control objective: FedRAMP
+// AU-2 (audit-record completeness across session termination).
+// ---------------------------------------------------------------------------
+describe("session-wide D9 fence (round 15 M7)", () => {
+  const seedDrawerAt = (k: ChatHistoryKeys, savedAt = now) =>
+    storage.setItem(k.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt, messages: [], draft: "", phase: null, interruptedAtSave: false }));
+
+  it("a fresh session sentinel blocks saves (including a draft-timer write after cleanup)", () => {
+    // UT-CONSOLE-CHS-114: the unsaved-drawer scenario — a store created for
+    // a session whose sentinel says "swept" must fail closed on save.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now);
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "late draft", phase: undefined })).toBe(false);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    // load() fails closed the same way (no restore out of a swept session).
+    seedDrawerAt(keys);
+    expect(store.load()).toBeNull();
+  });
+
+  it("an expired sentinel stops blocking; a foreign session's sentinel never blocks this one", async () => {
+    // UT-CONSOLE-CHS-115: TTL-bounded — the sentinel outlives individual
+    // drawer cleanup within its own session but not the retention window.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now - CHAT_HISTORY_TTL_MS - 1);
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(true);
+    // A FOREIGN session's fresh sentinel does not affect this session's saves.
+    const foreign = await deriveChatHistoryScopeKeys(OTHER_PRINCIPAL);
+    writeSessionFenceStrict(storage, foreign!.drawerPrefix, now);
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(true);
+  });
+
+  it("an unreadable sentinel degrades and fails closed; malformed sentinel content stays lenient", () => {
+    // UT-CONSOLE-CHS-116: same tri-state discipline as the per-key fence.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now);
+    const onDegrade = vi.fn();
+    const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    storage.failRead = (key) => key === sessionFenceKeyOf(keys.drawerPrefix);
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(false);
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+    storage.failRead = undefined;
+    // The first store closed (fenced semantics); a fresh one proves the
+    // malformed-content leniency on its own.
+    storage.setItem(sessionFenceKeyOf(keys.drawerPrefix), "{not json");
+    const fresh = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
+    expect(fresh.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(true);
+  });
+
+  it("the sentinel is invisible to discovery and skipped by the scoped/stale sweeps", async () => {
+    // UT-CONSOLE-CHS-117: enumeration treatments — no sweep deletes a fresh
+    // sentinel; discovery never sees it as a drawer.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now);
+    expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
+    seedDrawerAt(keys);
+    expect(discoverMostRecentDrawer(storage, keys, now)).not.toBeNull();
+    sweepScopedChatHistory(storage, { mode: "all", now });
+    expect(storage.getItem(sessionFenceKeyOf(keys.drawerPrefix))).not.toBeNull();
+    sweepStalePartitions(storage, keys, now);
+    expect(storage.getItem(sessionFenceKeyOf(keys.drawerPrefix))).not.toBeNull();
+  });
+
+  it("sweepExpiredChatHistory removes an expired sentinel and keeps a fresh one", () => {
+    // UT-CONSOLE-CHS-118: the TTL branch hosts the sentinel's expiry.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now - CHAT_HISTORY_TTL_MS - 1);
+    const foreign = `${CHAT_HISTORY_DRAWER_PREFIX}${"f".repeat(64)}:${"a".repeat(64)}`;
+    storage.setItem(foreign, JSON.stringify({ kind: "session-fence", at: now }));
+    sweepExpiredChatHistory(storage, now);
+    expect(storage.getItem(sessionFenceKeyOf(keys.drawerPrefix))).toBeNull();
+    expect(storage.getItem(foreign)).not.toBeNull();
+  });
+
+  it("removeSessionDrawers deletes its own session's sentinel; the deferred draft window is receipted", () => {
+    // UT-CONSOLE-CHS-119: the auth-session-replaced path tombstones every
+    // existing key (D8) and takes the sentinel with it.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now);
+    seedDrawerAt(keys);
+    removeSessionDrawers(storage, keys.drawerPrefix, now);
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+    expect(storage.getItem(sessionFenceKeyOf(keys.drawerPrefix))).toBeNull();
+    expect(hasChatHistoryTombstone(storage, sessionFenceKeyOf(keys.drawerPrefix))).toBe(true);
+  });
+
+  it("writeSessionFenceStrict throws on denial (fail cleanup BEFORE deletion)", () => {
+    // UT-CONSOLE-CHS-120: the strict write propagates so the caller's
+    // auth-error retry gate fires before any sweep deletes anything.
+    storage.failOn = (key) => key === sessionFenceKeyOf(keys.drawerPrefix);
+    expect(() => writeSessionFenceStrict(storage, keys.drawerPrefix, now)).toThrow();
+    storage.failOn = undefined;
   });
 });
 
