@@ -60,9 +60,14 @@ describe("overview screen paired-theme contrast tokens (#353)", () => {
       /\.kn-overview a:hover\s*\{[^}]*background: var\(--kn-tint, #e4f7f7\);/,
     );
     // No color-ish declaration may bypass the tokens: every painted
-    // property must resolve through var(--kn-*), in any theme.
-    expect(overviewRules).not.toMatch(
-      /(?:^|;)\s*(?:background(?:-color)?|color|border(?:-top|-right|-bottom|-left|-color)?):\s*#/,
+    // property must resolve through var(--kn-*), in any theme. var()
+    // fallbacks are stripped first — their hex is the theme value, not a
+    // literal — so the check catches shorthand bypasses like
+    // `border: 1px solid #d9e2ee` that place the hex after the width and
+    // style keywords.
+    const withoutTokenValues = overviewRules.replace(/var\([^)]*\)/g, "");
+    expect(withoutTokenValues).not.toMatch(
+      /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?)\s*:\s*[^;}{]*#/,
     );
   });
 });
