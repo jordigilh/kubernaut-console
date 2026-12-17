@@ -50,12 +50,10 @@ test("the N05 post-login landing at / renders the composed recorded-work tile fr
   await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
-  // N05/O02: the chat stays mounted at its hidden slot on the landing route
-  // — a view change is not cancellation — and stays reachable in one
-  // interaction from the shell header.
-  const chatSlot = page.locator(".kn-console-chat[hidden]");
-  await expect(chatSlot).toBeAttached();
-  await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveAttribute("href", "/chat");
+  // N05/O02 + #358 (ADR-014): the retired /chat header link went with the
+  // single-chat page — the investigation dock overlays every screen, so the
+  // conversation surface needs no shell return path.
+  await expect(page.getByRole("link", { name: "Chat", exact: true })).toHaveCount(0);
   // Server rows render verbatim with provenance (AU-6).
   await expect(page.getByText("HighErrorRate · warning")).toBeVisible();
   await expect(page.getByText("RCA target: Deployment/api-server")).toBeVisible();
@@ -68,25 +66,21 @@ test("the N05 post-login landing at / renders the composed recorded-work tile fr
   await expect(page.locator("[data-screen=overview]")).toHaveAttribute("data-live", "true");
 });
 
-test("the chat is reachable from the landing in one interaction and Back returns to the Overview", async ({ page }) => {
+test("the retired /chat route hard-404s — the conversation surface is the dock on every screen (ADR-014)", async ({ page }) => {
   await page.route(`**${CASES}`, (route) => fulfill(route, 200, listEnvelope()));
+  await page.goto("/chat");
+  await expect(page.getByRole("alert")).toHaveText(/Console route not found/i);
+  // No silent redirect anywhere: the landing keeps its exact history entry.
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
-  await page.getByRole("link", { name: "Chat", exact: true }).click();
-  await expect(page).toHaveURL(/\/chat$/);
-  await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
-  // Normal browser Back semantics: the landing route is an exact history
-  // entry, and returning re-renders the Overview.
-  await page.goBack();
-  await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
 });
 
 test("the retired /overview path hard-404s with no silent redirect (N05, #233 precedent)", async ({ page }) => {
   await page.goto("/overview");
   await expect(page.getByRole("heading", { name: /not found/i })).toBeVisible();
-  // The chat stays mounted (O02) even on the unknown route.
-  await expect(page.locator(".kn-console-chat[hidden]")).toBeAttached();
+  // The conversation surface stays mounted (O02) even on the unknown route:
+  // the dock — not a hidden chat slot — is the chat surface on every route.
+  await expect(page.getByRole("button", { name: /new investigation/i }).first()).toBeAttached();
 });
 
 test("an unreachable backend fails closed to the honest unavailable state with retry", async ({ page }) => {

@@ -1,6 +1,29 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+/**
+ * #358 (ADR-014): the /chat route is retired — the investigation dock is
+ * the console's chat surface on every screen. Opens a fresh pane from the
+ * FAB so composer-level assertions keep their meaning.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  await page.getByRole("button", { name: /start investigation/i }).click();
+  // ADR-014 §4 + CodeRabbit #360 finding 1: at viewport widths of 699px or
+  // less the pane collapses (display:none) — the ENTRY STRIP is the visible
+  // surface. Wait for whichever the viewport shows, never a hidden composer.
+  await page.locator(".kn-dock-entry, textarea").first().waitFor({ state: "visible" });
+  // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
+  // animation mid-flight composites translucent text against the backdrop
+  // and reports phantom contrast failures (the retired /chat page had
+  // finished animating before axe ran). Wait for mount animations to finish.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+  // The popover's Start button unmounts on click; Chromium continues
+  // sequential tab navigation from that removed position (next Tab lands on
+  // the FAB, then wraps to <body> and stalls). Reset focus so any traversal
+  // that follows starts from the document's first tabbable.
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+}
 // #175 first acceptance bullet — browser/device/accessibility qualification
 // evidence against the mocked production lane: the real standalone app
 // (production entrypoint, real ConsoleApp routing and ConsoleShell) with the
@@ -93,20 +116,30 @@ test.beforeEach(async ({ page }) => {
 test.describe("keyboard navigation and focus behavior", () => {
   test("E2E-CONSOLE-175-001: tab traversal reaches shell, chat and composer with visible focus indicators", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.goto("/chat");
-    const composer = page.getByRole("textbox", { name: /type your message/i });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
 
     // Keyboard focus (Tab, not programmatic) so :focus-visible applies. The
-    // first stop is the chat's skip link (`.kn-sr-only` skip to composer) or
-    // the header return-to-chat link depending on DOM order — both are real
-    // first stops for a keyboard operator; the traversal must then reach the
-    // composer without ever focusing an off-screen or invisible control.
+    // popover teardown in openInvestigationPane leaves Chromium's sequential
+    // navigation position at the END of the tab order (next Tab would land
+    // on the FAB, then wrap to <body> before restarting). Start the
+    // traversal deterministically at the first visible tabbable; the walk
+    // must then reach the composer without ever focusing an off-screen or
+    // invisible control.
+    const firstFound = await page.evaluate(() => {
+      const first = [...document.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
+        .find((el) => el.offsetParent !== null);
+      first?.focus();
+      return first !== undefined;
+    });
+    expect(firstFound).toBe(true);
     await page.keyboard.press("Tab");
     const firstStop = page.locator(":focus");
     await expect(firstStop).toBeVisible();
-    await expect(firstStop).toHaveRole("link");
-    for (let i = 0; i < 30 && !(await composer.evaluate((el) => el === document.activeElement)); i += 1) {
+    for (let i = 0; i < 80 && !(await composer.evaluate((el) => el === document.activeElement)); i += 1) {
       await page.keyboard.press("Tab");
       const focused = page.locator(":focus");
       // Every intermediate stop is visible: no focus lands in hidden content.
@@ -140,24 +173,18 @@ test.describe("keyboard navigation and focus behavior", () => {
     await stubWorkflows(page, [contractRecord()]);
     await page.goto("/workflows");
     await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
-    // The chat stays mounted (O02) but hidden: none of its controls may hold
-    // tab focus, or a keyboard operator lands in invisible content.
-    const hiddenChat = page.locator(".kn-console-chat[hidden]");
-    await expect(hiddenChat).toBeAttached();
-    // display:none removes the controls from the tab order; a raw DOM count
-    // would flag elements the browser never offers to keyboard users.
-    const tabbableInHiddenChat = await hiddenChat.evaluate((el) =>
-      [...el.querySelectorAll("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
-        .filter((node) => (node as HTMLElement).offsetParent !== null).length,
-    );
-    expect(tabbableInHiddenChat).toBe(0);
-    // Bounded traversal from the top never focuses the hidden composer: every
-    // stop stays outside the hidden chat (the only textarea on this route is
-    // inside it, so a fixed 30-stop sweep is the honest bound).
+    // #358 (ADR-014): the retired hidden-slot chat took its always-mounted
+    // composer with it — with no pane opened there is NO chat DOM at all
+    // (the dock is the conversation surface; its FAB is the only chat
+    // control). The keyboard contract that remains: nothing invisible is
+    // reachable, and no chat content holds focus on a routed screen.
+    await expect(page.locator(".kn-chat")).toHaveCount(0);
+    // Bounded traversal from the top never focuses chat content: every stop
+    // stays outside a presenter (none exists) and inside visible content.
     for (let i = 0; i < 30; i += 1) {
       await page.keyboard.press("Tab");
       const inChat = await page.evaluate(() =>
-        document.activeElement !== null && document.activeElement.closest(".kn-console-chat[hidden]") !== null,
+        document.activeElement !== null && document.activeElement.closest(".kn-chat") !== null,
       );
       expect(inChat).toBe(false);
     }
@@ -166,8 +193,14 @@ test.describe("keyboard navigation and focus behavior", () => {
   test("E2E-CONSOLE-175-006: phone-width tab traversal shows a focus indicator on every stop", async ({ page }) => {
     await stubWorkflows(page, [contractRecord()]);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/chat");
-    await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+    // ADR-014 §4 (CodeRabbit #360 finding 1): at 390px the pane collapses —
+    // the ENTRY STRIP is the chat surface. The composer is deliberately
+    // hidden; the traversal must never reach into it.
+    await expect(page.locator(".kn-dock-entry").first()).toBeVisible();
+    await expect(page.locator(".kn-dock-pane")).toBeHidden();
     // Derive the bound from the actual in-page tabbable count so the sweep
     // provably covers the whole order (plus wrap-around slack). Assumptions:
     // offsetParent !== null also excludes position:fixed tabbables (none
@@ -180,7 +213,7 @@ test.describe("keyboard navigation and focus behavior", () => {
         .filter((el) => el.offsetParent !== null).length,
     );
     expect(tabbableCount).toBeGreaterThan(0);
-    let sawComposer = false;
+    let sawDockSurface = false;
     let wrapped = false;
     for (let i = 0; i < tabbableCount + 5 && !wrapped; i += 1) {
       await page.keyboard.press("Tab");
@@ -193,7 +226,8 @@ test.describe("keyboard navigation and focus behavior", () => {
         const style = getComputedStyle(indicator);
         const rect = el.getBoundingClientRect();
         return {
-          isComposer: el.tagName === "TEXTAREA",
+          isDockSurface: el.closest(".kn-dock-overlay") !== null,
+          isHiddenPane: el.closest(".kn-dock-pane") !== null,
           outline: style.outlineStyle,
           outlineWidth: style.outlineWidth,
           visible: getComputedStyle(el).visibility === "visible" && rect.width > 0 && rect.height > 0,
@@ -202,19 +236,21 @@ test.describe("keyboard navigation and focus behavior", () => {
         };
       });
       // Focus reaching the document body means the tab order wrapped past
-      // the last in-page control (the composer): the traversal is complete.
+      // the last in-page control: the traversal is complete.
       if (stop === null) { wrapped = true; break; }
-      if (stop.isComposer) sawComposer = true;
+      if (stop.isDockSurface) sawDockSurface = true;
+      // The collapsed pane must never donate a tab stop.
+      expect(stop!.isHiddenPane, "tab stop " + i).toBe(false);
       expect(stop!.visible, "tab stop " + i).toBe(true);
       expect(stop!.top).toBeGreaterThanOrEqual(0);
       expect(stop!.bottom).toBeLessThanOrEqual(844.5);
       expect(["solid", "auto"]).toContain(stop!.outline);
       expect(parseFloat(stop!.outlineWidth)).toBeGreaterThan(0);
     }
-    // The full order was walked (wrapped past the last control) and the
-    // composer — the chat's principal control — was reachable by keyboard.
+    // The full order was walked and the dock surface (entry strip / FAB) —
+    // the chat's principal phone control — was reachable by keyboard.
     expect(wrapped).toBe(true);
-    expect(sawComposer).toBe(true);
+    expect(sawDockSurface).toBe(true);
   });
 
   test("E2E-CONSOLE-175-007: phone-width traversal across a routed screen keeps focus visible and outside hidden chat", async ({ page }) => {
@@ -306,9 +342,17 @@ test.describe("zoom and responsive widths", () => {
       test(`E2E-CONSOLE-175-010: ${theme} ${width}px chat and catalog reflow without document overflow`, async ({ page }) => {
         await stubWorkflows(page, [contractRecord()]);
         await page.setViewportSize({ width, height: 844 });
-        await page.goto("/chat");
+        await page.goto("/");
+        await page.waitForLoadState("networkidle");
+        await openInvestigationPane(page);
         if (theme === "dark") await page.getByRole("button", { name: "Switch to dark theme" }).click();
-        await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
+        // ADR-014 §4: ≤699px the pane collapses to the entry strip.
+        if (width <= 699) {
+          await expect(page.locator(".kn-dock-entry").first()).toBeVisible();
+          await expect(page.locator(".kn-dock-pane")).toBeHidden();
+        } else {
+          await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
+        }
         await noDocumentOverflow(page);
         // At phone widths the secondary nav sits behind More; the catalog is
         // reached the way a user reaches it, and the route still reflows.
@@ -335,10 +379,23 @@ test.describe("zoom and responsive widths", () => {
       await page.goto("/workflows");
       await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
       await noDocumentOverflow(page);
-      await page.getByRole("link", { name: "Chat", exact: true }).click();
-      await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
+      // The retired /chat header link went with the single-chat page
+      // (ADR-014); the dock FAB is the conversation entry on every route.
+      await openInvestigationPane(page);
       await noDocumentOverflow(page);
-      await expectInsideViewport(page, page.getByRole("textbox", { name: /type your message/i }));
+      if (width <= 699) {
+        // Phone collapse: the entry strip is the reflowed chat surface.
+        await expect(page.locator(".kn-dock-entry").first()).toBeVisible();
+        await expect(page.locator(".kn-dock-pane")).toBeHidden();
+      } else {
+        const composer = page.getByRole("textbox", { name: /type your message/i });
+        await expect(composer).toBeVisible();
+        await expectInsideViewport(page, composer);
+        // Review round 2, finding 1: the pane's 260px short-viewport floor
+        // must not push the FAB above the fold — the FAB is the only
+        // new-pane affordance.
+        await expectInsideViewport(page, page.getByRole("button", { name: /new investigation/i }).first());
+      }
     }
   });
 
@@ -386,12 +443,15 @@ test.describe("zoom and responsive widths", () => {
     expect(geometry!.top).toBeLessThan(844);
     // The heading (what the operator reads first) is fully on screen.
     await expectInsideViewport(page, page.getByRole("heading", { name: "Workflows", level: 1 }));
-    // Returning to the chat keeps the focused destination on screen too.
-    await page.getByRole("link", { name: "Chat", exact: true }).click();
-    await expect(route).toBeFocused();
-    const chatGeometry = await focusedGeometry();
-    expect(chatGeometry!.top).toBeGreaterThanOrEqual(0);
-    expect(chatGeometry!.top).toBeLessThan(844);
+    // Opening a pane from the dock FAB (the retired Chat link's successor)
+    // keeps the focused destination on screen too: at 390px the pane
+    // collapses, the console keeps focus, and nothing hides behind chrome.
+    await openInvestigationPane(page);
+    await expect(page.locator(".kn-dock-entry").first()).toBeVisible();
+    await expect(page.locator(".kn-dock-pane")).toBeHidden();
+    const dockGeometry = await focusedGeometry();
+    expect(dockGeometry!.top).toBeGreaterThanOrEqual(0);
+    expect(dockGeometry!.top).toBeLessThan(844);
   });
 
   for (const theme of ["light", "dark"] as const) {
@@ -429,19 +489,27 @@ test.describe("zoom and responsive widths", () => {
 });
 
 test.describe("virtual keyboard at phone widths", () => {
-  test("E2E-CONSOLE-175-020: the composer stays fully visible with half the viewport covered", async ({ page }) => {
+  test("E2E-CONSOLE-175-020: the reachable phone surface (entry strip + FAB) stays fully visible with half the viewport covered", async ({ page }) => {
     // A soft keyboard covers roughly half a phone viewport; the geometry the
     // app must keep is the composer inside the remaining visual space.
     await page.setViewportSize({ width: 390, height: 375 });
-    await page.goto("/chat");
-    const composer = page.getByRole("textbox", { name: /type your message/i });
-    await expect(composer).toBeVisible();
-    await composer.click();
-    await expect(composer).toBeFocused();
-    await expectInsideViewport(page, composer);
-    // Typing still works: the focused composer accepts input.
-    await composer.fill("qualification prompt");
-    await expect(composer).toHaveValue("qualification prompt");
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+    // ADR-014 §4 v1: at 390x375 the pane is collapsed — the reachable
+    // phone surface is the dock entry strip and the FAB, both of which must
+    // stay fully visible with half the viewport covered. The composer-
+    // under-virtual-keyboard cell is deferred to the v2 phone pane work.
+    const entry = page.locator(".kn-dock-entry").first();
+    await expect(entry).toBeVisible();
+    await expect(page.locator(".kn-dock-pane")).toBeHidden();
+    const fab = page.getByRole("button", { name: /new investigation/i }).first();
+    await expectInsideViewport(page, entry);
+    await expectInsideViewport(page, fab);
+    // The reachable surface stays operable: the entry activates the pane
+    // (which stays hidden at this width) and focus never falls behind chrome.
+    await entry.click();
+    await expect(page.locator(".kn-dock-pane")).toBeHidden();
   });
 
   test("E2E-CONSOLE-175-021: focusing a below-the-fold control scrolls it into view", async ({ page }) => {
@@ -486,7 +554,7 @@ test.describe("contrast and color-vision across paired themes", () => {
         .analyze();
       const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
       expect(serious).toEqual([]);
-      await page.getByRole("link", { name: "Chat", exact: true }).click();
+      await openInvestigationPane(page);
       // Measure the welcome state itself before the seeded conversation
       // replaces it, so both operator-facing presentations are gated. The
       // heading check makes the pass meaningful: without it an empty chat

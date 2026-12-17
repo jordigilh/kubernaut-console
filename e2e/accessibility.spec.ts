@@ -1,6 +1,29 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+/**
+ * #358 (ADR-014): the /chat route is retired — the investigation dock is
+ * the console's chat surface on every screen. Opens a fresh pane from the
+ * FAB so composer-level assertions keep their meaning.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  await page.getByRole("button", { name: /start investigation/i }).click();
+  // ADR-014 §4 + CodeRabbit #360 finding 1: at viewport widths of 699px or
+  // less the pane collapses (display:none) — the ENTRY STRIP is the visible
+  // surface. Wait for whichever the viewport shows, never a hidden composer.
+  await page.locator(".kn-dock-entry, textarea").first().waitFor({ state: "visible" });
+  // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
+  // animation mid-flight composites translucent text against the backdrop
+  // and reports phantom contrast failures (the retired /chat page had
+  // finished animating before axe ran). Wait for mount animations to finish.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+  // The popover's Start button unmounts on click; Chromium continues
+  // sequential tab navigation from that removed position (next Tab lands on
+  // the FAB, then wraps to <body> and stalls). Reset focus so any traversal
+  // that follows starts from the document's first tabbable.
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+}
 test.describe("Accessibility (WCAG 2.1 AA)", () => {
   // console#48 / console#168: see e2e/standalone.spec.ts for why the access
   // check and public backend-lifecycle contract must be stubbed at the
@@ -75,8 +98,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   test("welcome state has no critical accessibility violations", async ({
     page,
   }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const results = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
@@ -99,8 +123,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("chat input has accessible label", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const textarea = page.locator("textarea").first();
     const ariaLabel = await textarea.getAttribute("aria-label");
@@ -110,8 +135,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("send button has accessible name", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     // Fill input to make send button appear
     const textarea = page.locator("textarea").first();
@@ -125,8 +151,9 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("color contrast meets AA standards", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
     const results = await new AxeBuilder({ page })
       .withRules(["color-contrast"])
@@ -139,15 +166,32 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
   });
 
   test("keyboard navigation works for message input", async ({ page }) => {
-    await page.goto("/chat");
+    await page.goto("/");
     await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
 
+    // Round 16 R16-1 (CodeRabbit): the helper ends with blur(), so focus
+    // sits on <body> and Chromium's sequential navigation from there is not
+    // a stable contract. Start from the composer and ASSERT THE EXPECTED
+    // FOCUS TARGETS DIRECTLY (the bot's requested mechanism): from the
+    // composer, forward tabbable order is the resize handle, then the FAB.
+    // The custom expect messages carry document.activeElement so a CI
+    // failure names exactly where focus went.
+    const composer = page.locator("textarea[aria-label='Type your message']");
+    await expect(composer).toBeVisible();
+    await composer.focus();
+    await expect(composer).toBeFocused();
+    const active = () =>
+      page.evaluate(() => {
+        const el = document.activeElement;
+        return el && el !== document.body
+          ? `${el.tagName}.${String(el.className).slice(0, 60)}`
+          : el === document.body ? "body" : "none";
+      });
     await page.keyboard.press("Tab");
+    await expect(page.locator(".kn-dock-resize"), `after Tab 1 activeElement=${await active()}`).toBeFocused();
     await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
-
-    const focused = page.locator(":focus");
-    await expect(focused).toBeVisible();
+    await expect(page.locator(".kn-dock-fab"), `after Tab 2 activeElement=${await active()}`).toBeFocused();
   });
 
   // #113: the routed Workflows catalog reads the #2751 contract through the

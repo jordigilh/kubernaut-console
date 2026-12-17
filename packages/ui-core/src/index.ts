@@ -21,17 +21,16 @@ export { BackendContractUnavailableError, CONSOLE_CONTRACT_PATH, isValidBackendI
 // #294 (ADR-011): the public `ChatContainer` standalone entry point was
 // removed with the deprecated standalone chat path; the conversation surface
 // is the shared owner/presenter pair mounted by KubernautChat.
-// #238: the conversation-surface seam (context, phases, gate contract, predicates, boundary, bridge).
+// #238 + #358 (fresh-eyes round 5): the conversation-surface seam (context,
+// phases, gate contract, boundary). The presenter-swap predicates and the
+// bridge went with the retired single-chat page (ADR-014).
 export {
   ChatSurface,
   ChatSurfaceContext,
   ChatOwnerBoundary,
-  ChatOwnerSurfaceBridge,
   bindingQualifiesRoute,
   matchesLiveConversation,
-  slotSuppressesPresenter,
   useChatSurface,
-  workspacePresentsConversation,
 } from "./components/chat-surface";
 export type {
   ChatConversationIdentity,
@@ -40,6 +39,7 @@ export type {
   QualifiedConversationBinding,
   WorkspaceConversationHost,
 } from "./components/chat-surface";
+export { InvestigationDockProvider, useInvestigationDock } from "./components/InvestigationDock";
 export { ErrorBoundary } from "./components/ErrorBoundary";
 export { AgentBubble } from "./components/AgentBubble";
 export { UserBubble } from "./components/UserBubble";

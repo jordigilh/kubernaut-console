@@ -29,7 +29,6 @@
 // rejects it, the fallback swaps to NotLiveReadyScreen.
 
 import { Fragment, useEffect, useRef, useState } from "react";
-import { ErrorBoundary } from "../components/ErrorBoundary";
 import { ReadStatePanel, type ConsoleReadState } from "./foundation";
 import { screenHeadings } from "./screen-content";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
@@ -38,12 +37,11 @@ import { FixtureInvestigations } from "./fixture-investigations";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   bindingQualifiesRoute,
-  matchesLiveConversation,
   useChatSurface,
-  workspacePresentsConversation,
   type QualifiedConversationBinding,
   type WorkspaceConversationHost,
 } from "../components/chat-surface";
+import { useInvestigationDock } from "../components/InvestigationDock";
 import {
   INVESTIGATIONS_UPSTREAM_ISSUE,
   validCaseReference,
@@ -605,42 +603,37 @@ function WorkspaceConversationArea({ caseId, verified, conversation }: {
   conversation?: WorkspaceConversationHost;
 }) {
   const surface = useChatSurface();
+  const dock = useInvestigationDock();
   const binding: QualifiedConversationBinding | undefined = conversation?.resolveBinding(caseId);
-  const presents = workspacePresentsConversation({ rrId: caseId, verified, surface, binding });
-  // Distinct honest line for the cross-case hole: a qualified binding for
-  // THIS case, but the retained transcript carries content from another
-  // live case (a mixed A-then-B history or a conversation live on another
-  // case) — never another case's transcript under this case's chrome.
-  const boundElsewhere = !presents
-    && bindingQualifiesRoute(binding, caseId)
-    && surface !== null
-    && surface.conversation !== undefined
-    && surface.conversation.rrIds.some((rrId) => rrId !== caseId);
+  // #358 (ADR-014 §5): the workspace no longer mounts an inline presenter —
+  // the dock owns the single presenter. A qualified, server-verified
+  // relationship opens a NEW conversation pane for this case; every other
+  // combination fails closed to an honest line. The binding gate still
+  // applies: no fabricated relationship, no cross-case pane.
+  const canOpenInDock = verified && bindingQualifiesRoute(binding, caseId);
   return (
     <>
-      {presents && surface?.Presenter ? (
-        <div className="kn-inv-workspace-conversation" data-conversation-live="true">
-          {/* ErrB2, region side (implementation-review loop 2 MAJOR-1): a
-           * presenter crash takes down the conversation panel — NEVER the
-           * whole console through the renderer chain; the slot path gets the
-           * same boundary in ConsoleApp. */}
-          <ErrorBoundary>
-            <surface.Presenter />
-          </ErrorBoundary>
+      {canOpenInDock && dock ? (
+        <div className="kn-inv-workspace-conversation">
+          <p className="kn-inv-not-supplied">
+            The workspace conversation opens as a new investigation pane for this case.
+          </p>
+          <button
+            type="button"
+            className="kn-inv-open-in-dock"
+            onClick={() => { void dock.openNewPane(`Investigate case ${caseId}`); }}
+          >
+            Open investigation in dock
+          </button>
         </div>
-      ) : boundElsewhere ? (
-        <p role="note" className="kn-inv-not-supplied">
-          The workspace conversation is bound to a different case than this workspace. No conversation is
-          presented here; open the Chat destination to continue the active conversation or start a new one.
-        </p>
       ) : (
         <p role="note" className="kn-inv-not-supplied">
           The interactive conversation surface is not live-ready in this workspace (source-parity gates G1–G5 open;
           the scoped chat-owner contract is tracked in #168/#184). No second conversation is created here; the
-          canonical conversation remains the mounted chat, and the dock layout is a separate decision.
+          dock remains the console&apos;s single conversation surface.
         </p>
       )}
-      {!presents && (
+      {!canOpenInDock && (
         <p className="kn-inv-not-supplied">Chat and workflow actions inside the workspace are not supplied by a qualified surface; no actions render.</p>
       )}
     </>
