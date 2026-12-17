@@ -1,7 +1,7 @@
 {
   "scope": "Static public design reference; not runtime acceptance",
   "files": {
-    "README.md": "50abd084261d3eea82e093b97c8422c87b0bedc3085c3e549b4428024b130635",
+    "README.md": "8178c8add36eeccc759686f0611f6baa94d3c412badf65f0d528fab1a7d8a9aa",
     "activity-fixes.css": "71b7bc144316c9a1eceb3ea9e4edc02bd39b3aa28bb37ff86290bad809447304",
     "activity-return.js": "28a3519a09ecf75f119b9724a88b21dd0f1b2a1433823661d0ae46688bc9fae6",
     "approval-review-context.js": "312dfc245e23da7294b2679ca6b957c52b29809ca86d9cf178d2d176ccb8f142",
@@ -25,6 +25,7 @@
     "investigation-dock.html": "a6f8e1e0d923bb2e20e1f8b52679c8f734a196f68db40610561aeb7cc822e262",
     "investigation-dock.js": "aa257b22299c704ea4da54db3b826222c9dfc27316c8cc58cfcc76992d0351d2",
     "investigation-findings-fixture.js": "e8df1f624301dd38f6c34af62f8d9f572c1a4ab93cd8ce15647de6a29bf1eee9",
+    "investigation-panel-popover-rev1.html": "00a33cc8b1f787a1e028b1b3f9870730f6ca8d6662191c762b379f699c8d9b50",
     "investigation-summary.css": "b58fc860aa4ffafef6a129b13e07dd9586da0f4c20d6af07fb1fc0b4bf0bb41c",
     "investigation-summary.js": "6e37581b7fdffcb4719a71429f87a2866f6ce973270b72287736f3b64aac5d78",
     "investigation-workspace.css": "7dc8311687df4f38efb878e04fcda75e566d946ba09c4b4245f50afb23fd8452",
