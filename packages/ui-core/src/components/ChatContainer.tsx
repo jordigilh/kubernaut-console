@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
@@ -9,26 +9,30 @@ import { DEFAULT_SHOW_RAW_THINKING } from "../lib/preferences";
 import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
 import {
   addChatHistoryFence,
-  clearChatHistoryTombstone,
   createChatHistoryStore,
   deriveChatHistoryKeys,
+  deriveChatHistoryScopeKeys,
+  discoverMostRecentDrawer,
   sweepExpiredChatHistory,
   sweepScopedChatHistory,
   sweepStalePartitions,
   type ChatHistoryKeys,
+  type ChatHistoryScope,
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
 import { isInvestigationEngaged } from "../lib/query-intent";
 import { createAbandonmentCancelSender, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
 import { findApprovalMessageIndex } from "../lib/approval-dedup";
 import { maxChatPhase } from "../lib/phase-rank";
+import { generateConversationId } from "../lib/investigation-pane-registry";
 import { buildDeferredContext } from "../lib/context-builder";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { shouldAnchorToNewRca, userScrolledUpAfterSubmit } from "../lib/chat-scroll";
 import { formatUserIdentity } from "../lib/user-identity";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
-import type { ChatConversationIdentity } from "./chat-surface";import { UserBubble } from "./UserBubble";
+import type { ChatConversationIdentity } from "./chat-surface";
+import { UserBubble } from "./UserBubble";
 import { AgentBubble } from "./AgentBubble";
 import { InvestigationContext } from "./InvestigationContext";
 import { PhaseIndicator } from "./PhaseIndicator";
@@ -40,14 +44,32 @@ const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Blocked: "failed", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
 };
 
-/** #167: what the scoped owner needs from the resolved history preparation. */
-interface ChatOwnerHistory {
+/** #167 + ADR-014: what a pane owner needs from the resolved history preparation. */
+export interface ChatOwnerHistory {
   /** Absent in the degraded case (derivation/sweep failure): the owner is
    * page-memory-only but sign-out cleanup still runs (mode "all" needs no
    * keys). */
   store?: ReturnType<typeof createChatHistoryStore>;
   restored: RestoredChatHistory | null;
   keys?: ChatHistoryKeys;
+  /**
+   * ADR-014 §2: the conversation id the prepared drawer was keyed for.
+   * Always present when keys are (discovered or fresh); the session seeds
+   * from it so saves address the same drawer.
+   */
+  conversationId?: string;
+  /**
+   * #358: the dock FAB's composer prompt seeds a NEW pane's draft. Used
+   * only when there is no restored draft (a restored conversation always
+   * wins); never sets the restored-read-only flag.
+   */
+  seedDraft?: string;
+  /**
+   * #358 (ADR-014 §2): the verified scope, so "New conversation" can derive
+   * the successor conversation's drawer keys (retargetKeys). Absent for
+   * page-memory owners.
+   */
+  scope?: ChatHistoryScope;
   /** One-time notice: persistence degraded to page-memory (denial/quota). */
   degraded: boolean;
   /** Sign-out sweep (identity loss in this tab; BroadcastChannel never delivers to self). */
@@ -76,19 +98,47 @@ export const APPROVAL_RESYNC_INTERVAL_MS = 30_000;
 export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
 
 function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
-  const draftRef = useRef(history?.restored?.draft ?? "");
+  const draftRef = useRef(history?.restored?.draft ?? history?.seedDraft ?? "");
   const getDraft = useCallback(() => draftRef.current, []);
+  // CodeRabbit #360 round 3 (fresh-eyes gap 1A): a FAILED drawer rotation
+  // (digest failure) turns persistence off — the owner surfaces it through
+  // the same historyDegraded banner as a storage denial, never silently.
+  const [rekeyDegraded, setRekeyDegraded] = useState(false);
+  const onRekeyDegraded = useCallback(() => setRekeyDegraded(true), []);
+  const [peerKept, setPeerKept] = useState(false);
+  const onPeerKept = useCallback(() => setPeerKept(true), []);
+  const onPeerKeptReset = useCallback(() => setPeerKept(false), []);
   const integration = useMemo(
-    () => (history?.store ? { store: history.store, restored: history.restored, getDraft } : undefined),
-    [history, getDraft],
+    () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
+    [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
   // D10: only rrIds observed on the live stream may drive status, approval
   // fetch and the session-reset effect; restored rrIds are presentation-only.
   const effectiveRrId = investigationEngaged && isLiveRrId(rrId) ? rrId : undefined;
+  // CodeRabbit #360 round 6 (r4939583120): post-round-5, a terminal reset no
+  // longer advances the conversation generation, so an investigation-scoped
+  // response that was pending across the rotation can arrive AFTER a newer
+  // investigation started. Fence every rr-scoped async response to the rrId
+  // it was dispatched for: the retiring conversation (still mounted until
+  // the next send) accepts its own late responses; a newer investigation
+  // never sees them — a late Cancel for A must not abort B's stream. (The
+  // approval DECISION paths stay RAR-scoped by design: the operator's
+  // decision belongs to its RAR and must record server-side regardless.)
+  const effectiveRrIdRef = useRef(effectiveRrId);
+  // Round 15 M3 (review 6374708954): a LAYOUT effect — the ref must hold the
+  // COMMITTED rr before any pending continuation (a status-driven approval
+  // fetch for the previous RR resolving in the one-render gap) runs its
+  // guard; a passive effect left the ref one commit behind. Same-RR
+  // watchdog retries still pass.
+  useLayoutEffect(() => { effectiveRrIdRef.current = effectiveRrId; });
+  const isSameInvestigation = useCallback(
+    (dispatchedRrId: string | undefined) => effectiveRrIdRef.current === dispatchedRrId,
+    [],
+  );
   const { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase, neverConnectedNotFound, resync } = useRRStatus(effectiveRrId);
   const lastAgentPhase = messages.findLast(m => m.role === "agent" && m.phase)?.phase;
   const chatPhase = currentPhase ?? lastAgentPhase;
@@ -148,6 +198,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // server-side error.
     || (isTerminal && (statusPhase === undefined || statusConnection === "not_found"));
   const workflowActionTaken = workflowResolved || (hasWorkflowOptions && backendActedPastDecision);
+  // CodeRabbit #360 round 9 (r4948673722): the in-flight workflow selection,
+  // OWNED here (owners stay mounted across minimize→restore; the presenter
+  // does not). Scoped to the rrId; drives WorkflowCards' actionTaken so a
+  // remounted card initializes Execute DISABLED while a selection runs.
+  const [pendingWorkflowSelection, setPendingWorkflowSelection] = useState<string | null>(null);
   // #295: the rr-watchdog's interactive-shape gate. The autonomous
   // kubernaut_remediate path produces no decision message at all —
   // selection happens without a pause — while every interactive mode
@@ -240,7 +295,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const mcpOptions: McpClientOptions = useMemo(() => ({ client: mcpClient ?? undefined }), [mcpClient]);
   // #167: the draft is owner-layer state seeded from a validated restore.
   // The ref is the pagehide-flush source of truth (never a stale closure).
-  const [input, setInputState] = useState(() => history?.restored?.draft ?? "");
+  const [input, setInputState] = useState(() => history?.restored?.draft ?? history?.seedDraft ?? "");
   const [restoredReadOnly, setRestoredReadOnly] = useState(() => Boolean(history?.restored));
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // #340 M-6: rr_ids that had an abandonment cancellation requested, seeded
@@ -305,6 +360,23 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [cancellingInvestigation, setCancellingInvestigation] = useState(false);
+  // R18-3 (CodeRabbit 4956070397): the RR the in-flight Cancel was
+  // dispatched for. The close gate's pending-Cancel check is scoped to
+  // this target RR — Cancel pending for A must not suppress abandonment
+  // for live B; suppression is preserved only when the RR being closed is
+  // the one with Cancel pending. (State, not a ref: the gate below reads it
+  // during render; the pagehide handler reads the gate through
+  // abandonmentGateRef, which an effect keeps current.)
+  const [cancellingInvestigationRr, setCancellingInvestigationRr] = useState<string | null>(null);
+  /**
+   * Round 15 M2 (review 6374708954): per-Cancel request token. Dispatch
+   * increments it; a clear invalidates it. A settling request releases the
+   * pending flag ONLY while it still owns the token — A's late response
+   * must not re-enable Cancel for B's in-flight request — but a stale
+   * request that still owns the flag (no newer dispatch, no clear) always
+   * can.
+   */
+  const cancelRequestTokenRef = useRef(0);
   const [investigationCancelled, setInvestigationCancelled] = useState(false);
   const [workflowResetToken, setWorkflowResetToken] = useState(0);
   // configCtx.enableRawThinking undefined => enabled (backward-compatible
@@ -332,7 +404,23 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   };
 
   const [approvalDenied, setApprovalDenied] = useState(false);
-  const approvalFetchedRef = useRef<string | null>(null);
+  // R18-4 (CodeRabbit 4956070405): owner-held in-flight approval decisions,
+  // keyed by RAR. ApprovalCard's local `submitted` latch resets on a
+  // minimize→restore presenter remount; without an owner-side guard a second
+  // (possibly OPPOSITE) kubernaut_approve could be dispatched for the same
+  // RAR. Both Approve and Decline are disabled while the owner reports the
+  // card's decision pending; entries clear on settle (success, error, and
+  // every fence return) and on a successful clearHistory. The ref is the
+  // call-time guard; the state mirror drives the disable re-render.
+  const pendingApprovalDecisionRef = useRef<Set<string>>(new Set());
+  const [pendingApprovalDecisionRars, setPendingApprovalDecisionRars] = useState<ReadonlySet<string>>(new Set());
+  // R18-2 (CodeRabbit 4956070392): per-fetch ownership of the approval-fetch
+  // latch. A retired fetch (the RR fence rejects its response, or a stale
+  // backend incarnation / transient error retires it) must release ONLY the
+  // latch entry IT set — never a newer fetch's — so a later status replay
+  // re-fetches instead of returning at a stale latch.
+  const approvalFetchedRef = useRef<{ rarName: string; token: number } | null>(null);
+  const approvalFetchTokenRef = useRef(0);
   // #295 (CodeRabbit full review): the error message the last failed
   // kubernaut_get_approval_request set, so a recovered retry clears exactly
   // that message (see the fetch effect's success path).
@@ -353,8 +441,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalFetchedRef.current = null;
       lastRarFetchErrorRef.current = null;
       approvalReviewTokensRef.current = {};
+      // R18-4: the new conversation owes no in-flight decision.
+      pendingApprovalDecisionRef.current = new Set();
+      setPendingApprovalDecisionRars(new Set());
       setApprovalDenied(false);
+      // Round 15 M2: invalidate the in-flight Cancel's token so its late
+      // settlement cannot release a newer request's pending flag.
+      cancelRequestTokenRef.current += 1;
       setCancellingInvestigation(false);
+      setCancellingInvestigationRr(null);
       setInvestigationCancelled(false);
       // #340 M-6: the new conversation gets a fresh conversation id — the
       // previous conversation's abandonment-cancelled rr_ids must not bleed
@@ -376,20 +471,36 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
 
     const rarName = (statusMetadata?.approval_request_name as string) ?? undefined;
-    if (!rarName || approvalFetchedRef.current === rarName) return;
-    approvalFetchedRef.current = rarName;
+    if (!rarName || approvalFetchedRef.current?.rarName === rarName) return;
+    // R18-2: this fetch owns its latch entry until it settles.
+    const fetchToken = ++approvalFetchTokenRef.current;
+    approvalFetchedRef.current = { rarName, token: fetchToken };
+    // A retired fetch releases only ITS OWN entry: a newer fetch (e.g. after
+    // clearConversation unlatched and a replay re-fetched) has a different
+    // token and must keep its latch.
+    const releaseOwnLatch = () => {
+      if (approvalFetchedRef.current?.token === fetchToken) approvalFetchedRef.current = null;
+    };
     const conversationGeneration = getConversationGeneration();
-
+    // (No stream-epoch fence here: this fetch is STATUS-driven — a #295
+    // watchdog replay legitimately retries it across streams; the rrId
+    // fence above is the right scope for a RAR-keyed transcript card.)
     callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions).then((res) => {
       // #295: a stale result means the backend incarnation changed mid-read —
       // the RR/RAR survive the restart and this conversation is still live,
       // so unlock the latch: the next replayed AwaitingApproval (watchdog
       // resync or a later transition) retries the fetch.
       if (isStaleMcpResult(res)) {
-        approvalFetchedRef.current = null;
+        releaseOwnLatch();
         return;
       }
-      if (!(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      // R18-2 (4956070392): the RR fence retired THIS fetch — its latch
+      // entry must go too, or a later status replay for the same RAR
+      // returns at the latch and never re-fetches the card.
+      if (!(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId)) {
+        releaseOwnLatch();
+        return;
+      }
       if (res.error) {
         // #57: a permission gap and a backend bad-request/validation error both
         // arrive as the same generic isError shape — branch on AF's stable
@@ -402,7 +513,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         } else {
           // #295: a transient backend/validation error must not latch the
           // fetch — clear so the next replayed AwaitingApproval retries it.
-          approvalFetchedRef.current = null;
+          releaseOwnLatch();
           // CodeRabbit full review: remember the message so a RECOVERED
           // fetch can clear exactly this error (a functional update keeps
           // any newer operation's error intact).
@@ -459,7 +570,31 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setCurrentPhase("decision");
       userScrolledUpRef.current = false;
     });
-  }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent]);
+  }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation]);
+
+  // R18-1 (CodeRabbit 4956070387): resolve and RETAIN the RR identity of an
+  // rrId-less decision message at the moment it associates with its turn —
+  // the message entering the transcript carrying workflowOptions (the same
+  // shape covers the empty-options escape-hatch card). The stamp happens
+  // ONCE per message id; AgentBubble's selectionPending and the owner-side
+  // action guard then read this stable identity instead of re-resolving
+  // against the live effective RR (which drifts to a newer investigation
+  // after rotation — pre-fix, clicking investigation A's old card sent A's
+  // workflow_id with rr_id: B). A message that lands while NO RR is
+  // observed stays unstamped: the owner guard refuses it (fail-closed)
+  // rather than borrowing a later investigation's identity.
+  const decisionStampedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!effectiveRrId) return;
+    let stamped = false;
+    const next = messages.map((msg) => {
+      if (msg.rrId || msg.workflowOptions === undefined || decisionStampedRef.current.has(msg.id)) return msg;
+      decisionStampedRef.current.add(msg.id);
+      stamped = true;
+      return { ...msg, rrId: effectiveRrId };
+    });
+    if (stamped) setMessages(next);
+  }, [messages, effectiveRrId, setMessages]);
 
   useEffect(() => {
     if (statusPhase && PHASE_MAP[statusPhase]) {
@@ -471,6 +606,28 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
     }
   }, [statusPhase, setCurrentPhase]);
+
+  // R18-1 (CodeRabbit 4956070387): resolve and RETAIN an RR identity for an
+  // rrId-less decision message at the moment it associates with its turn —
+  // the RR current when the decision (workflow options, including the
+  // empty-options escape-hatch shape) lands in this transcript. The stamp
+  // is one-shot per message id: it must never drift to a later investigation,
+  // so a rotation cannot re-resolve investigation A's card onto B. Messages
+  // that land before ANY RR is observed stay unstamped and keep the live
+  // effective-RR fallback in AgentBubble; the owner-side action guard then
+  // fails them closed if their identity is no longer current.
+  const decisionStampedRrRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!effectiveRrId) return;
+    let stamped = false;
+    const next = messages.map((msg) => {
+      if (msg.rrId || msg.workflowOptions === undefined || decisionStampedRrRef.current.has(msg.id)) return msg;
+      decisionStampedRrRef.current.add(msg.id);
+      stamped = true;
+      return { ...msg, rrId: effectiveRrId };
+    });
+    if (stamped) setMessages(next);
+  }, [messages, effectiveRrId, setMessages]);
 
   const sessionResetRef = useRef<Set<string>>(new Set(restoredRrIds));
   // When a restored rrId is re-referenced on the live stream, re-enable its
@@ -668,21 +825,64 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (!effectiveRrId || cancellingInvestigation || investigationCancelled) return;
 
     const conversationGeneration = getConversationGeneration();
+    // Round 6 (r4939633150): fence to the STREAM as well — a newer
+    // investigation's stream starts before its rr is live-observed, so the
+    // rrId fence alone cannot cover that window.
+    const dispatchedStreamEpoch = getStreamEpoch();
+    // Round 15 M2: this request owns the pending flag until a newer request
+    // or an explicit clear invalidates the token.
+    cancelRequestTokenRef.current += 1;
+    const cancelToken = cancelRequestTokenRef.current;
     setCancellingInvestigation(true);
+    // R18-3: remember WHICH RR this Cancel targets so the close gate can
+    // scope its suppression to that RR alone.
+    setCancellingInvestigationRr(effectiveRrId);
+    const releaseIfOwned = () => {
+      if (cancelRequestTokenRef.current === cancelToken) {
+        setCancellingInvestigation(false);
+        setCancellingInvestigationRr(null);
+      }
+    };
     const res = await callMcpTool("kubernaut_cancel", { rr_id: effectiveRrId }, mcpOptions);
-    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
-
+    if (
+      isStaleMcpResult(res) ||
+      !(lifecycle?.isCurrent() ?? true) ||
+      !isConversationCurrent(conversationGeneration) ||
+      // CodeRabbit #360 round 6 (r4939583120): fence the response to the
+      // investigation it was dispatched for — a newer investigation's
+      // stream must never be aborted by RR A's late Cancel. (Round 8: the
+      // rrId clause below only holds until B's rr is live-observed; the
+      // STREAM clause is what blocks the earlier window — after ANY new
+      // send, A's response is stale even while the rrId still matches.)
+      !isSameInvestigation(effectiveRrId) ||
+      // Round 6 (r4939633150): the stream fence — the rrId above still
+      // identifies A until B's rr event lands; the epoch blocks the abort
+      // the moment ANY new send replaced the stream the Cancel was
+      // dispatched against.
+      getStreamEpoch() !== dispatchedStreamEpoch
+    ) {
+      // Round 5 (r4938944059): the operation was retired — an explicit
+      // clear advanced the generation, the MCP session went stale, or a
+      // newer investigation took over. Release the pending latch ONLY if
+      // this request still owns it (round 15 M2: an invalidation from a
+      // clear, or a newer dispatch, means it does not), and do NOT apply
+      // the stale response to the newer conversation (pre-fix this early
+      // return stranded cancellingInvestigation and disabled Cancel for
+      // every subsequent investigation in the pane).
+      releaseIfOwned();
+      return;
+    }
     if (res.error) {
       setError(res.error.message);
-      setCancellingInvestigation(false);
+      releaseIfOwned();
       return;
     }
 
     cancelStream();
     setInvestigationCancelled(true);
     setCurrentPhase("complete");
-    setCancellingInvestigation(false);
-  }, [effectiveRrId, cancellingInvestigation, investigationCancelled, mcpOptions, setError, cancelStream, setCurrentPhase, lifecycle, getConversationGeneration, isConversationCurrent, restoredReadOnly]);
+    releaseIfOwned();
+  }, [effectiveRrId, cancellingInvestigation, investigationCancelled, mcpOptions, setError, cancelStream, setCurrentPhase, lifecycle, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
 
   // #340 (kubernaut#2370 / PR #2785): the browser-safe abandonment
   // cancellation — the third and last cancellation path (O02, M-5). It fires
@@ -706,7 +906,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     !isTerminal &&
     !workflowActionTaken &&
     !investigationCancelled &&
-    !cancellingInvestigation,
+    // R18-3 (4956070397): scope the pending-Cancel suppression to its target
+    // RR — Cancel pending for A must not disarm abandonment for a live B
+    // that took over the pane; suppression is preserved exactly when the RR
+    // being closed IS the one with Cancel pending.
+    !(cancellingInvestigation && cancellingInvestigationRr === effectiveRrId),
   );
   // The unload handler must read the LATEST gate, never a stale closure —
   // same discipline as the pagehide draft flush above. It carries the store
@@ -758,6 +962,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       window.removeEventListener("pagehide", onAbandonmentUnload);
     };
   }, [abandonmentSender]);
+  // #358 (ADR-014 §3): pane-close abandonment — the same gate, fence and
+  // M-6 record as the pagehide path, invoked by the dock when the operator
+  // closes a pane with a live investigation. Closing a pane is NOT Stop and
+  // NOT Cancel (O02/M-5); it is the operator abandoning the conversation,
+  // so the keepalive POST fires through the identical discipline.
+  const abandonActiveInvestigation = useCallback(() => {
+    const gate = abandonmentGateRef.current;
+    if (!gate.armed || !gate.rrId) return;
+    if (!(abandonmentLifecycleRef.current?.isCurrent() ?? true)) return;
+    const dispatched = abandonmentSender.send(gate.rrId);
+    if (dispatched) {
+      const recorded = abandonmentCancelledRef.current ?? [];
+      if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
+      gate.store?.recordAbandonmentCancelled(gate.rrId);
+    }
+  }, [abandonmentSender]);
   // Prewarm the bearer token while the page is alive: the unload handler
   // cannot await getToken, and the oauth2-proxy cookie path (empty token)
   // carries the request when no browser token exists. Re-prewarm on
@@ -807,17 +1027,43 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // an audit log). Removing the dead client-side logging is part of pushing
   // all auditing responsibility to AF/KA where it can actually be persisted.
   const handleExecuteWorkflow = useCallback(
-    async (workflowId: string) => {
+    async (workflowId: string, decisionRrId?: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
-      if (!effectiveRrId) {
+      // R18-1 (CodeRabbit 4956070387): the card's RETAINED RR identity —
+      // resolved when the decision associated with its turn (stamped on the
+      // message in useChat/this owner), never re-resolved from the live
+      // effective RR at click time. The pre-fix fallback drifted: clicking
+      // investigation A's card after a rotation sent A's workflow_id with
+      // rr_id: B.
+      const dispatchedRrId = decisionRrId ?? effectiveRrId;
+      if (!dispatchedRrId) {
         setError("Cannot select workflow: no active remediation request found.");
+        return;
+      }
+      if (dispatchedRrId !== effectiveRrId) {
+        // The card belongs to a previous remediation request whose RR is no
+        // longer current: fail closed instead of pairing its workflow_id
+        // with a newer investigation. A card whose OWN RR is still current
+        // stays retryable when its selection settles.
+        setError("This decision belongs to a previous remediation request that is no longer active. Start a new investigation to act on it.");
         return;
       }
       if (workflowActionTaken) {
         setError("Workflow action already taken for this remediation.");
         return;
       }
+      // CodeRabbit #360 round 9 (r4948673722): the in-flight selection guard
+      // lives in the OWNER — WorkflowCards' local latch resets on a
+      // minimize→restore presenter remount, which must not re-enable
+      // Execute mid-flight. Scoped to the RR (a hung request for one RR
+      // never blocks another); cleared in the finally ONLY when it still
+      // matches the dispatch rrId.
+      if (pendingWorkflowSelection === dispatchedRrId) return;
       const conversationGeneration = getConversationGeneration();
+      // Round 6 (r4939633150): the stream-epoch fence (see handleCancelInvestigation).
+      const dispatchedStreamEpoch = getStreamEpoch();
+      setPendingWorkflowSelection(dispatchedRrId);
+      try {
       // Select directly from the presented decision when one exists. The
       // model's kubernaut_discover_workflows turn can be skipped entirely
       // when the session enters presentation recovery (the checkpoint tool
@@ -834,25 +1080,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       const discoveryRequired = (message: string) =>
         /discovery_required|discover_workflows must be called|invalid_workflow|not found in discovery results/.test(message);
       let res = await callMcpTool("kubernaut_select_workflow", {
-        rr_id: effectiveRrId,
+        rr_id: dispatchedRrId,
         workflow_id: workflowId,
       }, mcpOptions);
-      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      // Round 6 (r4939583120): the rrId fence — a late response for this
+      // investigation must not mutate a newer one (see isSameInvestigation).
+      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(dispatchedRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
       if (res.error && discoveryRequired(res.error.message)) {
         // The session had no usable discovery result (presentation
         // recovery): refresh discovery once and retry the select.
-        const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: rrId }, mcpOptions);
-        if (isStaleMcpResult(discovery) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+        const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: dispatchedRrId }, mcpOptions);
+        if (isStaleMcpResult(discovery) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(dispatchedRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
         if (discovery.error) {
           setError(discovery.error.message);
           setWorkflowResetToken((token) => token + 1);
           return;
         }
         res = await callMcpTool("kubernaut_select_workflow", {
-          rr_id: effectiveRrId,
+          rr_id: dispatchedRrId,
           workflow_id: workflowId,
         }, mcpOptions);
-        if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+        if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(dispatchedRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
       }
       if (res.error) {
         setError(res.error.message);
@@ -871,8 +1119,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         const mapped = PHASE_MAP[resBody.phase];
         setCurrentPhase((prev) => maxChatPhase(prev, mapped) ?? mapped);
       }
+      } finally {
+        // Round 9 (r4948673722): every exit — success, error paths, the
+        // three fence returns, and the discovery-retry branch — clears the
+        // pending selection ONLY when it still matches this dispatch (a
+        // newer RR's pending state must survive a stale completion's
+        // finally).
+        setPendingWorkflowSelection((current) => (current === dispatchedRrId ? null : current));
+      }
     },
-    [effectiveRrId, workflowActionTaken, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly],
+    [effectiveRrId, pendingWorkflowSelection, workflowActionTaken, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly],
   );
 
   // kubernaut#2760: re-read the approval request so a fresh review_token is
@@ -883,7 +1139,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // nothing was recorded and the only way forward is a fresh read.
   // Returns true only when the re-read succeeded and supplied a binding.
   const refreshApprovalBinding = useCallback(
-    async (rarName: string, conversationGeneration: number): Promise<boolean> => {
+    async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<boolean> => {
       let res: Awaited<ReturnType<typeof callMcpTool>>;
       try {
         res = await callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions);
@@ -891,7 +1147,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // Transport failure: no binding was obtained.
         return false;
       }
+      // Round 15 M1 (review 6374708954): the caller's CAPTURED fence
+      // (lifecycle, conversation, RR, stream epoch) gates the card and
+      // token-cache mutations BELOW — a newer investigation starting while
+      // the refresh was pending must not receive this refresh's writes.
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return false;
+      if (fence && !fence()) return false;
       if (res.error) return false;
       const approvalData = toApprovalRequest(parseApprovalToolResult(res.result), rarName);
       if (!approvalData.reviewToken) return false;
@@ -912,10 +1173,25 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // reviewer saw. Without one there is nothing honest to send, so no
   // kubernaut_approve call is dispatched; a definitive reviewed-content denial
   // is never retried with the same (stale) token either — both paths re-read.
-  const submitApprovalDecision = useCallback(
+  // (R18-4, 4956070405): this is the bare DISPATCH — the pending-by-RAR
+  // guard and settle-clearing live in the submitApprovalDecision wrapper
+  // below, so every exit path (fence returns included) releases its entry.
+  const dispatchApprovalDecision = useCallback(
     async (rarName: string, decision: "Approved" | "Rejected", reason: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
       const conversationGeneration = getConversationGeneration();
+      // Recovered CodeRabbit finding (round 8): the decision DISPATCH is
+      // RAR-scoped and records server-side regardless of rotation — but the
+      // LOCAL response handling mutates the live conversation (setError
+      // banners, handleDecline's phase flip). Fence those to the
+      // investigation the decision was made in: once a newer investigation
+      // took over (rrId or stream epoch changed), suppress the local
+      // feedback (return undefined; both callers skip their mutations) —
+      // the decision itself was already recorded.
+      const dispatchedRrId = effectiveRrId;
+      const dispatchedStreamEpoch = getStreamEpoch();
+      const stillSameInvestigation = () =>
+        isSameInvestigation(dispatchedRrId) && getStreamEpoch() === dispatchedStreamEpoch;
       // The token of the read the reviewer saw: cached when the status-path
       // fetch or a binding refresh rendered the card, or carried on the card
       // itself when the chat artifact supplied it. Never derived here.
@@ -923,7 +1199,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (cardToken) approvalReviewTokensRef.current[rarName] = cardToken;
       const reviewToken = approvalReviewTokensRef.current[rarName];
       if (!reviewToken?.trim()) {
-        const refreshed = await refreshApprovalBinding(rarName, conversationGeneration);
+        const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
+        if (!stillSameInvestigation()) return;
         setError(refreshed
           ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
           : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
@@ -938,13 +1215,19 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         review_token: reviewToken,
       }, mcpOptions);
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      if (!stillSameInvestigation()) return;
       if (res.error) {
         if (isReviewBindingDenial(res.error.message)) {
           // Definitive denial (kubernaut#2760): nothing was recorded. Drop the
           // stale binding and re-read so the next decision binds to the
           // current reviewed content, instead of dead-ending on the raw error.
           delete approvalReviewTokensRef.current[rarName];
-          const refreshed = await refreshApprovalBinding(rarName, conversationGeneration);
+          const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
+          // Round 15 M1 (review 6374708954): the post-refresh fence — a
+          // newer investigation that started during the re-read must not
+          // receive A's "No decision was recorded" banner (the missing-token
+          // branch already re-checks; this branch did not).
+          if (!stillSameInvestigation()) return;
           setError(refreshed
             ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
             : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
@@ -955,7 +1238,32 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       return res;
     },
-    [setError, getConversationGeneration, refreshApprovalBinding, mcpOptions, lifecycle, isConversationCurrent, restoredReadOnly, messages],
+    [setError, getConversationGeneration, getStreamEpoch, refreshApprovalBinding, mcpOptions, lifecycle, isConversationCurrent, isSameInvestigation, restoredReadOnly, messages, effectiveRrId],
+  );
+
+  // R18-4 (CodeRabbit 4956070405): the owner-side in-flight guard for
+  // approval decisions, held by RAR. ApprovalCard's local `submitted`
+  // latch resets on a minimize→restore presenter remount — the OWNER stays
+  // mounted, so IT owns the pending set. A second dispatch for the same
+  // RAR (duplicate click, or the opposite decision after a remount) is
+  // rejected here; the entry clears on EVERY settle path (success, error,
+  // and the fences inside dispatchApprovalDecision) via the finally, and
+  // a successful clearHistory resets the set. The pendingApprovalDecision
+  // prop disables both Approve and Decline while an entry exists.
+  const submitApprovalDecision = useCallback(
+    async (rarName: string, decision: "Approved" | "Rejected", reason: string) => {
+      if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
+      if (pendingApprovalDecisionRef.current.has(rarName)) return;
+      pendingApprovalDecisionRef.current.add(rarName);
+      setPendingApprovalDecisionRars(new Set(pendingApprovalDecisionRef.current));
+      try {
+        return await dispatchApprovalDecision(rarName, decision, reason);
+      } finally {
+        pendingApprovalDecisionRef.current.delete(rarName);
+        setPendingApprovalDecisionRars(new Set(pendingApprovalDecisionRef.current));
+      }
+    },
+    [dispatchApprovalDecision, setError, restoredReadOnly],
   );
 
   const handleApprove = useCallback(
@@ -999,11 +1307,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         return;
       }
       const conversationGeneration = getConversationGeneration();
+      // Round 6 (r4939633150): the stream-epoch fence (see handleCancelInvestigation).
+      const dispatchedStreamEpoch = getStreamEpoch();
       const res = await callMcpTool("kubernaut_complete_no_action", {
         rr_id: effectiveRrId,
         reason: "Dismissed by operator: no action needed",
       }, mcpOptions);
-      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+      // Round 6 (r4939583120): the rrId fence (see isSameInvestigation).
+      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
       if (res.error) {
         setError(res.error.message);
         return;
@@ -1017,7 +1328,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }]);
       setCurrentPhase("complete");
     },
-    [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly],
+    [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly],
   );
 
   const handleEscalate = useCallback(async (reason: string) => {
@@ -1033,12 +1344,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       return;
     }
     const conversationGeneration = getConversationGeneration();
+    // Round 6 (r4939633150): the stream-epoch fence (see handleCancelInvestigation).
+    const dispatchedStreamEpoch = getStreamEpoch();
     const res = await callMcpTool("kubernaut_complete_no_action", {
       rr_id: effectiveRrId,
       reason: "Escalated by operator",
       escalation_reason: reason,
     }, mcpOptions);
-    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
+    // Round 6 (r4939583120): the rrId fence (see isSameInvestigation).
+    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
     if (res.error) {
       setError(res.error.message);
       return;
@@ -1051,12 +1365,21 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       timestamp: Date.now(),
     }]);
     setCurrentPhase("complete");
-  }, [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, isConversationCurrent, restoredReadOnly]);
+  }, [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
 
   const handleClearHistory = useCallback(() => {
     if (messages.length === 0) {
       try {
-        if (clearConversation() !== false) setError(null);
+        // clearHistory sets its own failure messages (denied snapshot
+        // removal, fresh-context allocation); success clears them.
+        if (clearConversation() !== false) {
+          setError(null);
+          // Round 16 R16-9 (CodeRabbit): a SUCCESSFUL explicit clear starts
+          // a fresh conversation — the restored marker must not survive it
+          // (the empty conversation is not restored). The live-RR guard
+          // (sessionResetRef) keeps restored rrIds inert until re-observed.
+          setRestoredReadOnly(false);
+        }
       } catch {
         // #294: the only throwable here is the #167 scoped-history sweep;
         // the legacy console-session-storage clear retired with the legacy path.
@@ -1070,7 +1393,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const confirmClear = useCallback(() => {
     setClearConfirmOpen(false);
     try {
-      if (clearConversation() !== false) setError(null);
+      if (clearConversation() !== false) {
+        setError(null);
+        // Round 16 R16-9: same reset on the confirmed clear.
+        setRestoredReadOnly(false);
+      }
     } catch {
       setError("Unable to clear conversation history from this browser. Retry clearing history.");
     }
@@ -1113,8 +1440,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: history?.degraded ?? false,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: (history?.degraded ?? false) || rekeyDegraded, peerKept,
+    pendingWorkflowSelection,
+    // R18-4: owner-held in-flight approval decisions by RAR.
+    pendingApprovalDecisionRars,
     restoredAbandonmentCancelled,
+    // #358: pane-close abandonment seam (dock close path).
+    abandonActiveInvestigation,
     // Workflow selection is impossible against the backend (terminal/lost
     // RR, or a read-only restored conversation): blocks the Execute button
     // only — the escape hatches stay on the workflowActionTaken gate so a
@@ -1123,7 +1455,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   };
 }
 
-const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(null);
+/**
+ * The owner-delivery seam (ADR-014 §1). The dock keeps N owners mounted in
+ * a pane-keyed registry; the SINGLE active pane's owner is provided here so
+ * the one mounted presenter consumes it. The context itself stays
+ * single-consumer by construction — the registry, not the context, is
+ * multi-pane aware.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- internal seam shared with InvestigationDock (same reason as useChatConversationSnapshot)
+export const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(null);
 
 /**
  * #238: the live conversation identity for the workspace presentation
@@ -1182,13 +1522,22 @@ interface PreparedHistory {
   store: ReturnType<typeof createChatHistoryStore>;
   restored: RestoredChatHistory | null;
   keys: ChatHistoryKeys;
+  /**
+   * ADR-014 §2: the conversation id this owner's drawer was keyed for —
+   * discovered (restore) or freshly generated (no restore). The session
+   * seeds from it so saves address the same drawer.
+   */
+  conversationId: string;
 }
 
 /**
- * Scoped owner: derives both storage keys eagerly before the chat owner
- * mounts (D8), runs the mount-time sweeps, hydrates the validated snapshot
- * and seeds the conversation id (D3). Without a scope (or when key
- * derivation/storage is unavailable) the owner is page-memory-only (D2).
+ * Scoped owner: derives the scope's drawer segment eagerly before the chat
+ * owner mounts (D8), runs the mount-time sweeps, discovers the most
+ * recently saved drawer of this session (ADR-014 §2 restore rule: the most
+ * recently active investigation reopens; no drawer → fresh conversation,
+ * previously-live siblings stay at rest), and hydrates the validated
+ * snapshot. Without a scope (or when key derivation/storage is unavailable)
+ * the owner is page-memory-only (D2).
  */
 export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwnerScopeProp; children: ReactNode }) {
   // undefined = derivation pending (scope present); null = page-memory owner.
@@ -1203,9 +1552,9 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
     }
     let cancelled = false;
     void (async () => {
-      const keys = await deriveChatHistoryKeys(scope);
+      const scopeKeys = await deriveChatHistoryScopeKeys(scope);
       if (cancelled) return;
-      if (!keys) {
+      if (!scopeKeys) {
         // Non-secure context / digest failure: storage-denied degradation.
         setDegraded(true);
         setPrepared(null);
@@ -1213,9 +1562,7 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
       }
       try {
         sweepExpiredChatHistory(localStorage);
-        sweepStalePartitions(localStorage, keys);
-        // Fresh verified owner activation clears this scope's own fence.
-        clearChatHistoryTombstone(localStorage, keys.snapshot);
+        sweepStalePartitions(localStorage, scopeKeys);
       } catch {
         if (!cancelled) {
           setDegraded(true);
@@ -1224,9 +1571,32 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
         return;
       }
       if (cancelled) return;
-      const store = createChatHistoryStore({ keys, onDegrade: () => { setDegraded(true); } });
+      // ADR-014 §2 dock-restore rule (discovery half): reopen the most
+      // recently saved drawer; a legacy pre-drawer key never matches the
+      // drawer segment and is treated as absent (no back-compat import).
+      const discovered = discoverMostRecentDrawer(localStorage, scopeKeys);
+      // Round 9 sibling sweep: the fallback when no drawer was discovered must
+      // not throw on a non-secure context (outside the try above) — use the
+      // graceful allocator.
+      const conversationId = discovered?.conversationId ?? generateConversationId();
+      const keys = discovered
+        ? { ...scopeKeys, snapshot: discovered.key }
+        : await deriveChatHistoryKeys(scope, conversationId);
+      if (cancelled) return;
+      if (!keys) {
+        setDegraded(true);
+        setPrepared(null);
+        return;
+      }
+      // CodeRabbit #360 round 3 (fence preservation): NO fence clear here.
+      // Discovery already skips fenced drawers and load() refuses them, so
+      // any fence present at this point was written by ANOTHER tab after
+      // discovery — clearing it would let load() resurrect a drawer that
+      // tab just discarded. The fence must survive scoped-owner activation.
+      const store = createChatHistoryStore({ keys, conversationId, onDegrade: () => { setDegraded(true); } });
       const restored = store.load();
-      setPrepared({ store, restored, keys });
+      if (cancelled) { store.close(); return; }
+      setPrepared({ store, restored, keys, conversationId });
     })();
     return () => { cancelled = true; };
   }, [scope]);
@@ -1249,13 +1619,19 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
       store: prepared?.store,
       restored: prepared?.restored ?? null,
       keys: prepared?.keys,
+      conversationId: prepared?.conversationId,
       degraded,
+      scope,
       sweepOnSignOut: () => {
         sweepScopedChatHistory(localStorage, { mode: "all" });
+        // Fresh-eyes round 5 (conscious acceptance): the fence targets the
+        // OPEN-TIME key — after a rotation the store writes the successor
+        // key. The mode-all sweep above is the primary wipe; this
+        // belt-and-braces fence covers the common un-rotated case.
         if (prepared?.keys) addChatHistoryFence(localStorage, prepared.keys.snapshot, Date.now());
       },
     }),
-    [prepared, degraded],
+    [prepared, degraded, scope],
   );
 
   if (prepared === undefined) return null;
@@ -1264,9 +1640,129 @@ export function ScopedChatOwnerProvider({ scope, children }: { scope?: ChatOwner
 }
 
 function ScopedChatOwner({ history, children }: { history: ChatOwnerHistory | undefined; children: ReactNode }) {
-  const [session] = useState(() => createPageChatSession(undefined, history?.restored ? { conversationId: history.restored.conversationId } : undefined));
+  // ADR-014 §2: the session always seeds the conversation id the drawer was
+  // keyed for — the restored id when a drawer rehydrates, the fresh uuid the
+  // provider generated when none did (previously-live siblings stay at rest).
+  // CodeRabbit #360 round 9 (r4948673699): the DEFAULT session allocator
+  // requires crypto.randomUUID with no fallback — after a terminal
+  // rotation or "New conversation" a pane on a non-secure context could
+  // never send again. Pass the dock's graceful allocator; the session's
+  // UUID_V4 validation and duplicate-ID checks stay intact.
+  const [session] = useState(() => createPageChatSession(generateConversationId, history?.conversationId ? { conversationId: history.conversationId } : undefined));
   const owner = useChatOwner(session, history);
   return <ChatOwnerContext.Provider value={owner}>{children}</ChatOwnerContext.Provider>;
+}
+
+/**
+ * #358 (ADR-014 §1): one ALWAYS-MOUNTED owner host per docked pane. The
+ * owner (useChatOwner) keeps running while minimized — status subscription,
+ * gates, pagehide abandonment, history persistence — only the presenter
+ * unmounts. When active, the owner is provided through the singleton
+ * context seam so the single mounted presenter consumes it.
+ *
+ * The reported handle is this pane's OWN projection only (pane isolation,
+ * M-8 analog): the dock's entry snippet renders from it and nothing else.
+ */
+export interface PaneOwnerHandle {
+  /** Phase-pill value from the pane's own banner state. */
+  phase: string | undefined;
+  /** The pane's transcript rrId (presentation lineage; D10 applies). */
+  rrId: string | undefined;
+  streaming: boolean;
+  /** Last agent-message text of THIS pane's transcript. */
+  lastAgentText: string | undefined;
+  /** Reload-restored panes project cached provenance (D10). */
+  restored: boolean;
+  /** #358 §3: pane-close abandonment (same gate as the pagehide path). */
+  abandon: () => void;
+}
+
+/**
+ * Round 15 A3 + Round 16 R16-10 (CodeRabbit review 6374708954): a presenter
+ * crash in ONE pane must not cross the owner boundary and take the whole
+ * dock down (sibling panes keep their controls; this pane's OWNER stays
+ * mounted — its subscriptions, pagehide/close handlers, McpClient and
+ * drawer persistence survive; the dock strip keeps the pane closable).
+ * The boundary itself stays mounted with the owner across pane switches
+ * (inactive renders NEITHER presenter nor fallback), so the failed state
+ * persists — no retry on reactivation; only closing the pane (or a full
+ * remount via key change) discards it. The fallback is static: no
+ * mid-session reset, so a crash cannot loop.
+ */
+export class PanePresenterBoundary extends Component<{ children: ReactNode; inactive?: boolean }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error, info: { componentStack?: string | null }) {
+    console.error("[PanePresenterBoundary]", error, info.componentStack);
+  }
+
+  render() {
+    // Round 16 R16-10: the failed state PERSISTS across pane switches — no
+    // retry on reactivation (the owner never remounts) — but neither the
+    // presenter nor the fallback renders while the pane is inactive.
+    if (!this.state.failed) return this.props.children;
+    if (this.props.inactive) return null;
+    return (
+      <div className="kn-chat" data-pane-surface-failed="true">
+        <header className="kn-header">
+          <img src="/logo.svg" alt="Kubernaut" style={{ height: 28, width: 28, borderRadius: 6 }} />
+          <h1 className="kn-header-title">Kubernaut Console</h1>
+        </header>
+        <div className="kn-error" role="alert">This conversation surface failed. Reload to retry.</div>
+      </div>
+    );
+  }
+}
+
+export function PaneChatOwnerHost({ paneId, history, active, onHandle, children }: {
+  paneId: string;
+  history: ChatOwnerHistory | undefined;
+  active: boolean;
+  onHandle: (paneId: string, handle: PaneOwnerHandle) => void;
+  children: ReactNode;
+}) {
+  // CodeRabbit #360 round 9 (r4948673699): the DEFAULT session allocator
+  // requires crypto.randomUUID with no fallback — after a terminal
+  // rotation or "New conversation" a pane on a non-secure context could
+  // never send again. Pass the dock's graceful allocator; the session's
+  // UUID_V4 validation and duplicate-ID checks stay intact.
+  const [session] = useState(() => createPageChatSession(generateConversationId, history?.conversationId ? { conversationId: history.conversationId } : undefined));
+  const owner = useChatOwner(session, history);
+  // Per-effect-cycle epoch (D5), same discipline as ScopedChatOwnerProvider:
+  // StrictMode's simulated cleanup closes the store; the replayed effect
+  // reopens it. Production unmount closes it.
+  const store = history?.store;
+  useEffect(() => {
+    store?.reopen();
+    return () => store?.close();
+  }, [store]);
+  const lastAgentText = owner.messages.findLast((m) => m.role === "agent")?.text;
+  const restored = owner.restoredReadOnly;
+  useEffect(() => {
+    onHandle(paneId, {
+      phase: owner.bannerPhase,
+      rrId: owner.rrId,
+      streaming: owner.isStreaming,
+      lastAgentText,
+      restored,
+      abandon: owner.abandonActiveInvestigation,
+    });
+  }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, owner.abandonActiveInvestigation, onHandle]);
+  // Round 16 R16-10 (CodeRabbit re-review): the boundary stays MOUNTED with
+  // the owner across pane switches — rendering neither the presenter nor
+  // the fallback while inactive — so a failed presenter keeps its fallback
+  // instead of being retried on every reactivation (the owner never
+  // remounts, so the boundary must not either). A healthy pane mounts its
+  // presenter when active, as before.
+  return (
+    <ChatOwnerContext.Provider value={owner}>
+      <PanePresenterBoundary inactive={!active}>{active ? children : null}</PanePresenterBoundary>
+    </ChatOwnerContext.Provider>
+  );
 }
 
 /** Presentation may unmount while its owning provider remains mounted. */
@@ -1282,8 +1778,8 @@ export function ChatPresenter() {
     showRawThinkingToggle, showRawThinking, handleToggleRawThinking, approvalDenied,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
-    handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, restoredAbandonmentCancelled, workflowSelectBlocked,
+    handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
+    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
   useLayoutEffect(() => {
@@ -1429,7 +1925,25 @@ export function ChatPresenter() {
                 recoverySignal={recoverySignal}
                 showRawThinking={showRawThinking}
                 rcaAnchorRef={msg.id === lastRcaMessageId ? rcaAnchorRef : undefined}
+                // CodeRabbit #360 round 10 (r4949584032): pending is a
+                // SEPARATE prop — it must NOT enter actionTaken (WorkflowCards
+                // latches `executed` from actionTaken, and a stale result
+                // would strand the card on "Executed"). actionTaken stays a
+                // COMPLETED-action signal; the rrId-scoped pending prop
+                // disables Execute without latching.
                 workflowActionTaken={workflowActionTaken || restoredReadOnly}
+                workflowSelectionPending={pendingWorkflowSelection}
+                // R18-4 (4956070405): the owner reports THIS card's decision
+                // in flight — both Approve and Decline disable until it
+                // settles (survives a minimize→restore presenter remount,
+                // unlike ApprovalCard's local `submitted` latch).
+                approvalDecisionPending={Boolean(msg.approvalRequest?.name) && pendingApprovalDecisionRars.has(msg.approvalRequest.name)}
+                // R18-1: the effective RR is a LAST-RESORT fallback only —
+                // rrId-less decision messages are stamped with the RR
+                // current when they associated with their turn (see the
+                // stamping effect in the owner), so an older card never
+                // re-resolves to a newer investigation.
+                effectiveRrId={effectiveRrId}
                 workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
                 workflowResetToken={workflowResetToken}
               />
@@ -1488,6 +2002,18 @@ export function ChatPresenter() {
           <div className="kn-approval-denied-card">
             <strong>History storage unavailable</strong>
             <p>This browser is not persisting conversation history. It will not survive a reload.</p>
+          </div>
+        </div>
+      )}
+      {/* Round 15 A2 (review 6374708954): a destructive op was skipped
+       * because another tab holds this conversation — the local action
+       * proceeded; the drawer was kept. Distinct from the degraded banner:
+       * storage is healthy. */}
+      {peerKept && (
+        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+          <div className="kn-approval-denied-card">
+            <strong>Kept for another tab</strong>
+            <p>This conversation is open in another tab, so it was kept in browser storage instead of being discarded here.</p>
           </div>
         </div>
       )}

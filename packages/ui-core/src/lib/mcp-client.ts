@@ -293,6 +293,29 @@ export class McpClient {
 
   dispose(): void {
     if (this.disposed) return;
+    // #358 (ADR-014 §7, review finding 6): eager AF session cleanup on pane
+    // close — a best-effort, fire-and-forget DELETE /mcp with the held
+    // Mcp-Session-Id so AF sessions are reclaimed immediately instead of
+    // leaking until SessionIdleTimeout. Only a CURRENT lifecycle sends (a
+    // sign-out/sid-rotation teardown must never issue a stale-identity
+    // request, M-7); failure is non-fatal and the idle timeout remains the
+    // backstop. No bearer token is attached: disposal cannot await
+    // getToken, and the oauth2-proxy cookie path (same-origin credentials)
+    // carries the request in bearer-less deployments.
+    const lifecycleCurrent = this.options.lifecycle?.isCurrent() ?? true;
+    const sessionId = this.mcpSessionId;
+    const baseUrl = this.options.baseUrl || "";
+    const fetchFn = this.options.fetchFn ?? fetch;
+    if (sessionId && lifecycleCurrent) {
+      try {
+        void fetchFn(`${baseUrl}/mcp`, {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "Mcp-Session-Id": sessionId },
+          keepalive: true,
+        }).catch(() => { /* best-effort; idle timeout covers */ });
+      } catch { /* best-effort; idle timeout covers */ }
+    }
     this.disposed = true;
     this.lifecycleAbort.abort();
     this.sessionInitialized = false;

@@ -1,0 +1,457 @@
+/**
+ * ChatContainer owner-fences integration tests — the four #360 round-18
+ * presenter findings carried by the #358-D split (sub-issue #371).
+ *
+ * Control objectives: FedRAMP AU-2/AU-3 (each decision/selection leaves a
+ * distinct, attributable server-side record — a duplicate or
+ * cross-investigation dispatch would corrupt that trail), AC-12 (abandonment
+ * termination must fire for the LIVE investigation, never be suppressed by a
+ * retired sibling's pending Cancel); OWASP ASVS V4.1.1 (the action a user
+ * took is the action recorded — no cross-object writes via stale identity),
+ * V5.1.1 (approval decisions are single-dispatch per RAR while in flight);
+ * WCAG 4.1.2 (disabled state of Approve/Decline must reflect the real
+ * in-flight request across presenter remounts).
+ *
+ * R18-1 (4956070387): an rrId-less decision card retains the RR identity it
+ * had when it associated with its turn; clicking a rotated card never pairs
+ * A's workflow_id with a newer investigation's rr_id.
+ * R18-2 (4956070392): a retired approval-fetch releases only its own latch
+ * entry — a status replay re-fetches instead of returning at a stale latch.
+ * R18-3 (4956070397): the close gate's pending-Cancel check is scoped to its
+ * target RR — Cancel pending for A never suppresses abandonment for live B.
+ * R18-4 (4956070405): the OWNER holds pending approval decisions by RAR —
+ * a minimize→restore remount cannot dispatch a duplicate (possibly
+ * opposite) kubernaut_approve.
+ */
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { useState } from "react";
+import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
+import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { parseApprovalToolResult } from "../lib/approval-request-dto";
+import { subscribeRRStatus } from "../lib/a2a-status-client";
+import { callMcpTool } from "../lib/mcp-client";
+import { _resetSession } from "../lib/mcp-client";
+
+vi.mock("../lib/a2a-client", () => ({
+  buildStreamRequest: vi.fn((_text: string) => ({
+    task: { message: { role: "user", parts: [{ kind: "text", text: _text }] } },
+  })),
+  streamA2A: vi.fn(),
+}));
+
+vi.mock("../lib/a2a-status-client", () => ({
+  subscribeRRStatus: vi.fn(),
+}));
+
+vi.mock("../lib/mcp-client", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("../lib/mcp-client")>();
+  return {
+    ...orig,
+    callMcpTool: vi.fn().mockResolvedValue({ error: { code: -1, message: "mock" } }),
+  };
+});
+
+const mockStreamA2A = vi.mocked(streamA2A);
+const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
+const mockCallMcpTool = vi.mocked(callMcpTool);
+const mockBuildStreamRequest = vi.mocked(buildStreamRequest);
+
+beforeAll(() => {
+  Element.prototype.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+function renderChat() {
+  return render(
+    <PageLifetimeChatOwnerProvider>
+      <ChatPresenter />
+    </PageLifetimeChatOwnerProvider>,
+  );
+}
+
+/**
+ * R18-4 needs the PRESENTER (not the owner) to remount while the owner stays
+ * mounted — the minimize→restore cycle. The host toggles the presenter
+ * subtree; PageLifetimeChatOwnerProvider keeps the owner (and its
+ * RAR-keyed pending set) alive across the toggle.
+ */
+function renderRemountableChat() {
+  let setPresenterActive: ((active: boolean) => void) | undefined;
+  function Host() {
+    const [active, setActive] = useState(true);
+    setPresenterActive = setActive;
+    return (
+      <PageLifetimeChatOwnerProvider>
+        {active ? <ChatPresenter /> : null}
+      </PageLifetimeChatOwnerProvider>
+    );
+  }
+  const utils = render(<Host />);
+  const toggle = (active: boolean) => {
+    act(() => { setPresenterActive?.(active); });
+  };
+  return { ...utils, toggle };
+}
+
+function approvalDetailPayload(reviewToken?: string) {
+  return {
+    result: parseApprovalToolResult({
+      name: "kubernaut-system/rar-fences",
+      reason: "Rollback requires approval",
+      confidence: 0.9,
+      confidenceLevel: "High",
+      requiredBy: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      ...(reviewToken ? { review_token: reviewToken } : {}),
+    }),
+  };
+}
+
+/**
+ * Emits the investigation-summary decision artifact for the given RR.
+ * `withRrId: false` produces the rrId-less decision shape (R18-1): the
+ * payload omits rr_id entirely, so the card's identity must be resolved and
+ * retained by the owner when the decision associates with its turn.
+ */
+function decisionArtifact(rrId: string | undefined, taskId: string) {
+  return {
+    kind: "artifact-update",
+    taskId,
+    contextId: `ctx-${taskId}`,
+    lastChunk: true,
+    artifact: {
+      artifactId: `a-${taskId}`,
+      parts: [{
+        kind: "data",
+        data: {
+          ...(rrId ? { rr_id: rrId } : {}),
+          signal_name: "KubePodCrashLooping",
+          summary: "Decision required.",
+          rca: {
+            severity: "critical",
+            confidence: 0.95,
+            causal_chain: ["Signal"],
+            target: "demo/app",
+            tool_calls_count: 4,
+            llm_turns: 2,
+            prompt_tokens: 100,
+            completion_tokens: 25,
+            total_tokens: 125,
+          },
+          options: [
+            {
+              workflow_id: "git-revert-v2",
+              name: "git-revert-v2",
+              description: "Reverts the most recent commit.",
+              risk: "low",
+              recommended: true,
+              parameters: {},
+            },
+          ],
+        },
+        mediaType: "application/json",
+      }],
+      metadata: { schema: "investigation_summary" },
+    },
+  };
+}
+
+describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    _resetSession();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockBuildStreamRequest.mockClear();
+    mockStreamA2A.mockReset();
+    mockSubscribeStatus.mockReset();
+    mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Control objective: AU-2/AU-3 (the server-side record reflects the action
+  // actually taken), OWASP ASVS V4.1.1 (no cross-object write via stale
+  // identity). R18-1: the pre-fix live-effective-RR fallback dispatched A's
+  // workflow_id with rr_id: B after a rotation.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-003: a rotated rrId-less decision card fails closed instead of sending A's workflow_id with rr_id: B", async () => {
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const selectCalls: Array<unknown[]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_select_workflow") {
+        selectCalls.push(rest);
+        return Promise.resolve({ result: { status: "selected" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      const rrId = `rr-fences-${streams.length}`;
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: rrId, phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      // The FIRST investigation's decision artifact carries NO rr_id: the
+      // card's RR identity must be retained from the turn it landed in.
+      opts.onEvent?.(decisionArtifact(streams.length === 1 ? undefined : rrId, `task-${streams.length}`));
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeInTheDocument());
+
+    // B takes over the pane; its rr becomes live-observed.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /execute git-revert-v2/i })).toHaveLength(2));
+
+    // Click A's OLD card (first rendered). The countdown auto-fires the
+    // selection — the owner guard must refuse the dispatch: the card's
+    // retained RR (A) is no longer current.
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: /execute git-revert-v2/i })[0]);
+      // Tick second-by-second: each countdown change re-creates the
+      // interval, so one big advance would only fire the first tick.
+      for (let i = 0; i < 11; i += 1) {
+        vi.advanceTimersByTime(1_000);
+        await Promise.resolve();
+      }
+    });
+    // Fail closed: no select_workflow left the console — pre-fix this sent
+    // { rr_id: "rr-fences-2", workflow_id: "git-revert-v2" }.
+    expect(selectCalls).toHaveLength(0);
+    await waitFor(() => {
+      expect(screen.getByText(/belongs to a previous remediation request/i)).toBeInTheDocument();
+    });
+    // No kubernaut_approve/other dispatches happened either — the error
+    // banner is the only side effect.
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_select_workflow")).toHaveLength(0);
+  });
+
+  // Control objective: AU-2/AU-3. R18-2 (4956070392): the RR fence retiring
+  // a fetch must release THAT fetch's latch entry, so a later status replay
+  // re-fetches the card instead of returning at a stale latch.
+  it("IT-CONSOLE-APPROVAL-PICKUP-009: an RR-fence-rejected fetch releases its own latch entry — a later status replay re-fetches", async () => {
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const reads: Array<unknown[]> = [];
+    let resolveFirstRead: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        reads.push(rest);
+        if (reads.length === 1) {
+          return new Promise((resolve) => { resolveFirstRead = resolve; });
+        }
+        return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-fences-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      if (rrId === "rr-fences-1") {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+      } else {
+        opts.onPhaseChange("Investigating", {});
+      }
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    // Fetch 1 dispatched under A's RR and latches.
+    await waitFor(() => expect(reads).toHaveLength(1));
+
+    // B takes over mid-fetch: A's response is now fenced out.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    await act(async () => {
+      resolveFirstRead?.(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      await Promise.resolve();
+    });
+    // R18-2: the fenced-out fetch released its own latch entry.
+
+    // A #295-style watchdog replay re-delivers AwaitingApproval for the same
+    // RAR under the LIVE conversation: the released latch must re-fetch
+    // (pre-fix this replay returned at the stale latch — exactly one read).
+    await act(async () => {
+      statusOpts!.onPhaseChange("Verifying", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(reads).toHaveLength(2));
+    // The re-fetched card renders against the live conversation.
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+  });
+
+  // Control objective: AC-12 (abandonment termination of the LIVE
+  // investigation). R18-3 (4956070397): the close gate's pending-Cancel
+  // check is scoped to its target RR — Cancel pending for A never disarms
+  // abandonment for live B.
+  it("IT-CONSOLE-340-016 [AC-12, AU-2/AU-3]: Cancel pending for A does not suppress abandonment for live B", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    let resolveCancel: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_cancel") {
+        return new Promise((resolve) => { resolveCancel = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: `rr-fences-${streams.length}`, phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /cancel investigation/i })).toBeInTheDocument());
+
+    // Cancel for A hangs mid-flight — the pane-wide flag is set.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /cancel investigation/i }));
+    });
+    await waitFor(() => expect(resolveCancel).toBeDefined());
+
+    // Suppression is preserved for the RR the Cancel targets: pagehide with
+    // A still live and A's Cancel pending does NOT dispatch abandonment.
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // B takes over the pane; its rr becomes live-observed while A's Cancel
+    // is still pending.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // R18-3: abandonment for the LIVE B must fire — pre-fix the pane-wide
+    // cancellingInvestigation flag suppressed it.
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("rr-fences-2");
+    vi.unstubAllGlobals();
+  });
+
+  // Control objective: OWASP ASVS V5.1.1 + WCAG 4.1.2. R18-4 (4956070405):
+  // the OWNER holds pending approval decisions by RAR; a minimize→restore
+  // remount resets ApprovalCard's local `submitted` latch but must NOT
+  // re-enable the buttons or allow a second (possibly opposite) dispatch.
+  it("IT-CONSOLE-APPROVAL-DECISION-003: an owner-held pending decision survives a presenter remount — no duplicate kubernaut_approve", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      }
+      if (toolName === "kubernaut_approve") {
+        return new Promise((resolve) => { resolveApprove = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+    });
+
+    const { toggle } = renderRemountableChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate redis" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // The operator approves; the decision is in flight (server pending).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
+
+    // Minimize → restore: the PRESENTER remounts (the owner stays mounted).
+    // ApprovalCard's local `submitted` latch resets on the remount — the
+    // owner-held RAR-scoped pending set is what must keep both buttons
+    // disabled and the dispatch guarded.
+    toggle(false);
+    await act(async () => { await Promise.resolve(); });
+    toggle(true);
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+
+    // The in-flight decision settles: the pending entry clears, the buttons
+    // re-enable, and exactly ONE kubernaut_approve was ever dispatched.
+    await act(async () => {
+      resolveApprove?.({ result: { status: "recorded" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    // Resolution state persists for the completed decision (only the
+    // pending marker cleared; the card renders its resolution).
+    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
+  });
+});

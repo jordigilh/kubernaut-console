@@ -13,7 +13,7 @@ import { TypingIndicator } from "./TypingIndicator";
 interface Props {
   message: ChatMessage;
   investigationStartTime?: number;
-  onExecuteWorkflow?: (workflowId: string) => void;
+  onExecuteWorkflow?: (workflowId: string, decisionRrId?: string) => void;
   onApprove?: (rarName: string, reason: string) => void;
   onDecline?: (rarName: string, reason: string) => void;
   onDismiss?: () => void;
@@ -23,6 +23,20 @@ interface Props {
   workflowActionTaken?: boolean;
   /** Workflow selection is impossible against the backend (terminal/lost RR): blocks Execute, not the escape hatches. */
   workflowSelectBlocked?: boolean;
+  /** CodeRabbit #360 round 10 (r4949584032): the rrId a workflow selection
+   * is PENDING for — scoped per-message against the card's RETAINED rrId
+   * (R18-1, 4956070387): an rrId-less decision message is stamped with the
+   * RR current when it associated with its turn, so the pending/release
+   * lifecycle never drifts to a newer investigation's cards. */
+  workflowSelectionPending?: string | null;
+  /** The owner's effective RR — a LAST-RESORT fallback for decision
+   * messages that landed before any RR was observed (R18-1). */
+  effectiveRrId?: string | undefined;
+  /** R18-4 (4956070405): the owner holds in-flight approval decisions by
+   * RAR (the card's local `submitted` resets on a minimize→restore
+   * remount); while the owner reports THIS card's decision pending, both
+   * Approve and Decline are disabled. */
+  approvalDecisionPending?: boolean;
   /** Bumped after a failed workflow selection; re-enables the decision card for a retry. */
   workflowResetToken?: number;
   /** console#53: forwarded to ThinkingPanel to gate the raw-thinking content stream. Defaults to true. */
@@ -34,7 +48,7 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
+export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowSelectionPending, effectiveRrId, approvalDecisionPending, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
   const hasContent = message.text.trim().length > 0;
   const hasThinking = message.thinking && message.thinking.length > 0;
   const hasRCA = !!message.rca;
@@ -62,6 +76,13 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
   const hasRCAFallbackText = rcaFallbackText.length > 0;
   const hasApproval = !!message.approvalRequest;
   const hasAlignmentVerdict = !!message.alignmentVerdict;
+  // R18-1 (CodeRabbit 4956070387): the card's STABLE RR identity — the rrId
+  // retained when the decision associated with its turn. The live
+  // effective RR is only a last-resort fallback for messages that landed
+  // before any RR was observed; it must never re-resolve an older card to
+  // a newer investigation.
+  const cardRrId = message.rrId ?? effectiveRrId;
+  const selectionPendingForThisCard = workflowSelectionPending != null && workflowSelectionPending === cardRrId;
 
   return (
     <div className="kn-agent-row kn-fade-in">
@@ -118,13 +139,15 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
         {hasWorkflows && (
           <WorkflowCards
             options={message.workflowOptions!}
-            onExecute={onExecuteWorkflow}
+            onExecute={(workflowId) => onExecuteWorkflow?.(workflowId, cardRrId)}
             onDismiss={onDismiss}
             onEscalate={onEscalate}
             recoverySignal={recoverySignal}
             targetDivergence={message.targetDivergence}
             actionTaken={workflowActionTaken}
             selectBlocked={workflowSelectBlocked}
+            // R18-1: scoped to the card's retained identity (above).
+            selectionPending={selectionPendingForThisCard}
             resetToken={workflowResetToken}
           />
         )}
@@ -137,6 +160,10 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
             recoverySignal={recoverySignal}
             targetDivergence={message.targetDivergence}
             actionTaken={workflowActionTaken}
+            // R18-1: the escape-hatch path shares the SAME retained
+            // identity as the workflow card — pending state and release
+            // reach it without drifting to a newer investigation.
+            selectionPending={selectionPendingForThisCard}
           />
         )}
 
@@ -155,6 +182,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
             onApprove={(reason) => onApprove?.(message.approvalRequest!.name, reason)}
             onDecline={(reason) => onDecline?.(message.approvalRequest!.name, reason)}
             userName={userName}
+            decisionPending={approvalDecisionPending}
           />
         )}
 

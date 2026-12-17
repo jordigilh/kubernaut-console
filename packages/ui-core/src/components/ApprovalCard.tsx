@@ -13,6 +13,14 @@ interface Props {
   onDecline: (reason: string) => void;
   userName?: string;
   /**
+   * R18-4 (CodeRabbit 4956070405): the OWNER reports a decision for THIS
+   * RAR still in flight. The card's local `submitted` latch resets on a
+   * minimize→restore presenter remount — this owner-held signal is what
+   * actually prevents a duplicate (possibly opposite) kubernaut_approve.
+   * While pending, BOTH Approve and Decline are disabled.
+   */
+  decisionPending?: boolean;
+  /**
    * Distinct RCA/workflow confidences per the kubernaut #2586 / console #180
    * contract. When present it REPLACES the legacy single-confidence labels;
    * removing those legacy labels is #167's to do when it rewires producers.
@@ -35,7 +43,7 @@ function formatTimeRemaining(ms: number): string {
   return `${Math.ceil(ms / 1000)}s remaining`;
 }
 
-export function ApprovalCard({ request, resolution, onApprove, onDecline, userName, confidenceBreakdown }: Props) {
+export function ApprovalCard({ request, resolution, onApprove, onDecline, userName, confidenceBreakdown, decisionPending }: Props) {
   const [timeRemaining, setTimeRemaining] = useState<number>(() => {
     return new Date(request.requiredBy).getTime() - Date.now();
   });
@@ -60,7 +68,10 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
 
   const isExpired = timeRemaining <= 0;
   const isResolved = !!resolution;
-  const isDisabled = isResolved || isExpired || submitted;
+  // R18-4: decisionPending (owner-held, RAR-scoped) disables BOTH buttons —
+  // it survives the minimize→restore remount that resets the local
+  // `submitted` latch above.
+  const isDisabled = isResolved || isExpired || submitted || decisionPending;
   const confidenceColor = CONFIDENCE_COLORS[request.confidenceLevel] ?? "grey";
   const confidencePercent = `${Math.round(request.confidence * 100)}%`;
 
@@ -169,7 +180,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
           <button
             type="button"
             className="kn-btn kn-btn--primary kn-btn--block"
-            onClick={() => { setSubmitted(true); onApprove(reason); }}
+            onClick={() => { if (decisionPending) return; setSubmitted(true); onApprove(reason); }}
             disabled={isDisabled}
           >
             Approve
@@ -177,7 +188,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
           <button
             type="button"
             className="kn-btn kn-btn--secondary kn-btn--block"
-            onClick={() => { setSubmitted(true); onDecline(reason); }}
+            onClick={() => { if (decisionPending) return; setSubmitted(true); onDecline(reason); }}
             disabled={isDisabled}
           >
             Decline
