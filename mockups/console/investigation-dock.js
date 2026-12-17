@@ -363,7 +363,9 @@
       return;
     }
     if (pane.id === activeId) {
-      panePhase.textContent = "Late event ignored for the ACTIVE pane in this study — it targets a minimized pane (pane isolation cell).";
+      // Rejection feedback goes to the footnote — NEVER the phase pill,
+      // which keeps announcing the pane's stored phase (review).
+      paneFootnote.textContent = "Late event ignored for the ACTIVE pane in this study — it targets a minimized pane (pane isolation cell).";
       return;
     }
     // Only the minimized entry's snippet changes; the active pane's DOM and

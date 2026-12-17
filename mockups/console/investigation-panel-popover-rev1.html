@@ -24,7 +24,7 @@
   overflow: hidden;
 }
 .rev1-popover[hidden] { display: none; }
-.rev1-popover[data-collapsed="true"] { height: auto; }
+.rev1-popover[data-collapsed="true"] { height: auto; min-height: 0; }
 .rev1-popover[data-collapsed="true"] .rev1-body,
 .rev1-popover[data-collapsed="true"] .rev1-input,
 .rev1-popover[data-collapsed="true"] .rev1-banner { display: none; }
@@ -209,11 +209,25 @@
   var detached = false;
   var dismissedSticky = false;   // B3: closing the window suppresses re-pop-out
   var liveOthers = 0;            // M6: other live sessions count
+  var updatesSinceDetach = 0;    // per-detachment counter (separate from lateCount)
 
   function clampHome() { popover.style.left = "auto"; popover.style.top = "auto"; popover.style.right = "24px"; popover.style.bottom = "96px"; }
 
+  function expandWindow() {
+    popover.dataset.collapsed = "false";
+    var btn = document.getElementById("rev1-collapse");
+    btn.setAttribute("aria-expanded", "true");
+    btn.setAttribute("aria-label", "Collapse window to title bar");
+    btn.textContent = "—";
+  }
+
   function setDetached(on, opts) {
     detached = on;
+    // Draft continuity is structural: the draft follows the active composer
+    // on BOTH transitions (review: the draft must never be lost on pop-out
+    // or re-attach).
+    if (on) { composer.value = panelComposer.value; updatesSinceDetach = 0; }
+    else { panelComposer.value = composer.value; }
     popover.hidden = !on;
     conversation.hidden = on;   // single presenter: panel thread hidden while detached
     placeholder.hidden = !on;
@@ -233,6 +247,9 @@
     if (detached) return;
     dismissedSticky = false;    // an explicit pop-out clears sticky dismissal
     setDetached(true);
+    // A window left collapsed must re-open expanded, or the composer is
+    // display:none and the focus call fails (review).
+    expandWindow();
     composer.focus();
   }
   document.getElementById("rev1-popout").addEventListener("click", popOut);
@@ -241,10 +258,10 @@
   // "Return to case" (✕ semantics): close window, stay here, session stays live.
   document.getElementById("rev1-popover-close").addEventListener("click", function () {
     dismissedSticky = true;     // B3: sticky until liveness changes
-    setDetached(false, { focus: false });
+    setDetached(false);
   });
   document.getElementById("rev1-attach").addEventListener("click", function () {
-    if (detached) { dismissedSticky = true; setDetached(false, { focus: false }); }
+    if (detached) { dismissedSticky = true; setDetached(false); }
   });
   // "Open panel →": navigates; in this single-screen study the route is
   // this screen, so it re-attaches here (focus lands in the panel composer).
@@ -300,16 +317,19 @@
   titlebar.addEventListener("pointerup", endDrag);
   titlebar.addEventListener("pointercancel", endDrag);
 
-  // Keyboard: arrows 16px (Shift 48px), Home resets, Escape closes (B2/B3
-  // semantics: close = Return-to-case, focus restored to the panel composer).
+  // Keyboard: Escape handled on the WHOLE popover (the composer and body
+  // are outside the titlebar subtree — a titlebar-only listener never saw
+  // their Escape). Arrows/Home stay on the titlebar (window movement).
+  // B2/B3 semantics: close = Return-to-case, focus restored to the panel
+  // composer.
+  popover.addEventListener("keydown", function (event) {
+    if (!detached || event.key !== "Escape") return;
+    dismissedSticky = true;
+    setDetached(false);
+    panelComposer.focus();
+  });
   titlebar.addEventListener("keydown", function (event) {
     if (!detached) return;
-    if (event.key === "Escape") {
-      dismissedSticky = true;
-      setDetached(false);
-      panelComposer.focus();
-      return;
-    }
     if (!desktop()) return;
     var step = event.shiftKey ? 48 : 16;
     var left = popover.offsetLeft, top = popover.offsetTop;
@@ -327,7 +347,16 @@
 
   // Review nit: re-clamp on viewport resize so the window is never stranded.
   window.addEventListener("resize", function () {
-    if (!detached || !desktop()) return;
+    if (!detached) return;
+    if (!desktop()) {
+      // Entering the mobile sheet layout: drop the inline drag coordinates —
+      // an inline left from a desktop drag overrides the sheet's left:0 and
+      // strands the sheet off-screen (review). With the inline styles
+      // cleared, the stylesheet's sheet rule applies.
+      popover.style.left = ""; popover.style.top = "";
+      popover.style.right = ""; popover.style.bottom = "";
+      return;
+    }
     var left = Math.min(popover.offsetLeft, window.innerWidth - popover.offsetWidth);
     var top = Math.min(popover.offsetTop, window.innerHeight - popover.offsetHeight);
     popover.style.left = Math.max(0, left) + "px";
@@ -339,15 +368,23 @@
   var lateCount = 0;
   document.addEventListener("rev1:late", function () {
     lateCount += 1;
+    updatesSinceDetach += 1;
     var last = document.getElementById("rev1-last");
     last.innerHTML = (lateCount === 1
       ? "Rollout restart finished; verification probes running."
       : "Rollout verified — investigation complete.") + "<span class=\"rev1-d10\">live</span>";
     if (lateCount > 1) {
       phaseEl.dataset.phase = "complete"; phaseEl.textContent = "Complete"; dot.hidden = true;
+      // The pending-decision banner clears in the SAME transition that
+      // completes the phase — the window must never show "Needs decision"
+      // and "Complete" at once (review).
+      banner.hidden = true;
     }
     newCount.hidden = false;
-    newCount.textContent = lateCount + " new update" + (lateCount > 1 ? "s" : "") + " since detach";
+    // Per-detachment counter (review): reset on every detach, so it counts
+    // only the updates of the CURRENT detachment — independent of lateCount,
+    // which drives the simulated rollout progress.
+    newCount.textContent = updatesSinceDetach + " new update" + (updatesSinceDetach > 1 ? "s" : "") + " since detach";
   });
   var originalAdvance = document.getElementById("activity-advance");
   if (originalAdvance) {
