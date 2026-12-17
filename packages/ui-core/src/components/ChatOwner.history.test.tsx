@@ -92,7 +92,9 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft with zero netw
   expect(callMcpTool).not.toHaveBeenCalled();
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
-  expect(keys.snapshot.startsWith("kubernaut-console-history-v1:")).toBe(true);
+  // ADR-014 §2 (round 15 A1, review 6374708954): drawers live under the v2
+  // drawer prefix — invisible to the merge-base console's v1 sweep predicate.
+  expect(keys.snapshot.startsWith("kubernaut-console-history-v2:")).toBe(true);
 });
 
 // FedRAMP IA-2; ASVS V3.1: isolation by verified scope, never another owner's data.
