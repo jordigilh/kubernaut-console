@@ -434,11 +434,14 @@ export function writeChatHistoryTombstone(storage: ChatHistoryStorage, hash: str
 
 // ---------------------------------------------------------------------------
 // Drawer ownership lease (CodeRabbit review 6374708954, round 15 A2 + round
-// 16 R16-3): a pane-local destructive action (pane close, New conversation,
-// rotation cleanup) must not revoke a drawer another tab still owns live
-// work against. Every successful drawer write refreshes a PER-TAB claim
-// (`{[drawerKey]: {[tabId]: at}}` — one tab's refresh/release never touches
-// another tab's claim on the same drawer); a discard first checks for a
+// 16 R16-3 + round 17 R17-1): a pane-local destructive action (pane close,
+// New conversation, rotation cleanup) must not revoke a drawer another tab
+// still owns live work against. Every successful drawer write refreshes a
+// PER-TAB claim stored in a key the acting tab EXCLUSIVELY owns
+// (`${CHAT_HISTORY_OWNERS_KEY}:${drawerKey}:${tabId}`) — there is no shared
+// map to read-modify-write, so two tabs interleaving their updates can
+// never erase each other's claims (the round-16 shared-map shape lost
+// claims to a last-write-wins race). A discard first checks for a
 // FRESH PEER claim and — when one exists — skips BOTH
 // the delete and the fence (a kept drawer needs no fence; fencing it would
 // degrade the peer's store — the exact harm this lease exists to prevent).
@@ -453,16 +456,16 @@ export const CHAT_HISTORY_OWNERS_KEY = "kubernaut-console-history-owners-v1"; //
  * (background tabs: ≥60s) lands outside the window. */
 export const CHAT_HISTORY_OWNER_LEASE_MS = 90 * 1000;
 
-// (The old flat OwnerClaim shape was replaced by the per-tab claims map —
-// see the R16-3 note above.)
 /**
- * Round 16 R16-3 (CodeRabbit re-review): claims are tracked PER DRAWER AND
- * PER TAB — `{[drawerKey]: {[tabId]: at}}` — so one tab's refresh/release
- * never touches another tab's claim on the same drawer (the single-claim
- * shape let tab B's refresh erase tab A's fresh claim and then revoke A's
- * drawer). A discard is permitted only when NO fresh PEER claim remains.
+ * Round 17 R17-1 (CodeRabbit): each tab's claim on a drawer lives in a key
+ * only that tab writes — a refresh is a single-key setItem and a release a
+ * single-key removeItem, eliminating the lost-update race of the former
+ * shared map.
  */
-type OwnersMap = Record<string, Record<string, number>>;
+/** The exclusive storage key for one tab's claim on one drawer. */
+function claimKeyOf(drawerKey: string, tabId: string): string {
+  return `${CHAT_HISTORY_OWNERS_KEY}:${drawerKey}:${tabId}`;
+}
 
 /** A per-BROWSING-TAB id: stable across provider/store remounts (route
  * changes, Suspense) so a remounted same-tab owner never mistakes its own
@@ -483,90 +486,126 @@ export function getChatHistoryTabId(): string {
 const fallbackTabId = generateConversationId();
 
 /**
- * Reads the claims map; null when the read itself is DENIED or the content
- * carries an UNRECOGNIZABLE shape (an old flat `{tabId, at}` claim from a
- * mixed-version window, or garbage) — both fail SAFE (skip the discard):
- * guessing during an upgrade window could delete a drawer an old-code peer
- * still owns. Parseable-but-malformed JSON is treated as ABSENT (the same
- * leniency as the tombstone readers — a corrupt blob never bricks local
- * discards; the next claim write overwrites it).
+ * Reads every tab's claim for one drawer. Returns null when enumeration or
+ * a read is DENIED (fail-safe skip). Malformed claim VALUES are dropped
+ * (garbage collection) — the other claims stay intact.
  */
-function readOwners(storage: ChatHistoryStorage): OwnersMap | null {
-  let raw: string | null;
+function readClaimsFor(storage: ChatHistoryStorage, drawerKey: string): Array<{ tabId: string; at: number }> | null {
+  const prefix = `${CHAT_HISTORY_OWNERS_KEY}:${drawerKey}:`;
   try {
-    raw = storage.getItem(CHAT_HISTORY_OWNERS_KEY);
+    const claims: Array<{ tabId: string; at: number }> = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(prefix)) continue;
+      const tabId = key.slice(prefix.length);
+      if (!tabId) continue;
+      const raw = storage.getItem(key);
+      const at = Number(raw);
+      if (raw === null || !Number.isFinite(at)) {
+        // Malformed claim VALUE: drop it, keep the rest. Lenient by the
+        // same rationale as the tombstone readers (round 15 M4 / round 17
+        // review finding 3): localStorage writes are atomic in practice, so
+        // a torn value implies tampering — and leniency here matches every
+        // other storage reader instead of bricking discards.
+        try { storage.removeItem(key); } catch { /* best-effort */ }
+        continue;
+      }
+      claims.push({ tabId, at });
+    }
+    return claims;
   } catch {
     return null;
-  }
-  try {
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-    const out: OwnersMap = {};
-    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-      const tabEntries = Object.entries(value as Record<string, unknown>);
-      // Old flat shape ({tabId: string, at: number}) or garbage: every value
-      // of a valid per-tab claim map is a NUMBER timestamp.
-      if (tabEntries.some(([, at]) => typeof at !== "number")) return null;
-      out[key] = Object.fromEntries(tabEntries) as Record<string, number>;
-    }
-    return out;
-  } catch {
-    // Malformed content: absent, same as the tombstone readers.
-    return {};
   }
 }
 
 /**
- * Writes the claims map with bounded growth: every write prunes first —
- * per-claim entries older than the history TTL go, and entries whose key no
- * longer exists in storage go once their claim is stale (a present key with
- * a merely lease-stale claim stays until TTL-aligned pruning; an absent key
- * with a FRESH claim stays — a drawer may be mid-write in another tab).
+ * Round 17 R17-1: the single-key MAP format written by earlier commits on
+ * this unreleased branch. It never shipped, but if present (a mixed-format
+ * window) a discard must not guess: treat it as UNREADABLE — fail-safe for
+ * the peer whose claims we cannot interpret.
  */
-function writeOwners(storage: ChatHistoryStorage, owners: OwnersMap, now: number): void {
-  const pruned: OwnersMap = {};
-  for (const [key, claims] of Object.entries(owners)) {
-    let exists = true;
-    try {
-      exists = storage.getItem(key) !== null;
-    } catch { /* keep the entry when existence cannot be verified */ }
-    const next: Record<string, number> = {};
-    for (const [tabId, at] of Object.entries(claims)) {
-      if (now - at >= CHAT_HISTORY_TTL_MS) continue;
-      if (!exists && now - at >= CHAT_HISTORY_OWNER_LEASE_MS) continue;
-      next[tabId] = at;
-    }
-    if (Object.keys(next).length > 0) pruned[key] = next;
+function legacyOwnersMapPresent(storage: ChatHistoryStorage): boolean {
+  try {
+    return storage.getItem(CHAT_HISTORY_OWNERS_KEY) !== null;
+  } catch {
+    return true; // unreadable: fail-safe
   }
-  storage.setItem(CHAT_HISTORY_OWNERS_KEY, JSON.stringify(pruned));
+}
+
+/**
+ * Bounded growth (round 17 R17-1): claims are tiny per-(drawer, tab) keys
+ * but nothing else removes them, so the dock HEARTBEAT prunes (bounded
+ * cadence, no throttle needed; saves never pay the enumeration). Claims
+ * older than the history TTL go; claims whose drawer no longer exists go
+ * once stale (a present drawer with a merely lease-stale claim stays until
+ * TTL; an absent drawer with a FRESH claim stays — it may be mid-write).
+ * Best-effort and silent.
+ */
+function pruneClaims(storage: ChatHistoryStorage, now: number): void {
+  try {
+    const candidates: Array<{ key: string; drawerKey: string }> = [];
+    const prefix = `${CHAT_HISTORY_OWNERS_KEY}:`;
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      // rest = drawerKey:tabId — the drawer key itself contains colons, so
+      // parse from the RIGHT: the last segment is the tab id.
+      const separator = rest.lastIndexOf(":");
+      if (separator <= 0) { candidates.push({ key, drawerKey: "" }); continue; }
+      candidates.push({ key, drawerKey: rest.slice(0, separator) });
+    }
+    for (const { key, drawerKey } of candidates) {
+      // Re-evaluate the FULL prune predicate on the CURRENT value right
+      // before removing (finding-1 mitigation): if the claim FRESHENED
+      // between the enumeration and now (its owner's heartbeat/save raced
+      // us), the fresh value's own evaluation decides — the residual
+      // window is one synchronous JS turn, and claims are advisory either
+      // way.
+      const at = Number(storage.getItem(key));
+      if (drawerKey === "" || !Number.isFinite(at)) {
+        try { storage.removeItem(key); } catch { /* best-effort */ }
+        continue;
+      }
+      if (now - at >= CHAT_HISTORY_TTL_MS) {
+        try { storage.removeItem(key); } catch { /* best-effort */ }
+        continue;
+      }
+      let exists = true;
+      try {
+        exists = storage.getItem(drawerKey) !== null;
+      } catch { /* keep when unverifiable */ }
+      if (!exists && now - at >= CHAT_HISTORY_OWNER_LEASE_MS) {
+        try { storage.removeItem(key); } catch { /* best-effort */ }
+      }
+    }
+    // The legacy single-key map (mixed-format window): remove it once we
+    // can — its claims are unreadable to us and the fail-safe would
+    // otherwise block discards forever. A denied removal leaves it (and
+    // the fail-safe) in place.
+    if (legacyOwnersMapPresent(storage)) {
+      try { storage.removeItem(CHAT_HISTORY_OWNERS_KEY); } catch { /* best-effort */ }
+    }
+  } catch {
+    // Enumeration denied: pruning is best-effort.
+  }
 }
 
 /** Best-effort claim refresh after a successful drawer write — this tab's
- * claim only; other tabs' claims on the same drawer are never touched. */
+ * EXCLUSIVE key only (round 17 R17-1: no shared map, no lost updates). */
 function refreshClaim(storage: ChatHistoryStorage, key: string, tabId: string, now: number): void {
   try {
-    const owners = readOwners(storage);
-    if (owners === null) return;
-    (owners[key] ??= {})[tabId] = now;
-    writeOwners(storage, owners, now);
+    storage.setItem(claimKeyOf(key, tabId), String(now));
   } catch {
     // Claims are advisory: a denied write never fails the save it follows.
   }
 }
 
 /** Best-effort removal of this tab's own claim (every close, discard or
- * skip) — other tabs' claims on the same drawer survive (R16-3). */
+ * skip) — a single-key removeItem; other tabs' claims are untouched. */
 function removeOwnClaim(storage: ChatHistoryStorage, key: string, tabId: string): void {
   try {
-    const owners = readOwners(storage);
-    if (owners === null) return;
-    if (owners[key]?.[tabId] === undefined) return;
-    delete owners[key][tabId];
-    if (Object.keys(owners[key]).length === 0) delete owners[key];
-    if (Object.keys(owners).length === 0) storage.removeItem(CHAT_HISTORY_OWNERS_KEY);
-    else storage.setItem(CHAT_HISTORY_OWNERS_KEY, JSON.stringify(owners));
+    storage.removeItem(claimKeyOf(key, tabId));
   } catch {
     // Advisory; staleness covers a denied removal.
   }
@@ -576,15 +615,14 @@ function removeOwnClaim(storage: ChatHistoryStorage, key: string, tabId: string)
 export type DiscardLeaseDecision = "proceed" | "skip-peer" | "skip-unreadable";
 
 function leaseDecision(storage: ChatHistoryStorage, key: string, tabId: string, now: number): DiscardLeaseDecision {
-  const owners = readOwners(storage);
-  if (owners === null) return "skip-unreadable";
-  const claims = owners[key];
-  if (!claims) return "proceed";
-  // R16-3: ANY other tab's fresh claim blocks; this tab's own claim never
-  // blocks its own close.
-  for (const [ownerTabId, at] of Object.entries(claims)) {
-    if (ownerTabId === tabId) continue;
-    if (now - at < CHAT_HISTORY_OWNER_LEASE_MS) return "skip-peer";
+  if (legacyOwnersMapPresent(storage)) return "skip-unreadable";
+  const claims = readClaimsFor(storage, key);
+  if (claims === null) return "skip-unreadable";
+  // R16-3/R17-1: ANY other tab's fresh claim blocks; this tab's own claim
+  // never blocks its own close.
+  for (const claim of claims) {
+    if (claim.tabId === tabId) continue;
+    if (now - claim.at < CHAT_HISTORY_OWNER_LEASE_MS) return "skip-peer";
   }
   return "proceed";
 }
@@ -631,14 +669,21 @@ export function writeSessionFenceStrict(storage: ChatHistoryStorage, drawerPrefi
 }
 
 /**
- * Round 16 R16-4 (CodeRabbit re-review): fence-first cleanup with QUOTA
- * recovery. On a quota error the strict fence write cannot land while the
- * condemned drawers still occupy the space — so the SWEEP runs first (its
- * own quota recovery reclaims the room, exactly as the merge base did),
+ * Round 16 R16-4 + Round 17 R17-2 (CodeRabbit): fence-first cleanup with
+ * QUOTA recovery. On a quota error the strict fence write cannot land while
+ * the condemned drawers still occupy the space — so the SWEEP runs first
+ * (its own quota recovery reclaims the room, exactly as the merge base did),
  * then the fence write retries; a failure of either still throws BEFORE
  * cleanup reports success. NON-quota denials stay fail-closed: the throw
- * propagates without sweeping anything. The sweep closure runs EXACTLY
- * once on every path (normal order: fence written, then sweep).
+ * propagates without sweeping anything. The sweep closure runs EXACTLY once
+ * on the normal path (fence written, then sweep).
+ * Round 17 R17-2: after the fence is established on the QUOTA path, the
+ * sweep runs a SECOND time — the reclaim sweep executed before the fence
+ * existed, so a peer's save landing in that window persisted a drawer the
+ * sweep never enumerated; the fence blocks FUTURE saves (and any save
+ * racing the second sweep self-removes via its post-write sentinel
+ * recheck), so the window's writes are deleted here instead of merely
+ * fenced-at-rest by the caller's fenceSessionDrawers.
  */
 export function writeSessionFenceThenSweep(
   storage: ChatHistoryStorage,
@@ -653,6 +698,7 @@ export function writeSessionFenceThenSweep(
     if (!isQuota) throw error;
     runSweep(); // reclaim space; a sweep failure throws before any fence claim
     writeSessionFenceStrict(storage, drawerPrefix, now); // still strict
+    runSweep(); // remove writes that slipped in before the fence existed
     return;
   }
   runSweep();
@@ -1777,12 +1823,14 @@ export function createChatHistoryStore(options: {
     peekDiscardTargetKey(): string {
       return retainedSnapshotKeys[0] ?? keys.snapshot;
     },
-    /** Round 15 A2 + Round 16 R16-16: heartbeat refresh of this tab's
-     * claims for the current drawer AND every retained drawer (idle-open
-     * panes count as live owners; a predecessor left at rest by a failed
-     * rotation stays protected too). */
+    /** Round 15 A2 + Round 16 R16-16 + Round 17 R17-1: heartbeat refresh of
+     * this tab's claims for the current drawer AND every retained drawer
+     * (idle-open panes count as live owners; a predecessor left at rest by
+     * a failed rotation stays protected too). The heartbeat also prunes —
+     * bounded cadence, saves never pay the enumeration. */
     refreshOwnClaim(): void {
       for (const key of discardTargets()) refreshClaim(storage, key, tabId, now());
+      pruneClaims(storage, now());
     },
   };
 }

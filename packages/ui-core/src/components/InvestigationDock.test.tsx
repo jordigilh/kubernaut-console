@@ -510,10 +510,9 @@ it("IT-CONSOLE-DOCK-022: closing a pane another tab owns keeps the drawer and ex
   const drawerKey = await seedDrawer();
   renderDock();
   await waitFor(() => expect(screen.getAllByText("Investigation summary").length).toBeGreaterThan(0));
-  // A fresh peer claim from a different browsing tab (per-tab claim shape).
-  localStorage.setItem("kubernaut-console-history-owners-v1", JSON.stringify({
-    [drawerKey]: { "peer-tab-id": Date.now() },
-  }));
+  // A fresh peer claim from a different browsing tab (round 17: per-claim
+  // key — the peer's EXCLUSIVE storage key).
+  localStorage.setItem(`kubernaut-console-history-owners-v1:${drawerKey}:peer-tab-id`, String(Date.now()));
   fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
   await waitFor(() => {
     expect(document.querySelector(".kn-dock-entry")).toBeNull();
@@ -654,31 +653,30 @@ it("IT-CONSOLE-DOCK-026: the heartbeat refreshes open drawers' claims and stops 
     fireEvent.change(await screen.findByLabelText(/investigation prompt/i), { target: { value: "heartbeat pane" } });
     fireEvent.click(screen.getByRole("button", { name: /start investigation/i }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("heartbeat pane"), { timeout: 5000 });
-    // The heartbeat's immediate refresh wrote this tab's claim.
+    // The heartbeat's immediate refresh wrote this tab's claim
+    // (round 17: an EXCLUSIVE per-claim key, not a map).
     const ownersKey = "kubernaut-console-history-owners-v1";
-    await waitFor(() => expect(localStorage.getItem(ownersKey)).not.toBeNull());
-    const drawerKey = Object.keys(JSON.parse(String(localStorage.getItem(ownersKey))))[0];
-    const ageClaim = () => {
-      const owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, Record<string, number>>;
-      // Round 16 R16-3: claims are per-tab — age the pane's REAL tab id
-      // (the first entry the heartbeat wrote), not a hardcoded one.
-      const [realTabId] = Object.keys(owners[drawerKey]);
-      owners[drawerKey] = { [realTabId]: Date.now() - 91_000 };
-      localStorage.setItem(ownersKey, JSON.stringify(owners));
+    const claimKeyOf = () => {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(`${ownersKey}:`)) return key;
+      }
+      return undefined;
     };
+    await waitFor(() => expect(claimKeyOf()).toBeDefined());
+    const ageClaim = () => localStorage.setItem(claimKeyOf()!, String(Date.now() - 91_000));
     ageClaim();
     await act(async () => { vi.advanceTimersByTime(46_000); });
-    let owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, Record<string, number>>;
-    expect(Date.now() - Object.values(owners[drawerKey])[0]).toBeLessThan(90_000);
+    expect(Date.now() - Number(localStorage.getItem(claimKeyOf()!))).toBeLessThan(90_000);
     // Close the pane: the heartbeat stops with it. Plant a stale claim the
     // heartbeat WOULD refresh if it were still running (the real claim was
     // removed by the discard) and prove nothing touches it.
     fireEvent.click(screen.getByRole("button", { name: /close docked investigation/i }));
     await waitFor(() => expect(document.querySelectorAll(".kn-dock-entry").length).toBe(0));
-    localStorage.setItem(ownersKey, JSON.stringify({ [drawerKey]: { "tab-gone": Date.now() - 91_000 } }));
+    const planted = `${ownersKey}:gone-drawer:tab-gone`;
+    localStorage.setItem(planted, String(Date.now() - 91_000));
     await act(async () => { vi.advanceTimersByTime(46_000); });
-    owners = JSON.parse(String(localStorage.getItem(ownersKey))) as Record<string, Record<string, number>>;
-    expect(Date.now() - Object.values(owners[drawerKey])[0]).toBeGreaterThanOrEqual(91_000);
+    expect(Date.now() - Number(localStorage.getItem(planted))).toBeGreaterThanOrEqual(91_000);
   } finally {
     vi.useRealTimers();
   }
