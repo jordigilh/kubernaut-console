@@ -109,7 +109,7 @@ and [ADR-010](docs/adr/010-prototype-led-console-design.md), including its separ
 implementation and dependency gates; the static mockups do not change the runtime.
 
 - TypeScript strict mode
-- PatternFly 6 components (no Tailwind CSS)
+- Custom `kn-` component primitives with paired theme tokens (PatternFly was removed in #271; no Tailwind CSS)
 - React 19
 - Imports from `@kubernaut/ui-core` should use the public API (`src/index.ts` exports)
 

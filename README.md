@@ -141,7 +141,7 @@ scripts/                 # Build and CI utilities
 ## Tech Stack
 
 - **React 19** + TypeScript
-- **PatternFly 6** — Component library and chat UI
+- **`kn-` component primitives** — custom token-themed CSS (`kubernaut-chat.css` / foundation tokens); PatternFly was removed with #271
 - **Vite** — Build tooling and dev server (ui-core, standalone)
 - **Turborepo** — Monorepo task orchestration
 - **Vitest** + Testing Library — Unit and integration tests
@@ -169,3 +169,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, coding standards, 
 ## License
 
 [Apache License 2.0](LICENSE)
+
+"Kubernaut" and the Kubernaut logo are unregistered trademarks of Jordi Gil. The
+Apache License 2.0 grants no right to use the name or logo. Forks and derivative
+distributions must use their own name. See
+[TRADEMARKS.md](https://github.com/jordigilh/kubernaut/blob/main/TRADEMARKS.md).
+

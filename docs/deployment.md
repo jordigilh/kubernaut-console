@@ -112,7 +112,9 @@ staticClients:
 
 ### Security Headers
 
-The production nginx config (`deploy/nginx.conf`) includes:
+The nginx configuration copies — `deploy/nginx.conf` (standalone) and the
+`deploy/nginx-http.conf` + `deploy/nginx-server.conf` pair mirrored into the
+operator-rendered ConfigMap for cluster installs — include:
 
 ```nginx
 add_header Content-Security-Policy "default-src 'self'; script-src 'self'; ..." always;
@@ -122,6 +124,17 @@ add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
 add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 ```
+
+nginx cancels inherited `add_header` directives in any block that declares
+its own `add_header`, so every location that adds a header (the asset cache
+location, the SPA fallback, `/healthz`) re-declares the full set — otherwise
+asset responses ship without CSP and nosniff (#362). The container build
+asserts this at image build time: the Containerfile's probe wires the
+operator-mirror config, curls the SPA shell, a hashed asset and `/healthz`,
+and fails the build if any response lacks the full six-header set or carries
+more than one Cache-Control. `scripts/validate-nginx-configs.sh` (CI
+`nginx-config` job) extends the same assertions to the standalone and kind
+copies and enforces byte parity of the header lines across all three.
 
 ### Rate Limiting
 

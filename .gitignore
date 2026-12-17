@@ -5,6 +5,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# scripts/validate-nginx-configs.sh scratch dirs (removed on exit)
+.nginx-validate.*
 lerna-debug.log*
 
 node_modules

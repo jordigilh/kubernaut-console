@@ -21,7 +21,6 @@ export default defineConfig({
         // literally by picomatch and silently matched nothing.
         "src/**/*.stories.tsx",
         "src/test/**",
-        "src/spikes/**",
         // #358-A (#368): the pane-registry state machine rides this PR only
         // as a compile dependency of chat-history-store (generateConversationId);
         // its dedicated suite is the #358-B (#369) layer, which REMOVES this

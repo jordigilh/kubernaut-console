@@ -1,3 +1,15 @@
+/* #271 review (F1): the crash fallback styles moved to styles/error-boundary.css
+ * so the public styles entry can reach them. This import keeps the documented
+ * shell entry (@kubernaut/ui-core/styles/console-foundation.css) serving them
+ * too — a host following docs/design/console gets the styled fallback.
+ *
+ * The document reset is loaded here as well: the fallback claims `100dvh`, and
+ * without the reset the UA's 8px body margin turns that into a scrolling page
+ * for a host whose ErrorBoundary wraps this shell. Both imports stay before
+ * the first rule; an @import after a rule is silently dropped. */
+@import "../styles/document-base.css";
+@import "../styles/error-boundary.css";
+
 .kn-foundation {
   --kn-canvas: #F4F7FB; --kn-surface: #FFFFFF; --kn-text: #172B3A; --kn-muted: #526575;
   --kn-edge: #D9E2EE; --kn-primary: #087F8C; --kn-link: #06636D; --kn-tint: #E4F7F7; --kn-focus: #245DD8;
@@ -33,6 +45,7 @@
 .kn-investigation-fixture dd { margin: 0 0 .5rem; }
 .kn-investigation-fixture dt { font-weight: 700; }
 .kn-foundation :focus-visible { outline: 2px solid var(--kn-focus); outline-offset: 2px; }
+
 /* #175 dark-theme contrast qualification: controls without component-level
    color rules fall back to UA/PatternFly light palettes (blue links, black
    button text on gray chrome) and become unreadable on the paired dark
