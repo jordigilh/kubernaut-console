@@ -479,20 +479,34 @@ chat popover**, replacing the bottom-overlay dock composition:
 6. **Decisions stay on the panel** (maintainer decision). The window never
    hosts decision controls. When a pending decision arrives while detached,
    the window shows a dominant "Needs decision" banner + phase pill and an
-   `Open panel →` call-to-action; the decision itself (workflow options,
-   ruled-out alternatives, Execute, approval cards) is reviewed on the panel.
+   `Open panel →` call-to-action. The decision split follows the workspace
+   contract: **workflow decisions** (workflow options, ruled-out
+   alternatives, Execute) are reviewed on the investigation panel, while
+   **RAR approval cards** render in the independent review shell
+   (`screen-contracts.md`; `chat-parity-inventory.md`) — never inside the
+   conversation in either mount.
 7. **Single presenter and single live-log region are PRESERVED — the log
-   moves with the presenter.** Panel XOR popover: exactly one chat surface
-   and one `role="log"` region exist at any moment; the panel's thread is
-   hidden while detached. The window carries dialog semantics
-   (`role="dialog"`, `aria-labelledby` its title) with its transcript body as
-   the polite log region.
+   moves with the presenter, and the mounted route owns it.** Panel XOR
+   popover: exactly one chat surface and one `role="log"` region exist at
+   any moment; the panel's thread is hidden while detached. The window
+   carries dialog semantics (`role="dialog"`, `aria-labelledby` its title)
+   with its transcript body as the polite log region. **Route-vs-popover
+   conflict:** opening another investigation's route while a session
+   occupies the popover resolves in favor of the mounted route — the newly
+   opened investigation's panel becomes the single chat surface, and the
+   popover closes with window-close semantics (rule 5: the occupying
+   session returns to its own route, still live; no session close). The
+   displaced session remains reachable through its investigation route and
+   the rule-10 live-count signal.
 8. **Continuity contract, with named focus targets per transition:**
    - Draft: owner-held, survives every move; the composer is the SAME
      component (textarea) in both mounts — continuity is structural.
    - Focus: manual pop-out → focus the window composer; attach/Open panel →
      focus the panel composer; auto-pop-out → announce, never steal focus;
-     window close → focus returns to the panel composer of the mounted route.
+     window close → focus returns to the panel composer when an
+     investigation route is mounted; on any other console screen, focus
+     moves to the control that triggered the closure when identifiable,
+     else to the current page's primary landmark.
    - Scroll: on re-attach the transcript lands at the BOTTOM
      (deterministic), not the top; full scroll restoration remains a Rev 2
      candidate.

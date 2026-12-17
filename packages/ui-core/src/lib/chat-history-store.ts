@@ -456,6 +456,118 @@ export const CHAT_HISTORY_OWNERS_KEY = "kubernaut-console-history-owners-v1"; //
  * (background tabs: ≥60s) lands outside the window. */
 export const CHAT_HISTORY_OWNER_LEASE_MS = 90 * 1000;
 
+// ---------------------------------------------------------------------------
+// Provisional discard fences (CodeRabbit #379 round 1, 4970210677/4970210683):
+// a fenced discard's OWN fence is written to a SEPARATE per-drawer
+// provisional key — never into the shared tombstone blob — so that
+//  - rollback removes ONLY this attempt's key (identity = the `at` value it
+//    wrote): an aborted discard can never clear a peer's or a sweep's
+//    committed tombstone entry, however concurrently it landed (the
+//    `fencedBySelf` shared-blob guard it replaces could);
+//  - a peer whose save/load/record hits a LIVE provisional key DEFERS
+//    (refused, store stays OPEN, silent) instead of closing on it — if the
+//    discard aborts, the peer resumes saving with nothing lost; if it
+//    commits, the committed blob entry takes over with the permanent
+//    close semantics;
+//  - a crashed discard's leftover key is IGNORED once older than the TTL
+//    below (plus clock-skew tolerance) and physically collected by the
+//    heartbeat prune (bounded staleness — a dead tab cannot brick a live
+//    drawer's persistence).
+// The provisional window is the discard's synchronous sequence, so the TTL
+// only ever bites on a crashed/killed tab. The key is per-DRAWER (not
+// per-attempt across tabs): two tabs discarding the same drawer stamp the
+// same key, and the at-identity rollback makes the earlier tab's rollback
+// a conservative no-op against the newer stamp — bounded degradation in
+// the same documented class (a lingering provisional key only defers peer
+// writes until the TTL/prune covers; a live owner never loses data).
+// ---------------------------------------------------------------------------
+
+export const CHAT_HISTORY_PROVISIONAL_PREFIX = "kubernaut-console-history-prov:"; // pre-commit:allow-sensitive (storage key name)
+export const CHAT_HISTORY_PROVISIONAL_TTL_MS = CHAT_HISTORY_OWNER_LEASE_MS;
+
+/** The provisional-fence key for one drawer (this discard attempt's own key). */
+function provisionalFenceKeyOf(drawerKey: string): string {
+  return `${CHAT_HISTORY_PROVISIONAL_PREFIX}${drawerKey}`;
+}
+
+/** Strict write (throws on denial): stamp this attempt's provisional fence. */
+function writeProvisionalFenceStrict(storage: ChatHistoryStorage, drawerKey: string, at: number): void {
+  storage.setItem(provisionalFenceKeyOf(drawerKey), JSON.stringify({ at }));
+}
+
+/**
+ * Best-effort removal of THIS attempt's provisional fence only (at-identity):
+ * a concurrent discard's or a crashed attempt's newer stamp is left in place
+ * (bounded degradation — readers defer on it until the TTL/prune covers).
+ */
+function clearProvisionalFence(storage: ChatHistoryStorage, drawerKey: string, at: number): void {
+  try {
+    const key = provisionalFenceKeyOf(drawerKey);
+    const raw = storage.getItem(key);
+    if (raw === null) return;
+    const parsed = JSON.parse(raw) as { at?: unknown };
+    if (typeof parsed?.at !== "number" || parsed.at !== at) return;
+    storage.removeItem(key);
+  } catch {
+    // Best-effort: the TTL makes a leaked provisional key self-limiting.
+  }
+}
+
+/**
+ * True while a live provisional fence holds the drawer (defer saves/loads,
+ * skip discovery candidates). An EXPIRED key is a crashed discard's leftover:
+ * ignored here and collected by the heartbeat prune. Malformed content and
+ * an UNREADABLE key both fail safe (defer) like every other unverifiable
+ * fence. Clock-skew tolerant: a writer whose clock runs behind must not
+ * have its live stamp judged expired (and pruned) early.
+ */
+function provisionalFenceActive(storage: ChatHistoryStorage, drawerKey: string, now: number): boolean {
+  try {
+    const raw = storage.getItem(provisionalFenceKeyOf(drawerKey));
+    if (raw === null) return false;
+    const parsed = JSON.parse(raw) as { at?: unknown };
+    if (!parsed || typeof parsed.at !== "number") return true; // malformed: fail-safe defer
+    return now - parsed.at < CHAT_HISTORY_PROVISIONAL_TTL_MS + CLOCK_SKEW_MS;
+  } catch {
+    return true; // unreadable: fail-safe defer
+  }
+}
+
+/**
+ * Heartbeat-ridden collection of expired/malformed provisional keys
+ * (bounded cadence; saves never pay an enumeration). Collect-then-remove —
+ * never mutates during the index enumeration. Uses the SAME skew-tolerant
+ * expiry predicate as provisionalFenceActive so a live in-flight fence can
+ * never be pruned by a tab whose clock runs ahead.
+ */
+function pruneProvisionalFences(storage: ChatHistoryStorage, now: number): void {
+  try {
+    const doomed: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(CHAT_HISTORY_PROVISIONAL_PREFIX)) continue;
+      let expired = false;
+      try {
+        const parsed = JSON.parse(String(storage.getItem(key))) as { at?: unknown };
+        // Malformed content: collect immediately (a torn/tampered stamp
+        // must not defer peers forever — it fails safe while present, and
+        // the prune replaces it with nothing).
+        expired = !parsed || typeof parsed.at !== "number" || now - parsed.at >= CHAT_HISTORY_PROVISIONAL_TTL_MS + CLOCK_SKEW_MS;
+      } catch {
+        expired = true; // unparseable: expired garbage
+      }
+      if (expired) doomed.push(key);
+    }
+    for (const key of doomed) {
+      try { storage.removeItem(key); } catch { /* best-effort */ }
+    }
+  } catch {
+    // Enumeration denied: pruning is best-effort; readers already ignore
+    // expired keys.
+  }
+}
+
+
 /**
  * Round 17 R17-1 (CodeRabbit): each tab's claim on a drawer lives in a key
  * only that tab writes — a refresh is a single-key setItem and a release a
@@ -530,6 +642,12 @@ function readClaimsFor(storage: ChatHistoryStorage, drawerKey: string): Array<{ 
   const prefix = `${CHAT_HISTORY_OWNERS_KEY}:${drawerKey}:`;
   try {
     const claims: Array<{ tabId: string; at: number }> = [];
+    // CodeRabbit 4970210647: malformed claim keys are COLLECTED during the
+    // index enumeration and removed AFTER it — an in-loop removeItem shifts
+    // later keys past their indices and can skip a LIVE peer claim entirely
+    // (three malformed claims ahead of a fresh peer claim let both the first
+    // scan and the recheck delete garbage while never reading the peer).
+    const malformed: string[] = [];
     for (let i = 0; i < storage.length; i += 1) {
       const key = storage.key(i);
       if (!key || !key.startsWith(prefix)) continue;
@@ -538,15 +656,16 @@ function readClaimsFor(storage: ChatHistoryStorage, drawerKey: string): Array<{ 
       const raw = storage.getItem(key);
       const at = Number(raw);
       if (raw === null || !Number.isFinite(at)) {
-        // Malformed claim VALUE: drop it, keep the rest. Lenient by the
-        // same rationale as the tombstone readers (round 15 M4 / round 17
-        // review finding 3): localStorage writes are atomic in practice, so
-        // a torn value implies tampering — and leniency here matches every
-        // other storage reader instead of bricking discards.
-        try { storage.removeItem(key); } catch { /* best-effort */ }
+        // Malformed claim VALUE: garbage (localStorage writes are atomic in
+        // practice, so a torn value implies tampering — leniency here matches
+        // every other storage reader instead of bricking discards).
+        malformed.push(key);
         continue;
       }
       claims.push({ tabId, at });
+    }
+    for (const key of malformed) {
+      try { storage.removeItem(key); } catch { /* best-effort */ }
     }
     return claims;
   } catch {
@@ -742,9 +861,19 @@ export function writeSessionFenceThenSweep(
 
 /** The session-fence read behind the store's save-time block. */
 function readSessionFenceState(storage: ChatHistoryStorage, drawerPrefix: string, now: number): FenceReadState {
+  return readSessionFenceStateAtKey(storage, sessionFenceKeyOf(drawerPrefix), now);
+}
+
+/**
+ * Sentinel read by its exact STORAGE key — restoreSnapshot uses this with the
+ * captured key's own session sentinel (a captured drawer key
+ * `<prefix>:<conversationHash>` carries its session segment: the sentinel is
+ * the key minus its trailing conversation segment).
+ */
+function readSessionFenceStateAtKey(storage: ChatHistoryStorage, sentinelKey: string, now: number): FenceReadState {
   let raw: string | null;
   try {
-    raw = storage.getItem(sessionFenceKeyOf(drawerPrefix));
+    raw = storage.getItem(sentinelKey);
   } catch {
     return "unreadable";
   }
@@ -1039,7 +1168,9 @@ export interface DiscoveredDrawer {
  * ADR-014 §2 dock-restore rule, discovery half: enumerate this session's
  * drawers and return the one with the GREATEST savedAt (the shipped
  * latest-saved rule — restoration is not tied to any active-at-unload
- * signal, and minimize state never suppresses it). In-TTL and skew-bounded
+ * signal, and minimize state never suppresses it). The session fence gates
+ * the whole enumeration first (CodeRabbit 4970210655); a live provisional
+ * discard fence skips its drawer; in-TTL and skew-bounded
  * (the same retention window load() enforces); malformed/oversized entries
  * are skipped, a denied read aborts discovery (fail closed: no restore
  * rather than a wrong one). Returns null when no drawer qualifies — the
@@ -1047,11 +1178,20 @@ export interface DiscoveredDrawer {
  * until TTL (v1: no sibling auto-rehydration).
  */
 export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: ChatHistoryScopeKeys, now: number = Date.now()): DiscoveredDrawer | null {
+  // CodeRabbit 4970210655: the session fence gates discovery BEFORE
+  // enumeration — a swept session must not offer any drawer for ranking
+  // (fenced or UNREADABLE both fail closed), matching the refusal load()
+  // would apply and preventing a discovered-then-refused mismatch.
+  if (readSessionFenceState(storage, keys.drawerPrefix, now) !== "unfenced") return null;
   let best: DiscoveredDrawer | null = null;
   try {
     for (let i = 0; i < storage.length; i += 1) {
       const key = storage.key(i);
       if (!key || !key.startsWith(keys.drawerPrefix)) continue;
+      // A live provisional fence means a discard of this drawer is in
+      // flight — never rank it as a restore candidate (fail-safe; the
+      // discard either removes it or aborts before this matters).
+      if (provisionalFenceActive(storage, key, now)) continue;
       // CodeRabbit #360 round 3 (finding: rank only drawers that can be
       // RESTORED): a fenced drawer (closed by this or another tab) must
       // never be a candidate — clearing its fence at activation would
@@ -1239,7 +1379,10 @@ export interface ChatHistoryStore {
    * drawer. The "New conversation" clear path rotates the conversation id,
    * so the successor conversation must not keep writing the predecessor's
    * drawer. Call AFTER clearConversationSnapshot() removed the old drawer.
-   * Refused while closed.
+   * Refused while closed. CodeRabbit #379 round 1 (4970210721): a DRAWER
+   * KEY CHANGE requires the successor `conversationId` — the key and the
+   * bound id change together (throws without it). An unremoved/unverifiable
+   * predecessor is retained for the next explicit discard (4970210710).
    */
   retargetKeys(keys: ChatHistoryKeys, conversationId?: string, options?: { keepPredecessor?: boolean }): void;
   /** Round 9 (r4948673737): suspend/resume writes around a pending rekey
@@ -1364,14 +1507,18 @@ export function createChatHistoryStore(options: {
         else anySkippedUnreadable = true;
         continue;
       }
-      let fencedBySelf = false;
+      // CodeRabbit #379 round 1 (4970210677/4970210683): this attempt's own
+      // fence is a PROVISIONAL key under the drawer — never the shared
+      // tombstone blob. Rollback removes only this attempt's key
+      // (at-identity), so an abort can never clear a concurrently added
+      // committed fence; a peer hitting the live provisional key DEFERS
+      // instead of closing (see provisionalFenceActive).
+      const fenceAt = now();
+      let provisioned = false;
       if (fence) {
         try {
-          // R18-7 spike: remember whether THIS discard wrote the fence — an
-          // aborted discard below must un-fence only its own entry, never a
-          // peer's intentional fence of the same key.
-          fencedBySelf = !isChatHistoryFenced(storage, target);
-          writeTombstonesStrict(storage, [{ hash: target, at: now() }]);
+          writeProvisionalFenceStrict(storage, target, fenceAt);
+          provisioned = true;
         } catch {
           failed = true;
           continue;
@@ -1382,28 +1529,42 @@ export function createChatHistoryStore(options: {
         // cross-tab transactions, but each storage call is atomic — so a
         // peer's claim registration can land between any two of this
         // sequence's calls. Re-verify the lease immediately before the
-        // IRREVERSIBLE step (removeItem): a fresh peer claim that arrived
-        // after the first check aborts the discard, un-fencing this
-        // discard's own fence entry (the fence is reversible; the deletion
-        // is not). The residual sub-millisecond window (peer registering
-        // after this re-check) is closed on the PEER'S side: its store
-        // refuses load/save against the fence, so it never silently
-        // operates on a deleted drawer (CHS-138d).
+        // IRREVERSIBLE step: a fresh peer claim that arrived after the first
+        // check aborts the discard, removing only this attempt's provisional
+        // key (the fence is reversible; the deletion is not). The residual
+        // sub-millisecond window (peer registering after this re-check) is
+        // closed on the PEER'S side: its store refuses load/save against the
+        // committed fence, so it never silently operates on a deleted drawer
+        // (CHS-138d).
         const recheck = leaseDecision(storage, target, tabId, now());
         if (recheck !== "proceed") {
-          if (fencedBySelf) {
-            try { clearChatHistoryTombstone(storage, target); } catch { /* best-effort */ }
-          }
+          if (provisioned) clearProvisionalFence(storage, target, fenceAt);
           removeOwnClaim(storage, target, tabId);
           if (recheck === "skip-peer") anySkippedPeer = true;
           else anySkippedUnreadable = true;
           continue;
         }
+        if (provisioned) {
+          // Commit BEFORE the irreversible removeItem (fence-first): the
+          // committed blob entry is the durable refusal a peer closes
+          // against; the provisional key is retired right after. A commit
+          // failure rolls the provisional key back and fails the target.
+          writeTombstonesStrict(storage, [{ hash: target, at: fenceAt }]);
+        }
         storage.removeItem(target);
         retainedSnapshotKeys = retainedSnapshotKeys.filter((k) => k !== target);
         removeOwnClaim(storage, target, tabId);
         removedCount += 1;
+        if (provisioned) clearProvisionalFence(storage, target, fenceAt);
       } catch {
+        // Either the commit (writeTombstonesStrict) or the removeItem was
+        // denied. Commit-denied: the provisional key is rolled back, no
+        // committed fence exists, the drawer stays for the retry.
+        // RemoveItem-denied after commit: the drawer is fenced and stays
+        // at rest for the retry (removeItem is idempotent). Either way the
+        // provisional key is retired so peers stop deferring and see the
+        // committed fence (or nothing) instead.
+        if (provisioned) clearProvisionalFence(storage, target, fenceAt);
         failed = true;
       }
     }
@@ -1509,6 +1670,9 @@ export function createChatHistoryStore(options: {
     // unverifiable (another tab may have fenced it after discovery). Round 5:
     // an unreadable fence also degrades (once) — the restore refusal is a
     // persistence-unavailable state the operator must see.
+    // CodeRabbit #379 round 1 (4970210677): a live provisional fence defers
+    // the restore the same way (null, store stays open).
+    if (provisionalFenceActive(storage, keys.snapshot, now())) return null;
     if (fenceBlocksAndNotifies()) return null;
     // D7 restore-side rejection runs BEFORE the retention trim: a
     // decision-critical field hidden on an old message (outside the newest
@@ -1569,6 +1733,11 @@ export function createChatHistoryStore(options: {
     // state). This gates every write path: the hook's persist effect, the
     // owner's debounced draft flush, and the pagehide flush.
     if (rekeySuspendedEpoch !== null) return false;
+    // CodeRabbit #379 round 1 (4970210677): a LIVE provisional fence means a
+    // discard of this drawer is in flight — DEFER the write (open, silent)
+    // instead of closing on it; an aborted discard removes its provisional
+    // key and this save succeeds on the next attempt.
+    if (provisionalFenceActive(storage, keys.snapshot, now())) return false;
     // CodeRabbit #360 round 3 (fence fail-closed): an unreadable fence
     // counts as present — the write is refused (and the store closed,
     // matching the fenced semantics) rather than risking a resurrection.
@@ -1651,6 +1820,10 @@ export function createChatHistoryStore(options: {
         closed = true;
         return false;
       }
+      // CodeRabbit #379 round 1 (4970210732): live bytes are back in this
+      // drawer — an earlier CONFIRMED discard no longer describes it, so
+      // the pane-close short-circuit must not skip a real delete+fence.
+      discardConfirmed = false;
       // Round 15 A2: a successful write refreshes the ownership claim so a
       // peer tab's destructive close sees this tab as the live owner.
       refreshClaim(storage, keys.snapshot, tabId, now());
@@ -1667,6 +1840,11 @@ export function createChatHistoryStore(options: {
     // mid-window is refused and not re-written — the honest bound, same
     // class as a closed store; see suspendForRekey's receipt).
     if (rekeySuspendedEpoch !== null) return false;
+    // CodeRabbit #379 round 1 (4970210677): a live provisional fence defers
+    // this write too (open, silent) — the unload context cannot usefully
+    // retry, but the marker's server-side truth stands and an aborted
+    // discard leaves the store usable for the next save.
+    if (provisionalFenceActive(storage, keys.snapshot, now())) return false;
     // Fence fail-closed (round 3): same semantics as save() — an unreadable
     // fence is present; the store closes rather than amending a drawer that
     // another tab may have discarded. Round 5 (r4938944064): unreadable
@@ -1718,6 +1896,9 @@ export function createChatHistoryStore(options: {
         closed = true;
         return false;
       }
+      // CodeRabbit #379 round 1 (4970210732): live bytes amended — an
+      // earlier confirmed discard no longer describes the drawer.
+      discardConfirmed = false;
       // Round 15 A2: the unload-path write counts as a claim refresh too.
       refreshClaim(storage, keys.snapshot, tabId, now());
       return true;
@@ -1789,15 +1970,47 @@ export function createChatHistoryStore(options: {
      * snapshot — CLOSED-AGNOSTIC by design (save() may have closed the
      * store on a fence in the very failure this recovers from; writing the
      * predecessor's key directly must not deadlock behind that close).
-     * Accepted risk: if ANOTHER tab fenced the predecessor during the
-     * window, this restore resurrects a cross-tab-discarded drawer — a
-     * narrow window, backstopped by the TTL/fence sweep.
+     * CodeRabbit #379 round 1 (4970210699): fence-checked, still
+     * closed-agnostic — the captured key's OWN drawer tombstone, its
+     * session sentinel (the captured key minus its trailing conversation
+     * segment) and any live provisional fence are read before AND after
+     * the write; a fenced, UNREADABLE or provisionally-held state refuses
+     * the restore, and a fence detected after the write removes the
+     * written bytes so a swept/discarding session never holds resurrected
+     * data at rest. A restore into the store's CURRENT drawer clears the
+     * confirmed-discard flag (fresh-eyes round 1).
      */
     restoreSnapshot(captured: { key: string; raw: string | null }): void {
       if (captured.raw === null) return;
+      const fenced = (state: FenceReadState) => state !== "unfenced";
+      // A captured drawer key `<drawerPrefix><conversationHash>` carries its
+      // session segment: the sentinel is the key minus its trailing
+      // conversation segment (=== sessionFenceKeyOf of its drawerPrefix).
+      const sentinel = captured.key.slice(0, captured.key.lastIndexOf(":"));
       try {
+        if (fenced(readFenceState(storage, captured.key))) return;
+        if (fenced(readSessionFenceStateAtKey(storage, sentinel, now()))) return;
+        // A live provisional fence means another tab is discarding this
+        // drawer right now — never resurrect into it (fresh-eyes round 1:
+        // the same refusal class the committed fences get).
+        if (provisionalFenceActive(storage, captured.key, now())) return;
         storage.setItem(captured.key, captured.raw);
-      } catch { /* best-effort; TTL sweep covers */ }
+        if (
+          fenced(readFenceState(storage, captured.key)) ||
+          fenced(readSessionFenceStateAtKey(storage, sentinel, now())) ||
+          provisionalFenceActive(storage, captured.key, now())
+        ) {
+          try { storage.removeItem(captured.key); } catch { /* best-effort */ }
+          return;
+        }
+        // Fresh-eyes round 1 (sibling of 4970210732): live bytes are back —
+        // if they landed in THIS store's current drawer, an earlier
+        // confirmed discard no longer describes it and the pane-close
+        // short-circuit must not skip a real delete+fence.
+        if (captured.key === keys.snapshot) discardConfirmed = false;
+      } catch {
+        // A denied read fails safe (refuse); a denied write is best-effort.
+      }
     },
     retargetKeys(next: ChatHistoryKeys, conversationId?: string, options?: { keepPredecessor?: boolean }) {
       if (closed) return;
@@ -1814,20 +2027,42 @@ export function createChatHistoryStore(options: {
       // Round 16 R16-12: callers pass keepPredecessor when the synchronous
       // clear already SKIPPED the predecessor — one action performs at most
       // one lease evaluation of it.
-      if (next.snapshot !== keys.snapshot && !options?.keepPredecessor) {
-        // R18-7 (CodeRabbit 4956070423, spike-validated protocol extended to
-        // this site): the lease check and the removal are separate storage
-        // operations — a peer's claim registration can land between them (or
-        // mid-enumeration of the first check). Re-verify IMMEDIATELY before
-        // the irreversible removeItem: a fresh peer claim that arrived after
-        // the first check aborts the removal (the predecessor stays at rest;
-        // the TTL sweep covers), and the residual sub-millisecond window is
-        // closed on the PEER'S side by its fence check at load/save.
-        if (
-          leaseDecision(storage, keys.snapshot, tabId, now()) === "proceed" &&
-          leaseDecision(storage, keys.snapshot, tabId, now()) === "proceed"
-        ) {
-          try { storage.removeItem(keys.snapshot); } catch { /* best-effort; TTL sweep covers */ }
+      if (next.snapshot !== keys.snapshot) {
+        // CodeRabbit #379 round 1 (4970210721): the drawer key and the bound
+        // conversation id change TOGETHER — a key change without the
+        // successor id would silently keep the stale predecessor binding
+        // (rejecting every valid successor save) or, without any binding,
+        // admit a delayed predecessor save into the new drawer. Production
+        // rotation callers always pass the id.
+        if (conversationId === undefined) {
+          throw new Error("retargetKeys: the successor conversationId is required when the drawer key changes");
+        }
+        if (!options?.keepPredecessor) {
+          // R18-7 (CodeRabbit 4956070423, spike-validated protocol extended
+          // to this site): the lease check and the removal are separate
+          // storage operations — a peer's claim registration can land
+          // between them (or mid-enumeration of the first check). Re-verify
+          // IMMEDIATELY before the irreversible removeItem: a fresh peer
+          // claim that arrived after the first check aborts the removal
+          // (the predecessor stays at rest), and the residual
+          // sub-millisecond window is closed on the PEER'S side by its
+          // fence check at load/save.
+          let removed = false;
+          if (
+            leaseDecision(storage, keys.snapshot, tabId, now()) === "proceed" &&
+            leaseDecision(storage, keys.snapshot, tabId, now()) === "proceed"
+          ) {
+            try { storage.removeItem(keys.snapshot); removed = true; } catch { /* best-effort; retained below */ }
+          }
+          // CodeRabbit #379 round 1 (4970210710): a removal that did not
+          // happen (lease skip, storage denial) must not lose the key —
+          // RETAIN it so the next explicit discard (lease-gated) retries it
+          // alongside the current key, exactly like the deferred-cleanup
+          // path (R16-13; the TTL sweep covers). discardAll drops it from
+          // the retained set only on a confirmed removal.
+          if (!removed && !retainedSnapshotKeys.includes(keys.snapshot)) {
+            retainedSnapshotKeys = [...retainedSnapshotKeys, keys.snapshot];
+          }
         }
       }
       keys = next;
@@ -1913,6 +2148,10 @@ export function createChatHistoryStore(options: {
     refreshOwnClaim(): void {
       for (const key of discardTargets()) refreshClaim(storage, key, tabId, now());
       pruneClaims(storage, now());
+      // CodeRabbit #379 round 1 (4970210677): collect crashed discards'
+      // expired provisional-fence keys (bounded cadence, saves never pay
+      // the enumeration; readers already ignore expired keys).
+      pruneProvisionalFences(storage, now());
     },
   };
 }
