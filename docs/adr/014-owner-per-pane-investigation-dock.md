@@ -32,7 +32,7 @@ settles the interaction model:
    currently active one into a **dock entry**: a compact header row projecting
    that investigation's state (phase pill, RR id, last agent-message excerpt,
    streaming indicator — candidates demonstrated in the
-   [dock study](../../mockups/console/investigation-dock.html)).
+   dock study, `mockups/console/investigation-dock.html`).
    Minimized investigations are **not torn down**: their status subscription,
    Stop/Cancel/abandonment gate state and scoped history stay live; only the
    presenter unmounts.
@@ -205,7 +205,7 @@ pane's owner at once.
 
 ### 4. Layout, stacking, keyboard and ARIA discipline
 
-Demonstrated in the [dock study](../../mockups/console/investigation-dock.html);
+Demonstrated in the dock study, `mockups/console/investigation-dock.html`;
 the implementation contract:
 
 - **Overlay, not reflow.** The dock is a fixed bottom overlay on any console
