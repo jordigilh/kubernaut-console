@@ -427,3 +427,120 @@ decision; no recovery API, no replay/resume, no parameter editing; no
 auth/RBAC changes (per-pane fencing reuses the page-wide lifecycle model);
 no simultaneous presenter layouts (single active panel is the model, not a
 limitation to fix).
+
+## Amendment — Rev 1 (maintainer-approved, 2026-12-17): investigation panel + single chat popover
+
+**Status:** maintainer-approved 2026-12-17 (rev 2 of the draft, revised after
+the independent UX review — DeepSeek V4.1, high reasoning, 2026-12-17).
+**Supersedes** the §1/§4 dock-shell composition (bottom overlay,
+minimized-entry strip, FAB, overlay resize handle) for attached mode. The
+owner-per-pane registry (§1's registry contract), conversation-keyed drawers
+(§2), abandonment (§3), ARIA discipline (§4) and fencing contracts are
+UNCHANGED — this amendment changes WHERE the single presenter mounts, not
+HOW MANY exist.
+
+### Decision (Rev 1)
+
+The console's chat surface is the **investigation panel plus one floating
+chat popover**, replacing the bottom-overlay dock composition:
+
+1. **Attached mode — the investigation panel.** The conversation mounts as
+   the CENTER column of the investigation screen: console navigation left,
+   chat framed center, the operator-resizable (18–30%) case-summary rail
+   right — the composition of `mockups/console/navigation-investigation.html`,
+   carried forward by `investigation-panel-popover-rev1.html`. Sessions are
+   opened from the Investigations list/workspace; each investigation has its
+   route. The attached composition is review-ratified: do not alter its
+   density, scroll, or resizer discipline while building the popover.
+2. **Detached mode — ONE floating chat popover.** A session's chat pops out
+   into a single floating, framed, draggable (pointer + arrow keys, WCAG
+   2.1.1) window persisting over every console screen. Rev 1 allows exactly
+   one popover. Collapse-to-titlebar is included in Rev 1 (promoted from
+   non-goal by maintainer decision). Mobile: the popover degrades to a
+   full-width bottom sheet (swipe-down or Escape closes; free drag is
+   desktop-only) — superseding the pre-dock "no composer ≤699px" stance.
+3. **Auto-pop-out on navigate-away.** Navigating away from an investigation
+   whose session is live — streaming OR non-terminal with a pending decision
+   — detaches it into the popover, announced through a polite live region
+   (never by stealing focus). Terminal sessions stay at their routes.
+   **Never-pop rule:** the session whose route is currently mounted is never
+   popped out or evicted from the window.
+4. **Dismissing the window is sticky.** "Return to case" (the ✕-semantics
+   close) closes the window and suppresses auto-pop-out until the session's
+   liveness CHANGES (a new terminal segment or a new approval/decision
+   request) — after which it may reclaim the window once. Gmail never
+   re-opens a chat the operator minimized; neither do we.
+5. **Window close ≠ session close.** "Return to case" closes the WINDOW; the
+   session returns to its investigation route, still live. "Open panel →"
+   navigates to the investigation screen with the chat re-attached. Session
+   close (discard + abandonment) happens only from the panel. The close
+   control is WORD-LABELLED ("Return to case"), not a bare ✕ glyph — ✕ is
+   reserved for the panel's real discard so one glyph means one thing.
+6. **Decisions stay on the panel** (maintainer decision). The window never
+   hosts decision controls. When a pending decision arrives while detached,
+   the window shows a dominant "Needs decision" banner + phase pill and an
+   `Open panel →` call-to-action; the decision itself (workflow options,
+   ruled-out alternatives, Execute, approval cards) is reviewed on the panel.
+7. **Single presenter and single live-log region are PRESERVED — the log
+   moves with the presenter.** Panel XOR popover: exactly one chat surface
+   and one `role="log"` region exist at any moment; the panel's thread is
+   hidden while detached. The window carries dialog semantics
+   (`role="dialog"`, `aria-labelledby` its title) with its transcript body as
+   the polite log region.
+8. **Continuity contract, with named focus targets per transition:**
+   - Draft: owner-held, survives every move; the composer is the SAME
+     component (textarea) in both mounts — continuity is structural.
+   - Focus: manual pop-out → focus the window composer; attach/Open panel →
+     focus the panel composer; auto-pop-out → announce, never steal focus;
+     window close → focus returns to the panel composer of the mounted route.
+   - Scroll: on re-attach the transcript lands at the BOTTOM
+     (deterministic), not the top; full scroll restoration remains a Rev 2
+     candidate.
+9. **Titlebar liveness, RR-first.** Order: [phase pill] [RR id] [streaming
+   dot] [title — truncates first and last] [N more live]. The RR id never
+   truncates before the title does. The window body labels late content
+   live vs last-observed (D10) — mandatory in the popover, the surface most
+   likely to present peripheral content.
+10. **Live-session visibility signal (Rev 1 minimum):** the Investigations
+    nav item carries a live count ("Investigations · 2 live") projected from
+    the registry, and the window titlebar shows "N more live" when other
+    live sessions exist. A projection, not a second window — single-
+    presenter is untouched. The bell/switcher remains Rev 2.
+11. **Terminal while detached:** the window STAYS — the pill flips to
+    Complete, the composer remains for follow-up; nothing is discarded by a
+    terminal transition.
+12. **Stacking order:** page chrome < popover (z 70) < in-pane modals
+    (z 100); toasts render at the top of the viewport so they never fight
+    the window. Window position is re-clamped on viewport resize.
+13. **Auth fence:** sign-out closes the window together with its session —
+    no orphan input, no orphan window. "Open panel" pushes history state
+    deliberately; browser Back past the panel re-arms auto-pop-out per
+    rules 3–4 (documented, not fought).
+14. **Theming and motion:** the window inherits the app's `[data-theme]`
+    token scope (it renders inside the themed root); reduced-motion
+    preferences are honored for the pop-out transition.
+
+### What is dropped from v1 (archived, not deleted)
+
+The dock-shell composition — bottom overlay, minimized-entry strip, FAB,
+overlay resize handle. The studies remain in the repo as the design record.
+
+### Non-goals (Rev 1)
+
+- Multiple simultaneous detached windows (Gmail full parity) — **Rev 2**;
+  the revision that amends the single-presenter clause (toward #358 item 4's
+  original per-pane multi-log wording with distinct labels).
+- Decision controls inside the detached window (rule 6) — Rev 2 candidate.
+- Bell/switcher for backgrounded sessions beyond the rule-10 count.
+- Popover window position persistence, window resizing.
+
+### Impact on the #358 split
+
+- Unchanged: store (#368), registry (#369), presenter (#371) — the
+  session/owner/persistence layers power both shells.
+- Re-scoped: dock shell (#370) → panel framing + popover host (always-
+  mounted owners and presenter-remount seams carry over; the rule-10 count
+  and rule-3/4 pop-out triggers consume the registry's projections);
+  cutover (#373) → chat moves into the investigation screen + popover,
+  /chat retirement unchanged in spirit.
+- The mockups PR (#374) carries the revised study once approved.
