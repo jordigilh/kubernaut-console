@@ -1,0 +1,355 @@
+/*
+ * #358 / ADR-014 — the investigation dock surface (`shell.investigation-dock`).
+ * GREENFIELD presentation (ADR-014 §0): a new composition reusing the
+ * existing --kn-* tokens; it does not inherit the retired chat page's
+ * presentation tier. Bottom-anchored overlay above page chrome (z 60),
+ * below in-pane modals (z 100).
+ */
+
+.kn-dock-overlay {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--kn-surface, #FFFFFF);
+  border-top: 2px solid var(--kn-teal-600, #0097A7);
+  box-shadow: 0 -6px 24px rgba(23, 43, 58, 0.18);
+}
+
+.kn-dock-overlay[data-prepared="false"] .kn-dock-pane {
+  visibility: hidden;
+}
+
+/* Dock entry strip (minimized investigations). Round 15 M17 (review
+ * 6374708954): a SINGLE horizontally scrollable row — wrapping without a
+ * height cap let many entries grow the strip past the viewport top over the
+ * console. Keyboard focus keeps entries visible via focusRoving's
+ * strip-scrolling (position:relative makes the strip its entries'
+ * offsetParent, so the scroll math below stays in the strip's coordinate
+ * space). */
+.kn-dock-strip {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px 4px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  min-height: 8px;
+}
+
+.kn-dock-entry {
+  display: flex;
+  align-items: stretch;
+  max-width: 340px;
+  min-width: 220px;
+  border: 1px solid var(--kn-gray-200, #D9E2EE);
+  border-radius: 8px;
+  background: var(--kn-surface, #FFFFFF);
+  overflow: hidden;
+}
+
+.kn-dock-entry[aria-current="true"] {
+  border-color: var(--kn-teal-600, #0097A7);
+  box-shadow: 0 0 0 1px var(--kn-teal-600, #0097A7);
+}
+
+.kn-dock-entry-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.kn-dock-entry-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--kn-gray-900, #172B3A);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.kn-dock-phase-pill {
+  display: inline-block;
+  font-size: 0.66rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--kn-gray-200, #D9E2EE);
+  background: var(--kn-gray-100, #EBF0F6);
+  color: var(--kn-gray-900, #172B3A);
+  white-space: nowrap;
+}
+
+/* Phase-pill values mirror PHASE_MAP/bannerPhase output exactly (review
+ * finding 8): investigation, decision, remediation, verifying, complete,
+ * failed, timed_out — plus the streaming overlay. */
+.kn-dock-phase-pill[data-phase="investigation"] { background: var(--kn-blue-50, #EAF1FF); border-color: var(--kn-blue-500, #245DD8); color: var(--kn-blue-600, #245DD8); }
+.kn-dock-phase-pill[data-phase="decision"] { background: var(--kn-amber-50, #FFF0CB); border-color: var(--kn-amber-600, #825000); color: var(--kn-amber-700, #825000); }
+.kn-dock-phase-pill[data-phase="remediation"],
+.kn-dock-phase-pill[data-phase="verifying"] { background: var(--kn-teal-50, #E4F7F7); border-color: var(--kn-teal-600, #0097A7); color: var(--kn-teal-800, #006064); }
+.kn-dock-phase-pill[data-phase="complete"] { background: var(--kn-green-50, #E2F6EB); border-color: var(--kn-green-600, #146D3E); color: var(--kn-green-700, #146D3E); }
+.kn-dock-phase-pill[data-phase="failed"],
+.kn-dock-phase-pill[data-phase="timed_out"] { background: var(--kn-red-50, #FDE8EA); border-color: var(--kn-red-600, #B62231); color: var(--kn-red-700, #B62231); }
+.kn-dock-phase-pill[data-phase="streaming"] { animation: kn-dock-pulse 1.6s infinite; }
+
+@keyframes kn-dock-pulse {
+  50% { opacity: 0.6; }
+}
+
+/* D10 snippet honesty: a minimized/restored pane's content is cached — the
+ * snippet renders with last-observed wording, never as a live stream. */
+.kn-dock-entry-snippet {
+  font-size: 0.72rem;
+  color: var(--kn-gray-600, #526575);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kn-dock-entry-snippet[data-provenance="cached"]::before {
+  content: "Last observed · ";
+  font-style: italic;
+}
+
+.kn-dock-entry-close {
+  border: none;
+  background: transparent;
+  color: var(--kn-gray-600, #526575);
+  cursor: pointer;
+  padding: 0 8px;
+  font-size: 0.85rem;
+}
+
+.kn-dock-entry-close:hover {
+  background: var(--kn-gray-100, #EBF0F6);
+  color: var(--kn-red-600, #B62231);
+}
+
+/* Active pane region: only the active pane's presenter mounts here. */
+.kn-dock-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--kn-gray-200, #D9E2EE);
+  /* Short viewports (e.g. 200% zoom at 720x360): the welcome state is
+   * taller than a 40vh pane — the pane CLIPS its content instead of
+   * letting it spill past the overlay's bottom edge (CodeRabbit #360 /
+   * E2E-CONSOLE-175-011). */
+  overflow: hidden;
+}
+
+/* CodeRabbit #360 finding 4: with NO active pane the shell collapses —
+ * CSS display:none (not React unmounting) so the always-mounted
+ * minimized owners keep running behind it. The overlay never covers the
+ * console with an unusable empty panel. */
+.kn-dock-pane[data-empty="true"] {
+  display: none;
+}
+
+.kn-dock-pane-toolbar {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--kn-gray-200, #D9E2EE);
+  background: var(--kn-surface-secondary, #F9FAFB);
+}
+
+.kn-dock-pane-btn {
+  border: 1px solid var(--kn-gray-200, #D9E2EE);
+  border-radius: 8px;
+  background: var(--kn-surface, #FFFFFF);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.kn-dock-pane-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.kn-dock-pane .kn-chat {
+  flex: 1;
+  min-height: 0;
+  border: none;
+}
+
+/* Short-pane shrink discipline (E2E-CONSOLE-175-011): the messages area is
+ * flex:1 without min-height:0, so a welcome state taller than a short pane
+ * would push the composer past the overlay's bottom edge. Let it shrink
+ * and scroll inside the pane instead. */
+.kn-dock-pane .kn-messages {
+  min-height: 0;
+}
+
+/* Vertical resize handle (pointer + keyboard; 24–75vh cap in JS). */
+.kn-dock-resize {
+  height: 8px;
+  cursor: ns-resize;
+  background: linear-gradient(to bottom, transparent 3px, var(--kn-gray-200, #D9E2EE) 3px, var(--kn-gray-200, #D9E2EE) 5px, transparent 5px);
+}
+
+.kn-dock-resize:focus-visible {
+  outline: 3px solid var(--kn-blue-500, #245DD8);
+  outline-offset: -2px;
+}
+
+/* Entry FAB: co-located with the dock unit, bottom-right, above the dock
+ * row (ADR-014 §6; review round-2 finding 4) — the offset tracks the pane
+ * height so the FAB rides the resize instead of floating over the
+ * transcript or detaching from the dock. */
+.kn-dock-fab-host {
+  position: fixed;
+  right: 18px;
+  /* Review round 2, finding 1: the offset tracks the pane height but is
+   * CAPPED so the pane's 260px short-viewport floor cannot push the FAB
+   * (the only new-pane affordance) above the fold — at 720x360 the
+   * uncapped offset put its bottom edge at y≈4. */
+  bottom: min(calc(var(--kn-dock-pane-height, 40vh) + 96px), calc(100vh - 68px));
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+/* Empty dock: the FAB rides just above the entry strip (finding 4's
+ * collapse leaves no pane height to track). */
+.kn-dock-fab-host[data-empty="true"] {
+  bottom: 56px;
+}
+
+.kn-dock-fab {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: none;
+  background: var(--kn-teal-600, #0097A7);
+  color: #FFFFFF;
+  font-size: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 151, 167, 0.4);
+}
+
+.kn-dock-fab:hover {
+  background: var(--kn-teal-700, #00838F);
+}
+
+.kn-dock-fab[aria-disabled="true"] {
+  background: var(--kn-gray-100, #EBF0F6);
+  color: var(--kn-gray-600, #526575);
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.kn-dock-fab-popover {
+  width: 300px;
+  background: var(--kn-surface, #FFFFFF);
+  border: 1px solid var(--kn-gray-200, #D9E2EE);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(23, 43, 58, 0.25);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* CodeRabbit #360 round 3 (short viewports): at 720x360 with an active
+   * pane the FAB rides near the top — the popover must FIT (scroll) rather
+   * than push its actions off-screen. */
+  max-height: min(280px, calc(100vh - 128px));
+  overflow-y: auto;
+}
+
+.kn-dock-fab-popover h3 {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.kn-dock-fab-note {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--kn-gray-600, #526575);
+}
+
+.kn-dock-fab-popover textarea {
+  font: inherit;
+  font-size: 0.82rem;
+  border: 1px solid var(--kn-gray-200, #D9E2EE);
+  border-radius: 8px;
+  padding: 8px;
+  resize: vertical;
+  min-height: 56px;
+}
+
+.kn-dock-fab-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.kn-dock-fab-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--kn-gray-200, #D9E2EE);
+  background: var(--kn-surface, #FFFFFF);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+/* Round 15 M18 (review 6374708954): white on #006064 measures ≈6.3:1 —
+ * the old #0097A7 pair was ≈3.5:1, below the 4.5:1 WCAG AA minimum for
+ * normal-size text. Both themes render this pair. */
+.kn-dock-fab-btn-primary {
+  background: var(--kn-teal-800, #006064);
+  border-color: var(--kn-teal-800, #006064);
+  color: #FFFFFF;
+}
+
+.kn-dock-fab-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Honest cap-block refusal (§6): names the limit, states the remedy. */
+.kn-dock-cap-notice {
+  background: var(--kn-amber-50, #FFF0CB);
+  border: 1px solid var(--kn-amber-600, #825000);
+  color: var(--kn-amber-700, #825000);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+}
+
+/* Narrow screens (ADR-014 §4): the pane collapses; the entry strip stays
+ * and the FAB sits just above it. The resize separator goes with the pane —
+ * a keyboard user must not tab to a resize control for a pane they cannot
+ * see (CodeRabbit #360 round 3). */
+@media (max-width: 699px) {
+  .kn-dock-pane,
+  .kn-dock-resize {
+    display: none;
+  }
+  .kn-dock-overlay {
+    border-top-width: 1px;
+  }
+  .kn-dock-fab-host {
+    bottom: 56px;
+  }
+}
