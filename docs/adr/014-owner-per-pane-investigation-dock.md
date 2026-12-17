@@ -427,3 +427,80 @@ decision; no recovery API, no replay/resume, no parameter editing; no
 auth/RBAC changes (per-pane fencing reuses the page-wide lifecycle model);
 no simultaneous presenter layouts (single active panel is the model, not a
 limitation to fix).
+
+## Amendment — Rev 1 (maintainer-approved, 2026-12-17): investigation panel + single chat popover
+
+**Status:** maintainer-approved 2026-12-17. **Supersedes** the §1/§4 dock-shell
+composition (bottom overlay, minimized-entry strip, FAB, overlay resize handle)
+for attached mode. The owner-per-pane registry (§1's registry contract),
+conversation-keyed drawers (§2), abandonment (§3), ARIA discipline (§4) and
+fencing contracts are UNCHANGED — this amendment changes WHERE the single
+presenter mounts, not HOW MANY exist.
+
+### Decision (Rev 1)
+
+The console's chat surface is the **investigation panel plus one floating
+chat popover**, replacing the bottom-overlay dock composition:
+
+1. **Attached mode — the investigation panel.** The conversation mounts as
+   the CENTER column of the investigation screen: console navigation left,
+   chat framed center, the operator-resizable (18–30%) case-summary rail
+   right — the composition of `mockups/console/navigation-investigation.html`,
+   now carried by `investigation-panel-popover-rev1.html`. Sessions are
+   opened from the Investigations list/workspace; each investigation has
+   its route.
+2. **Detached mode — ONE floating chat popover.** A session's chat can be
+   popped out into a single floating, framed, draggable (pointer + arrow
+   keys, WCAG 2.1.1) window that persists over every console screen while
+   the user navigates. Rev 1 allows exactly one popover; a second live
+   session on navigate-away stays mounted at its route (the popover holds
+   the most recent live session).
+3. **Auto-pop-out on navigate-away.** Navigating away from an investigation
+   whose session is live — streaming OR non-terminal with a pending decision
+   (approval waiting, workflow options presented) — automatically detaches
+   it into the popover. A live session is never silently lost behind
+   navigation; terminal sessions stay at their routes.
+4. **Window close ≠ session close.** The popover's ✕ closes the WINDOW; the
+   session returns to its investigation route, still live. "Open panel →"
+   navigates to the investigation screen with the chat re-attached. Session
+   close (discard + abandonment) happens only from the panel.
+5. **Single presenter and single live-log region are PRESERVED.** Panel XOR
+   popover: exactly one chat surface and one `role="log"` region exist at
+   any moment. §4's ARIA discipline stands; the amendment changes WHERE the
+   presenter mounts, not HOW MANY exist.
+6. **Continuity contract.** The draft and keyboard focus carry across
+   window↔panel moves (owner-held state). Scroll position resets on the
+   move — the already-accepted remount regression; scroll restoration is a
+   Rev 2 candidate.
+7. **Mobile.** At phone widths the popover degrades to a full-width bottom
+   sheet (swipe-down closes the window). This supersedes the pre-dock
+   "no composer ≤699px" stance; the panel inherits the original study's
+   mobile layout rules.
+8. **D10 honesty in the popover.** Late content in the detached window is
+   labeled live vs last-observed by the same provenance rules as the panel;
+   the popover is the surface most likely to present peripheral content, so
+   the labeling is mandatory there.
+
+### What is dropped from v1 (archived, not deleted)
+
+The dock-shell composition — bottom overlay, minimized-entry strip, FAB,
+overlay resize handle. The studies remain in the repo as the design record.
+
+### Non-goals (Rev 1)
+
+- Multiple simultaneous detached windows (Gmail full parity) — **Rev 2**;
+  it is the revision that amends the single-presenter clause (toward #358
+  item 4's original per-pane multi-log wording with distinct labels).
+- Passive visibility of multiple backgrounded sessions (bell/switcher) —
+  mitigated by auto-pop-out; full fix is Rev 2.
+- Popover window position persistence, collapse-to-titlebar, resizing.
+
+### Impact on the #358 split
+
+- Unchanged: store (#368), registry (#369), presenter (#371) — the
+  session/owner/persistence layers power both shells.
+- Re-scoped: dock shell (#370) → panel framing + popover host (always-
+  mounted owners and presenter-remount seams carry over); cutover (#373) →
+  chat moves into the investigation screen + popover, /chat retirement
+  unchanged in spirit.
+- The mockups PR (#374) gains this study once approved.
