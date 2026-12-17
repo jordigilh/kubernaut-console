@@ -1,14 +1,15 @@
 /* Investigation dock study (#358). Static design reference; not runtime code.
  *
- * Demonstrates, with synthetic data only:
- * - one ACTIVE chat panel; opening a new investigation minimizes the current
- *   one into a dock entry (state stays "live": a late event updates the
- *   minimized entry's snippet WITHOUT touching the active pane);
+ * Gmail-style RIGHT RAIL (owner direction, 2026-12-17 — the #358 Vision):
+ * - one ACTIVE chat column docked to the right edge; opening a new
+ *   investigation minimizes the current one into a bubble at the bottom
+ *   of the rail (state stays "live": a late event updates the minimized
+ *   entry's snippet WITHOUT touching the active pane);
  * - snippet candidates per maintainer direction: phase pill, RR id, last
  *   agent-message excerpt, streaming indicator — with D10 honesty (cached
  *   content is labeled "last observed", never presented as live);
- * - bottom overlay + vertical resize with height cap; narrow-screen collapse
- *   (CSS only, viewport < 700px);
+ * - right rail + horizontal resize with width cap (the rail never swallows
+ *   the page); narrow-screen collapse (CSS only, viewport < 700px);
  * - keyboard navigation between dock entries (roving tabindex, Arrow keys);
  * - ARIA discipline: only the active pane keeps role="log" aria-live;
  *   minimized entries are listitems announcing a summary.
@@ -16,8 +17,8 @@
 (function () {
   "use strict";
 
-  const PANE_MIN_VH = 24;
-  const PANE_MAX_VH = 75; // height cap: the pane never swallows the page
+  const PANE_MIN_PX = 320;
+  const PANE_MAX_PX = 560; // width cap: the rail never swallows the page
 
   const dock = document.getElementById("dock");
   const strip = document.getElementById("dock-strip");
@@ -74,7 +75,7 @@
         ? "Restored from minimized: cached content above is labeled last observed, not a live replay."
         : "Single active panel: opening another investigation minimizes this one; its status subscription and gates stay live.";
     } else {
-      paneFootnote.textContent = "Open an investigation from the case list above.";
+      paneFootnote.textContent = "Open an investigation from the case list.";
     }
   }
 
@@ -117,7 +118,7 @@
       focus.type = "button";
       focus.textContent = pane.id === activeId ? "Active" : "Open";
       focus.setAttribute("aria-label", "Open investigation " + pane.rrId + " in the active pane");
-      // Roving tabindex: one tab stop for the whole strip.
+      // Roving tabindex: one tab stop for the whole stack.
       focus.tabIndex = pane.id === rovingId ? 0 : -1;
       focus.addEventListener("click", () => { rovingId = pane.id; activate(pane.id); });
       focus.addEventListener("keydown", rovingKeydown);
@@ -201,6 +202,7 @@
   }
 
   // --- Roving tabindex keyboard navigation between dock entries ---
+  // The bubble stack is vertical: ArrowUp/ArrowDown move between entries.
   let rovingId = null;
   function entryButtons() {
     return Array.from(strip.querySelectorAll(".dock-entry button:first-of-type"));
@@ -210,8 +212,8 @@
     const idx = buttons.indexOf(event.currentTarget);
     if (idx < 0) return;
     let next = -1;
-    if (event.key === "ArrowRight") next = Math.min(idx + 1, buttons.length - 1);
-    else if (event.key === "ArrowLeft") next = Math.max(idx - 1, 0);
+    if (event.key === "ArrowDown") next = Math.min(idx + 1, buttons.length - 1);
+    else if (event.key === "ArrowUp") next = Math.max(idx - 1, 0);
     else if (event.key === "Home") next = 0;
     else if (event.key === "End") next = buttons.length - 1;
     if (next < 0) return;
@@ -240,7 +242,7 @@
     pane.cached = true;
     activeId = null;
     render();
-    // Focus moves into the strip, not lost to the document.
+    // Focus moves into the stack, not lost to the document.
     const buttons = entryButtons();
     if (buttons.length) buttons[0].focus();
   });
@@ -253,24 +255,24 @@
     input.value = "";
   });
 
-  // --- Vertical resize with cap ---
+  // --- Horizontal resize with cap ---
   const resize = document.getElementById("dock-resize");
-  function setPaneHeight(vh) {
-    const clamped = Math.min(PANE_MAX_VH, Math.max(PANE_MIN_VH, vh));
-    // Round 16 R16-6 (CodeRabbit re-review): the FAB host is #dock's SIBLING —
-    // set the variable on the common ancestor so both read the live value.
-    document.body.style.setProperty("--dock-pane-height", clamped + "vh");
+  function setPaneWidth(px) {
+    const clamped = Math.min(PANE_MAX_PX, Math.max(PANE_MIN_PX, px));
+    // The variable lives on <body> (the common ancestor) so every reader —
+    // the rail and anything that measures it — sees the live value.
+    document.body.style.setProperty("--dock-pane-width", clamped + "px");
     resize.setAttribute("aria-valuenow", String(clamped));
-    resize.setAttribute("aria-valuetext", clamped + " percent of viewport height");
+    resize.setAttribute("aria-valuetext", clamped + " pixels wide");
   }
   resize.addEventListener("keydown", (event) => {
-    if (event.key === "ArrowUp") { event.preventDefault(); setPaneHeight(currentVh() + 5); }
-    if (event.key === "ArrowDown") { event.preventDefault(); setPaneHeight(currentVh() - 5); }
-    if (event.key === "Home") { event.preventDefault(); setPaneHeight(PANE_MIN_VH); }
-    if (event.key === "End") { event.preventDefault(); setPaneHeight(PANE_MAX_VH); }
+    if (event.key === "ArrowLeft") { event.preventDefault(); setPaneWidth(currentPx() + 32); }
+    if (event.key === "ArrowRight") { event.preventDefault(); setPaneWidth(currentPx() - 32); }
+    if (event.key === "Home") { event.preventDefault(); setPaneWidth(PANE_MIN_PX); }
+    if (event.key === "End") { event.preventDefault(); setPaneWidth(PANE_MAX_PX); }
   });
-  function currentVh() {
-    return Number(resize.getAttribute("aria-valuenow")) || 40;
+  function currentPx() {
+    return Number(resize.getAttribute("aria-valuenow")) || 400;
   }
   let dragging = false;
   resize.addEventListener("pointerdown", (event) => {
@@ -280,8 +282,7 @@
   });
   resize.addEventListener("pointermove", (event) => {
     if (!dragging) return;
-    const vh = ((window.innerHeight - event.clientY) / window.innerHeight) * 100;
-    setPaneHeight(vh);
+    setPaneWidth(window.innerWidth - event.clientX);
   });
   resize.addEventListener("pointerup", () => { dragging = false; dock.dataset.resizing = "false"; });
   // --- Entry FAB + popover composer + concurrency cap state ---
@@ -335,8 +336,8 @@
     fab.setAttribute("aria-expanded", "false");
     fab.focus();
   });
-  document.getElementById("pane-height").addEventListener("change", (event) => {
-    setPaneHeight(Number(event.target.value));
+  document.getElementById("pane-width").addEventListener("change", (event) => {
+    setPaneWidth(Number(event.target.value));
   });
   document.getElementById("cap-state").addEventListener("change", (event) => {
     capBlocked = event.target.value === "blocked";
@@ -351,7 +352,7 @@
     }
   });
 
-  window.InvestigationDockStudy = { panes, openPane, activate, closePane, setPaneHeight, renderFab };
+  window.InvestigationDockStudy = { panes, openPane, activate, closePane, setPaneWidth, renderFab };
 
   // --- Late event for a minimized pane: snippet-only update, pane isolation ---
   document.getElementById("late-event-fire").addEventListener("click", () => {
@@ -411,14 +412,18 @@
       '<div class="dock-modal" role="dialog" aria-modal="true" aria-labelledby="dock-modal-title">' +
       "<h3 id=\"dock-modal-title\">Clear conversation?</h3>" +
       "<p>This docked investigation's transcript is cleared; the investigation itself is not cancelled. " +
-      "The dialog stacks above the dock overlay (z 100 vs 60) and traps focus while open.</p>" +
+      "The dialog stacks above the dock rail (z 100 vs 60) and traps focus while open.</p>" +
       '<div class="dock-modal-actions"><button type="button" data-variant="cancel">Keep transcript</button>' +
       '<button type="button" data-variant="danger">Clear transcript</button></div></div>';
     modal.addEventListener("click", (event) => {
       if (event.target === modal || event.target.dataset.variant) hideModal();
     });
     modal.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") { hideModal(); return; }
+      // Stop the modal's Escape before it reaches the document handler that
+      // closes the FAB composer — the modal owns this keypress (finding
+      // from review 7793103962): focus restores to the invoker and the
+      // composer stays open.
+      if (event.key === "Escape") { event.stopPropagation(); hideModal(); return; }
       if (event.key !== "Tab") return;
       const focusables = Array.from(modal.querySelectorAll("button"));
       if (focusables.length === 0) return;
@@ -435,5 +440,5 @@
     modal.querySelector("button").focus();
   }
 
-  window.InvestigationDockStudy = { panes, openPane, activate, closePane, setPaneHeight };
+  window.InvestigationDockStudy = { panes, openPane, activate, closePane, setPaneWidth };
 })();

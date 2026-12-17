@@ -24,12 +24,14 @@
 </style>
 <link rel="stylesheet" href="investigation-dock.css">
 </head>
-<!-- Round 16 R16-6: the pane-height variable lives on <body> (the common
-     ancestor of #dock and the FAB host) so setPaneHeight's updates reach
-     both; the initial 40vh is seeded here. -->
-<body style="--dock-pane-height: 40vh;">
+<!-- Gmail-style redesign (owner direction, 2026-12-17): the dock is a
+     NAROW RIGHT RAIL, not a full-width bottom band. The width variable
+     lives on <body> (the common ancestor of #dock and anything else that
+     reads it) so setPaneWidth updates reach the whole dock column; the
+     initial 400px is seeded here. -->
+<body style="--dock-pane-width: 400px;">
 <details id="prototype-controls" class="prototype-controls" open>
-  <summary>Prototype controls · synthetic data · #358 design study</summary>
+  <summary>Prototype controls · synthetic data · #358 design study (Gmail-style rail)</summary>
   <div class="rail-preview-tools">
     <label>Late event for a minimized pane
       <select id="late-event-target">
@@ -40,11 +42,12 @@
       </select>
     </label>
     <button type="button" id="late-event-fire">Fire late status event</button>
-    <label>Pane height
-      <select id="pane-height">
-        <option value="40" selected>Capped 40vh</option>
-        <option value="70">Expanded 70vh (cap)</option>
-        <option value="90">Attempt 90vh (clamps to cap)</option>
+    <label>Rail width
+      <select id="pane-width">
+        <option value="320">Narrow 320px (min)</option>
+        <option value="400" selected>Default 400px</option>
+        <option value="560">Wide 560px (cap)</option>
+        <option value="720">Attempt 720px (clamps to cap)</option>
       </select>
     </label>
     <label>Concurrency cap
@@ -61,7 +64,7 @@
 <div class="dock-study-shell">
   <main class="dock-study-main">
     <h1>Investigations</h1>
-    <p style="color: var(--ds-secondary); font-size: 0.85rem;">Stand-in page content: the dock overlays any console screen; the page never reflows.</p>
+    <p style="color: var(--ds-secondary); font-size: 0.85rem;">Stand-in page content: the dock rides the right edge of any console screen; the page never reflows and never splits.</p>
     <div class="dock-study-grid" id="case-grid">
       <div class="dock-study-card">
         <h3>crashloop · payments-api</h3>
@@ -77,21 +80,16 @@
   </main>
 </div>
 
-<!-- Fixed bottom dock overlay: one active pane + minimized entries. -->
-<!-- Round 16 R16-6 (closure review): NO inline --dock-pane-height here — an
-     element's own inline declaration beats inheritance, so a pinned 40vh
-     would keep the pane frozen while setPaneHeight updates the variable on
-     <body> (the common ancestor the FAB host also reads). The initial 40vh
-     is seeded on <body> below. -->
+<!-- Gmail-style right rail: the ACTIVE conversation fills the column;
+     minimized investigations stack as bubbles at the bottom, above the
+     new-investigation FAB. One column, right edge, never splits the
+     window horizontally. -->
 <section class="dock-overlay" id="dock" aria-label="Investigation dock" data-resizing="false">
-  <div class="dock-resize" id="dock-resize" role="separator" aria-orientation="horizontal"
-       aria-label="Resize investigation pane" aria-controls="active-pane" tabindex="0"
-       aria-valuenow="40" aria-valuemin="24" aria-valuemax="75" aria-valuetext="40 percent of viewport height"></div>
-  <div class="dock-strip" id="dock-strip" role="list" aria-label="Docked investigations">
-    <span class="dock-strip-label" id="dock-strip-label">Docked</span>
-    <!-- entries rendered by the study script -->
-  </div>
-  <div class="dock-pane" id="active-pane" role="group" aria-labelledby="active-pane-title" style="height: var(--dock-pane-height);">
+  <div class="dock-pane" id="active-pane" role="group" aria-labelledby="active-pane-title">
+    <div class="dock-resize" id="dock-resize" role="separator" aria-orientation="vertical"
+         aria-label="Resize investigation rail" aria-controls="active-pane" tabindex="0"
+         aria-valuenow="400" aria-valuemin="320" aria-valuemax="560" aria-valuetext="400 pixels wide"></div>
+    <div class="dock-pane-content">
     <header class="dock-pane-header">
       <h2 id="active-pane-title">No active investigation</h2>
       <span class="phase-pill" id="active-phase" hidden></span>
@@ -102,7 +100,7 @@
       <button type="button" id="pane-confirm">Clear conversation…</button>
     </header>
     <div class="dock-pane-body" id="pane-log" role="log" aria-live="polite" aria-label="Active investigation conversation">
-      <p class="dock-study-note" style="border: none; padding: 0;">Open an investigation from the case list above. The dock overlays every console screen; the page beneath never reflows.</p>
+      <p class="dock-study-note" style="border: none; padding: 0;">Open an investigation from the case list. The rail rides the right edge of every console screen; the page beneath never reflows or splits.</p>
     </div>
     <form class="dock-pane-input" id="pane-input-row">
       <label class="dock-study-note" for="pane-input" style="position:absolute; left:-9999px;">Message</label>
@@ -110,24 +108,30 @@
       <button type="submit">Send</button>
     </form>
     <p class="dock-study-note" id="pane-footnote">Single active panel: opening another investigation minimizes this one; its status subscription and gates stay live.</p>
-  </div>
-</section>
-
-<!-- Entry FAB: co-located with the dock unit, bottom-right, above the dock row. -->
-<div class="dock-fab-host" id="dock-fab-host">
-  <div class="dock-fab-popover" id="fab-popover" role="dialog" aria-labelledby="fab-popover-title" hidden>
-    <h3 id="fab-popover-title">New investigation</h3>
-    <p class="dock-study-note" style="border: none; padding: 0;" id="fab-popover-note">Describe what to investigate. v1 starts a new investigation; the case list stays the way to reopen recorded cases.</p>
-    <div class="dock-cap-notice" id="fab-cap-notice" hidden></div>
-    <label class="dock-study-note" for="fab-composer" style="border: none; padding: 0; position:absolute; left:-9999px;">Investigation prompt</label>
-    <textarea id="fab-composer" placeholder="Investigate … (synthetic study — input is inert)"></textarea>
-    <div class="popover-actions">
-      <button type="button" id="fab-cancel">Cancel</button>
-      <button type="button" id="fab-start" data-variant="primary">Start investigation</button>
     </div>
   </div>
-  <button type="button" class="dock-fab" id="dock-fab" aria-label="New investigation" aria-expanded="false" aria-controls="fab-popover">+</button>
-</div>
+
+  <div class="dock-strip" id="dock-strip" role="list" aria-label="Docked investigations">
+    <span class="dock-strip-label" id="dock-strip-label">Docked</span>
+    <!-- minimized bubbles rendered by the study script -->
+  </div>
+
+  <!-- Entry FAB: bottom of the rail column, below the bubble stack. -->
+  <div class="dock-fab-host" id="dock-fab-host">
+    <div class="dock-fab-popover" id="fab-popover" role="dialog" aria-labelledby="fab-popover-title" hidden>
+      <h3 id="fab-popover-title">New investigation</h3>
+      <p class="dock-study-note" style="border: none; padding: 0;" id="fab-popover-note">Describe what to investigate. v1 starts a new investigation; the case list stays the way to reopen recorded cases.</p>
+      <div class="dock-cap-notice" id="fab-cap-notice" hidden></div>
+      <label class="dock-study-note" for="fab-composer" style="border: none; padding: 0; position:absolute; left:-9999px;">Investigation prompt</label>
+      <textarea id="fab-composer" placeholder="Investigate … (synthetic study — input is inert)"></textarea>
+      <div class="popover-actions">
+        <button type="button" id="fab-cancel">Cancel</button>
+        <button type="button" id="fab-start" data-variant="primary">Start investigation</button>
+      </div>
+    </div>
+    <button type="button" class="dock-fab" id="dock-fab" aria-label="New investigation" aria-expanded="false" aria-controls="fab-popover">+</button>
+  </div>
+</section>
 
 <script src="investigation-dock.js"></script>
 </body>
