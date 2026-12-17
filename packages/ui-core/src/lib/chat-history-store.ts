@@ -474,40 +474,60 @@ export const CHAT_HISTORY_OWNER_LEASE_MS = 90 * 1000;
 //    heartbeat prune (bounded staleness — a dead tab cannot brick a live
 //    drawer's persistence).
 // The provisional window is the discard's synchronous sequence, so the TTL
-// only ever bites on a crashed/killed tab. The key is per-DRAWER (not
-// per-attempt across tabs): two tabs discarding the same drawer stamp the
-// same key, and the at-identity rollback makes the earlier tab's rollback
-// a conservative no-op against the newer stamp — bounded degradation in
-// the same documented class (a lingering provisional key only defers peer
-// writes until the TTL/prune covers; a live owner never loses data).
+// only ever bites on a crashed/killed tab. The storage key is per-DRAWER
+// (peers read one fixed key — saves never pay an enumeration); the
+// per-ATTEMPT identity is the (at, nonce) pair in the value (CodeRabbit
+// follow-up on 4970210683): two tabs discarding the same drawer — even in
+// the same millisecond — hold distinct registrations, one attempt's
+// rollback can never remove the other's, and a value landing between the
+// rollback's read and removal is restored. A leaked gate only defers peer
+// writes until the TTL/prune covers; a live owner never loses data.
 // ---------------------------------------------------------------------------
 
 export const CHAT_HISTORY_PROVISIONAL_PREFIX = "kubernaut-console-history-prov:"; // pre-commit:allow-sensitive (storage key name)
 export const CHAT_HISTORY_PROVISIONAL_TTL_MS = CHAT_HISTORY_OWNER_LEASE_MS;
 
-/** The provisional-fence key for one drawer (this discard attempt's own key). */
+/** The provisional-fence key for one drawer (peers read this one key — no
+ * per-save enumeration; the per-attempt identity lives in the VALUE). */
 function provisionalFenceKeyOf(drawerKey: string): string {
   return `${CHAT_HISTORY_PROVISIONAL_PREFIX}${drawerKey}`;
 }
 
-/** Strict write (throws on denial): stamp this attempt's provisional fence. */
-function writeProvisionalFenceStrict(storage: ChatHistoryStorage, drawerKey: string, at: number): void {
-  storage.setItem(provisionalFenceKeyOf(drawerKey), JSON.stringify({ at }));
+/**
+ * Stamp this attempt's provisional fence. The per-attempt identity is the
+ * (at, nonce) pair in the value: two tabs discarding the same drawer in the
+ * same millisecond remain distinguishable, so one attempt's rollback can
+ * never remove the other's registration (CodeRabbit follow-up on
+ * 4970210683). Last-writer-wins on the shared key is deliberate: the gate
+ * is binary (defer or not) and each attempt's rollback is a compare-and-
+ * delete against its own (at, nonce).
+ */
+function writeProvisionalFenceStrict(storage: ChatHistoryStorage, drawerKey: string, at: number, nonce: string): void {
+  storage.setItem(provisionalFenceKeyOf(drawerKey), JSON.stringify({ at, nonce }));
 }
 
 /**
- * Best-effort removal of THIS attempt's provisional fence only (at-identity):
- * a concurrent discard's or a crashed attempt's newer stamp is left in place
- * (bounded degradation — readers defer on it until the TTL/prune covers).
+ * Best-effort removal of THIS attempt's provisional fence only
+ * ((at, nonce)-identity): a concurrent or later attempt's registration is
+ * left in place. If another attempt's value lands between the read and the
+ * removal, the removed bytes are RESTORED (best-effort) so the remaining
+ * attempt's gate is not lost. A leaked or failed gate self-limits via the
+ * TTL (bounded degradation — readers defer until the prune covers).
  */
-function clearProvisionalFence(storage: ChatHistoryStorage, drawerKey: string, at: number): void {
+function clearProvisionalFence(storage: ChatHistoryStorage, drawerKey: string, at: number, nonce: string): void {
+  const key = provisionalFenceKeyOf(drawerKey);
+  const own = JSON.stringify({ at, nonce });
   try {
-    const key = provisionalFenceKeyOf(drawerKey);
-    const raw = storage.getItem(key);
-    if (raw === null) return;
-    const parsed = JSON.parse(raw) as { at?: unknown };
-    if (typeof parsed?.at !== "number" || parsed.at !== at) return;
+    const current = storage.getItem(key);
+    if (current === null) return;
+    if (current !== own) return; // another attempt's registration: keep it
     storage.removeItem(key);
+    // Restore a value another attempt wrote between the read and the
+    // removal — its owner still needs the gate.
+    const replacement = storage.getItem(key);
+    if (replacement !== null && replacement !== own) {
+      try { storage.setItem(key, replacement); } catch { /* best-effort */ }
+    }
   } catch {
     // Best-effort: the TTL makes a leaked provisional key self-limiting.
   }
@@ -1514,10 +1534,11 @@ export function createChatHistoryStore(options: {
       // committed fence; a peer hitting the live provisional key DEFERS
       // instead of closing (see provisionalFenceActive).
       const fenceAt = now();
+      const fenceNonce = generateConversationId();
       let provisioned = false;
       if (fence) {
         try {
-          writeProvisionalFenceStrict(storage, target, fenceAt);
+          writeProvisionalFenceStrict(storage, target, fenceAt, fenceNonce);
           provisioned = true;
         } catch {
           failed = true;
@@ -1538,7 +1559,7 @@ export function createChatHistoryStore(options: {
         // (CHS-138d).
         const recheck = leaseDecision(storage, target, tabId, now());
         if (recheck !== "proceed") {
-          if (provisioned) clearProvisionalFence(storage, target, fenceAt);
+          if (provisioned) clearProvisionalFence(storage, target, fenceAt, fenceNonce);
           removeOwnClaim(storage, target, tabId);
           if (recheck === "skip-peer") anySkippedPeer = true;
           else anySkippedUnreadable = true;
@@ -1555,7 +1576,7 @@ export function createChatHistoryStore(options: {
         retainedSnapshotKeys = retainedSnapshotKeys.filter((k) => k !== target);
         removeOwnClaim(storage, target, tabId);
         removedCount += 1;
-        if (provisioned) clearProvisionalFence(storage, target, fenceAt);
+        if (provisioned) clearProvisionalFence(storage, target, fenceAt, fenceNonce);
       } catch {
         // Either the commit (writeTombstonesStrict) or the removeItem was
         // denied. Commit-denied: the provisional key is rolled back, no
@@ -1564,7 +1585,7 @@ export function createChatHistoryStore(options: {
         // at rest for the retry (removeItem is idempotent). Either way the
         // provisional key is retired so peers stop deferring and see the
         // committed fence (or nothing) instead.
-        if (provisioned) clearProvisionalFence(storage, target, fenceAt);
+        if (provisioned) clearProvisionalFence(storage, target, fenceAt, fenceNonce);
         failed = true;
       }
     }
@@ -2058,9 +2079,12 @@ export function createChatHistoryStore(options: {
           // happen (lease skip, storage denial) must not lose the key —
           // RETAIN it so the next explicit discard (lease-gated) retries it
           // alongside the current key, exactly like the deferred-cleanup
-          // path (R16-13; the TTL sweep covers). discardAll drops it from
-          // the retained set only on a confirmed removal.
-          if (!removed && !retainedSnapshotKeys.includes(keys.snapshot)) {
+          // path (R16-13; the TTL sweep covers). A CONFIRMED removal drops
+          // any stale retention from an earlier attempt (follow-up
+          // 4970448657) — discardAll owns the same drop on its own path.
+          if (removed) {
+            retainedSnapshotKeys = retainedSnapshotKeys.filter((k) => k !== keys.snapshot);
+          } else if (!retainedSnapshotKeys.includes(keys.snapshot)) {
             retainedSnapshotKeys = [...retainedSnapshotKeys, keys.snapshot];
           }
         }

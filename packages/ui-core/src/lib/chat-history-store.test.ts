@@ -692,7 +692,7 @@ describe("validation edge branches", () => {
     const subtle = globalThis.crypto.subtle;
     vi.stubGlobal("crypto", { ...globalThis.crypto, subtle: { digest: async () => { throw new Error("boom"); } } });
     try {
-      expect(await deriveChatHistoryKeys(SCOPE)).toBeNull();
+      expect(await deriveChatHistoryKeys(SCOPE, CONVERSATION_A)).toBeNull();
     } finally {
       vi.stubGlobal("crypto", { ...globalThis.crypto, subtle });
       vi.unstubAllGlobals();
@@ -1754,6 +1754,61 @@ describe("UT-CONSOLE-CHS-138: claim registration vs drawer discard serialization
     expect(istorage.getItem(`${CHAT_HISTORY_PROVISIONAL_PREFIX}${keys.snapshot}`)).toBeNull();
   });
 
+  it("CHS-150: two same-millisecond discard attempts keep distinct registrations — one abort never removes the other's gate (follow-up on 4970210683)", () => {
+    const gate = `${CHAT_HISTORY_PROVISIONAL_PREFIX}${keys.snapshot}`;
+    const store = createChatHistoryStore({ keys, storage: istorage as unknown as ChatHistoryStorage, now: clock, tabId: "tab-A" });
+    // Tab B's concurrent discard of the SAME drawer overwrites the gate with
+    // its own (at, nonce) — same clock millisecond as A's stamp — and
+    // registers its claim, all during A's re-check read. A's abort must
+    // leave B's registration alone (nonce identity: A's rollback is a
+    // compare-and-delete against A's own value).
+    istorage.hookMatch = (op, key) => op === "get" && key === CHAT_HISTORY_OWNERS_KEY;
+    istorage.hookOccurrence = 2;
+    istorage.hook = () => {
+      istorage.setItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-B`, String(now));
+      istorage.setItem(gate, JSON.stringify({ at: now, nonce: "tab-b-concurrent-attempt" }));
+    };
+    expect(store.clearAndFenceCurrent()).toBe("skipped-peer");
+    expect(istorage.getItem(keys.snapshot)).not.toBeNull();
+    // B's gate survives A's abort — peers keep deferring through B's window.
+    const surviving = JSON.parse(String(istorage.getItem(gate))) as { at: number; nonce: string };
+    expect(surviving.nonce).toBe("tab-b-concurrent-attempt");
+    expect(surviving.at).toBe(now);
+  });
+
+  it("CHS-151: a registration landing between the rollback's read and removal — the documented one-call residual (follow-up on 4970210683)", () => {
+    const gate = `${CHAT_HISTORY_PROVISIONAL_PREFIX}${keys.snapshot}`;
+    const store = createChatHistoryStore({ keys, storage: istorage as unknown as ChatHistoryStorage, now: clock, tabId: "tab-A" });
+    // Interleaving 2 demanded by the review: the peer claim registers on
+    // the re-check (occurrence 2 of the owners-key reads) so A aborts, and
+    // tab B's registration then lands on the gate between A's rollback
+    // read and its removeItem (the hook re-arms itself for the gate
+    // removal). localStorage has no conditional delete, so A's removal
+    // takes B's value with it — the documented one-call residual. It is
+    // bounded: B's commit writes the durable tombstone blob entry BEFORE
+    // its own removeItem, so a peer slipping through the lifted deferral
+    // still ends refused/closed on the committed fence, and a crashed B
+    // self-limits via the TTL. This cell PINS the residual so any change
+    // to it is deliberate.
+    istorage.hookMatch = (op, key) => op === "get" && key === CHAT_HISTORY_OWNERS_KEY;
+    istorage.hookOccurrence = 2; // occurrence 1 = the first lease check's read
+    istorage.hook = () => {
+      istorage.setItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-B`, String(now));
+      // Re-arm: fire once more, on A's gate removal.
+      istorage.hookMatch = (op, key) => op === "remove" && key === gate;
+      istorage.hookOccurrence = 3;
+      istorage.hook = () => {
+        istorage.setItem(gate, JSON.stringify({ at: now + 5, nonce: "tab-b-between-read-and-remove" }));
+      };
+    };
+    expect(store.clearAndFenceCurrent()).toBe("skipped-peer");
+    expect(istorage.getItem(keys.snapshot)).not.toBeNull();
+    // Residual pinned: B's gate was taken by A's removal. The drawer is
+    // intact and the committed blob untouched — B's own sequence decides
+    // the end state (its commit writes the durable fence before deleting).
+    expect(istorage.getItem(gate)).toBeNull();
+  });
+
   it("CHS-141: discovery skips a drawer held by a live provisional fence", async () => {
     // The provisionally-held drawer is seeded NEWER so it would WIN
     // without the skip — the assertion pins the provisional gate, not an
@@ -1932,7 +1987,8 @@ describe("UT-CONSOLE-CHS-142: CodeRabbit #379 round 1 — provisional fences, sc
     expect(store.clearAndFenceCurrent()).toBe("removed");
     expect(storage.getItem(predecessor)).toBeNull();
     expect(storage.getItem(successor.snapshot)).toBeNull();
-    // (b) A denied removeItem retains the predecessor the same way.
+    // (b) A denied removeItem retains the predecessor the same way, and the
+    // later Close retries it once storage recovers (follow-up 4970448657).
     seedDrawerAt(keys);
     const store2 = createChatHistoryStore({ keys, storage, now: clock, tabId: "tab-A" });
     storage.failOn = (key) => key === predecessor;
@@ -1940,6 +1996,20 @@ describe("UT-CONSOLE-CHS-142: CodeRabbit #379 round 1 — provisional fences, sc
     storage.failOn = undefined;
     expect(storage.getItem(predecessor)).not.toBeNull();
     expect(store2.peekDiscardTargetKey()).toBe(predecessor);
+    expect(store2.clearAndFenceCurrent()).toBe("removed");
+    expect(storage.getItem(predecessor)).toBeNull();
+    expect(storage.getItem(successor.snapshot)).toBeNull();
+    // (c) A stale retention from an earlier attempt is DROPPED once the
+    // inline removal succeeds (follow-up 4970448657): the later Close
+    // targets the CURRENT key, not a phantom.
+    seedDrawerAt(keys);
+    const store3 = createChatHistoryStore({ keys, storage, now: clock, tabId: "tab-A" });
+    store3.markRetainedSnapshot(predecessor); // stale retention
+    store3.retargetKeys(successor, CONVERSATION_B); // inline removal succeeds
+    expect(storage.getItem(predecessor)).toBeNull();
+    expect(store3.peekDiscardTargetKey()).toBe(successor.snapshot); // not the stale key
+    expect(store3.clearAndFenceCurrent()).toBe("removed");
+    expect(storage.getItem(successor.snapshot)).toBeNull();
   });
 
   it("CHS-146: the drawer key and the bound conversation id change TOGETHER (4970210721)", async () => {
