@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Investigation dock study · multi-pane investigations (#358)</title>
+<style>
+  :root {
+    /* Paired light tokens (mockups/console/tokens.json v7). */
+    --ds-canvas: #F4F7FB; --ds-surface: #FFFFFF; --ds-text: #172B3A; --ds-secondary: #526575;
+    --ds-edge: #D9E2EE; --ds-primary: #087F8C; --ds-primaryInk: #06636D; --ds-primaryTint: #E4F7F7;
+    --ds-info: #245DD8; --ds-infoTint: #EAF1FF; --ds-success: #146D3E; --ds-successTint: #E2F6EB;
+    --ds-warning: #825000; --ds-warningTint: #FFF0CB; --ds-danger: #B62231; --ds-dangerTint: #FDE8EA;
+    --ds-neutralTint: #EBF0F6; --ds-missingBorder: #6B7280;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ds-canvas); color: var(--ds-text); font: 15px/1.5 system-ui, sans-serif; }
+  :focus-visible { outline: 3px solid var(--ds-info); outline-offset: 2px; }
+  .prototype-controls { background: #fffbe6; border-bottom: 1px solid var(--ds-edge); padding: 8px 14px; font-size: 0.8rem; }
+  .prototype-controls summary { cursor: pointer; font-weight: 600; }
+  .prototype-controls .rail-preview-tools { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; padding-top: 6px; }
+  .prototype-controls label { display: inline-flex; gap: 6px; align-items: center; }
+  .prototype-controls select { padding: 4px 6px; }
+</style>
+<link rel="stylesheet" href="investigation-dock.css">
+</head>
+<!-- Round 16 R16-6: the pane-height variable lives on <body> (the common
+     ancestor of #dock and the FAB host) so setPaneHeight's updates reach
+     both; the initial 40vh is seeded here. -->
+<body style="--dock-pane-height: 40vh;">
+<details id="prototype-controls" class="prototype-controls" open>
+  <summary>Prototype controls · synthetic data · #358 design study</summary>
+  <div class="rail-preview-tools">
+    <label>Late event for a minimized pane
+      <select id="late-event-target">
+        <!-- Round 15 M23 (review 6374708954): openPane() generates ids like
+             pane-1 and the lookup matches a pane id or an RR id exactly —
+             pane-b matched nothing. RR-B resolves after opening RR-B. -->
+        <option value="RR-B" selected>Minimized pane (RR-B · crashloop)</option>
+      </select>
+    </label>
+    <button type="button" id="late-event-fire">Fire late status event</button>
+    <label>Pane height
+      <select id="pane-height">
+        <option value="40" selected>Capped 40vh</option>
+        <option value="70">Expanded 70vh (cap)</option>
+        <option value="90">Attempt 90vh (clamps to cap)</option>
+      </select>
+    </label>
+    <label>Concurrency cap
+      <select id="cap-state">
+        <option value="open" selected>Under cap (FAB enabled)</option>
+        <option value="blocked">Per-user session cap hit (blocked)</option>
+      </select>
+    </label>
+    <button type="button" id="modal-toggle">Show in-pane modal (stacking)</button>
+    <span>Synthetic mock · no live actions, no live stream, no backend</span>
+  </div>
+</details>
+
+<div class="dock-study-shell">
+  <main class="dock-study-main">
+    <h1>Investigations</h1>
+    <p style="color: var(--ds-secondary); font-size: 0.85rem;">Stand-in page content: the dock overlays any console screen; the page never reflows.</p>
+    <div class="dock-study-grid" id="case-grid">
+      <div class="dock-study-card">
+        <h3>crashloop · payments-api</h3>
+        <p>RR-B · prod-us-east · CrashLoopBackOff</p>
+        <button type="button" class="open-in-dock" data-case="crashloop-payments-api" data-rr="RR-B" data-excerpt="Pod payments-api-7d9f restarts in a CrashLoop; probing readiness failure." style="margin-top:8px;">Open investigation in dock</button>
+      </div>
+      <div class="dock-study-card">
+        <h3>memory-eater · checkout</h3>
+        <p>RR-C · prod-us-east · OOMKilled</p>
+        <button type="button" class="open-in-dock" data-case="memory-eater-checkout" data-rr="RR-C" data-excerpt="Container checkout-worker exceeded its memory limit and was OOM-killed." style="margin-top:8px;">Open investigation in dock</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- Fixed bottom dock overlay: one active pane + minimized entries. -->
+<!-- Round 16 R16-6 (closure review): NO inline --dock-pane-height here — an
+     element's own inline declaration beats inheritance, so a pinned 40vh
+     would keep the pane frozen while setPaneHeight updates the variable on
+     <body> (the common ancestor the FAB host also reads). The initial 40vh
+     is seeded on <body> below. -->
+<section class="dock-overlay" id="dock" aria-label="Investigation dock" data-resizing="false">
+  <div class="dock-resize" id="dock-resize" role="separator" aria-orientation="horizontal"
+       aria-label="Resize investigation pane" aria-controls="active-pane" tabindex="0"
+       aria-valuenow="40" aria-valuemin="24" aria-valuemax="75" aria-valuetext="40 percent of viewport height"></div>
+  <div class="dock-strip" id="dock-strip" role="list" aria-label="Docked investigations">
+    <span class="dock-strip-label" id="dock-strip-label">Docked</span>
+    <!-- entries rendered by the study script -->
+  </div>
+  <div class="dock-pane" id="active-pane" role="group" aria-labelledby="active-pane-title" style="height: var(--dock-pane-height);">
+    <header class="dock-pane-header">
+      <h2 id="active-pane-title">No active investigation</h2>
+      <span class="phase-pill" id="active-phase" hidden></span>
+      <span class="spacer"></span>
+      <!-- Live region discipline: ONLY the active pane holds role="log" aria-live. -->
+      <button type="button" id="pane-minimize">Minimize</button>
+      <button type="button" id="pane-close">Close</button>
+      <button type="button" id="pane-confirm">Clear conversation…</button>
+    </header>
+    <div class="dock-pane-body" id="pane-log" role="log" aria-live="polite" aria-label="Active investigation conversation">
+      <p class="dock-study-note" style="border: none; padding: 0;">Open an investigation from the case list above. The dock overlays every console screen; the page beneath never reflows.</p>
+    </div>
+    <form class="dock-pane-input" id="pane-input-row">
+      <label class="dock-study-note" for="pane-input" style="position:absolute; left:-9999px;">Message</label>
+      <input id="pane-input" placeholder="Ask about this investigation (synthetic study — input is inert)">
+      <button type="submit">Send</button>
+    </form>
+    <p class="dock-study-note" id="pane-footnote">Single active panel: opening another investigation minimizes this one; its status subscription and gates stay live.</p>
+  </div>
+</section>
+
+<!-- Entry FAB: co-located with the dock unit, bottom-right, above the dock row. -->
+<div class="dock-fab-host" id="dock-fab-host">
+  <div class="dock-fab-popover" id="fab-popover" role="dialog" aria-labelledby="fab-popover-title" hidden>
+    <h3 id="fab-popover-title">New investigation</h3>
+    <p class="dock-study-note" style="border: none; padding: 0;" id="fab-popover-note">Describe what to investigate. v1 starts a new investigation; the case list stays the way to reopen recorded cases.</p>
+    <div class="dock-cap-notice" id="fab-cap-notice" hidden></div>
+    <label class="dock-study-note" for="fab-composer" style="border: none; padding: 0; position:absolute; left:-9999px;">Investigation prompt</label>
+    <textarea id="fab-composer" placeholder="Investigate … (synthetic study — input is inert)"></textarea>
+    <div class="popover-actions">
+      <button type="button" id="fab-cancel">Cancel</button>
+      <button type="button" id="fab-start" data-variant="primary">Start investigation</button>
+    </div>
+  </div>
+  <button type="button" class="dock-fab" id="dock-fab" aria-label="New investigation" aria-expanded="false" aria-controls="fab-popover">+</button>
+</div>
+
+<script src="investigation-dock.js"></script>
+</body>
+</html>
