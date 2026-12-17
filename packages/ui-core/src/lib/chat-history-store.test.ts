@@ -1514,6 +1514,28 @@ describe("drawer ownership lease (round 15 A2)", () => {
     expect(storage.getItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-A`)).not.toBeNull();
   });
 
+  it("the prune collects garbage: malformed claim keys and values, and removes the legacy map (round 17 R17-1)", () => {
+    // UT-CONSOLE-CHS-137: the prune's defensive branches — a claim key with
+    // NO tab segment (separator <= 0), a non-numeric claim VALUE, and the
+    // legacy single-key map — are all collected during one heartbeat; the
+    // healthy claim for a present drawer survives.
+    storage.setItem(`${CHAT_HISTORY_OWNERS_KEY}:`, String(now)); // no drawer/tab segments
+    storage.setItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-B`, "not-a-number"); // garbage value
+    storage.setItem(CHAT_HISTORY_OWNERS_KEY, "{legacy map}"); // the mixed-format fail-safe key
+    seed(keys);
+    const store = createChatHistoryStore({ keys, storage, now: clock, tabId: "tab-A" });
+    store.refreshOwnClaim(); // claim write + prune
+    expect(storage.getItem(`${CHAT_HISTORY_OWNERS_KEY}:`)).toBeNull(); // malformed key: dropped
+    expect(storage.getItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-B`)).toBeNull(); // garbage value: dropped
+    expect(storage.getItem(CHAT_HISTORY_OWNERS_KEY)).toBeNull(); // legacy map: removed by the prune
+    expect(storage.getItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-A`)).not.toBeNull(); // healthy claim kept
+    // readClaimsFor's empty-tabId branch: a key that is exactly the drawer
+    // prefix with no tab suffix is skipped, not parsed as a claim.
+    storage.setItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:`, String(now));
+    const claims = store.clearAndFenceCurrent();
+    expect(claims).toBe("removed"); // the malformed suffix claim does not block or crash
+  });
+
   it("getChatHistoryTabId is stable per browsing tab (sessionStorage-backed)", () => {
     // UT-CONSOLE-CHS-113: probe 9 — a remounted same-tab owner reuses the id
     // so it never mistakes its own claim for a peer's. The sessionStorage
@@ -1757,6 +1779,16 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     // A is still at rest AND retained; B is the current write key.
     expect(storage.getItem(predecessor)).not.toBeNull();
     expect(store.peekDiscardTargetKey()).toBe(predecessor);
+    // Round 17 coverage margin (probes the retained-set idempotence and the
+    // capture/restore guards): re-marking the SAME key does not duplicate
+    // it; a closed store refuses capture; restoring a null raw is a no-op.
+    store.markRetainedSnapshot(predecessor);
+    store.retainCurrentSnapshot();
+    store.close();
+    expect(store.captureCurrentSnapshot()).toBeNull();
+    store.restoreSnapshot({ key: predecessor, raw: null });
+    expect(storage.getItem(predecessor)).not.toBeNull(); // untouched
+    store.reopen();
     // The next explicit discard removes BOTH (no peer claims present).
     expect(store.clearAndFenceCurrent()).toBe("removed");
     expect(storage.getItem(predecessor)).toBeNull();
