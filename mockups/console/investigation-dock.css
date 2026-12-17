@@ -333,11 +333,14 @@
 
 
 /* Narrow screens (ADR-014 §4 phone contract): the rail spans the full
- * width, the active pane collapses, and the bubble strip becomes the
- * chat surface. */
+ * width as a bottom sheet and the ACTIVE conversation is the chat
+ * surface — the page beneath never splits. Minimized bubbles sit above
+ * it, scroll-capped; the desktop-only resize handle hides. */
 @media (max-width: 699px) {
   .dock-overlay { width: 100%; border-left: none; border-top: 1px solid var(--ds-primary); }
-  .dock-pane { display: none; }
+  .dock-pane { flex: 1 1 auto; min-height: 40vh; }
+  .dock-resize { display: none; }
+  .dock-strip { max-height: 18vh; }
 }
 
 /* In-pane modal stacking study (clear-history confirmation analog):
