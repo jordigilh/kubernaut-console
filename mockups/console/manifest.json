@@ -1,7 +1,7 @@
 {
   "scope": "Static public design reference; not runtime acceptance",
   "files": {
-    "README.md": "68ccf1918afb77969d9e3827a35773484a0b586dbd6d2a8d3e2d5ce8fbfaf953",
+    "README.md": "27e8aec29ba5fac5cf233c890f6ff096c398f44abae4e8688961463663361d3c",
     "activity-fixes.css": "71b7bc144316c9a1eceb3ea9e4edc02bd39b3aa28bb37ff86290bad809447304",
     "activity-return.js": "28a3519a09ecf75f119b9724a88b21dd0f1b2a1433823661d0ae46688bc9fae6",
     "approval-review-context.js": "312dfc245e23da7294b2679ca6b957c52b29809ca86d9cf178d2d176ccb8f142",
@@ -21,6 +21,9 @@
     "gitops-chat.css": "6f6f801e433deb23e05460829cfa2737c0aca4c90dceb8ef0b1745d8a74bf1eb",
     "golden-fixtures.js": "1172cb1a7feb9efccf32d3107e51d7e5ad807a6fa1e9fa6ac384bf23c3adbc23",
     "golden-fixtures.json": "413071376134aef928f85fb6d5c7ad6804f5068497b5f04dcfdd591370649ddd",
+    "investigation-dock.css": "5c42d128ca370f322e6af15bcc1f6a2cae78068d2a82c5712fd6ea255fbdc2f5",
+    "investigation-dock.html": "3663cb9c6e3292a6bf248cf9301cc02da66779132bd54a8443980acd132b9640",
+    "investigation-dock.js": "a837baafb415047f192d2e675fa170f17458820ffac8e5d7f21cfeb64235197c",
     "investigation-findings-fixture.js": "e8df1f624301dd38f6c34af62f8d9f572c1a4ab93cd8ce15647de6a29bf1eee9",
     "investigation-summary.css": "b58fc860aa4ffafef6a129b13e07dd9586da0f4c20d6af07fb1fc0b4bf0bb41c",
     "investigation-summary.js": "6e37581b7fdffcb4719a71429f87a2866f6ce973270b72287736f3b64aac5d78",

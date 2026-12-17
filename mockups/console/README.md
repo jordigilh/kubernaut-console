@@ -8,6 +8,7 @@ Open locally:
 - [Investigation layout study](navigation-investigation.html): current summary/conversation/activity layout with the accepted navigation.
 - [Visual gallery](gallery.html):147 indexed captures; six current navigation/layout views followed by historical state references.
 - [Status key](status-key.html): semantic color/shape/text reference.
+- [Investigation dock study](investigation-dock.html): #358 multi-pane design study — one active chat panel docked to the bottom overlaying any console screen, minimized dock entries (phase pill, RR id, last-observed snippet, streaming indicator), the bottom-right new-investigation FAB with its popover composer and cap-blocked refusal state, resize with height cap, in-pane modal stacking, roving-tabindex keyboard navigation and D10 snippet honesty. No second live conversation, no live stream, no backend; operational actions stay inert.
 
 No backend, installation or preview server is needed to open these files. Operational buttons remain inert where the study says so. External preview controls select synthetic examples, not real roles/topology/settings. Optional external video/provenance links are not runtime dependencies.
 

@@ -1,0 +1,351 @@
+/* Investigation dock study (#358). Static design reference; not runtime code.
+ * One ACTIVE chat panel + minimized dock entries. Overlay, no page reflow. */
+
+.dock-study-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.dock-study-main {
+  flex: 1;
+  padding: 16px 20px;
+}
+
+.dock-study-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.dock-study-card {
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-edge);
+  border-radius: 9px;
+  padding: 12px;
+}
+
+.dock-study-card h3 {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.dock-study-card p {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--ds-secondary);
+}
+
+/* --- Dock overlay: fixed to viewport bottom, above page chrome --- */
+.dock-overlay {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60; /* above page content (z 1-10); below in-pane modals (z 100) */
+  display: flex;
+  flex-direction: column;
+  background: var(--ds-canvas);
+  border-top: 2px solid var(--ds-primary);
+  box-shadow: 0 -6px 24px rgba(23, 43, 58, 0.18);
+}
+
+.dock-overlay[data-resizing="true"] {
+  user-select: none;
+}
+
+/* Vertical resize handle: pointer + keyboard (ArrowUp/Down 32px steps). */
+.dock-resize {
+  height: 8px;
+  cursor: ns-resize;
+  background: linear-gradient(to bottom, transparent 3px, var(--ds-edge) 3px, var(--ds-edge) 5px, transparent 5px);
+}
+
+.dock-resize:focus-visible {
+  outline: 3px solid var(--ds-info);
+  outline-offset: -2px;
+}
+
+/* Dock entry strip (minimized investigations). */
+.dock-strip {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px 4px;
+  overflow-x: auto;
+  flex-wrap: wrap;
+}
+
+.dock-strip-label {
+  align-self: center;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ds-secondary);
+}
+
+.dock-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 340px;
+  min-width: 220px;
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-edge);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.dock-entry[aria-current="true"] {
+  border-color: var(--ds-primary);
+  box-shadow: 0 0 0 1px var(--ds-primary);
+}
+
+.dock-entry-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dock-entry-title {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-weight: 600;
+}
+
+.dock-entry-snippet {
+  font-size: 0.74rem;
+  color: var(--ds-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* D10 honesty: the snippet carries provenance wording ("last observed"),
+   * never presented as a live stream. */
+}
+
+.dock-entry-snippet[data-provenance="cached"]::before {
+  content: "Last observed · ";
+  font-style: italic;
+}
+
+/* Phase pill (same semantic vocabulary as the status key). */
+.phase-pill {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ds-edge);
+  background: var(--ds-neutralTint);
+  color: var(--ds-text);
+  white-space: nowrap;
+}
+
+.phase-pill[data-phase="investigating"] { background: var(--ds-infoTint); border-color: var(--ds-info); }
+.phase-pill[data-phase="awaiting-approval"] { background: var(--ds-warningTint); border-color: var(--ds-warning); color: var(--ds-warning); }
+.phase-pill[data-phase="executing"] { background: var(--ds-primaryTint); border-color: var(--ds-primary); color: var(--ds-primaryInk); }
+.phase-pill[data-phase="complete"] { background: var(--ds-successTint); border-color: var(--ds-success); color: var(--ds-success); }
+.phase-pill[data-phase="streaming"] { background: var(--ds-primaryTint); border-color: var(--ds-primary); color: var(--ds-primaryInk); animation: dock-pulse 1.6s infinite; }
+
+@keyframes dock-pulse {
+  50% { opacity: 0.6; }
+}
+
+.dock-entry .dock-entry-close {
+  border: none;
+  background: transparent;
+  color: var(--ds-secondary);
+  cursor: pointer;
+  font-size: 0.85rem;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.dock-entry .dock-entry-close:hover { background: var(--ds-neutralTint); color: var(--ds-danger); }
+
+/* Active pane. Only this region carries role="log" + aria-live. */
+.dock-pane {
+  background: var(--ds-surface);
+  border-top: 1px solid var(--ds-edge);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.dock-pane-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--ds-edge);
+}
+
+.dock-pane-header h2 {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 650;
+}
+
+.dock-pane-header .spacer { flex: 1; }
+
+.dock-pane-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dock-msg {
+  max-width: 78%;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 0.82rem;
+}
+
+.dock-msg[data-role="user"] { align-self: flex-end; background: var(--ds-primaryTint); }
+.dock-msg[data-role="agent"] { align-self: flex-start; background: var(--ds-neutralTint); }
+.dock-msg[data-provenance="cached"] { border: 1px dashed var(--ds-missingBorder); }
+.dock-msg[data-provenance="cached"]::after {
+  content: " · last observed";
+  font-size: 0.68rem;
+  font-style: italic;
+  color: var(--ds-secondary);
+}
+
+.dock-pane-input {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--ds-edge);
+}
+
+.dock-pane-input input { flex: 1; padding: 8px 10px; border: 1px solid var(--ds-edge); border-radius: 8px; font: inherit; }
+
+.dock-study-note {
+  font-size: 0.72rem;
+  color: var(--ds-secondary);
+  padding: 6px 14px;
+  border-top: 1px dashed var(--ds-edge);
+}
+
+/* --- Entry FAB: co-located with the dock, bottom-right, above the dock row --- */
+.dock-fab-host {
+  position: fixed;
+  right: 18px;
+  /* Sits above the dock row: the dock's max height is 75vh + strip, so this
+   * clears it at the cap; at the min height it floats with clearance. */
+  bottom: calc(var(--dock-pane-height, 40vh) + 92px);
+  z-index: 61; /* with the dock unit (60), below in-pane modals (100) */
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.dock-fab {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: none;
+  background: var(--ds-primary);
+  color: #fff;
+  font-size: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(8, 127, 140, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dock-fab:hover { background: var(--ds-primaryInk); }
+
+.dock-fab[disabled] {
+  background: var(--ds-neutralTint);
+  color: var(--ds-secondary);
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* Popover: the standard investigate composer, v1 = new investigation only. */
+/* Round 15 M24 (review 6374708954): the author-level display:flex overrode
+   the browser's [hidden] presentation — the popover showed initially and
+   popover.hidden=true did not hide it. The scoped rule restores it. */
+.dock-fab-popover[hidden] { display: none; }
+.dock-fab-popover {
+  width: 300px;
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-edge);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(23, 43, 58, 0.25);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dock-fab-popover h3 { margin: 0; font-size: 0.85rem; }
+.dock-fab-popover textarea {
+  font: inherit;
+  font-size: 0.82rem;
+  border: 1px solid var(--ds-edge);
+  border-radius: 8px;
+  padding: 8px;
+  resize: vertical;
+  min-height: 56px;
+}
+.dock-fab-popover .popover-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.dock-fab-popover button { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--ds-edge); background: var(--ds-surface); font: inherit; cursor: pointer; }
+.dock-fab-popover button[data-variant="primary"] { background: var(--ds-primary); border-color: var(--ds-primary); color: #fff; }
+
+/* Cap-blocked state: honest refusal, inline in the popover. */
+.dock-cap-notice {
+  background: var(--ds-warningTint);
+  border: 1px solid var(--ds-warning);
+  color: var(--ds-warning);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+}
+
+
+/* Narrow screens: the pane collapses; only the entry strip remains. */
+@media (max-width: 699px) {
+  .dock-pane { display: none; }
+  .dock-overlay { border-top-width: 1px; }
+}
+
+/* In-pane modal stacking study (clear-history confirmation analog):
+ * above the dock overlay, inside the pane's stacking context. */
+.dock-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(23, 43, 58, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dock-modal {
+  background: var(--ds-surface);
+  border-radius: 10px;
+  border: 1px solid var(--ds-edge);
+  padding: 18px;
+  max-width: 380px;
+  box-shadow: 0 12px 40px rgba(23, 43, 58, 0.3);
+}
+
+.dock-modal h3 { margin: 0 0 8px; font-size: 0.95rem; }
+.dock-modal p { margin: 0 0 14px; font-size: 0.82rem; color: var(--ds-secondary); }
+.dock-modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.dock-modal-actions button { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--ds-edge); background: var(--ds-surface); font: inherit; cursor: pointer; }
+.dock-modal-actions button[data-variant="danger"] { background: var(--ds-danger); border-color: var(--ds-danger); color: #fff; }
