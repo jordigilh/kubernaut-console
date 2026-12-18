@@ -39,7 +39,7 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
   return {
     mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
     MockApprovalsSessionManager,
-    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, policyContext: undefined as unknown, investigations: undefined as unknown, executions: undefined as unknown },
+    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, policyContext: undefined as unknown, investigations: undefined as unknown, executions: undefined as unknown, executionHistory: undefined as unknown },
   };
 });
 

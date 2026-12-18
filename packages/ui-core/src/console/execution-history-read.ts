@@ -707,6 +707,26 @@ function envelopeMissingFields(value: unknown): readonly string[] | undefined | 
   return value;
 }
 
+/** History list request surface (all filters optional). Exported: the
+ * adapter's returned read functions name it in their signatures, so the
+ * emitted declarations must be able to reference it (TS4060). */
+export interface HistoryListRequest {
+  correlationId?: string;
+  tier1Window?: string;
+  tier2Window?: string;
+  clusterId?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+/** History detail qualified row address (forwarded EXACTLY as supplied).
+ * Exported for the emitted declarations (TS4060). */
+export interface HistoryDetailScope {
+  correlationId?: string;
+  clusterId?: string;
+  namespace?: string;
+}
+
 /**
  * Read the audit-reconstructed execution-history family through the pinned
  * kubernaut contract. The caller supplies the fetch function (the host
@@ -822,22 +842,6 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
   }
 
   /** History list request surface (all filters optional). */
-  interface HistoryListRequest {
-    correlationId?: string;
-    tier1Window?: string;
-    tier2Window?: string;
-    clusterId?: string;
-    limit?: number;
-    cursor?: string;
-  }
-
-  /** History detail qualified row address (forwarded EXACTLY as supplied). */
-  interface HistoryDetailScope {
-    correlationId?: string;
-    clusterId?: string;
-    namespace?: string;
-  }
-
   async function readHistory(request: HistoryListRequest = {}): Promise<ExecutionHistoryListRead> {
     const invalid = (message: string): ExecutionHistoryListRead => ({ status: "unavailable", message });
     // SI-10 at the adapter gate: a whitespace-only correlation filter is
