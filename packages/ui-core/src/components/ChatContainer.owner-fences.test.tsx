@@ -1152,4 +1152,81 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
     expect(approveResolvers).toHaveLength(2);
   });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. Follow-up to
+  // CodeRabbit 4973276697 (approval sibling of the refused-actions
+  // finding): a tokenless approval card — the read carried no
+  // review_token and the binding re-read still yields none — REFUSES the
+  // decision without dispatching. Pre-fix, the card latched `submitted`
+  // on the click and stayed disabled until a presenter remount, while the
+  // banner instructed the operator to "decide again". Post-fix the
+  // refusal returns false, the latch releases, and the card stays
+  // decidable with NO remount — every retry is a fresh refusal (still
+  // zero kubernaut_approve dispatches).
+  it("IT-CONSOLE-APPROVAL-DECISION-006: a refused tokenless decision releases the card's latch — it stays decidable without a remount", async () => {
+    const approveCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        // Tokenless on EVERY read — the initial status-path fetch and the
+        // click-triggered binding refresh both lack a review_token.
+        return Promise.resolve(approvalDetailPayload(undefined));
+      }
+      if (toolName === "kubernaut_approve") {
+        approveCalls.push(rest);
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate redis" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // First decision: refused — no review_token in hand, nothing sent. The
+    // always-tokenless mock can only take the refreshed=false arm, so pin
+    // THAT banner (not the looser /No decision was sent/i) plus the click
+    // having driven a fresh binding read.
+    const readsBeforeClick = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/could not be read\. Re-read the request before deciding/i)).toBeInTheDocument());
+    expect(approveCalls).toHaveLength(0);
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBeGreaterThan(readsBeforeClick);
+
+    // The refusal released the latch: the card is decidable again with NO
+    // presenter remount (pre-fix the buttons stayed disabled here).
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+
+    // A retry is a fresh refusal — still nothing dispatches, and the
+    // retry itself drove another binding read (the banner alone can't pin
+    // this: the first refusal's banner never cleared).
+    const readsBeforeRetry = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBeGreaterThan(readsBeforeRetry);
+    });
+    expect(approveCalls).toHaveLength(0);
+  });
 });

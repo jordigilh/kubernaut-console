@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ApprovalCard } from "./ApprovalCard";
 import type { ApprovalRequest, ApprovalResolution } from "../hooks/useChat";
@@ -290,5 +290,65 @@ describe("AC-6: ApprovalCard component", () => {
     for (const severity of ["kn-badge--green", "kn-badge--red", "kn-badge--orange", "kn-badge--yellow"]) {
       expect(levelLabel.className).not.toContain(severity);
     }
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. Follow-up to
+  // CodeRabbit 4973276697 (approval sibling): an owner REFUSAL (missing or
+  // stale reviewed-content binding, backend rejection — nothing dispatched)
+  // returns false and must release the card's `submitted` latch so the
+  // operator can decide again; `undefined` (in-flight guard / stale-fence
+  // discard where the approve may have recorded server-side) keeps it, and
+  // a handler REJECTION releases it.
+  it("UT-CONSOLE-APPROVAL-017: a refused decision releases the submitted latch — a keep-latch resolution keeps it", async () => {
+    // Refused: Approve resolves false → the card stays decidable.
+    const refuseApprove = vi.fn(() => Promise.resolve(false));
+    const refused = render(
+      <ApprovalCard request={baseRequest} onApprove={refuseApprove} onDecline={vi.fn()} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    expect(refuseApprove).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    refused.unmount();
+
+    // Handler resolves undefined — the union's "keep the latch" member.
+    // The real owner's undefined means an in-flight guard or a
+    // stale-fence discard (the approve may have recorded server-side);
+    // this cell exercises only the card-side release/keep semantics for
+    // that value, whatever its producer.
+    const keepLatchDecline = vi.fn(() => undefined);
+    render(
+      <ApprovalCard request={baseRequest} onApprove={vi.fn()} onDecline={keepLatchDecline} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline" })); });
+    expect(keepLatchDecline).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+  });
+
+  // 4973276697 sibling, handler-rejection release: a transport error must
+  // not dead-end the card either.
+  it("UT-CONSOLE-APPROVAL-018: a rejected decision handler releases the submitted latch", async () => {
+    // Rejected after the call (async handler).
+    const rejector = vi.fn(() => Promise.reject(new Error("transport")));
+    const asyncReject = render(
+      <ApprovalCard request={baseRequest} onApprove={rejector} onDecline={vi.fn()} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    expect(rejector).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    asyncReject.unmount();
+
+    // Thrown synchronously (round-5: the throw must land in the rejection
+    // handler, not propagate out of the click and strand the latch).
+    const thrower = vi.fn(() => { throw new Error("sync wiring bug"); });
+    render(
+      <ApprovalCard request={baseRequest} onApprove={thrower} onDecline={vi.fn()} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    expect(thrower).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
   });
 });
