@@ -914,4 +914,160 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       expect(screen.getByText(/belongs to a previous remediation request/i)).toBeInTheDocument();
     });
   });
+
+  // Round 18 (#377 review): an OWNER refusal must release the card's local
+  // `executed` latch — a later SAME-TURN rr binding must make the card
+  // actionable without a presenter remount.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-009: a refused Dismiss releases the card latch — a later same-turn RR binding is actionable", async () => {
+    const completeCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_complete_no_action") {
+        completeCalls.push(rest);
+        return Promise.resolve({ result: {} });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    let emitTurnRr: (() => void) | undefined;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      // The decision artifact lands BEFORE its turn's rr_update — the card
+      // is UNBOUND at that moment.
+      opts.onEvent?.(decisionArtifact(undefined, "task-1"));
+      emitTurnRr = () => opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating", alertName: "KubePodCrashLooping" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "No action needed" })).toBeInTheDocument());
+
+    // Unbound refusal: NOTHING dispatches and the honest banner names it.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "No action needed" }));
+      await Promise.resolve();
+    });
+    expect(completeCalls).toHaveLength(0);
+    await waitFor(() => expect(screen.getByText(/not bound to a remediation request/i)).toBeInTheDocument());
+
+    // Round 18: the latch was released — the button is clickable again
+    // (pre-fix it rendered "Executed"/disabled until a remount).
+    const dismiss = screen.getByRole("button", { name: "No action needed" }) as HTMLButtonElement;
+    expect(dismiss).not.toBeDisabled();
+    expect(dismiss.textContent).not.toBe("Executed");
+
+    // The SAME turn now supplies its RR: the card binds and Dismiss
+    // dispatches with the card's own RR.
+    await act(async () => {
+      emitTurnRr?.();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "No action needed" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(completeCalls).toHaveLength(1));
+    expect(completeCalls[0][0]).toEqual({ rr_id: "rr-fences-1", reason: "Dismissed by operator: no action needed" });
+  });
+
+  // Round 18 (#377 review): an OLD approval submission's finally must not
+  // release a NEWER submission's per-RAR guard (pre-fix the name-keyed set
+  // was cleared by the older finally).
+  it("IT-CONSOLE-APPROVAL-DECISION-005: an old approval's settlement never releases a newer submission's pending guard", async () => {
+    const approveResolvers: Array<(value: Awaited<ReturnType<typeof callMcpTool>>) => void> = [];
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      if (toolName === "kubernaut_approve") return new Promise((resolve) => { approveResolvers.push(resolve); });
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: `rr-fences-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // Submission A is in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(approveResolvers).toHaveLength(1));
+
+    // New conversation while A is still in flight (clears the pending map).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+      await Promise.resolve();
+    });
+    const confirmButton = screen.queryByRole("button", { name: "Clear history" });
+    if (confirmButton) {
+      await act(async () => { fireEvent.click(confirmButton); await Promise.resolve(); });
+    }
+
+    // Investigation B starts and presents the SAME RAR; submission B is in
+    // flight too (fresh conversation, fresh guard).
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(approveResolvers).toHaveLength(2));
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+
+    // A's OLD submission settles (fenced: its conversation is gone). Round
+    // 18: its token no longer owns the RAR — B's guard must SURVIVE.
+    await act(async () => {
+      approveResolvers[0]?.({ result: { status: "recorded" } });
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    // A's fenced settlement recorded nothing on B's card.
+    expect(screen.queryByText(/Approved by/i)).not.toBeInTheDocument();
+    // Exactly one dispatch per submission; no third call appears.
+    expect(approveResolvers).toHaveLength(2);
+
+    // B's own settlement releases its guard AND records its resolution
+    // (the resolution disables the card afterwards — a completed decision).
+    await act(async () => {
+      approveResolvers[1]?.({ result: { status: "recorded" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    expect(approveResolvers).toHaveLength(2);
+  });
 });

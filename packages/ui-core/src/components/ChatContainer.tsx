@@ -412,7 +412,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // card's decision pending; entries clear on settle (success, error, and
   // every fence return) and on a successful clearHistory. The ref is the
   // call-time guard; the state mirror drives the disable re-render.
-  const pendingApprovalDecisionRef = useRef<Set<string>>(new Set());
+  // Round 18 (#377 review): a per-RAR SUBMISSION TOKEN, not a bare name —
+  // a clear mid-flight empties the map, a new submission for the same RAR
+  // takes a NEW token, and the old submission's `finally` can only release
+  // the entry while it still OWNS it (pre-fix, the old finally deleted the
+  // newer guard by name).
+  const pendingApprovalDecisionRef = useRef<Map<string, number>>(new Map());
+  const approvalDecisionTokenRef = useRef(0);
   const [pendingApprovalDecisionRars, setPendingApprovalDecisionRars] = useState<ReadonlySet<string>>(new Set());
   // R18-2 (CodeRabbit 4956070392): per-fetch ownership of the approval-fetch
   // latch. A retired fetch (the RR fence rejects its response, or a stale
@@ -442,7 +448,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       lastRarFetchErrorRef.current = null;
       approvalReviewTokensRef.current = {};
       // R18-4: the new conversation owes no in-flight decision.
-      pendingApprovalDecisionRef.current = new Set();
+      pendingApprovalDecisionRef.current = new Map();
       setPendingApprovalDecisionRars(new Set());
       setApprovalDenied(false);
       // Round 15 M2: invalidate the in-flight Cancel's token so its late
@@ -993,6 +999,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       const dispatchedRrId = decisionRrId;
       if (!dispatchedRrId) {
         setError("This decision card is not bound to a remediation request. Start a new investigation to act on it.");
+        setWorkflowResetToken((token) => token + 1);
         return;
       }
       if (dispatchedRrId !== effectiveRrId) {
@@ -1001,10 +1008,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // with a newer investigation. A card whose OWN RR is still current
         // stays retryable when its selection settles.
         setError("This decision belongs to a previous remediation request that is no longer active. Start a new investigation to act on it.");
+        setWorkflowResetToken((token) => token + 1);
         return;
       }
       if (workflowActionTaken) {
         setError("Workflow action already taken for this remediation.");
+        setWorkflowResetToken((token) => token + 1);
         return;
       }
       // CodeRabbit #360 round 9 (r4948673722): the in-flight selection guard
@@ -1230,13 +1239,18 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     async (rarName: string, decision: "Approved" | "Rejected", reason: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
       if (pendingApprovalDecisionRef.current.has(rarName)) return;
-      pendingApprovalDecisionRef.current.add(rarName);
-      setPendingApprovalDecisionRars(new Set(pendingApprovalDecisionRef.current));
+      const submissionToken = ++approvalDecisionTokenRef.current;
+      pendingApprovalDecisionRef.current.set(rarName, submissionToken);
+      setPendingApprovalDecisionRars(new Set(pendingApprovalDecisionRef.current.keys()));
       try {
         return await dispatchApprovalDecision(rarName, decision, reason);
       } finally {
-        pendingApprovalDecisionRef.current.delete(rarName);
-        setPendingApprovalDecisionRars(new Set(pendingApprovalDecisionRef.current));
+        // Round 18: release ONLY while this submission still owns the RAR —
+        // a newer submission (after a clear) keeps its guard.
+        if (pendingApprovalDecisionRef.current.get(rarName) === submissionToken) {
+          pendingApprovalDecisionRef.current.delete(rarName);
+          setPendingApprovalDecisionRars(new Set(pendingApprovalDecisionRef.current.keys()));
+        }
       }
     },
     [dispatchApprovalDecision, setError, restoredReadOnly],
@@ -1286,14 +1300,18 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       const dispatchedRrId = decisionRrId;
       if (!dispatchedRrId) {
         setError("This decision card is not bound to a remediation request. Start a new investigation to act on it.");
+        // Round 18 (#377 review): release the card's local `executed` latch.
+        setWorkflowResetToken((token) => token + 1);
         return;
       }
       if (dispatchedRrId !== effectiveRrId) {
         setError("This decision belongs to a previous remediation request that is no longer active. Start a new investigation to act on it.");
+        setWorkflowResetToken((token) => token + 1);
         return;
       }
       if (workflowActionTaken) {
         setError("Workflow action already taken for this remediation.");
+        setWorkflowResetToken((token) => token + 1);
         return;
       }
       // CodeRabbit 4962342099: a pending workflow selection for this RR owns
@@ -1302,6 +1320,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // this message surfaces for a race through a remounted card).
       if (pendingWorkflowSelection === dispatchedRrId) {
         setError("A workflow selection is still in flight for this remediation. Wait for it to settle before dismissing.");
+        setWorkflowResetToken((token) => token + 1);
         return;
       }
       const conversationGeneration = getConversationGeneration();
@@ -1343,11 +1362,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
     if (workflowActionTaken) {
       setError("Workflow action already taken for this remediation.");
+      setWorkflowResetToken((token) => token + 1);
       return;
     }
     // CodeRabbit 4962342099: same pending-selection guard as Dismiss.
     if (pendingWorkflowSelection === dispatchedRrId) {
       setError("A workflow selection is still in flight for this remediation. Wait for it to settle before escalating.");
+      setWorkflowResetToken((token) => token + 1);
       return;
     }
     const conversationGeneration = getConversationGeneration();
