@@ -118,6 +118,15 @@ vi.mock("@kubernaut/ui-core", async () => {
       readVerification: async () => ({ status: "unavailable" as const }),
     };
   },
+  // #381: the execution-history read service is the same pass-through no-op
+  // mock (reads fail closed; no live data is expected here).
+  createExecutionHistoryReadService: (options: unknown) => {
+    wiringOptions.executionHistory = options;
+    return {
+      readHistory: async () => ({ status: "unavailable" as const }),
+      readHistoryExecution: async () => ({ status: "unavailable" as const }),
+    };
+  },
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},

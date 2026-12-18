@@ -81,8 +81,10 @@ export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";
 // #319: production Executions screens + live executions family reads
 // (the post-#315 adapter unfreeze's first candidate).
-export { ExecutionsPage, VerificationPage } from "./console/executions-page";
-export type { ExecutionsPageProps, VerificationPageProps } from "./console/executions-page";
+export { ExecutionsPage, ExecutionHistoryDetailPage, VerificationPage } from "./console/executions-page";
+export type { ExecutionsPageProps, ExecutionHistoryDetailPageProps, VerificationPageProps } from "./console/executions-page";
+export { createExecutionHistoryRead, createExecutionHistoryReadService, EXECUTION_HISTORY_LIST_PATH } from "./console/execution-history-read";
+export type { ExecutionHistoryReadFactoryOptions, ExecutionHistoryReadService, ExecutionHistoryListRead, ExecutionHistoryDetailRead, ExecutionHistoryRow, ExecutionHistoryWindow, ExecutionHistoryVerification, ExecutionHistoryWorkflowRef, ExecutionHistoryTarget, ExecutionHistoryPhaseStep, ExecutionHistoryFailure, ExecutionHistoryRowError, ExecutionHistoryLifecycle, ExecutionHistoryApplication, ExecutionHistoryAssessment, ExecutionHistoryComponentScore, ExecutionHistoryHash, ExecutionHistorySignal } from "./console/execution-history-read";
 export { createExecutionsRead, createExecutionsReadService, EXECUTIONS_LIST_PATH, validExecutionReference } from "./console/executions-read";
 export type { ExecutionsReadFactoryOptions, ExecutionsReadService, ExecutionListRead, ExecutionRead, ExecutionRow, ExecutionRecord, ExecutionWorkflowRef, ExecutionTarget, ExecutionFailure, ExecutionVerificationRead, ExecutionVerificationRecord, ExecutionVerificationLifecycle, ExecutionApplication, ExecutionAssessment, ExecutionComponentScore, ExecutionHashComponent, ExecutionEffectiveness, VerificationTargetRef } from "./console/executions-read";
 // #113: production-route Workflows catalog presentation reading the

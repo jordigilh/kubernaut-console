@@ -355,7 +355,7 @@ describe("UT-CONSOLE-319-202: SI-10 at the browser seam (filter presence semanti
     const readList = vi.fn().mockResolvedValue(readyList());
     // Reader absent (host withheld) across the signout + revalidate window.
     const withoutReader = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} />);
-    expect(withoutReader.getByText("Execution history")).toBeVisible();
+    expect(withoutReader.getByText("Executions")).toBeVisible();
     notifyAuthLifecycleChanged("signout-started");
     await act(async () => { await Promise.resolve(); });
     // The host restores a working reader after the revalidate: the fence
@@ -514,7 +514,7 @@ describe("UT-CONSOLE-319-204: host fallback and auth-lifecycle fence", () => {
     render(<ExecutionsPage route={listRoute} navigate={vi.fn()} />);
     expect(document.querySelector('[data-not-live="true"]')).not.toBeNull();
     expect(document.querySelector('[data-live="true"]')).toBeNull();
-    expect(screen.getByText("Execution history")).toBeVisible();
+    expect(screen.getByText("Executions")).toBeVisible();
   });
 
   it("a cross-tab signout voids in-flight reads into the honest denied state and clears rows (AC-6)", async () => {

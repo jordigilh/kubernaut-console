@@ -14,14 +14,15 @@ const detailParams: Record<string, Record<string, string>> = {
   "workflows.detail": { workflowId: "wf-demo-01" },
   "executions.detail": { executionId: "we-demo-01" },
   "outcomes.verification": { executionId: "we-demo-01" },
+  "executions.history": { executionId: "we-demo-01" },
   "resources.detail": { resourceId: "res-demo-01" },
   "clusters.detail": { clusterId: "spoke-a" },
   "audit.event": { eventId: "evt-demo-decision" },
 };
 
 describe("UT-CONSOLE-169-001: every screen purpose has a stable production route", () => {
-  it("round-trips all 23 screens through format and parse", () => {
-    expect(screenIds).toHaveLength(23);
+  it("round-trips all 24 screens through format and parse", () => {
+    expect(screenIds).toHaveLength(24);
     for (const screenId of screenIds) {
       const params = detailParams[screenId] ?? {};
       const path = formatConsoleRoute(screenId, params);
@@ -223,6 +224,7 @@ describe("UT-CONSOLE-169-007: sections map to canonical screens", () => {
       "workflows.executions": "workflows",
       "executions.detail": "workflows",
       "outcomes.verification": "workflows",
+      "executions.history": "workflows",
       "resources.list": "resources",
       "resources.detail": "resources",
       "clusters.list": "clusters",

@@ -34,9 +34,21 @@ import type {
   ExecutionsReadService,
 } from "./executions-read";
 import { validExecutionReference } from "./executions-read";
+import type {
+  ExecutionHistoryComponentScore,
+  ExecutionHistoryDetailRead,
+  ExecutionHistoryHash,
+  ExecutionHistoryListRead,
+  ExecutionHistoryReadService,
+  ExecutionHistoryRow,
+  ExecutionHistoryVerification,
+  ExecutionHistoryWindow,
+  ExecutionHistoryWorkflowRef,
+} from "./execution-history-read";
 import type { ReadStatus } from "./foundation";
 
 export type { ExecutionsReadService } from "./executions-read";
+export type { ExecutionHistoryReadService } from "./execution-history-read";
 
 /**
  * Module-scope signout fence (cross-mount): a cross-tab signout-started
@@ -78,6 +90,11 @@ export interface ExecutionsPageProps {
   navigate: (path: string) => void;
   /** Host-supplied live reads; absent means the honest not-live-ready state. */
   readExecutions?: ExecutionsReadService;
+  /** #381 host-supplied audit-reconstructed history reads; absent means the
+   * history section renders its own honest not-live-ready note (the live
+   * block above still renders normally — the two dimensions gate
+   * independently). */
+  readHistory?: ExecutionHistoryReadService;
 }
 
 /** The list request carries the filter that scoped it (a changed filter is
@@ -141,7 +158,7 @@ function ClusterValue({ clusterId }: { clusterId?: string }) {
   return <>{clusterId === undefined ? "Not recorded" : clusterId.trim() === "" ? "Local hub cluster" : clusterId}</>;
 }
 
-export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPageProps) {
+export function ExecutionsPage({ route, navigate, readExecutions, readHistory }: ExecutionsPageProps) {
   const isDetail = route.screenId === "executions.detail";
   const executionId = isDetail ? route.params.executionId : undefined;
   const [live, setLive] = useState<LiveState>(null);
@@ -417,29 +434,361 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
           </a>
         </p>
       )}
-      {!isDetail && (
-        // The filter stays reachable in EVERY read state — an empty or
-        // rejected result (e.g. an invalid filter rejected with 400) must
-        // leave the user able to correct or clear the scope; hiding the
-        // form would strand them on Retry with the same bad filter.
+      {/* #381: on the list screen the live read becomes its own explicitly
+       * qualified dimension ("Live executions") with the audit-reconstructed
+       * history section below it — the two are separate reads with separate
+       * state machines, and their rows are never merged. */}
+      {!isDetail ? (
         <>
+          <section className="kn-executions-live-block" aria-labelledby="kn-live-executions-h">
+            <h2 id="kn-live-executions-h">Live executions</h2>
+            {/* The filter stays reachable in EVERY read state — an empty or
+             * rejected result (e.g. an invalid filter rejected with 400) must
+             * leave the user able to correct or clear the scope; hiding the
+             * form would strand them on Retry with the same bad filter. */}
+            <form
+              className="kn-executions-filter"
+              onSubmit={(event) => {
+                event.preventDefault();
+                // SI-10 at the browser seam: applying an empty/whitespace
+                // filter means unfiltered — an empty string is never sent.
+                const next = filterDraft.trim();
+                const scoped = next.length > 0 ? next : undefined;
+                setAppliedFilter(scoped);
+                // The filter rides the address (Back and reload keep the
+                // scope); the URL sync above keeps state and address
+                // consistent when navigation is a no-op or a full reload.
+                navigate(formatConsoleRoute("workflows.executions", {}, scoped !== undefined ? { workflowId: scoped } : {}));
+              }}
+            >
+              <label>
+                Filter by exact workflow catalog id
+                <input type="search" value={filterDraft} onChange={(event) => setFilterDraft(event.target.value)} disabled={signoutDenied} />
+              </label>
+              <button type="submit" disabled={signoutDenied}>Apply filter</button>
+              {appliedFilter !== undefined && (
+                <button
+                  type="button"
+                  disabled={signoutDenied}
+                  onClick={() => {
+                    setFilterDraft("");
+                    setAppliedFilter(undefined);
+                    navigate(formatConsoleRoute("workflows.executions"));
+                  }}
+                >
+                  Clear filter
+                </button>
+              )}
+            </form>
+            {appliedFilter !== undefined && <p>Scoped to workflow id {appliedFilter} (exact recorded id; no broadening).</p>}
+            <ReadStatePanel state={state} label="Execution" onRetry={onRetry}>
+              {currentList && currentList.read && (currentList.read.status === "ready" || currentList.read.status === "partial" || currentList.read.status === "stale" || currentList.read.status === "empty") ? (
+                <>
+                  <p>Loaded executions: {currentList.rows.length}</p>
+                  {currentList.hasMore
+                    ? <p className="kn-exec-loaded-note">More executions may exist — this page is not a total; no count is fabricated.</p>
+                    : <p className="kn-exec-loaded-note">This is the loaded page of authorized rows, not a total; no paging total exists.</p>}
+                  {currentList.rows.length > 0 ? (
+                    <div className="kn-exec-table-scroll">
+                      <table>
+                        <thead>
+                          <tr><th>Execution</th><th>Workflow snapshot</th><th>Target</th><th>Recorded phase</th><th>Parent case</th><th>Timestamps</th><th>Actions</th></tr>
+                        </thead>
+                        <tbody>
+                          {currentList.rows.map((row) => (
+                            <tr key={row.id}>
+                              <th scope="row">{row.id}<small>{row.namespace}</small></th>
+                              <td>{row.workflow.workflowName}<small>{row.workflow.workflowId} · {row.workflow.actionType} · v{row.workflow.version}</small></td>
+                              <td>{row.target.resource}<small><ClusterValue clusterId={row.target.clusterId} /></small></td>
+                              <td><span className="kn-exec-phase"><PhaseValue phase={row.phase} /></span></td>
+                              <td>{row.correlationId ?? "Not recorded"}</td>
+                              <td>
+                                {row.startedAt ? `Started ${row.startedAt}` : "Not started"}
+                                {row.completedAt ? <small>Completed {row.completedAt}</small> : null}
+                              </td>
+                              <td>
+                                <div className="kn-exec-actions">
+                                  <button type="button" onClick={() => navigate(detailRoute(row.id, appliedFilter))}>Open execution {row.id}</button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p>No executions are recorded in the loaded page.</p>
+                  )}
+                  {currentList.continuationMessage && <p role="status" className="kn-exec-continuation-note">{currentList.continuationMessage}</p>}
+                  {currentList.hasMore && currentList.nextCursor && (
+                    <button type="button" onClick={() => void loadMore()} disabled={currentList.loadingMore}>
+                      {currentList.loadingMore ? "Loading more…" : "Load more executions"}
+                    </button>
+                  )}
+                </>
+              ) : null}
+            </ReadStatePanel>
+          </section>
+          <hr className="kn-history-divider" />
+          <ExecutionHistorySection route={route} navigate={navigate} readHistory={readHistory} />
+        </>
+      ) : (
+        <ReadStatePanel state={state} label="Execution" onRetry={onRetry}>
+          {currentDetail && currentDetail.read && (currentDetail.read.status === "ready" || currentDetail.read.status === "partial" || currentDetail.read.status === "stale") ? (
+            <ExecutionDetailView record={currentDetail.read.record!} verification={currentDetail.verification} verificationHref={verificationRoute(currentDetail.read.record!.id, appliedFilter)} onNavigate={navigate} />
+          ) : null}
+        </ReadStatePanel>
+      )}
+    </section>
+  );
+}
+
+function Field({ label, value }: { label: string; value?: string }) {
+  return <p>{label}: {value || "Not recorded"}</p>;
+}
+
+// ---------------------------------------------------------------------------
+// #381: the audit-reconstructed execution-history dimension (kubernaut#2833
+// at pin 008641737). A deliberately separate state machine from the live
+// reads above: its own request identity, epoch/generation, retry nonce and
+// not-live-ready gate, while sharing the module-wide signout fence so a
+// cross-tab signout latches BOTH dimensions and a revalidate refetches both.
+// The history envelope carries no freshness block and observed_at IS the
+// time of reconstruction, so the section renders its own provenance line and
+// never passes provenance into ReadStatePanel (whose "Observed:" label would
+// contradict the reconstruction-time qualifier on the same screen).
+// ---------------------------------------------------------------------------
+
+/** The history list request carries the correlation filter that scoped it. */
+interface HistoryListState {
+  request: { kind: "history"; correlationId?: string };
+  /** Generation of the read effect that produced this state. */
+  epoch: number;
+  read: ExecutionHistoryListRead | null;
+  rows: readonly ExecutionHistoryRow[];
+  nextCursor?: string;
+  hasMore: boolean;
+  loadingMore: boolean;
+  /** Honest message for a failed continuation; cleared on the next attempt. */
+  continuationMessage?: string;
+}
+
+/**
+ * Qualified detail link for one reconstructed row: every scope value the row
+ * actually carries rides the address (correlationId/clusterId/namespace), so
+ * the bounded DS scan resolves exactly the listed row — never a cross-
+ * namespace namesake via the newest-wins rule. The applied list filter rides
+ * along as historyCorrelationId so Back returns to the same scope.
+ */
+function historyDetailRoute(row: ExecutionHistoryRow, historyCorrelationId?: string): string {
+  const query: Record<string, string> = {};
+  if (row.correlationId !== undefined && row.correlationId.length > 0) query.correlationId = row.correlationId;
+  if (row.clusterId !== undefined && row.clusterId.length > 0) query.clusterId = row.clusterId;
+  if (row.namespace !== undefined && row.namespace.length > 0) query.namespace = row.namespace;
+  if (historyCorrelationId !== undefined) query.historyCorrelationId = historyCorrelationId;
+  return formatConsoleRoute("executions.history", { executionId: row.id }, query);
+}
+
+/** The AU-11 window echo, driven ONLY by the fields the server echoed. */
+function HistoryWindowLine({ window: historyWindow }: { window: ExecutionHistoryWindow }) {
+  if (!historyWindow.applied) {
+    return <p>Effective window: tier1 {historyWindow.tier1Window} · tier2 {historyWindow.tier2Window} · no window applied (correlation mode).</p>;
+  }
+  const bounds =
+    historyWindow.since !== undefined && historyWindow.until !== undefined
+      ? ` · applied since ${historyWindow.since} until ${historyWindow.until}`
+      : historyWindow.since !== undefined
+        ? ` · applied since ${historyWindow.since} (upper bound not echoed by the server)`
+        : historyWindow.until !== undefined
+          ? ` · applied until ${historyWindow.until} (lower bound not echoed by the server)`
+          : " · applied (bounds not echoed by the server)";
+  return <p>Effective window: tier1 {historyWindow.tier1Window} · tier2 {historyWindow.tier2Window} · effective {historyWindow.effectiveWindow}{bounds}.</p>;
+}
+
+/** A reconstructed workflow snapshot renders its recorded members only;
+ * absent members are named, never fabricated. */
+function HistoryWorkflowCell({ workflow }: { workflow?: ExecutionHistoryWorkflowRef }) {
+  if (!workflow) return <>"Not recorded"</>;
+  const members = [workflow.workflowId, workflow.actionType, workflow.version !== undefined ? `v${workflow.version}` : undefined]
+    .filter((member): member is string => member !== undefined && member.length > 0)
+    .join(" · ");
+  return <>{workflow.workflowName ?? "Not recorded"}<small>{members.length > 0 ? members : "workflow members not recorded"}</small></>;
+}
+
+/** The distinctly qualified history section on the executions list screen. */
+function ExecutionHistorySection({ route, navigate, readHistory }: { route: ConsoleRoute; navigate: (path: string) => void; readHistory?: ExecutionHistoryReadService }) {
+  const [history, setHistory] = useState<HistoryListState | null>(null);
+  // Same cross-mount signout fence as the live block (module scope); the
+  // denied outcome covers the history dimension independently.
+  const [signoutDenied, setSignoutDenied] = useState(signoutFence.latched);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const historyEpoch = useRef(0);
+  const historyGeneration = useRef(0);
+  const [filterDraft, setFilterDraft] = useState(route.query.historyCorrelationId ?? "");
+  const [appliedFilter, setAppliedFilter] = useState((route.query.historyCorrelationId ?? "").trim() || undefined);
+
+  // URL-driven inbound sync (the live workflowId pattern): the correlation
+  // filter rides the address, so an externally driven navigation must not
+  // keep serving a stale scope under a mismatched URL.
+  const routeCorrelationId = (route.query.historyCorrelationId ?? "").trim() || undefined;
+  const lastRouteCorrelationId = useRef(routeCorrelationId);
+  if (lastRouteCorrelationId.current !== routeCorrelationId) {
+    lastRouteCorrelationId.current = routeCorrelationId;
+    setAppliedFilter((current) => (current === routeCorrelationId ? current : routeCorrelationId));
+    setFilterDraft((current) => (current === (routeCorrelationId ?? "") ? current : routeCorrelationId ?? ""));
+  }
+
+  useEffect(() => {
+    if (!readHistory) return;
+    // While the cross-tab signout fence is latched, NO history read issues
+    // and no in-flight outcome commits (independently of the live block).
+    if (signoutFence.latched) return;
+    let cancelled = false;
+    const generation = historyGeneration.current;
+    const currentGeneration = () => !cancelled && !signoutFence.latched && generation === historyGeneration.current;
+    const request = { kind: "history" as const, ...(appliedFilter !== undefined ? { correlationId: appliedFilter } : {}) };
+    historyEpoch.current += 1;
+    const epoch = historyEpoch.current;
+    const apply = (read: ExecutionHistoryListRead | null) => {
+      if (currentGeneration()) {
+        setHistory({ request, epoch, read, rows: read?.rows ?? [], nextCursor: read?.nextCursor, hasMore: read?.hasMore === true, loadingMore: false });
+      }
+    };
+    apply(null);
+    readHistory.readHistory(appliedFilter !== undefined ? { correlationId: appliedFilter } : undefined).then((read) => {
+      apply(read);
+    }).catch(() => {
+      apply({ status: "unavailable", message: "The reconstructed execution-history read failed." });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [readHistory, appliedFilter, retryNonce]);
+
+  useEffect(() => {
+    // Auth-lifecycle observation mirrors the live block: the latch and the
+    // revalidate refetch apply with or without a history reader present.
+    return subscribeAuthLifecycleNotifications((notification) => {
+      if (notification?.action === "signout-started") {
+        setSignoutDenied(true);
+        // A data-free denied outcome replaces the loaded rows and the epoch
+        // bump voids any continuation in flight (AC-6).
+        const denied = { status: "forbidden" as const, message: "Authentication is required for execution reads." };
+        setHistory((previous) => (previous === null
+          ? previous
+          : { ...previous, epoch: ++historyEpoch.current, read: denied, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false }));
+        return;
+      }
+      if (notification === undefined) return;
+      setSignoutDenied(false);
+      historyGeneration.current += 1;
+      historyEpoch.current += 1;
+      setHistory((previous) => (previous === null
+        ? previous
+        : { ...previous, read: null, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false }));
+      setRetryNonce((nonce) => nonce + 1);
+    });
+  }, [readHistory]);
+
+  // An outcome is only usable for the request that produced it.
+  const sameRequest = history !== null && history.request.kind === "history" && history.request.correlationId === appliedFilter;
+  const current = sameRequest ? history : null;
+  const fullState: ConsoleReadState = signoutDenied
+    ? { status: "forbidden", message: "Authentication is required for execution reads." }
+    : readState(current?.read ?? null);
+  // The panel gets NO provenance (blocker: its fixed "Observed:" label would
+  // contradict the reconstruction-time qualifier rendered above); the state
+  // and message still surface honestly.
+  const state: ConsoleReadState = { status: fullState.status, ...(fullState.message !== undefined ? { message: fullState.message } : {}) };
+  const onRetry = !signoutDenied && state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
+
+  const loadMore = async () => {
+    if (!readHistory || current === null) return;
+    const cursor = current.nextCursor;
+    if (!cursor || current.loadingMore) return;
+    const epoch = current.epoch;
+    const requestCorrelationId = current.request.correlationId;
+    setHistory((previous) => previous !== null && previous.epoch === epoch ? { ...previous, loadingMore: true, continuationMessage: undefined } : previous);
+    try {
+      const page = await readHistory.readHistory({
+        ...(requestCorrelationId !== undefined ? { correlationId: requestCorrelationId } : {}),
+        cursor,
+      });
+      if (page.status === "forbidden") {
+        // A forbidden continuation clears the loaded rows (AC-6), matching
+        // the first-page forbidden treatment.
+        setHistory((previous) => previous !== null && previous.epoch === epoch
+          ? { ...previous, read: page, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false, continuationMessage: undefined }
+          : previous);
+        return;
+      }
+      if (page.status !== "ready" && page.status !== "partial" && page.status !== "stale" && page.status !== "empty") {
+        // A failed continuation keeps the loaded rows and names the failure.
+        setHistory((previous) => previous !== null && previous.epoch === epoch
+          ? { ...previous, loadingMore: false, continuationMessage: page.message ?? "The continuation read failed." }
+          : previous);
+        return;
+      }
+      setHistory((previous) => {
+        if (previous === null || previous.epoch !== epoch) return previous;
+        // Sticky qualification: a partial/truncated page appended to the
+        // loaded set qualifies the whole loaded set (the live discipline).
+        const stickyStatus = previous.read?.status === "partial" || page.status === "partial"
+          ? "partial"
+          : previous.read?.status === "stale" || page.status === "stale"
+            ? "stale"
+            : (previous.read?.status ?? page.status);
+        return {
+          ...previous,
+          read: previous.read === null ? previous.read : { ...previous.read, status: stickyStatus, ...((page.status === "partial" || page.status === "stale") && page.message !== undefined ? { message: page.message } : {}), window: page.window ?? previous.read.window },
+          rows: (() => {
+            const seen = new Set(previous.rows.map((row) => row.id));
+            const merged = [...previous.rows];
+            for (const row of page.rows ?? []) {
+              if (seen.has(row.id)) continue;
+              seen.add(row.id);
+              merged.push(row);
+            }
+            return merged;
+          })(),
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore === true,
+          loadingMore: false,
+        };
+      });
+    } catch {
+      setHistory((previous) => previous !== null && previous.epoch === epoch ? { ...previous, loadingMore: false, continuationMessage: "The continuation read failed." } : previous);
+    }
+  };
+
+  return (
+    <section className="kn-history-section" aria-labelledby="kn-history-h">
+      <h2 id="kn-history-h">Reconstructed history <span className="kn-history-tag">audit-sourced</span></h2>
+      {!readHistory ? (
+        // Independent gate: the live block above renders normally; the
+        // history dimension names its own gap, never a fabricated read.
+        <p role="note">Reconstructed history: not live-ready in this deployment.</p>
+      ) : (
+        <>
+          <div className="kn-history-qualifier">
+            <p><strong>Reconstructed from the DataStorage audit trail</strong> — a separate read from the live executions above; the two are never merged. Deleted executions appear while their audit events survive the window.</p>
+            {current?.read?.provenance && <p>Reconstructed at {current.read.provenance.observedAt} (time of reconstruction, not observation).</p>}
+          </div>
           <form
             className="kn-executions-filter"
             onSubmit={(event) => {
               event.preventDefault();
               // SI-10 at the browser seam: applying an empty/whitespace
-              // filter means unfiltered — an empty string is never sent.
+              // filter means unfiltered; the adapter gate rejects invalid
+              // values, never broadening to the windowed list.
               const next = filterDraft.trim();
               const scoped = next.length > 0 ? next : undefined;
               setAppliedFilter(scoped);
-              // The filter rides the address (Back and reload keep the
-              // scope); the URL sync above keeps state and address
-              // consistent when navigation is a no-op or a full reload.
-              navigate(formatConsoleRoute("workflows.executions", {}, scoped !== undefined ? { workflowId: scoped } : {}));
+              navigate(formatConsoleRoute("workflows.executions", {}, scoped !== undefined ? { historyCorrelationId: scoped } : {}));
             }}
           >
             <label>
-              Filter by exact workflow catalog id
+              Filter by remediation correlation id (exact; DNS-1123)
               <input type="search" value={filterDraft} onChange={(event) => setFilterDraft(event.target.value)} disabled={signoutDenied} />
             </label>
             <button type="submit" disabled={signoutDenied}>Apply filter</button>
@@ -457,68 +806,366 @@ export function ExecutionsPage({ route, navigate, readExecutions }: ExecutionsPa
               </button>
             )}
           </form>
-          {appliedFilter !== undefined && <p>Scoped to workflow id {appliedFilter} (exact recorded id; no broadening).</p>}
+          {appliedFilter !== undefined && <p>Scoped to correlation id {appliedFilter} (exact; no broadening).</p>}
+          {current?.read?.window && <HistoryWindowLine window={current.read.window} />}
+          {current?.read?.window?.eventsTruncated && (
+            <p role="note" className="kn-history-warning"><strong>Warning: retrieval cap reached.</strong> Some retained audit events were not read; this page was built from the newest retained events and is not the complete in-window population — no total is implied and none is shown.</p>
+          )}
+          {current?.read?.window?.identityLoss && (
+            <p role="note" className="kn-history-warning"><strong>Warning: identity evidence loss.</strong> Some in-scope event chains skipped WFE-family events whose payload could not be accepted — absence claims and newest-match selections over this population are uncertain.</p>
+          )}
+          {/* The panel gets no provenance: the section renders its own
+           * reconstruction-time provenance line above (blocker: the panel's
+           * fixed "Observed:" label would contradict it). */}
+          <ReadStatePanel state={state} label="Reconstructed history read" onRetry={onRetry}>
+            {current?.read && (current.read.status === "ready" || current.read.status === "partial" || current.read.status === "stale") ? (
+              <>
+                <p>Loaded reconstructed executions: {current.rows.length}</p>
+                {current.read.status === "partial" && (
+                  <p role="note">Reconstruction read state: partial{current.read.message ? ` — ${current.read.message}` : ""}; some rows may be incomplete or skipped — the served rows are not the whole population.</p>
+                )}
+                {current.hasMore
+                  ? <p className="kn-exec-loaded-note">More rows may exist within the served window — this page is not a total; no count is fabricated.</p>
+                  : <p className="kn-exec-loaded-note">This is the loaded page of reconstructed rows, not a total; no paging total exists.</p>}
+                {current.rows.length > 0 ? (
+                  <div className="kn-exec-table-scroll">
+                    <table>
+                      <thead>
+                        <tr><th>Execution</th><th>Workflow snapshot</th><th>Target</th><th>Reconstructed phase</th><th>Parent case</th><th>Timestamps</th><th>Completeness</th><th>Actions</th></tr>
+                      </thead>
+                      <tbody>
+                        {current.rows.map((row) => (
+                          <tr key={row.id}>
+                            <th scope="row">{row.id}<small>{row.namespace !== undefined && row.namespace.length > 0 ? `${row.namespace}${row.clusterId !== undefined ? ` · ${row.clusterId}` : ""}` : "namespace not recorded"}</small></th>
+                            <td><HistoryWorkflowCell workflow={row.workflow} /></td>
+                            <td>{row.target ? <>{row.target.resource}<small><ClusterValue clusterId={row.target.clusterId} /></small></> : "Not recorded"}</td>
+                            <td><span className="kn-exec-phase">{row.phase ?? "Not reconstructed"}</span></td>
+                            <td>{row.correlationId !== undefined && row.correlationId.length > 0 ? row.correlationId : "Not recorded"}</td>
+                            <td>
+                              {row.startedAt ? `Started ${row.startedAt}` : "Not recorded"}
+                              {row.completedAt ? <small>Completed {row.completedAt}</small> : null}
+                            </td>
+                            <td>
+                              {row.completeness}
+                              {row.error && (
+                                <p role="note" className="kn-history-error"><strong>Contradictory event chain.</strong> code: {row.error.code} · detail (verbatim): {row.error.detail} — derived dimensions withheld.</p>
+                              )}
+                              {row.missingFields && row.missingFields.length > 0 && <small>{row.missingFields.join("; ")}</small>}
+                            </td>
+                            <td>
+                              <div className="kn-exec-actions">
+                                <a href={historyDetailRoute(row, appliedFilter)} onClick={linkClickHandler(navigate)}>Open reconstruction {row.id}</a>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p>No reconstructed executions are in the loaded page.</p>
+                )}
+                {current.continuationMessage && <p role="status" className="kn-exec-continuation-note">{current.continuationMessage}</p>}
+                {current.hasMore && current.nextCursor && (
+                  <button type="button" onClick={() => void loadMore()} disabled={current.loadingMore}>
+                    {current.loadingMore ? "Loading more…" : "Load more reconstructed executions"}
+                  </button>
+                )}
+              </>
+            ) : null}
+          </ReadStatePanel>
+          {!signoutDenied && current?.read?.status === "empty" && (
+            // The confirmed-empty line renders as a sibling of the panel
+            // (the panel's fixed "No results" text cannot carry the
+            // confirmed-population qualification). state empty is only
+            // served under the contract's confirmed-empty conditions.
+            <p><strong>{current.read.window?.applied === false
+              ? "No reconstructed executions exist for this correlation id (confirmed empty population — no audit events)."
+              : "No reconstructed executions exist in the confirmed empty windowed population."}</strong></p>
+          )}
         </>
       )}
-      <ReadStatePanel state={state} label="Execution" onRetry={onRetry}>
-        {isDetail ? (
-          currentDetail && currentDetail.read && (currentDetail.read.status === "ready" || currentDetail.read.status === "partial" || currentDetail.read.status === "stale") ? (
-            <ExecutionDetailView record={currentDetail.read.record!} verification={currentDetail.verification} verificationHref={verificationRoute(currentDetail.read.record!.id, appliedFilter)} onNavigate={navigate} />
-          ) : null
-        ) : (
-          currentList && currentList.read && (currentList.read.status === "ready" || currentList.read.status === "partial" || currentList.read.status === "stale" || currentList.read.status === "empty") ? (
-            <>
-              <p>Loaded executions: {currentList.rows.length}</p>
-              {currentList.hasMore
-                ? <p className="kn-exec-loaded-note">More executions may exist — this page is not a total; no count is fabricated.</p>
-                : <p className="kn-exec-loaded-note">This is the loaded page of authorized rows, not a total; no paging total exists.</p>}
-              {currentList.rows.length > 0 ? (
-                <div className="kn-exec-table-scroll">
-                  <table>
-                    <thead>
-                      <tr><th>Execution</th><th>Workflow snapshot</th><th>Target</th><th>Recorded phase</th><th>Parent case</th><th>Timestamps</th><th>Actions</th></tr>
-                    </thead>
-                    <tbody>
-                      {currentList.rows.map((row) => (
-                        <tr key={row.id}>
-                          <th scope="row">{row.id}<small>{row.namespace}</small></th>
-                          <td>{row.workflow.workflowName}<small>{row.workflow.workflowId} · {row.workflow.actionType} · v{row.workflow.version}</small></td>
-                          <td>{row.target.resource}<small><ClusterValue clusterId={row.target.clusterId} /></small></td>
-                          <td><span className="kn-exec-phase"><PhaseValue phase={row.phase} /></span></td>
-                          <td>{row.correlationId ?? "Not recorded"}</td>
-                          <td>
-                            {row.startedAt ? `Started ${row.startedAt}` : "Not started"}
-                            {row.completedAt ? <small>Completed {row.completedAt}</small> : null}
-                          </td>
-                          <td>
-                            <div className="kn-exec-actions">
-                              <button type="button" onClick={() => navigate(detailRoute(row.id, appliedFilter))}>Open execution {row.id}</button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p>No executions are recorded in the loaded page.</p>
-              )}
-              {currentList.continuationMessage && <p role="status" className="kn-exec-continuation-note">{currentList.continuationMessage}</p>}
-              {currentList.hasMore && currentList.nextCursor && (
-                <button type="button" onClick={() => void loadMore()} disabled={currentList.loadingMore}>
-                  {currentList.loadingMore ? "Loading more…" : "Load more executions"}
-                </button>
-              )}
-            </>
-          ) : null
-        )}
-      </ReadStatePanel>
     </section>
   );
 }
 
-function Field({ label, value }: { label: string; value?: string }) {
-  return <p>{label}: {value || "Not recorded"}</p>;
+/** The history detail request carries the qualified row address that scoped
+ * it (forwarded exactly as parsed, supplied-but-empty included — the server
+ * rejects those with 400 per the ratified contract). */
+interface HistoryDetailState {
+  request: { kind: "history-detail"; executionId: string; correlationId?: string; clusterId?: string; namespace?: string };
+  read: ExecutionHistoryDetailRead | null;
+}
+
+export interface ExecutionHistoryDetailPageProps {
+  route: ConsoleRoute;
+  /** Host SPA navigation (useConsoleRoute.navigate). */
+  navigate: (path: string) => void;
+  /** Host-supplied history reads; absent means the honest not-live-ready state. */
+  readHistory?: ExecutionHistoryReadService;
+}
+
+/**
+ * The #381 audit-reconstructed execution detail screen at
+ * /executions/:executionId/history. It renders the exact reconstructed row
+ * (detail dimensions plus the reconstructed verification dimensions that
+ * travel on it) for the qualified row address in the URL — a separately
+ * qualified sibling of the live execution detail, never merged with it and
+ * never a substitution. Effectiveness is never attached on a reconstruction
+ * and surfaces only as its explicit missing_fields marker; a contradictory
+ * chain is the verbatim row error with derived dimensions withheld.
+ */
+export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: ExecutionHistoryDetailPageProps) {
+  const executionId = route.params.executionId;
+  // The qualified row address: forwarded EXACTLY as parsed (an empty value
+  // is the caller's choice; the adapter forwards it and the server rejects
+  // it with 400). historyCorrelationId is the list-scope back-link key.
+  const scopeCorrelationId = route.query.correlationId;
+  const scopeClusterId = route.query.clusterId;
+  const scopeNamespace = route.query.namespace;
+  const [live, setLive] = useState<HistoryDetailState | null>(null);
+  const [signoutDenied, setSignoutDenied] = useState(signoutFence.latched);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const readGeneration = useRef(0);
+
+  useEffect(() => {
+    if (!readHistory) return;
+    if (signoutFence.latched) return;
+    let cancelled = false;
+    const generation = readGeneration.current;
+    const currentGeneration = () => !cancelled && !signoutFence.latched && generation === readGeneration.current;
+    const request = {
+      kind: "history-detail" as const,
+      executionId: executionId ?? "",
+      ...(scopeCorrelationId !== undefined ? { correlationId: scopeCorrelationId } : {}),
+      ...(scopeClusterId !== undefined ? { clusterId: scopeClusterId } : {}),
+      ...(scopeNamespace !== undefined ? { namespace: scopeNamespace } : {}),
+    };
+    const apply = (read: ExecutionHistoryDetailRead | null) => {
+      if (currentGeneration()) {
+        setLive((previous) =>
+          previous !== null && previous.request.kind === "history-detail"
+            && previous.request.executionId === request.executionId
+            && previous.request.correlationId === request.correlationId
+            && previous.request.clusterId === request.clusterId
+            && previous.request.namespace === request.namespace
+            && read === null
+            ? previous
+            : previous !== null && previous.request.kind === "history-detail"
+              && previous.request.executionId === request.executionId
+              && previous.request.correlationId === request.correlationId
+              && previous.request.clusterId === request.clusterId
+              && previous.request.namespace === request.namespace
+              ? { ...previous, read }
+              : { request, read });
+      }
+    };
+    apply(null);
+    readHistory.readHistoryExecution(executionId ?? "", {
+      ...(scopeCorrelationId !== undefined ? { correlationId: scopeCorrelationId } : {}),
+      ...(scopeClusterId !== undefined ? { clusterId: scopeClusterId } : {}),
+      ...(scopeNamespace !== undefined ? { namespace: scopeNamespace } : {}),
+    }).then((read) => {
+      apply(read);
+    }).catch(() => {
+      apply({ status: "unavailable", message: "The reconstructed execution read failed." });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [readHistory, executionId, scopeCorrelationId, scopeClusterId, scopeNamespace, retryNonce]);
+
+  useEffect(() => {
+    return subscribeAuthLifecycleNotifications((notification) => {
+      if (notification?.action === "signout-started") {
+        setSignoutDenied(true);
+        const denied: ExecutionHistoryDetailRead = { status: "forbidden", message: "Authentication is required for execution reads." };
+        setLive((previous) => ({
+          request: previous?.request ?? { kind: "history-detail", executionId: executionId ?? "" },
+          read: denied,
+        }));
+        return;
+      }
+      if (notification === undefined) return;
+      setSignoutDenied(false);
+      readGeneration.current += 1;
+      setLive((previous) => (previous === null ? previous : { ...previous, read: null }));
+      setRetryNonce((nonce) => nonce + 1);
+    });
+  }, [readHistory, executionId]);
+
+  if (!readHistory) {
+    return <NotLiveReadyScreen route={route} />;
+  }
+
+  // An outcome is only usable for the request that produced it.
+  const sameRequest = live !== null && live.request.kind === "history-detail"
+    && live.request.executionId === (executionId ?? "")
+    && live.request.correlationId === scopeCorrelationId
+    && live.request.clusterId === scopeClusterId
+    && live.request.namespace === scopeNamespace;
+  const current = sameRequest ? live.read : null;
+  const fullState: ConsoleReadState = signoutDenied
+    ? { status: "forbidden", message: "Authentication is required for execution reads." }
+    : readState(current);
+  // The panel gets NO provenance (the reconstruction-time provenance line
+  // renders inside the view; the panel's fixed "Observed:" label would
+  // contradict it).
+  const state: ConsoleReadState = { status: fullState.status, ...(fullState.message !== undefined ? { message: fullState.message } : {}) };
+  const onRetry = !signoutDenied && state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
+  const historyCorrelationId = (route.query.historyCorrelationId ?? "").trim() || undefined;
+  const backHref = formatConsoleRoute("workflows.executions", {}, historyCorrelationId !== undefined ? { historyCorrelationId } : {});
+  // The qualified cross-link into the live dimension: gated by the same
+  // reference validity as every live link (the formatter throws on "."
+  // / ".."); the wording keeps the two dimensions' evidence distinct.
+  const liveDetailHref = executionId !== undefined && validExecutionReference(executionId)
+    ? formatConsoleRoute("executions.detail", { executionId })
+    : undefined;
+
+  return (
+    <section className="kn-console-screen kn-history-detail" data-live="true" data-screen={route.screenId}>
+      <h1>{screenHeadings[route.screenId] ?? route.screenId}</h1>
+      <p><a href={backHref} onClick={linkClickHandler(navigate)}>Back to reconstructed history</a></p>
+      <p>Execution ID: {executionId}</p>
+      {liveDetailHref !== undefined && (
+        <p><a href={liveDetailHref} onClick={linkClickHandler(navigate)}>Open live execution detail for {executionId}</a> — the live record may no longer exist; the two dimensions are never merged.</p>
+      )}
+      <ReadStatePanel state={state} label="Reconstructed execution read" onRetry={onRetry}>
+        {current && (current.status === "ready" || current.status === "partial" || current.status === "stale") ? (
+          <HistoryDetailView read={current} />
+        ) : null}
+      </ReadStatePanel>
+      {!signoutDenied && current?.status === "missing" && (
+        // The qualified scan did not resolve this reference: the honest
+        // withheld line, never another row's reconstruction (AC-6).
+        <p role="note">No reconstructed record resolves for this execution reference and row address; no reconstruction data is shown.</p>
+      )}
+    </section>
+  );
+}
+
+/** A component pair is a score pair (assessed/score) — the hash sub-block is
+ * the only other shape the assessment components can carry. */
+function isComponentScore(component: ExecutionHistoryComponentScore | ExecutionHistoryHash): component is ExecutionHistoryComponentScore {
+  return "assessed" in component;
+}
+
+/** The reconstructed verification dimensions block (never the live
+ * verification read); only recorded components appear, never fabricated
+ * assessed:false pairs, and effectiveness appears only as its marker. */
+function HistoryVerificationView({ verification }: { verification: ExecutionHistoryVerification }) {
+  const components = verification.assessment?.components;
+  return (
+    <section className="kn-exec-scope" aria-label="Reconstructed verification dimensions">
+      <h2>Reconstructed verification dimensions (not the live verification read)</h2>
+      <p className="kn-exec-verification-note">These dimensions are reconstructed from the audit trail on the same row as the detail above; they are never merged with the live verification read and never aggregated into a total.</p>
+      {verification.lifecycle ? (
+        <section className="kn-exec-scope"><h3>Verification lifecycle</h3>
+          <Field label="EA phase" value={verification.lifecycle.phase} />
+          <Field label="Assessment reason" value={verification.lifecycle.assessmentReason} />
+          <Field label="Completed" value={verification.lifecycle.completedAt} />
+          <Field label="Validity deadline" value={verification.lifecycle.validityDeadline} />
+        </section>
+      ) : (
+        <p role="note">Verification lifecycle: not reconstructed.</p>
+      )}
+      {verification.application ? (
+        <section className="kn-exec-scope"><h3>Application</h3>
+          <Field label="RR overall phase" value={verification.application.overallPhase} />
+          <Field label="Recorded outcome" value={verification.application.outcome} />
+        </section>
+      ) : (
+        <p role="note">Application: not reconstructed.</p>
+      )}
+      {verification.assessment ? (
+        <section className="kn-exec-scope"><h3>Assessment</h3>
+          <Field label="Assessment reason" value={verification.assessment.assessmentReason} />
+          {components?.health && isComponentScore(components.health) && <ComponentScoreView label="Health component" score={components.health} />}
+          {components?.alert && isComponentScore(components.alert) && <ComponentScoreView label="Alert component" score={components.alert} />}
+          {components?.metrics && isComponentScore(components.metrics) && <ComponentScoreView label="Metrics component" score={components.metrics} />}
+          {components?.hash && !isComponentScore(components.hash) ? (
+            <p>Reconstructed hash evidence: {components.hash.preRemediationSpecHash ?? "pre-hash not recorded"} → {components.hash.postRemediationSpecHash ?? "post-hash not recorded"}{components.hash.hashMatch !== undefined ? ` (hash match: ${components.hash.hashMatch})` : ""}; current_spec_hash requires a live assessment and is never reconstructed.</p>
+          ) : (
+            <p role="note">Hash evidence: not reconstructed.</p>
+          )}
+          {components !== undefined && Object.keys(components).length === 0 && <p role="note">No component pairs were recorded.</p>}
+        </section>
+      ) : (
+        <p role="note">Assessment: not reconstructed.</p>
+      )}
+      {verification.signal ? (
+        <section className="kn-exec-scope"><h3>Signal and recovery</h3>
+          {verification.signal.assessed !== undefined ? (
+            <ComponentScoreView label="Signal (alert resolution)" score={{ assessed: verification.signal.assessed, score: verification.signal.score }} />
+          ) : (
+            // A signal dimension without an alert pair carries no assessed
+            // field at all (never a fabricated false).
+            <p>Signal (alert resolution): no alert-assessed pair recorded{verification.signal.name ? `; recorded signal name: ${verification.signal.name}` : ""}{verification.signal.alertResolved !== undefined ? `; alert resolved: ${verification.signal.alertResolved}` : ""}{verification.signal.activeCount !== undefined ? `; active count: ${verification.signal.activeCount}` : ""}.</p>
+          )}
+          {verification.recovery && <ComponentScoreView label="Recovery (health)" score={verification.recovery} />}
+        </section>
+      ) : (
+        <p role="note">Signal and recovery: not reconstructed.</p>
+      )}
+      <p>Effectiveness: never attached on a reconstruction — carried only as an explicit missing_fields marker (cluster-unqualified effectiveness seam); never a fabricated score.</p>
+    </section>
+  );
+}
+
+/** The reconstructed detail record; every unreconstructed dimension is
+ * named, never fabricated, and the row error renders verbatim. */
+function HistoryDetailView({ read }: { read: ExecutionHistoryDetailRead }) {
+  const record = read.record;
+  if (!record) return null;
+  return (
+    <div className="kn-exec-detail kn-history-detail-view">
+      <p>Reconstructed at {read.provenance?.observedAt ?? "unknown time"} (time of reconstruction, not observation). Source: {read.provenance?.source ?? "unknown"}.</p>
+      <section className="kn-exec-scope"><h2>Workflow snapshot</h2>
+        <Field label="Workflow id" value={record.workflow?.workflowId} />
+        <Field label="Recorded workflow name" value={record.workflow?.workflowName} />
+        <Field label="Action type" value={record.workflow?.actionType} />
+        <Field label="Version" value={record.workflow?.version} />
+      </section>
+      <section className="kn-exec-scope"><h2>Target and lifecycle</h2>
+        <Field label="Namespace" value={record.namespace !== undefined && record.namespace.length > 0 ? record.namespace : undefined} />
+        {record.clusterId !== undefined && <Field label="Cluster" value={record.clusterId} />}
+        {record.target ? <p>Target: {record.target.resource} · <ClusterValue clusterId={record.target.clusterId} /></p> : <p role="note">Target: not reconstructed.</p>}
+        <p>Reconstructed phase: {record.phase ?? "Not reconstructed"}</p>
+        {record.phaseHistory && record.phaseHistory.length > 0 && (
+          <p>Phase trajectory (event order): {record.phaseHistory.map((step) => `${step.previousPhase !== undefined ? `${step.previousPhase} → ` : ""}${step.phase}${step.timestamp !== undefined ? ` (at ${step.timestamp})` : ""}`).join("; ")}</p>
+        )}
+        {record.correlationId !== undefined && record.correlationId.length > 0 && <Field label="Parent case (correlation)" value={record.correlationId} />}
+        {record.createdAt && <Field label="Created" value={record.createdAt} />}
+        {record.startedAt && <Field label="Started" value={record.startedAt} />}
+        {record.completedAt && <Field label="Completed" value={record.completedAt} />}
+        {record.duration && <Field label="Recorded duration" value={record.duration} />}
+      </section>
+      {record.error ? (
+        <p role="alert" className="kn-history-error"><strong>Contradictory event chain.</strong> code: {record.error.code} · detail (verbatim): {record.error.detail} — derived dimensions withheld; the row is served as reconstructed, never best-effort.</p>
+      ) : null}
+      {record.failure ? (
+        <section className="kn-exec-scope"><h2>Structured failure</h2>
+          <Field label="Classification" value={record.failure.reason} />
+          {record.failure.failedTask && <Field label="Failed task" value={record.failure.failedTask} />}
+          {record.failure.failedStep && <Field label="Failed step" value={record.failure.failedStep} />}
+          <p>{record.failure.wasExecutionFailure === undefined
+            ? "Whether the workflow ran before failing was not recorded."
+            : record.failure.wasExecutionFailure
+              ? "The workflow ran and failed."
+              : "Pre-execution failure (the workflow did not run)."}</p>
+        </section>
+      ) : null}
+      {record.verification
+        ? <HistoryVerificationView verification={record.verification} />
+        : <p role="note">No reconstructed verification dimensions were carried by this row.</p>}
+      {record.missingFields && record.missingFields.length > 0 && (
+        <p className="kn-exec-missing-fields">Missing dimensions (verbatim markers): {record.missingFields.join(", ")}</p>
+      )}
+      {read.missingFields && read.missingFields.length > 0 && (
+        <p className="kn-exec-missing-fields">Envelope missing fields: {read.missingFields.join(", ")}</p>
+      )}
+    </div>
+  );
 }
 
 export interface VerificationPageProps {

@@ -304,7 +304,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
   it("renders exact query filters without widening", () => {
     window.history.replaceState(null, "", "/executions?workflow=wf-demo-01");
     renderApp();
-    expect(screen.getByRole("heading", { name: "Execution history" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Executions" })).toBeVisible();
     expect(screen.getByText(/workflow: wf-demo-01/)).toBeVisible();
   });
 });
