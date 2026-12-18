@@ -1,5 +1,6 @@
 import type { Ref } from "react";
 import type { ChatMessage } from "../hooks/useChat";
+import type { ApprovalAcceptance } from "./ApprovalCard";
 import { ThinkingPanel } from "./ThinkingPanel";
 import { RCACard } from "./RCACard";
 import { AgentCTA } from "./AgentCTA";
@@ -14,8 +15,11 @@ interface Props {
   message: ChatMessage;
   investigationStartTime?: number;
   onExecuteWorkflow?: (workflowId: string, decisionRrId?: string) => void;
-  onApprove?: (rarName: string, reason: string) => void;
-  onDecline?: (rarName: string, reason: string) => void;
+  /** Follow-up to CodeRabbit 4973276697: the owner decision handlers return
+   * an acceptance signal (`false` = provably nothing recorded — the card
+   * releases its local latch) consumed by ApprovalCard's submitDecision. */
+  onApprove?: (rarName: string, reason: string) => ApprovalAcceptance;
+  onDecline?: (rarName: string, reason: string) => ApprovalAcceptance;
   onDismiss?: (decisionRrId?: string) => void;
   onEscalate?: (reason: string, decisionRrId?: string) => void;
   userName?: string;
@@ -184,8 +188,12 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           <ApprovalCard
             request={message.approvalRequest!}
             resolution={message.approvalResolution}
-            onApprove={(reason) => onApprove?.(message.approvalRequest!.name, reason)}
-            onDecline={(reason) => onDecline?.(message.approvalRequest!.name, reason)}
+            // No owner handler wired → nothing dispatched → release the
+            // card's latch (NOT `onApprove?.(...) ?? false`, which would
+            // also fire when a wired handler returns the keep-latch
+            // `undefined` — round-4 review).
+            onApprove={onApprove ? (reason) => onApprove(message.approvalRequest!.name, reason) : () => false}
+            onDecline={onDecline ? (reason) => onDecline(message.approvalRequest!.name, reason) : () => false}
             userName={userName}
             decisionPending={approvalDecisionPending}
           />
