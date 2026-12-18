@@ -333,6 +333,10 @@ it("IT-CONSOLE-POPOVER-022: cached content renders a visible last-observed capti
   expect(body.getAttribute("data-provenance")).toBe("cached");
   expect(screen.getByText(/last observed — not live/i)).toBeInTheDocument();
   expect(body.textContent).toMatch(/last observed/i);
+  // The caption is the body's FIRST child (the presenter portals after it);
+  // pinning this keeps the top-border styling honest if the body later gains
+  // content before the caption.
+  expect(body.firstElementChild?.className).toContain("kn-chat-provenance-note");
 });
 
 // Rule 12 + 14: the window renders inside the themed root (inherits the
