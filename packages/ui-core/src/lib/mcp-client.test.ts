@@ -749,3 +749,75 @@ describe("isPermissionDeniedError", () => {
     expect(isPermissionDeniedError(undefined)).toBe(false);
   });
 });
+
+describe("malformed post-dispatch envelopes (CodeRabbit 4981715904, PR #385)", () => {
+  const originalFetch = globalThis.fetch;
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. A malformed
+  // response to a decision that was ALREADY SENT must resolve to the
+  // unknown-outcome error (code -1) — it must never REJECT the caller (the
+  // owner's finally clears the pending guard and the card's latch releases
+  // on a possibly-recorded decision) and never masquerade as a success.
+  const malformedCells: Array<{ label: string; body: string; expect: "unknown" | "isErrorWrap" }> = [
+    { label: "null body", body: "null", expect: "unknown" },
+    { label: "array envelope", body: "[]", expect: "unknown" },
+    { label: "empty object envelope", body: "{}", expect: "unknown" },
+    { label: "non-object result", body: '{"jsonrpc":"2.0","id":1,"result":"text"}', expect: "unknown" },
+    { label: "error member is a string", body: '{"jsonrpc":"2.0","id":1,"error":"denied"}', expect: "unknown" },
+    { label: "error member without numeric code", body: '{"jsonrpc":"2.0","id":1,"error":{"code":"x","message":"denied"}}', expect: "unknown" },
+    { label: "isError with non-array content", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":42}}', expect: "isErrorWrap" },
+  ];
+
+  for (const cell of malformedCells) {
+    it(`UT-CONSOLE-MCP-057 (4981715904): resolves — never rejects, never succeeds — for ${cell.label}`, async () => {
+      // Initialize must SUCCEED; the malformed body is served only to the
+      // tools/call response — the finding is about a decision that was
+      // ALREADY SENT (post-dispatch), so the approve dispatch itself is
+      // pinned in the fetch sequence.
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(mockSuccessResponse())
+        .mockResolvedValueOnce(mockSuccessResponse())
+        .mockImplementation(() => Promise.resolve(
+          new Response(cell.body, { status: 200, headers: { "Content-Type": "application/json" } }),
+        ));
+      globalThis.fetch = fetchMock;
+      const client = new McpClient();
+      // Must RESOLVE (a rejection would release the card's latch on an
+      // unknown post-dispatch outcome).
+      const result = await client.callTool("kubernaut_approve", { rar_name: "ns/rar", decision: "Approved", reason: "r", review_token: "v1" });
+      const methods = fetchMock.mock.calls.map((call) => JSON.parse((call[1] as RequestInit).body as string).method);
+      expect(methods).toEqual(["initialize", "notifications/initialized", "tools/call"]);
+      if (cell.expect === "unknown") {
+        expect(result.result).toBeUndefined();
+        expect(result.error).toBeDefined();
+        expect(result.error!.code).toBe(-1);
+      } else {
+        // The isError wrap shape survives (content defended, not
+        // destroyed) and still classifies as an unknown outcome upstream.
+        expect(result.error).toBeDefined();
+        expect(result.error!.code).toBe(-32000);
+      }
+      client.dispose();
+    });
+  }
+
+  it("UT-CONSOLE-MCP-058 (4981715904): the Go-style \"error\": null success serialization stays a success", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockSuccessResponse())
+      .mockResolvedValueOnce(mockSuccessResponse())
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, error: null, result: { content: [{ type: "text", text: "recorded" }] } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ));
+    globalThis.fetch = fetchMock;
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_approve", { rar_name: "ns/rar", decision: "Approved", reason: "r", review_token: "v1" });
+    expect(result.error).toBeUndefined();
+    expect(result.result).toBeDefined();
+    client.dispose();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+});

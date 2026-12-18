@@ -198,15 +198,48 @@ export class McpClient {
       } catch {
         return { error: { code: -1, message: text ? `MCP response: ${text.slice(0, 200)}` : "Invalid JSON response from MCP endpoint" } };
       }
-      if (body.error) {
+      if (!this.isCurrent()) return staleResult();
+      // CodeRabbit 4981715904 (PR #385): a malformed post-dispatch
+      // envelope must normalize to the unknown-outcome error (-1) — it
+      // must never REJECT the caller (the owner's finally clears the
+      // pending guard and the card's latch releases on a possibly-recorded
+      // decision) and never masquerade as a success. The validation below
+      // is the wire-contract check the ChatContainer whitelist relies on:
+      // body.error (when present) always carries a numeric code and a
+      // string message; a well-formed tools/call result is an object. It
+      // applies to initialize responses too (fail-closed: a spec-violating
+      // bridge never gets a session). NOTE: no blanket catch here — after
+      // this validation every dereference below is safe, so the only
+      // remaining throws are WIRED-CALLBACK failures
+      // (onAuthenticationRequired / onBackendIncarnation), which must
+      // PROPAGATE: they are wiring bugs the card's rejection handler
+      // surfaces (4981715904: "preserve the intended release for wiring
+      // failures").
+      const malformed = (detail: string) => ({
+        error: { code: -1, message: `Malformed MCP response (${detail}): ${text.slice(0, 120)}` },
+      });
+      if (body === null || typeof body !== "object" || Array.isArray(body)) {
+        return malformed("not an object envelope");
+      }
+      if (body.error !== undefined && body.error !== null) {
+        // "error": null is the common Go/JSON-RPC success serialization —
+        // treat it as absent, not malformed.
+        if (typeof body.error !== "object" || typeof body.error.code !== "number" || typeof body.error.message !== "string") {
+          return malformed("invalid error member");
+        }
         if (isMcpAuthenticationRejection(body.error)) {
           return this.authenticationRejection(body.error);
         }
         return { error: body.error };
       }
-      if (body.result && typeof body.result === "object" && (body.result as Record<string, unknown>).isError) {
-        const content = (body.result as { content?: Array<{ text?: string }> }).content;
-        const msg = content?.map(c => c.text).filter(Boolean).join("; ") || "Tool call failed";
+      if (body.result === undefined || body.result === null || typeof body.result !== "object") {
+        return malformed("no result member");
+      }
+      if ((body.result as Record<string, unknown>).isError) {
+        const content = (body.result as { content?: unknown }).content;
+        const msg = (Array.isArray(content)
+          ? content.map((c) => (typeof c === "object" && c !== null && "text" in c ? String((c as { text?: unknown }).text ?? "") : "")).filter(Boolean).join("; ")
+          : "") || "Tool call failed";
         return { error: { code: -32000, message: msg } };
       }
       return { result: body.result };

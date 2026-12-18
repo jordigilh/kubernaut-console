@@ -1229,4 +1229,437 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     });
     expect(approveCalls).toHaveLength(0);
   });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. CodeRabbit
+  // 4981715911 (PR #385): the acceptance signal must survive the
+  // local-feedback fence — a DEFINITIVE pre-execution rejection (JSON-RPC
+  // -32602 invalid params) that provably recorded nothing releases the
+  // card's latch even though the banner is shown.
+  it("IT-CONSOLE-APPROVAL-DECISION-007: a definitive protocol rejection releases the card's latch (whitelist, non-drift)", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    const approveCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      if (toolName === "kubernaut_approve") {
+        approveCalls.push(rest);
+        return new Promise((resolve) => { resolveApprove = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate redis" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+
+    // -32602 (invalid params): rejected BEFORE execution — provably nothing
+    // recorded. The card must release its latch and stay decidable.
+    await act(async () => {
+      resolveApprove?.({ error: { code: -32602, message: "Invalid params: decision must be Approved or Rejected" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Invalid params/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    expect(approveCalls).toHaveLength(1);
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3. CodeRabbit 4981715904's
+  // owner-level half (PR #385): a code -1 (the MCP client's
+  // unknown-outcome synthesis — transport, parse, and now MALFORMED
+  // post-dispatch envelopes) KEEPS the card's latch: the approve may have
+  // recorded server-side and a re-enabled button must not re-fire it.
+  it("IT-CONSOLE-APPROVAL-DECISION-008: an unknown-outcome (-1) approval failure keeps the card latched", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    const approveCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      if (toolName === "kubernaut_approve") {
+        approveCalls.push(rest);
+        return new Promise((resolve) => { resolveApprove = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate redis" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+
+    // -1: unknown outcome — the card STAYS latched (no re-fire window).
+    await act(async () => {
+      resolveApprove?.({ error: { code: -1, message: "fetch failed" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/fetch failed/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    expect(approveCalls).toHaveLength(1);
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. CodeRabbit
+  // 4981715911 (PR #385), drift half: the local-feedback fence suppresses
+  // the BANNER for an older investigation, not the acceptance signal — a
+  // definitive 4xx on A's submission releases A's retained card's latch
+  // with NO banner surfacing in B's conversation.
+  it("IT-CONSOLE-APPROVAL-DECISION-009: a definitive 4xx under drift releases A's retained card — and never banners in B", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    const approveCalls: unknown[][] = [];
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      if (toolName === "kubernaut_approve") {
+        approveCalls.push(rest);
+        return new Promise((resolve) => { resolveApprove = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-fences-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      if (rrId === "rr-fences-1") {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+      } else {
+        opts.onPhaseChange("Investigating", {});
+      }
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+
+    // B takes over mid-decision.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // A's submission settles with a definitive pre-execution 4xx (404 here
+    // doubles as the session-expiry code: callTool treats it as
+    // session-not-initialized, i.e. the backend rejected BEFORE the tool
+    // ran — provably nothing recorded): A's retained card releases its
+    // latch; NO banner surfaces for B.
+    await act(async () => {
+      resolveApprove?.({ error: { code: 404, message: "HTTP 404: Not Found" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    expect(screen.queryByText(/HTTP 404/i)).not.toBeInTheDocument();
+    expect(approveCalls).toHaveLength(1);
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3. CodeRabbit 4981715911 (PR #385),
+  // the fence's OTHER arm: an unknown-outcome 5xx under drift keeps A's
+  // retained card latched — the proxy may have returned 502 AFTER the
+  // backend recorded the approve.
+  it("IT-CONSOLE-APPROVAL-DECISION-010: an unknown-outcome 5xx under drift keeps A's retained card latched", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    const approveCalls: unknown[][] = [];
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      if (toolName === "kubernaut_approve") {
+        approveCalls.push(rest);
+        return new Promise((resolve) => { resolveApprove = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-fences-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      if (rrId === "rr-fences-1") {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+      } else {
+        opts.onPhaseChange("Investigating", {});
+      }
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // 5xx under drift: unknown outcome — the latch is KEPT (no re-fire
+    // window on a possibly-recorded approve), no banner in B.
+    await act(async () => {
+      resolveApprove?.({ error: { code: 502, message: "HTTP 502: Bad Gateway" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    expect(screen.queryByText(/HTTP 502/i)).not.toBeInTheDocument();
+    expect(approveCalls).toHaveLength(1);
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. CodeRabbit
+  // 4981715923 (PR #385): a stale-token binding denial whose re-read FAILS
+  // must invalidate the binding on BOTH the cache and the CARD — the retry
+  // (Decline, discharging the finding's "apply to both handlers" clause
+  // via the shared dispatch path) re-reads and NEVER re-sends the token
+  // the backend just rejected.
+  it("IT-CONSOLE-APPROVAL-DECISION-011: a failed binding re-read strips the card's stale token — the retry re-reads instead of re-sending it", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    const approveCalls: Array<Record<string, unknown>> = [];
+    let reads = 0;
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        reads += 1;
+        // Only the initial status-path read carries a token; every
+        // click-driven refresh FAILS.
+        return reads === 1
+          ? Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)))
+          : Promise.resolve({ error: { code: -32000, message: "Tool call failed" } });
+      }
+      if (toolName === "kubernaut_approve") {
+        approveCalls.push(rest[0] as Record<string, unknown>);
+        return new Promise((resolve) => { resolveApprove = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate redis" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // Approve with the card's token v1: the backend rejects it as a
+    // reviewed-content denial; the re-read fails, so the CARD token is
+    // stripped too — the card re-enables with the honest notice.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+    await act(async () => {
+      resolveApprove?.({ error: { code: -32000, message: "invalid input: reviewed content is stale: this request changed after it was read" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/could not be re-read/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(approveCalls).toHaveLength(1);
+    expect(approveCalls[0]).toMatchObject({ review_token: "v1:" + "aa".repeat(32) });
+
+    // The retry (Decline) must NOT re-send v1: the stripped card routes it
+    // through the missing-token branch for a fresh (failing) read.
+    const readsBeforeRetry = reads;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(reads).toBeGreaterThan(readsBeforeRetry));
+    expect(approveCalls).toHaveLength(1);
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. CodeRabbit
+  // 4981715933 (PR #385): the recovery notice ("No decision was sent…")
+  // is cleared by the SAME RAR's later SUCCESS (the banner must not linger
+  // beside the resolution), and the clear is prefix-gated so an UNRELATED
+  // error that replaced the notice survives it.
+  it("IT-CONSOLE-APPROVAL-DECISION-012: a success clears its own recovery notice — an unrelated error survives the clear", async () => {
+    let streamOpts: Parameters<typeof streamA2A>[1] | undefined;
+    let reads = 0;
+    let approveSucceeds = false;
+    const approveCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        reads += 1;
+        // First read (status path) is tokenless; the click-driven re-read
+        // supplies the binding; reads after that keep it.
+        return Promise.resolve(approvalDetailPayload(reads === 1 ? undefined : "v1:" + "aa".repeat(32)));
+      }
+      if (toolName === "kubernaut_approve") {
+        approveCalls.push(rest);
+        return Promise.resolve(approveSucceeds
+          ? { result: { status: "recorded" } }
+          : { error: { code: -32000, message: "unexpected approve" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streamOpts = opts;
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+    });
+
+    // Leg 1 (happy clear): tokenless refusal sets the recovery notice…
+    const first = renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate redis" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/No decision was sent/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+
+    // …the re-read supplied a binding, so the retry SUCCEEDS: the notice
+    // is cleared and the resolution shows.
+    approveSucceeds = true;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
+
+    // Leg 2 (unrelated error survives the clear): a fresh conversation
+    // where the refusal notice is REPLACED by an unrelated stream error
+    // before the retry succeeds — the prefix-gated clear must remove only
+    // its own notice family, never the unrelated error.
+    first.unmount();
+    sessionStorage.clear();
+    reads = 0;
+    approveSucceeds = false;
+    approveCalls.length = 0;
+    const second = renderChat();
+    const input2 = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input2, { target: { value: "investigate redis again" } });
+      fireEvent.keyDown(input2, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // Refusal notice set…
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/No decision was sent/i)).toBeInTheDocument());
+
+    // …then REPLACED by an unrelated stream error…
+    await act(async () => {
+      streamOpts?.onError?.(new Error("stream disconnected mid-flight"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/stream disconnected/i)).toBeInTheDocument());
+
+    // …and the retry SUCCEEDS: the resolution shows, the unrelated error
+    // SURVIVES the success clear, and no recovery notice returns.
+    approveSucceeds = true;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    expect(screen.getByText(/stream disconnected/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
+    expect(approveCalls).toHaveLength(1);
+    second.unmount();
+  });
 });
