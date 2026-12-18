@@ -6,11 +6,25 @@ import {
   type ApprovalConfidenceBreakdown,
 } from "../lib/approval-review";
 
+/**
+ * Follow-up to CodeRabbit 4973276697 (approval sibling): the acceptance
+ * signal the OWNER's decision handlers return. `false` = refused — nothing
+ * was dispatched or recorded (missing/stale reviewed-content binding,
+ * definitive pre-execution rejection), so the card releases its local
+ * `submitted` latch and the operator can decide again. `true` = recorded.
+ * `undefined` = no signal / unknown outcome: in-flight guard, stale-fence
+ * discard, or a transport failure where the approve MAY have recorded
+ * server-side (synthesized -1, 5xx, the -32000 tool-isError wrap except a
+ * permission-denied prefix, JSON-RPC -32603) — the latch is kept so a
+ * re-enabled button cannot re-fire it.
+ */
+export type ApprovalAcceptance = boolean | undefined | Promise<boolean | undefined>;
+
 interface Props {
   request: ApprovalRequest;
   resolution?: ApprovalResolution;
-  onApprove: (reason: string) => void;
-  onDecline: (reason: string) => void;
+  onApprove: (reason: string) => ApprovalAcceptance;
+  onDecline: (reason: string) => ApprovalAcceptance;
   userName?: string;
   /**
    * R18-4 (CodeRabbit 4956070405): the OWNER reports a decision for THIS
@@ -57,6 +71,38 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // "Rejected by X: Approved by X"). Confirmed live against a real cluster,
   // 2026-08-10 (kubernaut #2061/#2064 decline-path re-validation).
   const [reason, setReason] = useState(() => `Reviewed by ${userName || "operator"}`);
+
+  // Follow-up to CodeRabbit 4973276697 (approval sibling): latch
+  // optimistically (double-submit guard alongside the owner-held
+  // decisionPending), then release on an explicit refusal (`false`) or a
+  // handler rejection. `undefined` (in-flight guard, stale-fence discard,
+  // unknown-outcome transport failure) keeps the latch. A handler
+  // REJECTION releases deliberately: the real owner cannot throw from the
+  // dispatch itself (McpClient converts every failure — including
+  // malformed post-dispatch envelopes, CodeRabbit 4981715904 — into a
+  // result), so a rejection here is a wiring bug — a re-enabled card
+  // surfaces it via
+  // the owner's guards instead of dead-ending behind a stuck latch.
+  const submitDecision = (dispatch: (reason: string) => ApprovalAcceptance) => {
+    if (decisionPending) return;
+    setSubmitted(true);
+    // 4982606515: releasing the latch must recalculate the deadline FIRST
+    // — while submitted, the countdown interval is paused, so timeRemaining
+    // holds a stale positive value and an EXPIRED request would briefly
+    // re-enable both buttons until the next tick.
+    const releaseLatch = () => {
+      setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
+      setSubmitted(false);
+    };
+    // Promise.resolve().then(...) — NOT Promise.resolve(dispatch(reason)) —
+    // so a SYNCHRONOUS throw from the handler lands in the rejection
+    // handler instead of propagating out of the click and stranding the
+    // latch (round-5 review).
+    Promise.resolve().then(() => dispatch(reason)).then(
+      (accepted) => { if (accepted === false) releaseLatch(); },
+      () => releaseLatch(),
+    );
+  };
 
   useEffect(() => {
     if (submitted || resolution) return;
@@ -180,7 +226,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
           <button
             type="button"
             className="kn-btn kn-btn--primary kn-btn--block"
-            onClick={() => { if (decisionPending) return; setSubmitted(true); onApprove(reason); }}
+            onClick={() => submitDecision(onApprove)}
             disabled={isDisabled}
           >
             Approve
@@ -188,7 +234,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
           <button
             type="button"
             className="kn-btn kn-btn--secondary kn-btn--block"
-            onClick={() => { if (decisionPending) return; setSubmitted(true); onDecline(reason); }}
+            onClick={() => submitDecision(onDecline)}
             disabled={isDisabled}
           >
             Decline

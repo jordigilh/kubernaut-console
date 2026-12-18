@@ -45,6 +45,7 @@ export { AgentBubble } from "./components/AgentBubble";
 export { UserBubble } from "./components/UserBubble";
 export { WorkflowCards } from "./components/WorkflowCards";
 export { ApprovalCard } from "./components/ApprovalCard";
+export type { ApprovalAcceptance } from "./components/ApprovalCard";
 export { ApprovalConsole } from "./components/ApprovalConsole";
 export { ApprovalDecisionConfirmation } from "./components/ApprovalDecisionConfirmation";
 export { ApprovalReadStatePanel } from "./components/ApprovalReadState";
