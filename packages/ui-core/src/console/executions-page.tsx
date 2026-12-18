@@ -16,9 +16,11 @@
 //   absent fields never become blanks or invented values;
 // - a failed read renders its honest fail-closed state, never fixture data.
 //
-// Without a host-supplied read the honest NotLiveReadyScreen renders (no
-// fixture fallback on the live path; the FixtureWorkflows preview remains
-// the fixture-console demo's own surface).
+// Without a host-supplied read the honest per-dimension not-live-ready
+// notes render on the list screen (each dimension names its own gap); the
+// live detail and verification routes render the honest NotLiveReadyScreen
+// (no fixture fallback on the live path; the FixtureWorkflows preview
+// remains the fixture-console demo's own surface).
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ConsoleReadState } from "./foundation";
@@ -117,12 +119,22 @@ type DetailState = { request: { kind: "detail"; executionId: string }; read: Exe
 
 type LiveState = ListState | DetailState | null;
 
-function detailRoute(executionId: string, workflowId?: string): string {
-  return formatConsoleRoute("executions.detail", { executionId }, workflowId !== undefined ? { workflowId } : {});
+/** Both list filters ride the address (workflowId for the live dimension,
+ * historyCorrelationId for the history dimension); every drill-in and
+ * return link carries BOTH so Back restores the exact list scope. */
+function listQuery(workflowId?: string, historyCorrelationId?: string): Record<string, string> {
+  const query: Record<string, string> = {};
+  if (workflowId !== undefined) query.workflowId = workflowId;
+  if (historyCorrelationId !== undefined) query.historyCorrelationId = historyCorrelationId;
+  return query;
 }
 
-function verificationRoute(executionId: string, workflowId?: string): string {
-  return formatConsoleRoute("outcomes.verification", { executionId }, workflowId !== undefined ? { workflowId } : {});
+function detailRoute(executionId: string, query: Record<string, string>): string {
+  return formatConsoleRoute("executions.detail", { executionId }, query);
+}
+
+function verificationRoute(executionId: string, query: Record<string, string>): string {
+  return formatConsoleRoute("outcomes.verification", { executionId }, query);
 }
 
 function readState(read: { status: ReadStatus; message?: string; provenance?: { source: string; observedAt: string } } | null): ConsoleReadState {
@@ -317,9 +329,13 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
     });
   }, [readExecutions, isDetail, executionId, appliedFilter]);
 
-  if (!readExecutions) {
+  if (!readExecutions && isDetail) {
     return <NotLiveReadyScreen route={route} />;
   }
+  // On the list route the two dimensions gate independently: a host may
+  // supply only one of the two readers. The live block names its own
+  // not-live-ready gap (exactly like the history section below) instead
+  // of blanking the whole screen.
 
   // An outcome is only usable for the request that produced it: during the
   // render between a route/fitler change and its effect, the previous
@@ -399,15 +415,20 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                 // that it is partial).
                 ...((page.status === "partial" || page.status === "stale") && page.message !== undefined ? { message: page.message } : {}),
               },
-          // Continuation rows append, merged by execution id: the
-          // contract's page drift may re-serve a row across pages, and a
-          // duplicate id must not double-count or duplicate a React key.
+          // Continuation rows append, merged by the qualified identity
+          // (id|correlation|cluster|namespace): the contract's page drift
+          // may re-serve a row across pages (a duplicate must not
+          // double-count or duplicate a React key), while cross-namespace
+          // namesakes — distinct records sharing an execution name — both
+          // survive, exactly like the reconstructed sibling's merge.
           rows: (() => {
-            const seen = new Set(previous.rows.map((row) => row.id));
+            const keyOf = (row: ExecutionRow) => `${row.id}|${row.correlationId ?? ""}|${row.target.clusterId ?? ""}|${row.namespace ?? ""}`;
+            const seen = new Set(previous.rows.map(keyOf));
             const merged = [...previous.rows];
             for (const row of page.rows ?? []) {
-              if (seen.has(row.id)) continue;
-              seen.add(row.id);
+              const key = keyOf(row);
+              if (seen.has(key)) continue;
+              seen.add(key);
               merged.push(row);
             }
             return merged;
@@ -429,8 +450,8 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
       <h1>{screenHeadings[route.screenId] ?? route.screenId}</h1>
       {isDetail && executionId && (
         <p>
-          <a href={formatConsoleRoute("workflows.executions", {}, appliedFilter !== undefined ? { workflowId: appliedFilter } : {})} onClick={linkClickHandler(navigate)}>
-            Back to execution history
+          <a href={formatConsoleRoute("workflows.executions", {}, listQuery(appliedFilter, (route.query.historyCorrelationId ?? "").trim() || undefined))} onClick={linkClickHandler(navigate)}>
+            Back to executions
           </a>
         </p>
       )}
@@ -442,6 +463,12 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
         <>
           <section className="kn-executions-live-block" aria-labelledby="kn-live-executions-h">
             <h2 id="kn-live-executions-h">Live executions</h2>
+            {!readExecutions ? (
+              // Independent gate (the history section's discipline): the
+              // live dimension names its own gap, never a fabricated read.
+              <p role="note">Live executions: not live-ready in this deployment.</p>
+            ) : (
+            <>
             {/* The filter stays reachable in EVERY read state — an empty or
              * rejected result (e.g. an invalid filter rejected with 400) must
              * leave the user able to correct or clear the scope; hiding the
@@ -458,7 +485,9 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                 // The filter rides the address (Back and reload keep the
                 // scope); the URL sync above keeps state and address
                 // consistent when navigation is a no-op or a full reload.
-                navigate(formatConsoleRoute("workflows.executions", {}, scoped !== undefined ? { workflowId: scoped } : {}));
+                // Preserve the OTHER dimension's filter on the address;
+                // only this form's key changes.
+                navigate(formatConsoleRoute("workflows.executions", {}, listQuery(scoped, (route.query.historyCorrelationId ?? "").trim() || undefined)));
               }}
             >
               <label>
@@ -473,7 +502,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                   onClick={() => {
                     setFilterDraft("");
                     setAppliedFilter(undefined);
-                    navigate(formatConsoleRoute("workflows.executions"));
+                    navigate(formatConsoleRoute("workflows.executions", {}, listQuery(undefined, (route.query.historyCorrelationId ?? "").trim() || undefined)));
                   }}
                 >
                   Clear filter
@@ -496,7 +525,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                         </thead>
                         <tbody>
                           {currentList.rows.map((row) => (
-                            <tr key={row.id}>
+                            <tr key={`${row.id}|${row.correlationId ?? ""}|${row.target.clusterId ?? ""}|${row.namespace ?? ""}`}>
                               <th scope="row">{row.id}<small>{row.namespace}</small></th>
                               <td>{row.workflow.workflowName}<small>{row.workflow.workflowId} · {row.workflow.actionType} · v{row.workflow.version}</small></td>
                               <td>{row.target.resource}<small><ClusterValue clusterId={row.target.clusterId} /></small></td>
@@ -508,7 +537,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                               </td>
                               <td>
                                 <div className="kn-exec-actions">
-                                  <button type="button" onClick={() => navigate(detailRoute(row.id, appliedFilter))}>Open execution {row.id}</button>
+                                  <button type="button" onClick={() => navigate(detailRoute(row.id, listQuery(appliedFilter, (route.query.historyCorrelationId ?? "").trim() || undefined)))}>Open execution {row.id}</button>
                                 </div>
                               </td>
                             </tr>
@@ -528,6 +557,8 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                 </>
               ) : null}
             </ReadStatePanel>
+            </>
+            )}
           </section>
           <hr className="kn-history-divider" />
           <ExecutionHistorySection route={route} navigate={navigate} readHistory={readHistory} />
@@ -535,7 +566,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
       ) : (
         <ReadStatePanel state={state} label="Execution" onRetry={onRetry}>
           {currentDetail && currentDetail.read && (currentDetail.read.status === "ready" || currentDetail.read.status === "partial" || currentDetail.read.status === "stale") ? (
-            <ExecutionDetailView record={currentDetail.read.record!} verification={currentDetail.verification} verificationHref={verificationRoute(currentDetail.read.record!.id, appliedFilter)} onNavigate={navigate} />
+            <ExecutionDetailView record={currentDetail.read.record!} verification={currentDetail.verification} verificationHref={verificationRoute(currentDetail.read.record!.id, listQuery(appliedFilter, (route.query.historyCorrelationId ?? "").trim() || undefined))} onNavigate={navigate} />
           ) : null}
         </ReadStatePanel>
       )}
@@ -571,25 +602,51 @@ interface HistoryListState {
   loadingMore: boolean;
   /** Honest message for a failed continuation; cleared on the next attempt. */
   continuationMessage?: string;
+  /**
+   * Sticky AU-11 qualifications of the loaded set: OR-accumulated across
+   * every accepted page, because the Console keeps the earlier rows when a
+   * later page's scan no longer reports a limit — "the Console must retain
+   * the qualifications of the rows it keeps". Reset by every apply-style
+   * row replacement (fresh read effect), so a new search never inherits
+   * the previous scope's flags.
+   */
+  eventsTruncated: boolean;
+  identityLoss: boolean;
 }
 
 /**
  * Qualified detail link for one reconstructed row: every scope value the row
  * actually carries rides the address (correlationId/clusterId/namespace), so
  * the bounded DS scan resolves exactly the listed row — never a cross-
- * namespace namesake via the newest-wins rule. The applied list filter rides
- * along as historyCorrelationId so Back returns to the same scope.
+ * namespace namesake via the newest-wins rule. The applied list filters
+ * (both dimensions) ride along so Back returns to the same scope. Only a
+ * FULLY qualified row (correlationId AND clusterId AND namespace) is an
+ * exact-row address; an unqualified one is labeled honestly as a name
+ * lookup that may resolve a different reconstruction (the contract's
+ * newest-wins rule).
  */
-function historyDetailRoute(row: ExecutionHistoryRow, historyCorrelationId?: string): string {
+function isFullyQualifiedRow(row: ExecutionHistoryRow): boolean {
+  return row.correlationId !== undefined && row.correlationId.length > 0
+    && row.clusterId !== undefined && row.clusterId.length > 0
+    && row.namespace !== undefined && row.namespace.length > 0;
+}
+
+function historyDetailRoute(row: ExecutionHistoryRow, workflowId: string | undefined, historyCorrelationId: string | undefined): { href: string; exact: boolean } {
   const query: Record<string, string> = {};
   if (row.correlationId !== undefined && row.correlationId.length > 0) query.correlationId = row.correlationId;
   if (row.clusterId !== undefined && row.clusterId.length > 0) query.clusterId = row.clusterId;
   if (row.namespace !== undefined && row.namespace.length > 0) query.namespace = row.namespace;
   if (historyCorrelationId !== undefined) query.historyCorrelationId = historyCorrelationId;
-  return formatConsoleRoute("executions.history", { executionId: row.id }, query);
+  if (workflowId !== undefined) query.workflowId = workflowId;
+  return { href: formatConsoleRoute("executions.history", { executionId: row.id }, query), exact: isFullyQualifiedRow(row) };
 }
 
-/** The AU-11 window echo, driven ONLY by the fields the server echoed. */
+/** The AU-11 window echo, driven ONLY by the fields the server echoed on
+ * the page that opened the loaded set (the DS cursor carries window-bound
+ * fields, so the effective window is stable across one pagination
+ * sequence). The two honesty warnings above the table are NOT per-page:
+ * they render from the loaded set's OR-accumulated flags, because the
+ * Console keeps earlier rows whose scan reported the limits. */
 function HistoryWindowLine({ window: historyWindow }: { window: ExecutionHistoryWindow }) {
   if (!historyWindow.applied) {
     return <p>Effective window: tier1 {historyWindow.tier1Window} · tier2 {historyWindow.tier2Window} · no window applied (correlation mode).</p>;
@@ -651,7 +708,7 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
     const epoch = historyEpoch.current;
     const apply = (read: ExecutionHistoryListRead | null) => {
       if (currentGeneration()) {
-        setHistory({ request, epoch, read, rows: read?.rows ?? [], nextCursor: read?.nextCursor, hasMore: read?.hasMore === true, loadingMore: false });
+        setHistory({ request, epoch, read, rows: read?.rows ?? [], nextCursor: read?.nextCursor, hasMore: read?.hasMore === true, loadingMore: false, eventsTruncated: read?.window?.eventsTruncated === true, identityLoss: read?.window?.identityLoss === true });
       }
     };
     apply(null);
@@ -676,7 +733,7 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
         const denied = { status: "forbidden" as const, message: "Authentication is required for execution reads." };
         setHistory((previous) => (previous === null
           ? previous
-          : { ...previous, epoch: ++historyEpoch.current, read: denied, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false }));
+          : { ...previous, epoch: ++historyEpoch.current, read: denied, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false, eventsTruncated: false, identityLoss: false }));
         return;
       }
       if (notification === undefined) return;
@@ -685,7 +742,10 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
       historyEpoch.current += 1;
       setHistory((previous) => (previous === null
         ? previous
-        : { ...previous, read: null, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false }));
+        // The epoch bump voids any continuation in flight from the
+        // pre-revalidate principal (AC-6) — its commit guard can never
+        // match the cleared state.
+        : { ...previous, epoch: historyEpoch.current, read: null, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false, eventsTruncated: false, identityLoss: false }));
       setRetryNonce((nonce) => nonce + 1);
     });
   }, [readHistory]);
@@ -716,9 +776,9 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
       });
       if (page.status === "forbidden") {
         // A forbidden continuation clears the loaded rows (AC-6), matching
-        // the first-page forbidden treatment.
+        // the first-page forbidden treatment (flags reset with the rows).
         setHistory((previous) => previous !== null && previous.epoch === epoch
-          ? { ...previous, read: page, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false, continuationMessage: undefined }
+          ? { ...previous, read: page, rows: [], nextCursor: undefined, hasMore: false, loadingMore: false, continuationMessage: undefined, eventsTruncated: page.window?.eventsTruncated === true, identityLoss: page.window?.identityLoss === true }
           : previous);
         return;
       }
@@ -732,7 +792,10 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
       setHistory((previous) => {
         if (previous === null || previous.epoch !== epoch) return previous;
         // Sticky qualification: a partial/truncated page appended to the
-        // loaded set qualifies the whole loaded set (the live discipline).
+        // loaded set qualifies the whole loaded set (the live discipline),
+        // and the AU-11 warning flags OR-accumulate across accepted pages —
+        // a later page scanned without the limit does not un-warn the
+        // earlier rows the Console keeps.
         const stickyStatus = previous.read?.status === "partial" || page.status === "partial"
           ? "partial"
           : previous.read?.status === "stale" || page.status === "stale"
@@ -740,13 +803,21 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
             : (previous.read?.status ?? page.status);
         return {
           ...previous,
-          read: previous.read === null ? previous.read : { ...previous.read, status: stickyStatus, ...((page.status === "partial" || page.status === "stale") && page.message !== undefined ? { message: page.message } : {}), window: page.window ?? previous.read.window },
+          read: previous.read === null ? previous.read : { ...previous.read, status: stickyStatus, ...((page.status === "partial" || page.status === "stale") && page.message !== undefined ? { message: page.message } : {}), window: previous.read.window ?? page.window },
+          eventsTruncated: previous.eventsTruncated || page.window?.eventsTruncated === true,
+          identityLoss: previous.identityLoss || page.window?.identityLoss === true,
+          // Qualified-identity merge: the same execution name can appear
+          // in two namespaces/clusters (the documented namesake hazard) —
+          // the composite key keeps both; a repeat of the same qualified
+          // row still deduplicates.
           rows: (() => {
-            const seen = new Set(previous.rows.map((row) => row.id));
+            const keyOf = (row: ExecutionHistoryRow) => `${row.id}|${row.correlationId ?? ""}|${row.clusterId ?? ""}|${row.namespace ?? ""}`;
+            const seen = new Set(previous.rows.map(keyOf));
             const merged = [...previous.rows];
             for (const row of page.rows ?? []) {
-              if (seen.has(row.id)) continue;
-              seen.add(row.id);
+              const key = keyOf(row);
+              if (seen.has(key)) continue;
+              seen.add(key);
               merged.push(row);
             }
             return merged;
@@ -784,7 +855,9 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
               const next = filterDraft.trim();
               const scoped = next.length > 0 ? next : undefined;
               setAppliedFilter(scoped);
-              navigate(formatConsoleRoute("workflows.executions", {}, scoped !== undefined ? { historyCorrelationId: scoped } : {}));
+              // Preserve the OTHER dimension's filter on the address; only
+              // this form's key changes.
+              navigate(formatConsoleRoute("workflows.executions", {}, listQuery((route.query.workflowId ?? "").trim() || undefined, scoped)));
             }}
           >
             <label>
@@ -799,7 +872,7 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
                 onClick={() => {
                   setFilterDraft("");
                   setAppliedFilter(undefined);
-                  navigate(formatConsoleRoute("workflows.executions"));
+                  navigate(formatConsoleRoute("workflows.executions", {}, listQuery((route.query.workflowId ?? "").trim() || undefined, undefined)));
                 }}
               >
                 Clear filter
@@ -808,10 +881,10 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
           </form>
           {appliedFilter !== undefined && <p>Scoped to correlation id {appliedFilter} (exact; no broadening).</p>}
           {current?.read?.window && <HistoryWindowLine window={current.read.window} />}
-          {current?.read?.window?.eventsTruncated && (
+          {current?.eventsTruncated && (
             <p role="note" className="kn-history-warning"><strong>Warning: retrieval cap reached.</strong> Some retained audit events were not read; this page was built from the newest retained events and is not the complete in-window population — no total is implied and none is shown.</p>
           )}
-          {current?.read?.window?.identityLoss && (
+          {current?.identityLoss && (
             <p role="note" className="kn-history-warning"><strong>Warning: identity evidence loss.</strong> Some in-scope event chains skipped WFE-family events whose payload could not be accepted — absence claims and newest-match selections over this population are uncertain.</p>
           )}
           {/* The panel gets no provenance: the section renders its own
@@ -834,8 +907,15 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
                         <tr><th>Execution</th><th>Workflow snapshot</th><th>Target</th><th>Reconstructed phase</th><th>Parent case</th><th>Timestamps</th><th>Completeness</th><th>Actions</th></tr>
                       </thead>
                       <tbody>
-                        {current.rows.map((row) => (
-                          <tr key={row.id}>
+                        {current.rows.map((row) => {
+                          // Qualified identity: cross-namespace namesakes are
+                          // the documented hazard, so the React key (and the
+                          // Load-more merge) uses the full address, not the
+                          // bare execution name.
+                          const qualifiedKey = `${row.id}|${row.correlationId ?? ""}|${row.clusterId ?? ""}|${row.namespace ?? ""}`;
+                          const link = historyDetailRoute(row, (route.query.workflowId ?? "").trim() || undefined, appliedFilter);
+                          return (
+                          <tr key={qualifiedKey}>
                             <th scope="row">{row.id}<small>{row.namespace !== undefined && row.namespace.length > 0 ? `${row.namespace}${row.clusterId !== undefined ? ` · ${row.clusterId}` : ""}` : "namespace not recorded"}</small></th>
                             <td><HistoryWorkflowCell workflow={row.workflow} /></td>
                             <td>{row.target ? <>{row.target.resource}<small><ClusterValue clusterId={row.target.clusterId} /></small></> : "Not recorded"}</td>
@@ -854,11 +934,14 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
                             </td>
                             <td>
                               <div className="kn-exec-actions">
-                                <a href={historyDetailRoute(row, appliedFilter)} onClick={linkClickHandler(navigate)}>Open reconstruction {row.id}</a>
+                                <a href={link.href} onClick={linkClickHandler(navigate)}>{link.exact
+                                  ? `Open reconstruction ${row.id}`
+                                  : `Name lookup for reconstruction ${row.id} (unqualified address — may resolve a different reconstruction)`}</a>
                               </div>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -919,7 +1002,8 @@ export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: Exe
   const executionId = route.params.executionId;
   // The qualified row address: forwarded EXACTLY as parsed (an empty value
   // is the caller's choice; the adapter forwards it and the server rejects
-  // it with 400). historyCorrelationId is the list-scope back-link key.
+  // it with 400). The list-scope back-link keys are workflowId and
+  // historyCorrelationId (BOTH list filters ride the back link).
   const scopeCorrelationId = route.query.correlationId;
   const scopeClusterId = route.query.clusterId;
   const scopeNamespace = route.query.namespace;
@@ -1014,12 +1098,16 @@ export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: Exe
   const state: ConsoleReadState = { status: fullState.status, ...(fullState.message !== undefined ? { message: fullState.message } : {}) };
   const onRetry = !signoutDenied && state.status === "unavailable" ? () => setRetryNonce((nonce) => nonce + 1) : undefined;
   const historyCorrelationId = (route.query.historyCorrelationId ?? "").trim() || undefined;
-  const backHref = formatConsoleRoute("workflows.executions", {}, historyCorrelationId !== undefined ? { historyCorrelationId } : {});
+  // Back to the list with BOTH filters restored (kept separate from the
+  // qualified row address fields that scoped this detail read).
+  const backHref = formatConsoleRoute("workflows.executions", {}, listQuery((route.query.workflowId ?? "").trim() || undefined, historyCorrelationId));
   // The qualified cross-link into the live dimension: gated by the same
   // reference validity as every live link (the formatter throws on "."
   // / ".."); the wording keeps the two dimensions' evidence distinct.
   const liveDetailHref = executionId !== undefined && validExecutionReference(executionId)
-    ? formatConsoleRoute("executions.detail", { executionId })
+    // The name-lookup bridge carries BOTH list filters so the live detail's
+    // Back link restores the same list scope (row 15's invariant).
+    ? formatConsoleRoute("executions.detail", { executionId }, listQuery((route.query.workflowId ?? "").trim() || undefined, historyCorrelationId))
     : undefined;
 
   return (
@@ -1028,7 +1116,7 @@ export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: Exe
       <p><a href={backHref} onClick={linkClickHandler(navigate)}>Back to reconstructed history</a></p>
       <p>Execution ID: {executionId}</p>
       {liveDetailHref !== undefined && (
-        <p><a href={liveDetailHref} onClick={linkClickHandler(navigate)}>Open live execution detail for {executionId}</a> — the live record may no longer exist; the two dimensions are never merged.</p>
+        <p><a href={liveDetailHref} onClick={linkClickHandler(navigate)}>Name lookup in the live executions for {executionId}</a> — the live read is keyed by execution name only and cannot be bound to this reconstruction's cluster, namespace or correlation; it may resolve a different live instance, and the original live record may no longer exist. The two dimensions are never merged.</p>
       )}
       <ReadStatePanel state={state} label="Reconstructed execution read" onRetry={onRetry}>
         {current && (current.status === "ready" || current.status === "partial" || current.status === "stale") ? (
@@ -1093,16 +1181,30 @@ function HistoryVerificationView({ verification }: { verification: ExecutionHist
       ) : (
         <p role="note">Assessment: not reconstructed.</p>
       )}
-      {verification.signal ? (
+      {(verification.signal || verification.recovery) ? (
         <section className="kn-exec-scope"><h3>Signal and recovery</h3>
-          {verification.signal.assessed !== undefined ? (
-            <ComponentScoreView label="Signal (alert resolution)" score={{ assessed: verification.signal.assessed, score: verification.signal.score }} />
+          {verification.signal ? (
+            <>
+              {verification.signal.assessed !== undefined && (
+                <ComponentScoreView label="Signal (alert resolution)" score={{ assessed: verification.signal.assessed, score: verification.signal.score }} />
+              )}
+              {/* The recorded signal evidence is independent of the
+               * assessment pair: name, resolution and count render on
+               * their own, preserving recorded false and 0 values. */}
+              {verification.signal.name !== undefined && verification.signal.name.length > 0 && <Field label="Recorded signal name" value={verification.signal.name} />}
+              {verification.signal.alertResolved !== undefined && <p>Alert resolved: {verification.signal.alertResolved ? "yes" : "no"}</p>}
+              {verification.signal.activeCount !== undefined && <p>Active count: {verification.signal.activeCount}</p>}
+              {verification.signal.assessed === undefined && (
+                // A signal dimension without an alert pair carries no
+                // assessed field at all (never a fabricated false).
+                <p role="note">No alert-assessed pair was recorded for this signal.</p>
+              )}
+            </>
           ) : (
-            // A signal dimension without an alert pair carries no assessed
-            // field at all (never a fabricated false).
-            <p>Signal (alert resolution): no alert-assessed pair recorded{verification.signal.name ? `; recorded signal name: ${verification.signal.name}` : ""}{verification.signal.alertResolved !== undefined ? `; alert resolved: ${verification.signal.alertResolved}` : ""}{verification.signal.activeCount !== undefined ? `; active count: ${verification.signal.activeCount}` : ""}.</p>
+            <p role="note">Signal (alert resolution): not reconstructed.</p>
           )}
           {verification.recovery && <ComponentScoreView label="Recovery (health)" score={verification.recovery} />}
+          {verification.recovery === undefined && <p role="note">Recovery (health): not reconstructed.</p>}
         </section>
       ) : (
         <p role="note">Signal and recovery: not reconstructed.</p>
@@ -1119,7 +1221,7 @@ function HistoryDetailView({ read }: { read: ExecutionHistoryDetailRead }) {
   if (!record) return null;
   return (
     <div className="kn-exec-detail kn-history-detail-view">
-      <p>Reconstructed at {read.provenance?.observedAt ?? "unknown time"} (time of reconstruction, not observation). Source: {read.provenance?.source ?? "unknown"}.</p>
+      <p>Reconstructed at {read.provenance?.observedAt ?? "unknown time"} (time of reconstruction, not observation), from the workflow-execution-history audit reconstruction.</p>
       <section className="kn-exec-scope"><h2>Workflow snapshot</h2>
         <Field label="Workflow id" value={record.workflow?.workflowId} />
         <Field label="Recorded workflow name" value={record.workflow?.workflowName} />
@@ -1287,7 +1389,7 @@ export function VerificationPage({ route, navigate, readExecutions }: Verificati
   // and the Back link is omitted when the same validity gate rejects it
   // (the formatter's other throw sites — absence, empty — cannot occur for
   // a parsed route parameter, which is always a non-empty string).
-  const backHref = executionId !== undefined && validExecutionReference(executionId) ? detailRoute(executionId, workflowId) : undefined;
+  const backHref = executionId !== undefined && validExecutionReference(executionId) ? detailRoute(executionId, listQuery(workflowId, (route.query.historyCorrelationId ?? "").trim() || undefined)) : undefined;
 
   return (
     <section className="kn-console-screen kn-executions-live" data-live="true" data-screen={route.screenId}>

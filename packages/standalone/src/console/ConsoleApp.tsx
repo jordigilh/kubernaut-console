@@ -323,7 +323,9 @@ export function ConsoleApp({
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate, conversation: liveWorkspaceConversation } : undefined,
-                executions: authVerified && executionsRead ? { read: executionsRead, readHistory: authVerified ? executionHistoryRead : undefined, onNavigate: navigate } : undefined,
+                executions: authVerified && (executionsRead || executionHistoryRead)
+                  ? { read: authVerified ? executionsRead : undefined, readHistory: authVerified ? executionHistoryRead : undefined, onNavigate: navigate }
+                  : undefined,
                 // #171 Overview (composition design): the recorded-work tile
                 // consumes the same host investigations service the
                 // /investigations screens use — including its service-level

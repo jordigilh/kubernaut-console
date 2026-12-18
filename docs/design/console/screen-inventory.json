@@ -242,7 +242,7 @@
       "menu": "Workflows",
       "prototypeRouteTemplate": "#executions?workflow={workflowId}",
       "routeKind": "offline hash study, not mandated production URL/API",
-      "headingHint": "Execution history",
+      "headingHint": "Executions",
       "purpose": "Recorded history separate from current recommendation",
       "sourceBoundary": "WE scoped list and exact relationships",
       "actions": "loaded search/filter/detail only",

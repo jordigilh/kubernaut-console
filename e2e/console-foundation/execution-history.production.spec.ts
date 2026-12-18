@@ -136,9 +136,9 @@ test("links rows to the qualified detail address and drills in with browser hist
   await expect(page.getByText("Reconstructed verification dimensions (not the live verification read)")).toBeVisible();
   // Effectiveness never attaches: only its explicit marker renders.
   await expect(page.getByText(/effectiveness: cluster-unqualified effectiveness seam/)).toBeVisible();
-  // The qualified cross-link into the live dimension keeps the evidence
-  // distinct and is the only bridge between the two.
-  await expect(page.getByRole("link", { name: "Open live execution detail for we-hist-1" })).toBeVisible();
+  // The qualified cross-link into the live dimension is labeled a name-only
+  // lookup and is the only bridge between the two.
+  await expect(page.getByRole("link", { name: /Name lookup in the live executions for we-hist-1/ })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Executions", level: 1 })).toBeVisible();
 });
@@ -180,16 +180,19 @@ test("the correlation filter rides the address (Back and reload keep the scope)"
   await page.route(`**${LIVE_API}`, (route) => fulfill(route, 200, liveList()));
   await page.route(`**${HISTORY_API}**`, (route) => {
     const url = new URL(route.request().url());
+    // Contract-shaped per mode: the unfiltered first load is windowed
+    // (applied), the correlation-scoped read applies no window.
+    const correlationMode = url.searchParams.get("correlationId") === "rr-1";
     return fulfill(route, 200, historyList({
       window: {
         tier1_window: "24h",
         tier2_window: "2160h",
         effective_window: "2160h",
-        applied: false,
+        applied: !correlationMode,
         events_truncated: false,
         identity_loss: false,
+        ...(correlationMode ? {} : { since: "2026-11-15T12:00:00Z", until: observedAt }),
       },
-      ...(url.searchParams.get("correlationId") === "rr-1" ? {} : {}),
     }));
   });
   await page.goto("/executions");

@@ -466,7 +466,7 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
     const navigate = vi.fn();
     render(<ExecutionsPage route={detailRoute} navigate={navigate} readExecutions={makeService()} />);
     expect(await screen.findByText("Execution ID: we-abc-123")).toBeVisible();
-    fireEvent.click(screen.getByRole("link", { name: "Back to execution history" }), { ctrlKey: true });
+    fireEvent.click(screen.getByRole("link", { name: "Back to executions" }), { ctrlKey: true });
     expect(navigate).not.toHaveBeenCalled();
   });
 
@@ -474,7 +474,7 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
     const navigate = vi.fn();
     render(<ExecutionsPage route={{ ...detailRoute, query: { workflowId: "wf-hash-1" } }} navigate={navigate} readExecutions={makeService()} />);
     expect(await screen.findByText("Execution ID: we-abc-123")).toBeVisible();
-    const back = screen.getByRole("link", { name: "Back to execution history" });
+    const back = screen.getByRole("link", { name: "Back to executions" });
     expect(back).toHaveAttribute("href", "/executions?workflowId=wf-hash-1");
     fireEvent.click(back, { button: 0 });
     expect(navigate).toHaveBeenCalledWith("/executions?workflowId=wf-hash-1");
@@ -484,9 +484,9 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
     const navigate = vi.fn();
     render(<ExecutionsPage route={detailRoute} navigate={navigate} readExecutions={makeService()} />);
     expect(await screen.findByText("Execution ID: we-abc-123")).toBeVisible();
-    const back = screen.getByRole("link", { name: "Back to execution history" });
+    const back = screen.getByRole("link", { name: "Back to executions" });
     expect(back).toHaveAttribute("href", "/executions");
-    fireEvent.click(screen.getByRole("link", { name: "Back to execution history" }), { button: 0 });
+    fireEvent.click(screen.getByRole("link", { name: "Back to executions" }), { button: 0 });
     expect(navigate).toHaveBeenCalledWith("/executions");
   });
 
@@ -510,11 +510,14 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
 });
 
 describe("UT-CONSOLE-319-204: host fallback and auth-lifecycle fence", () => {
-  it("without a host read the honest not-live-ready state renders and no read issues", () => {
+  it("without any host reader each dimension names its own not-live-ready gap and no read issues", () => {
     render(<ExecutionsPage route={listRoute} navigate={vi.fn()} />);
-    expect(document.querySelector('[data-not-live="true"]')).not.toBeNull();
-    expect(document.querySelector('[data-live="true"]')).toBeNull();
+    // #381: the two dimensions gate independently — a reader-less mount
+    // renders the page with each dimension's honest gap note (never a
+    // fabricated read), instead of blanking the whole screen.
     expect(screen.getByText("Executions")).toBeVisible();
+    expect(screen.getByText(/Live executions: not live-ready in this deployment/)).toBeVisible();
+    expect(screen.getByText(/Reconstructed history: not live-ready in this deployment/)).toBeVisible();
   });
 
   it("a cross-tab signout voids in-flight reads into the honest denied state and clears rows (AC-6)", async () => {

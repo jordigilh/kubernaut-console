@@ -13,7 +13,7 @@
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ExecutionsPage, ExecutionHistoryDetailPage } from "./executions-page";
+import { ExecutionsPage, ExecutionHistoryDetailPage, VerificationPage } from "./executions-page";
 import type { ExecutionsReadService } from "./executions-read";
 import type { ExecutionListRead, ExecutionRead, ExecutionVerificationRead } from "./executions-read";
 import type { ExecutionHistoryDetailRead, ExecutionHistoryListRead, ExecutionHistoryReadService } from "./execution-history-read";
@@ -242,7 +242,7 @@ describe("UT-CONSOLE-381-202: history detail screen wiring", () => {
     expect(await screen.findByText("Reconstructed execution")).toBeVisible();
     expect(screen.getByText("Back to reconstructed history")).toBeVisible();
     expect(screen.getByText("Execution ID: we-abc-123")).toBeVisible();
-    const liveLink = screen.getByText("Open live execution detail for we-abc-123");
+    const liveLink = screen.getByText(/Name lookup in the live executions for we-abc-123/);
     expect(liveLink.getAttribute("href")).toBe("/executions/we-abc-123");
     expect(screen.getByText(/Reconstructed at 2026-12-14T12:00:00Z \(time of reconstruction, not observation\)/)).toBeVisible();
     expect(screen.getByText("Reconstructed verification dimensions (not the live verification read)")).toBeVisible();
@@ -344,7 +344,9 @@ describe("UT-CONSOLE-381-204: history detail absent-dimension and state arms", (
       ...makeHistoryRow("we-abc-123"),
       verification: { assessment: { components: {} }, signal: { name: "alert-1", alertResolved: false } },
     } })) })} />);
-    expect(await screen.findByText(/no alert-assessed pair recorded; recorded signal name: alert-1/)).toBeVisible();
+    expect(await screen.findByText(/No alert-assessed pair was recorded for this signal/)).toBeVisible();
+    expect(screen.getByText("Recorded signal name: alert-1")).toBeVisible();
+    expect(screen.getByText("Alert resolved: no")).toBeVisible();
     expect(screen.getByText("No component pairs were recorded.")).toBeVisible();
   });
 
@@ -422,16 +424,18 @@ describe("UT-CONSOLE-381-205: kitchen-sink dimension coverage (every optional ar
   });
 
   it("renders a bare reconstructed verification with every dimension present but empty (hash markers, no pairs)", async () => {
-    const bare = (components: Record<string, unknown>) => render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(readyHistoryDetail({ record: {
+    const mountBare = (components: Record<string, unknown>) => render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(readyHistoryDetail({ record: {
       ...makeHistoryRow("we-abc-123"),
       verification: { lifecycle: {}, application: {}, assessment: { components }, signal: { activeCount: 2 } },
     } })) })} />);
     // Empty hash members render the not-recorded markers (never fabricated).
-    bare({ hash: {} });
+    const first = mountBare({ hash: {} });
     expect(await screen.findByText(/Reconstructed hash evidence: pre-hash not recorded → post-hash not recorded/)).toBeVisible();
-    expect(screen.getByText(/Signal \(alert resolution\): no alert-assessed pair recorded; active count: 2\./)).toBeVisible();
+    expect(screen.getByText(/Active count: 2/)).toBeVisible();
+    expect(screen.getByText(/No alert-assessed pair was recorded for this signal/)).toBeVisible();
+    first.unmount();
     // An assessment with no recorded pairs at all names that honestly.
-    bare({});
+    mountBare({});
     expect(await screen.findByText("No component pairs were recorded.")).toBeVisible();
   });
 
@@ -442,7 +446,8 @@ describe("UT-CONSOLE-381-205: kitchen-sink dimension coverage (every optional ar
     })) })} />);
     await screen.findByText("Loaded reconstructed executions: 1");
     expect(screen.getAllByText("wf-hash-1 · RollbackDeployment · v1.0.0").length).toBeGreaterThan(0);
-    // Filter typing + Clear exercises the form's second button arm.
+    // Filter typing + submit exercises the apply arm (the Clear arms are
+    // probed by their own dedicated clicks in UT-CONSOLE-381-208).
     const input = screen.getAllByLabelText(/Filter by remediation correlation id/)[0];
     fireEvent.change(input, { target: { value: "rr-1" } });
     fireEvent.submit(input.closest("form")!);
@@ -450,7 +455,7 @@ describe("UT-CONSOLE-381-205: kitchen-sink dimension coverage (every optional ar
   });
 
   it("renders the loading state while the history read is pending (no rows, no provenance)", () => {
-    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn(() => new Promise(() => {})) })} />);
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn(() => new Promise<ExecutionHistoryListRead>(() => {})) })} />);
     expect(screen.getByText("Reconstructed history read: Loading")).toBeVisible();
     expect(screen.queryByText(/Reconstructed at /)).toBeNull();
     expect(screen.queryByText("Loaded reconstructed executions")).toBeNull();
@@ -461,5 +466,186 @@ describe("UT-CONSOLE-381-205: kitchen-sink dimension coverage (every optional ar
     expect(await screen.findByText(/applied \(bounds not echoed by the server\)/)).toBeVisible();
     expect(screen.getByText(/More rows may exist within the served window/)).toBeVisible();
     expect(screen.queryByText("Load more reconstructed executions")).toBeNull();
+  });
+});
+
+describe("UT-CONSOLE-381-206: CodeRabbit round probes — list screen", () => {
+  const bothFiltersRoute: ConsoleRoute = { screenId: "workflows.executions", params: {}, query: { workflowId: "wf-1", historyCorrelationId: "rr-1" } };
+
+  it("renders the live block's own not-live-ready note when ONLY the history reader is supplied (independent gates)", () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readHistory={makeHistoryService()} />);
+    expect(screen.getByText("Live executions")).toBeVisible();
+    expect(screen.getByText(/Live executions: not live-ready in this deployment/)).toBeVisible();
+  });
+
+  it("apply and clear in BOTH forms preserve the other dimension's filter key", () => {
+    const liveNavigate = vi.fn();
+    const { unmount } = render(<ExecutionsPage route={bothFiltersRoute} navigate={liveNavigate} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    const liveInput = screen.getByLabelText(/Filter by exact workflow catalog id/);
+    fireEvent.change(liveInput, { target: { value: "wf-2" } });
+    fireEvent.submit(liveInput.closest("form")!);
+    expect(liveNavigate).toHaveBeenCalledWith("/executions?workflowId=wf-2&historyCorrelationId=rr-1");
+    unmount();
+    const historyNavigate = vi.fn();
+    render(<ExecutionsPage route={bothFiltersRoute} navigate={historyNavigate} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    const historyInput = screen.getAllByLabelText(/Filter by remediation correlation id/)[0];
+    fireEvent.change(historyInput, { target: { value: "rr-2" } });
+    fireEvent.submit(historyInput.closest("form")!);
+    expect(historyNavigate).toHaveBeenCalledWith("/executions?workflowId=wf-1&historyCorrelationId=rr-2");
+    // Clear removes only its own key.
+    fireEvent.change(historyInput, { target: { value: "" } });
+    fireEvent.submit(historyInput.closest("form")!);
+    expect(historyNavigate).toHaveBeenLastCalledWith("/executions?workflowId=wf-1");
+  });
+
+  it("keeps cross-namespace namesakes on one page (qualified React keys) and across pages (qualified merge)", async () => {
+    const namesakeA = makeHistoryRow("we-same-1");
+    const namesakeB = { ...makeHistoryRow("we-same-1"), namespace: "other-namespace" };
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [namesakeA, namesakeB] })) })} />);
+    await screen.findByText("Loaded reconstructed executions: 2");
+    expect(screen.getByText("kubernaut-system · cluster-a")).toBeVisible();
+    expect(screen.getByText("other-namespace · cluster-a")).toBeVisible();
+  });
+
+  it("dedupes a repeat of the same qualified row across pages while keeping a cross-cluster namesake", async () => {
+    // First page carries we-abc-123 and we-same-1; the continuation
+    // re-serves we-abc-123 (dedup) and adds a cross-cluster namesake of
+    // we-same-1 (kept) — 3 loaded rows proves both behaviors.
+    const readHistory = vi.fn()
+      .mockResolvedValueOnce(readyHistoryList({ rows: [makeHistoryRow("we-abc-123"), makeHistoryRow("we-same-1")], hasMore: true, nextCursor: "tok-1" }))
+      .mockResolvedValueOnce(readyHistoryList({ rows: [makeHistoryRow("we-abc-123"), { ...makeHistoryRow("we-same-1"), clusterId: "cluster-b" }] }));
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory })} />);
+    fireEvent.click(await screen.findByText("Load more reconstructed executions"));
+    expect(await screen.findByText("Loaded reconstructed executions: 3")).toBeVisible();
+  });
+
+  it("labels each single-field-missing variant as a name lookup, not an exact-row open", async () => {
+    const noCorrelation = { ...makeHistoryRow("we-q-1"), correlationId: undefined };
+    const noCluster = { ...makeHistoryRow("we-q-2"), clusterId: undefined };
+    const noNamespace = { ...makeHistoryRow("we-q-3"), namespace: undefined };
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [noCorrelation, noCluster, noNamespace, makeHistoryRow("we-full-1")] })) })} />);
+    await screen.findByText("Loaded reconstructed executions: 4");
+    expect(screen.getByText("Open reconstruction we-full-1")).toBeVisible();
+    for (const id of ["we-q-1", "we-q-2", "we-q-3"]) {
+      expect(screen.getByText(new RegExp(`Name lookup for reconstruction ${id} \\(unqualified address`))).toBeVisible();
+    }
+  });
+
+  it("retains the retrieval-cap and identity-loss warnings across a clean continuation, and resets them on a fresh scope", async () => {
+    // Page 2 echoes a DIFFERENT (clean) window: the loaded set must keep
+    // both the page-1 warning flags AND the page-1 (opening) window echo.
+    const readHistory = vi.fn()
+      .mockResolvedValueOnce(readyHistoryList({ hasMore: true, nextCursor: "tok-1", window: { tier1Window: "24h", tier2Window: "2160h", effectiveWindow: "2160h", applied: true, eventsTruncated: true, identityLoss: true, since: "2026-11-15T12:00:00Z", until: observedAt } }))
+      .mockResolvedValueOnce(readyHistoryList({ rows: [makeHistoryRow("we-next-1")], window: { tier1Window: "12h", tier2Window: "720h", effectiveWindow: "720h", applied: true, eventsTruncated: false, identityLoss: false, since: "2026-11-25T12:00:00Z", until: observedAt } }));
+    const view = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory })} />);
+    await screen.findByText("Warning: retrieval cap reached.");
+    fireEvent.click(await screen.findByText("Load more reconstructed executions"));
+    await screen.findByText("Open reconstruction we-next-1");
+    // The opening page's window stays the echo for the whole loaded set —
+    // page 2's different bounds do not replace it.
+    expect(screen.getByText(/Effective window: tier1 24h · tier2 2160h · effective 2160h · applied since 2026-11-15T12:00:00Z/)).toBeVisible();
+    expect(screen.queryByText(/tier1 12h/)).toBeNull();
+    expect(screen.getByText("Warning: retrieval cap reached.")).toBeVisible();
+    expect(screen.getByText("Warning: identity evidence loss.")).toBeVisible();
+    // A fresh scope (new request identity) resets the accumulated flags.
+    const fresh = vi.fn().mockResolvedValue(readyHistoryList());
+    view.rerender(<ExecutionsPage route={{ screenId: "workflows.executions", params: {}, query: { historyCorrelationId: "rr-9" } }} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: fresh })} />);
+    await screen.findByText("Loaded reconstructed executions: 1");
+    expect(screen.queryByText("Warning: retrieval cap reached.")).toBeNull();
+    expect(screen.queryByText("Warning: identity evidence loss.")).toBeNull();
+  });
+});
+
+describe("UT-CONSOLE-381-207: CodeRabbit round probes — detail screen", () => {
+  it("the back link and the history row link carry BOTH list filters, kept separate from the address fields", async () => {
+    const route: ConsoleRoute = { screenId: "executions.history", params: { executionId: "we-abc-123" }, query: { correlationId: "rr-1", clusterId: "cluster-a", namespace: "kubernaut-system", workflowId: "wf-1", historyCorrelationId: "rr-1" } };
+    render(<ExecutionHistoryDetailPage route={route} navigate={vi.fn()} readHistory={makeHistoryService()} />);
+    expect(await screen.findByText("Reconstructed execution")).toBeVisible();
+    expect(screen.getByText("Back to reconstructed history").getAttribute("href")).toBe("/executions?workflowId=wf-1&historyCorrelationId=rr-1");
+  });
+
+  it("the live verification return link carries both list filters", () => {
+    // The VerificationPage return link is driven by its route query.
+    const route: ConsoleRoute = { screenId: "outcomes.verification", params: { executionId: "we-abc-123" }, query: { workflowId: "wf-1", historyCorrelationId: "rr-1" } };
+    render(<VerificationPage route={route} navigate={vi.fn()} readExecutions={makeLiveService()} />);
+    expect(screen.getByText("Back to execution").getAttribute("href")).toBe("/executions/we-abc-123?workflowId=wf-1&historyCorrelationId=rr-1");
+  });
+
+  it("renders signal without recovery and recovery without signal (independent gating)", async () => {
+    const signalOnly = render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(readyHistoryDetail({ record: { ...makeHistoryRow("we-abc-123"), verification: { signal: { name: "alert-1", alertResolved: true, activeCount: 3 } } } })) })} />);
+    expect(await signalOnly.findByText("Recorded signal name: alert-1")).toBeVisible();
+    expect(signalOnly.getByText("Alert resolved: yes")).toBeVisible();
+    expect(signalOnly.getByText("Active count: 3")).toBeVisible();
+    expect(signalOnly.getByText(/Recovery \(health\): not reconstructed/)).toBeVisible();
+    expect(signalOnly.queryByText(/Signal and recovery: not reconstructed/)).toBeNull();
+    signalOnly.unmount();
+    const recoveryOnly = render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(readyHistoryDetail({ record: { ...makeHistoryRow("we-abc-123"), verification: { recovery: { assessed: true, score: 0.5 } } } })) })} />);
+    expect(await recoveryOnly.findByText("Recovery (health): 0.5 (assessed)")).toBeVisible();
+    expect(recoveryOnly.getByText(/Signal \(alert resolution\): not reconstructed/)).toBeVisible();
+    expect(recoveryOnly.queryByText(/Signal and recovery: not reconstructed/)).toBeNull();
+  });
+
+  it("shows recorded signal evidence alongside the assessed pair, preserving false and 0", async () => {
+    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(readyHistoryDetail({ record: { ...makeHistoryRow("we-abc-123"), verification: { signal: { assessed: true, score: 1, name: "alert-1", alertResolved: false, activeCount: 0 } } } })) })} />);
+    expect(await screen.findByText(/Signal \(alert resolution\): 1 \(assessed\)/)).toBeVisible();
+    expect(screen.getByText("Recorded signal name: alert-1")).toBeVisible();
+    expect(screen.getByText("Alert resolved: no")).toBeVisible();
+    expect(screen.getByText("Active count: 0")).toBeVisible();
+  });
+
+  it("the live-dimension cross-link is labeled a name-only lookup", async () => {
+    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService()} />);
+    expect(await screen.findByText(/Name lookup in the live executions for we-abc-123/)).toBeVisible();
+    expect(screen.getByText(/keyed by execution name only and cannot be bound to this reconstruction/)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-381-208: round-2 probe gaps (filter arms, link scopes, signal pair)", () => {
+  const bothFiltersRoute: ConsoleRoute = { screenId: "workflows.executions", params: {}, query: { workflowId: "wf-1", historyCorrelationId: "rr-1" } };
+
+  it("the LIVE Clear button preserves the history dimension's filter key (both filters initially set)", async () => {
+    const navigate = vi.fn();
+    render(<ExecutionsPage route={bothFiltersRoute} navigate={navigate} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    await screen.findByText("Loaded executions: 1");
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear filter" })[0]);
+    expect(navigate).toHaveBeenCalledWith("/executions?historyCorrelationId=rr-1");
+  });
+
+  it("the HISTORY Clear button preserves the live dimension's filter key (both filters initially set)", async () => {
+    const navigate = vi.fn();
+    const { unmount } = render(<ExecutionsPage route={bothFiltersRoute} navigate={navigate} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    await screen.findByText("Loaded reconstructed executions: 1");
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear filter" })[1]);
+    expect(navigate).toHaveBeenCalledWith("/executions?workflowId=wf-1");
+    unmount();
+  });
+
+  it("the history row link carries its address params AND both list filters (kept separate keys)", async () => {
+    render(<ExecutionsPage route={bothFiltersRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    const link = await screen.findByText("Open reconstruction we-hist-1");
+    expect(link.getAttribute("href")).toBe("/executions/we-hist-1/history?correlationId=rr-1&clusterId=cluster-a&namespace=kubernaut-system&historyCorrelationId=rr-1&workflowId=wf-1");
+  });
+
+  it("the live drill-in link carries both list filters", async () => {
+    const navigate = vi.fn();
+    render(<ExecutionsPage route={bothFiltersRoute} navigate={navigate} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    await screen.findByText("Loaded executions: 1");
+    fireEvent.click(screen.getByRole("button", { name: "Open execution we-live-1" }));
+    expect(navigate).toHaveBeenCalledWith("/executions/we-live-1?workflowId=wf-1&historyCorrelationId=rr-1");
+  });
+
+  it("the history detail's live-lookup bridge and back link both restore the full list scope", async () => {
+    const route: ConsoleRoute = { screenId: "executions.history", params: { executionId: "we-abc-123" }, query: { workflowId: "wf-1", historyCorrelationId: "rr-1" } };
+    render(<ExecutionHistoryDetailPage route={route} navigate={vi.fn()} readHistory={makeHistoryService()} />);
+    expect(await screen.findByText(/Name lookup in the live executions for we-abc-123/)).toBeVisible();
+    expect(screen.getByText("Name lookup in the live executions for we-abc-123").getAttribute("href")).toBe("/executions/we-abc-123?workflowId=wf-1&historyCorrelationId=rr-1");
+    expect(screen.getByText("Back to reconstructed history").getAttribute("href")).toBe("/executions?workflowId=wf-1&historyCorrelationId=rr-1");
+  });
+
+  it("renders an assessed-false signal pair honestly (no fabricated score)", async () => {
+    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(readyHistoryDetail({ record: { ...makeHistoryRow("we-abc-123"), verification: { signal: { assessed: false } } } })) })} />);
+    // The exact not-assessed pair line — never a fabricated score.
+    expect(await screen.findByText("Signal (alert resolution): Not assessed")).toBeVisible();
+    expect(screen.queryByText(/Signal \(alert resolution\): [0-9]/)).toBeNull();
   });
 });

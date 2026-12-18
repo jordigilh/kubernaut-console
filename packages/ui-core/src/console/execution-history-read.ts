@@ -27,8 +27,11 @@
 // - Empty semantics: `state empty` is honored ONLY on a confirmed empty
 //   population — correlation mode with no audit events, or a windowed page
 //   with neither identifiable nor skipped rows AND no events_truncated
-//   cap. Every other page is state success; an empty claim contradicting
-//   the payload, a cursor, has_more, or a truncation cap fails closed.
+//   retrieval cap. Any identity_loss signal makes absence claims uncertain
+//   in EITHER mode, so an empty claim under it fails closed too. Every
+//   other page is state success; an empty claim contradicting the payload,
+//   a cursor, has_more, a stray continuation token, or a truncation/loss
+//   signal fails closed.
 // - Provenance: observed_at is the time of reconstruction; rows guarantee
 //   id + completeness; missing_fields markers ("dimension: reason") pass
 //   through verbatim — absent-by-design dimensions are marked, never
@@ -95,6 +98,12 @@ const DS_CURSOR_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /** The pin's bounded check on request cursors (the DS worst-case mint is ≈8328). */
 const CURSOR_MAX_LENGTH = 16384;
+
+/** One validator for BOTH cursor directions (request and echoed next_cursor):
+ * a continuation the adapter would refuse to send is never offered either. */
+function validDsCursor(value: string): boolean {
+  return DS_CURSOR_PATTERN.test(value) && value.length <= CURSOR_MAX_LENGTH;
+}
 
 /** RemediationRequest names are RFC 1123 DNS subdomains (max 253 chars) —
  * the exact-identity reconstruction join key; invalid values are rejected
@@ -190,6 +199,13 @@ function wireWindow(value: unknown, correlationMode: boolean): ExecutionHistoryW
   // violation, never a silently-accepted bound.
   if (value.applied === correlationMode) return null;
   if (!validOptionalDate(value.since) || !validOptionalDate(value.until)) return null;
+  const since = asDate(value.since);
+  const until = asDate(value.until);
+  // Correlation mode carries no bounds at all (the contract omits since/
+  // until there); windowed mode may omit either bound but must not echo
+  // them in reverse order.
+  if (!value.applied && (since !== undefined || until !== undefined)) return null;
+  if (since !== undefined && until !== undefined && Date.parse(since) > Date.parse(until)) return null;
   const window: ExecutionHistoryWindow = {
     tier1Window: tier1,
     tier2Window: tier2,
@@ -198,8 +214,6 @@ function wireWindow(value: unknown, correlationMode: boolean): ExecutionHistoryW
     eventsTruncated: value.events_truncated,
     identityLoss: value.identity_loss,
   };
-  const since = asDate(value.since);
-  const until = asDate(value.until);
   if (since !== undefined) window.since = since;
   if (until !== undefined) window.until = until;
   return window;
@@ -229,9 +243,12 @@ export interface ExecutionHistoryPhaseStep {
 }
 
 /** Sanitized reconstructed failure projection; was_execution_failure is
- * carried only when the audit event recorded it (unset = unknown). */
+ * carried only when the audit event recorded it (unset = unknown). The
+ * schema requires no member: a failure block may carry only the recorded
+ * flag (an unclassified failure is an unknown reason, never a fabricated
+ * classification). */
 export interface ExecutionHistoryFailure {
-  reason: string;
+  reason?: string;
   failedTask?: string;
   failedStep?: string;
   wasExecutionFailure?: boolean;
@@ -433,8 +450,13 @@ function wirePhaseStep(value: unknown): ExecutionHistoryPhaseStep | null {
 
 function wireFailure(value: unknown): ExecutionHistoryFailure | null {
   if (!isRecord(value)) return null;
-  if (typeof value.reason !== "string" || !FAILURE_REASONS.includes(value.reason)) return null;
-  const failure: ExecutionHistoryFailure = { reason: value.reason };
+  // reason is OPTIONAL (the schema requires no member): validate the enum
+  // when present, never invent a classification for an unclassified
+  // recorded failure.
+  const failure: ExecutionHistoryFailure = {};
+  const reason = optionalEnum(value.reason, FAILURE_REASONS);
+  if (reason === null) return null;
+  if (reason !== undefined) failure.reason = reason;
   const failedTask = strictOptionalString(value.failed_task);
   if (failedTask === null) return null;
   if (failedTask !== undefined && failedTask.length > 0) failure.failedTask = failedTask;
@@ -624,6 +646,11 @@ function wireRow(value: unknown, bound: string | undefined): ExecutionHistoryRow
     missingFields = value.missing_fields;
   }
   const hasError = value.error !== undefined;
+  // A contradictory-chain row WITHHOLDS its derived dimensions (contract:
+  // "the derived dimensions are withheld, never best-effort"): a phase or
+  // phase trajectory served beside the error contradicts that — fail
+  // closed. Identity and absence markers stay legal on error rows.
+  if (hasError && (value.phase !== undefined || value.phase_history !== undefined)) return null;
   if (hasError && value.completeness !== "partial") return null;
   if (value.completeness === "partial" && !hasError && (missingFields === undefined || missingFields.length === 0)) return null;
   const row: ExecutionHistoryRow = { id, completeness: value.completeness };
@@ -640,7 +667,8 @@ function wireRow(value: unknown, bound: string | undefined): ExecutionHistoryRow
       if (clusterId.length > CLUSTER_ID_MAX_LENGTH) return null;
       if (clusterId.length > 0) row.clusterId = clusterId;
     }
-  }  if (value.correlation_id !== undefined) {
+  }
+  if (value.correlation_id !== undefined) {
     if (typeof value.correlation_id !== "string" || value.correlation_id.length > CORRELATION_ID_MAX_LENGTH) return null;
     row.correlationId = value.correlation_id;
   }
@@ -758,6 +786,10 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
         if (acquired === null || Date.now() - startedAt >= budget) return TIMEOUT;
         token = acquired;
       } catch (error) {
+        // A rejection that arrives past the deadline is the honest timeout,
+        // never a misclassified forbidden/unavailable (the elapsed-time
+        // check the fulfillment paths already apply).
+        if (Date.now() - startedAt >= budget) return TIMEOUT;
         // Same split as the sibling families: a typed temporary auth
         // dependency failure is the honest unavailable; every other
         // rejection is the honest forbidden. No request issues.
@@ -805,23 +837,40 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
               signal: controller.signal,
             });
       const read = await Promise.race([issued, deadline]);
-      if (read === TIMEOUT || Date.now() - startedAt >= budget) return TIMEOUT;
+      // Elapsed time, not only the timer flag, governs: a response can win
+      // the race at or past the deadline instant — a late result is still
+      // the honest timeout, never accepted. Aborting the controller here
+      // (before finally clears the timer) also tears down the underlying
+      // transport for any body still streaming.
+      if (read === TIMEOUT || Date.now() - startedAt >= budget) {
+        controller.abort();
+        return TIMEOUT;
+      }
       const { response, errorBody } = read;
       let body: unknown = undefined;
       if (response.ok) {
         try {
           body = await Promise.race([response.json(), deadline]);
         } catch {
-          if (deadlineId.timedOut || Date.now() - startedAt >= budget) return TIMEOUT;
+          if (deadlineId.timedOut || Date.now() - startedAt >= budget) {
+            controller.abort();
+            return TIMEOUT;
+          }
           body = undefined;
         }
       } else {
         body = errorBody;
       }
-      if (body === TIMEOUT || Date.now() - startedAt >= budget) return TIMEOUT;
+      if (body === TIMEOUT || Date.now() - startedAt >= budget) {
+        controller.abort();
+        return TIMEOUT;
+      }
       return { ok: response.ok, status: response.status, body };
     } catch {
-      if (deadlineId.timedOut) return TIMEOUT;
+      // A transport rejection past the deadline is the honest timeout, not
+      // a fabricated HTTP 0 unavailable (the elapsed-time check the
+      // fulfillment paths already apply).
+      if (deadlineId.timedOut || Date.now() - startedAt >= budget) return TIMEOUT;
       return { ok: false, status: 0, body: undefined };
     } finally {
       if (timeoutId !== undefined) clearTimeout(timeoutId);
@@ -855,8 +904,21 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     }
     // The opaque DS cursor is bounded and pattern-checked at the gate: a
     // malformed token never reaches the wire (the server would 400 it).
-    if (request.cursor !== undefined && (!DS_CURSOR_PATTERN.test(request.cursor) || request.cursor.length > CURSOR_MAX_LENGTH)) {
+    if (request.cursor !== undefined && !validDsCursor(request.cursor)) {
       return invalid("The continuation cursor is malformed.");
+    }
+    // Request-side bounds mirror the response-side echoes the adapter
+    // already enforces: the ratified limit range (1..200) and the pinned
+    // clusterId bound (maxLength 253) fail closed at the gate, never as a
+    // server 400. (tier windows carry no contract pattern to validate —
+    // Go duration strings the server enforces against tier1 < tier2,
+    // SI-10; the detail route's scope fields are forwarded EXACTLY as
+    // supplied per the #313 seam rule.)
+    if (request.limit !== undefined && (!Number.isInteger(request.limit) || request.limit < LIMIT_MIN || request.limit > LIMIT_MAX)) {
+      return invalid("The requested page size is outside the ratified 1..200 range.");
+    }
+    if (request.clusterId !== undefined && request.clusterId.length > CLUSTER_ID_MAX_LENGTH) {
+      return invalid("The cluster filter is malformed.");
     }
     const query: Record<string, string | number> = {};
     if (filteredCorrelationId !== undefined) query.correlationId = filteredCorrelationId;
@@ -894,6 +956,13 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     for (const item of body.executions) {
       const row = wireRow(item, undefined);
       if (row === null) return invalidList;
+      // Filtered-population integrity (first and continuation pages
+      // alike): a served row outside a supplied identity filter is a
+      // contract violation, never rendered under the scoped heading (the
+      // live family's workflowId discipline, applied to every history
+      // filter).
+      if (filteredCorrelationId !== undefined && row.correlationId !== filteredCorrelationId) return invalidList;
+      if (request.clusterId !== undefined && row.clusterId !== request.clusterId) return invalidList;
       if (row.completeness === "partial") anyRowDegraded = true;
       rows.push(row);
     }
@@ -908,22 +977,32 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     }
     let nextCursor: string | undefined;
     if (paging.next_cursor !== undefined) {
-      if (typeof paging.next_cursor !== "string" || !DS_CURSOR_PATTERN.test(paging.next_cursor)) return invalidList;
+      // The same validator as the request side: a continuation this adapter
+      // could not send is never surfaced to the caller.
+      if (typeof paging.next_cursor !== "string" || !validDsCursor(paging.next_cursor)) return invalidList;
       nextCursor = paging.next_cursor;
     }
+    // A continuation token paired with has_more false contradicts the
+    // contract ("present when more rows exist") — never surfaced.
+    if (nextCursor !== undefined && !paging.has_more) return invalidList;
     // An issued continuation never echoes the served cursor (loop).
     if (request.cursor !== undefined && nextCursor === request.cursor) return invalidList;
     // Confirmed-empty honesty: state empty is honored ONLY on a proven
-    // empty population — a non-empty payload, a has_more claim, an empty
-    // page answering a cursor (page drift), or a windowed page built
-    // under an events_truncated retrieval cap all fail closed (AU-11).
+    // empty population — a non-empty payload, a has_more claim or stray
+    // continuation token, an empty page answering a cursor (page drift),
+    // or ANY retrieval-cap / identity-evidence-loss signal (either mode:
+    // both make absence claims uncertain) all fail closed (AU-11).
     if (envelope.state === "empty") {
       if (rows.length > 0) return invalidList;
       if (paging.has_more) return invalidList;
       if (request.cursor !== undefined) return invalidList;
-      if (filteredCorrelationId === undefined && window.eventsTruncated) return invalidList;
+      if (window.eventsTruncated) return invalidList;
+      if (window.identityLoss) return invalidList;
       return {
         status: "empty",
+        // The server's safe message (e.g. the confirmed-empty explanation)
+        // surfaces with the honest empty state, like every other status.
+        message: envelope.message,
         rows,
         provenance: { source: "workflow-execution-history", observedAt: envelope.observedAt },
         window,
@@ -991,6 +1070,22 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     }
     const shaped = wireRow(body.execution, body.execution_id);
     if (shaped === null) return invalidDetail;
+    // A complete envelope never carries a partial row (#2757: partial
+    // completeness pairs with partial state). The reverse is legal — the
+    // envelope can have missing dimensions of its own.
+    if (completeness === "complete" && shaped.completeness === "partial") return invalidDetail;
+    // Full qualified-address binding: every supplied scope field must match
+    // the record exactly (a missing recorded field never matches a supplied
+    // scope — the contract's marker-row rule). Cross-cluster namesakes are
+    // the documented hazard; a mismatch is the honest missing, never a
+    // substitution. Name-only resolution stands when no scope is supplied.
+    const scopeMismatch =
+      (scope.correlationId !== undefined && (shaped.correlationId === undefined || shaped.correlationId !== scope.correlationId))
+      || (scope.clusterId !== undefined && (shaped.clusterId === undefined || shaped.clusterId !== scope.clusterId))
+      || (scope.namespace !== undefined && (shaped.namespace === undefined || shaped.namespace !== scope.namespace));
+    if (scopeMismatch) {
+      return { status: "missing", message: "The requested execution does not exist or is out of scope." };
+    }
     if (body.execution_id !== id) {
       return { status: "missing", message: "The requested execution does not exist or is out of scope." };
     }

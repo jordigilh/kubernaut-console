@@ -28,6 +28,13 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 engine="${CONTAINER_ENGINE:-docker}"
 
+# #381: routing/auth contract for the console API locations (pure-python,
+# no container needed): both execution-history locations must exist in each
+# server-level copy with the AF upstream, the oauth2-proxy bearer identity
+# and the shared api rate-limit zone. Security-header parity below cannot
+# see a deleted block or a dropped Authorization line — this can.
+python3 "$root/scripts/check-console-api-locations.py"
+
 # Keep in sync with the runtime stage base image in
 # packages/standalone/Containerfile.
 image="registry.access.redhat.com/ubi10/nginx-126:1796943336@sha256:0a6486c5dcfcb2824e964c4e5115de5882b7ce90d850e1d43816af2d6f138627"

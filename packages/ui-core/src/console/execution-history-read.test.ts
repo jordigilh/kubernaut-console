@@ -271,7 +271,7 @@ describe("UT-CONSOLE-381-101: list wire mapping", () => {
   });
 
   it("maps a state partial page with a partial row to partial", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "partial", completeness: "partial", executions: [historyRow({ completeness: "partial", error: { code: "contradictory-events", detail: "chain" } })] })));
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "partial", completeness: "partial", executions: [historyRow({ completeness: "partial", phase: undefined, phase_history: undefined, error: { code: "contradictory-events", detail: "chain" } })] })));
     const result = await makeRead(fetchImpl).readHistory();
     expect(result.status).toBe("partial");
     expect(result.rows?.[0]?.error).toEqual({ code: "contradictory-events", detail: "chain" });
@@ -319,7 +319,10 @@ describe("UT-CONSOLE-381-102: window honesty (AU-11) and empty semantics", () =>
   });
 
   it("an empty state answering a cursor is page drift, never a re-confirmed empty — fail closed", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", executions: [], window: windowBlock({ applied: false, since: undefined, until: undefined }) })));
+    // Default applied window: the request carries no correlation filter, so
+    // the cursor is the SOLE reason this empty response is rejected (the
+    // test fails iff the cursor guard is removed).
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", executions: [] })));
     const result = await makeRead(fetchImpl).readHistory({ cursor: "tok-1" });
     expect(result.status).toBe("unavailable");
   });
@@ -653,11 +656,11 @@ describe("UT-CONSOLE-381-107: optional-dimension wire arms (coverage of the verb
     expect(result.missingFields).toEqual([]);
   });
 
-  it("accepts boundary values: 253-char correlationId, limit 1 and 200, a 16384-char cursor-shaped token", async () => {
+  it("accepts boundary values: a 253-char correlationId, limit 1 and 200, short DS cursors", async () => {
     const long = "a".repeat(200);
     const correlationId = `rr-${long}`;
     expect(correlationId.length).toBeLessThanOrEqual(253);
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ applied: false, since: undefined, until: undefined }), paging: { limit: 1, has_more: true, next_cursor: "t".repeat(16) } })));
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ correlation_id: correlationId })], window: windowBlock({ applied: false, since: undefined, until: undefined }), paging: { limit: 1, has_more: true, next_cursor: "t".repeat(16) } })));
     const result = await makeRead(fetchImpl).readHistory({ correlationId, limit: 200, cursor: "s".repeat(16) });
     expect(result.status).toBe("ready");
     expect(result.limit).toBe(1);
@@ -726,5 +729,249 @@ describe("UT-CONSOLE-381-108: present-but-empty optional members carry verbatim 
     const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
     expect(result.status).toBe("ready");
     expect(result.record?.phaseHistory).toEqual([{ phase: "Running" }]);
+  });
+});
+
+describe("UT-CONSOLE-381-109: window-mode bound validation probes", () => {
+  it("correlation mode rejects a present until bound (and both bounds)", async () => {
+    const untilOnly = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ applied: false, since: undefined }) })))).readHistory({ correlationId: "rr-1" });
+    expect(untilOnly.status).toBe("unavailable");
+    const both = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ applied: false }) })))).readHistory({ correlationId: "rr-1" });
+    expect(both.status).toBe("unavailable");
+  });
+
+  it("windowed bounds in reverse order are rejected; equal bounds are accepted", async () => {
+    const reversed = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ since: observedAt, until: "2026-11-15T12:00:00Z" }) })))).readHistory();
+    expect(reversed.status).toBe("unavailable");
+    const equal = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ since: observedAt, until: observedAt }) })))).readHistory();
+    expect(equal.status).toBe("ready");
+  });
+});
+
+describe("UT-CONSOLE-381-110: failure, error-row and continuation probes", () => {
+  it("accepts a failure block carrying only the recorded flag (no inferred classification)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({ failure: { was_execution_failure: false } }),
+    })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("ready");
+    expect(result.record?.failure).toEqual({ wasExecutionFailure: false });
+  });
+
+  it("rejects an error row carrying a phase trajectory without a phase", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      executions: [historyRow({ completeness: "partial", phase: undefined, phase_history: [{ phase: "Running" }], error: { code: "contradictory-events", detail: "chain" } })],
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("rejects an off-scope clusterId row on a continuation page and off-scope rows under both filters", async () => {
+    const offCluster = historyRow({ id: "we-other-1", cluster_id: "cluster-b" });
+    const continuation = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [offCluster] })))).readHistory({ clusterId: "cluster-a", cursor: "tok-1" });
+    expect(continuation.status).toBe("unavailable");
+    const both = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ correlation_id: "rr-2" })] })))).readHistory({ correlationId: "rr-1", clusterId: "cluster-a" });
+    expect(both.status).toBe("unavailable");
+  });
+
+  it("binds the first page to the supplied correlationId filter too", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ correlation_id: "rr-2" })] })));
+    const result = await makeRead(fetchImpl).readHistory({ correlationId: "rr-1" });
+    expect(result.status).toBe("unavailable");
+    expect(result.rows).toBeUndefined();
+  });
+
+  it("rejects an over-long or empty next_cursor; offers a 16384-char token", async () => {
+    const long = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 50, has_more: true, next_cursor: "a".repeat(16385) } })))).readHistory();
+    expect(long.status).toBe("unavailable");
+    const empty = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 50, has_more: true, next_cursor: "" } })))).readHistory();
+    expect(empty.status).toBe("unavailable");
+    const exact = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ paging: { limit: 50, has_more: true, next_cursor: "a".repeat(16384) } })))).readHistory();
+    expect(exact.status).toBe("ready");
+    expect(exact.nextCursor).toBe("a".repeat(16384));
+  });
+});
+
+describe("UT-CONSOLE-381-111: empty-state and detail-envelope contradiction probes", () => {
+  it("rejects confirmed-empty under identity_loss in BOTH modes and truncation in correlation mode", async () => {
+    const windowedLoss = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", executions: [], window: windowBlock({ identity_loss: true }) })))).readHistory();
+    expect(windowedLoss.status).toBe("unavailable");
+    const correlationLoss = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", executions: [], window: windowBlock({ applied: false, since: undefined, until: undefined, identity_loss: true }) })))).readHistory({ correlationId: "rr-1" });
+    expect(correlationLoss.status).toBe("unavailable");
+    const correlationTruncated = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", executions: [], window: windowBlock({ applied: false, since: undefined, until: undefined, events_truncated: true }) })))).readHistory({ correlationId: "rr-1" });
+    expect(correlationTruncated.status).toBe("unavailable");
+  });
+
+  it("rejects a confirmed-empty answer carrying a continuation token with has_more false", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", executions: [], paging: { limit: 50, has_more: false, next_cursor: "tok-9" } })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("rejects a complete detail envelope carrying a partial row WITHOUT an error (markers only)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({ completeness: "partial", missing_fields: ["workflow.action_type: no audit event carries it"] }),
+    })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("accepts a partial envelope carrying a complete row (the envelope may have missing dimensions of its own)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ state: "partial", completeness: "partial", missing_fields: ["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"] })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("partial");
+    expect(result.record?.completeness).toBe("complete");
+  });
+});
+
+describe("UT-CONSOLE-381-112: full qualified-address binding probes", () => {
+  it("a correlationId mismatch is the honest missing — never a substitution", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ execution: historyRow({ correlation_id: "rr-2" }) })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123", { correlationId: "rr-1" });
+    expect(result.status).toBe("missing");
+    expect(result.record).toBeUndefined();
+  });
+
+  it("a clusterId mismatch and a namespace scope on a marker row are the honest missing", async () => {
+    const cluster = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ execution: historyRow({ cluster_id: "cluster-b" }) })))).readHistoryExecution("we-abc-123", { clusterId: "cluster-a" });
+    expect(cluster.status).toBe("missing");
+    const marker = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ execution: historyRow({ namespace: undefined }) })))).readHistoryExecution("we-abc-123", { namespace: "kubernaut-system" });
+    expect(marker.status).toBe("missing");
+  });
+
+  it("a fully matching qualified address resolves ready", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope()));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123", { correlationId: "rr-1", clusterId: "cluster-a", namespace: "kubernaut-system" });
+    expect(result.status).toBe("ready");
+    expect(result.record?.id).toBe("we-abc-123");
+  });
+});
+
+describe("UT-CONSOLE-381-113: deadline classification and abort probes", () => {
+  it("a token rejection landing after the budget is the honest timeout, not forbidden", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = createExecutionHistoryRead({
+        fetchImpl: vi.fn() as unknown as typeof fetch,
+        timeoutMs: 100,
+        getToken: () => new Promise<string>((_, reject) => setTimeout(() => reject(new Error("late session loss")), 120)),
+      }).readHistory();
+      await vi.advanceTimersByTimeAsync(120);
+      const result = await pending;
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The reconstructed execution-history read timed out.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a transport rejection landing after the budget is the honest timeout, not HTTP 0", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = createExecutionHistoryRead({
+        fetchImpl: (() => new Promise((_resolve, reject) => setTimeout(() => reject(new Error("late transport loss")), 120))) as unknown as typeof fetch,
+        timeoutMs: 100,
+      }).readHistory();
+      await vi.advanceTimersByTimeAsync(120);
+      const result = await pending;
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The reconstructed execution-history read timed out.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("in-budget rejections keep their existing classifications (503 unavailable / 401 forbidden / HTTP 0)", async () => {
+    const unavailable = await createExecutionHistoryRead({ fetchImpl: vi.fn() as unknown as typeof fetch, timeoutMs: 2000, getToken: () => Promise.reject(new AuthenticationUnavailableError("idp down")) }).readHistory();
+    expect(unavailable.status).toBe("unavailable");
+    expect(unavailable.message).toBe("Authentication is temporarily unavailable.");
+    const forbidden = await createExecutionHistoryRead({ fetchImpl: vi.fn() as unknown as typeof fetch, timeoutMs: 2000, getToken: () => Promise.reject(new Error("no session")) }).readHistory();
+    expect(forbidden.status).toBe("forbidden");
+    expect(forbidden.message).toBe("Authentication is required for the reconstructed execution-history read.");
+    const transport = await createExecutionHistoryRead({ fetchImpl: (() => Promise.reject(new Error("network down"))) as unknown as typeof fetch, timeoutMs: 2000 }).readHistory();
+    expect(transport.status).toBe("unavailable");
+    expect(transport.message).toBe("The reconstructed execution-history read returned HTTP 0.");
+  });
+
+  it("every timeout outcome has aborted the transport (signal.aborted true); an in-budget read has not", async () => {
+    let captured: AbortSignal | null | undefined;
+    const fetchImpl = ((_url: string, init?: RequestInit) => {
+      captured = init?.signal ?? null;
+      return new Promise<Response>((resolve) => setTimeout(() => resolve(jsonResponse(200, listEnvelope()) as unknown as Response), 80));
+    }) as unknown as typeof fetch;
+    const result = await createExecutionHistoryRead({ fetchImpl, timeoutMs: 40 }).readHistory();
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toBe("The reconstructed execution-history read timed out.");
+    expect(captured?.aborted).toBe(true);
+    let capturedFast: AbortSignal | null | undefined;
+    const fetchFast = ((_url: string, init?: RequestInit) => {
+      capturedFast = init?.signal ?? null;
+      return Promise.resolve(jsonResponse(200, listEnvelope()) as unknown as Response);
+    }) as unknown as typeof fetch;
+    const fast = await createExecutionHistoryRead({ fetchImpl: fetchFast, timeoutMs: 2000 }).readHistory();
+    expect(fast.status).toBe("ready");
+    expect(capturedFast?.aborted).toBe(false);
+  });
+});
+
+describe("UT-CONSOLE-381-114: round-2 probe gaps (window modes, error rows, envelope pairing)", () => {
+  it("correlation mode rejects a present since bound alone (the left disjunct of the bound gate)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ applied: false, until: undefined }) })));
+    const result = await makeRead(fetchImpl).readHistory({ correlationId: "rr-1" });
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("rejects a PARTIAL error row carrying a phase without a trajectory (the phase guard isolated from the completeness guard)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      executions: [historyRow({ completeness: "partial", phase: "Failed", phase_history: undefined, error: { code: "contradictory-events", detail: "chain" } })],
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("rejects a complete detail envelope carrying a partial row WITH a contradictory-events error", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({ completeness: "partial", phase: undefined, phase_history: undefined, error: { code: "contradictory-events", detail: "chain" } }),
+    })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("binds a row to a supplied empty clusterId filter (a supplied filter always binds)", async () => {
+    // clusterId="" is forwarded supplied-but-empty (the caller's choice,
+    // SI-10; the server rejects it with 400). Even if a page comes back,
+    // no served row can match an empty identity filter — the wire mapping
+    // drops empty recorded cluster ids (absent-by-design), so the binding
+    // fails closed instead of silently skipping the filter.
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ cluster_id: "" })] })));
+    const result = await makeRead(fetchImpl).readHistory({ clusterId: "" });
+    expect(result.status).toBe("unavailable");
+    const offScope = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()))).readHistory({ clusterId: "" });
+    expect(offScope.status).toBe("unavailable");
+  });
+});
+
+describe("UT-CONSOLE-381-115: request-side bound gates and empty-message passthrough", () => {
+  it("rejects a requested limit outside the ratified 1..200 range at the gate (mirroring the echo check)", async () => {
+    const fetchImpl = vi.fn();
+    for (const limit of [0, 201, 2.5]) {
+      const result = await makeRead(fetchImpl).readHistory({ limit });
+      expect(result.status).toBe("unavailable");
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("rejects a clusterId filter beyond the pinned 253-char bound at the gate", async () => {
+    const fetchImpl = vi.fn();
+    const result = await makeRead(fetchImpl).readHistory({ clusterId: "c".repeat(254) });
+    expect(result.status).toBe("unavailable");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("carries the server's confirmed-empty message with the honest empty state", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "empty", executions: [], message: "No audit events in the window." })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("empty");
+    expect(result.message).toBe("No audit events in the window.");
   });
 });
