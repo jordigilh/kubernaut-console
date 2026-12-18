@@ -163,6 +163,12 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
             // Escalate dispatch for the card's own RR and never a newer
             // investigation's.
             selectionPending={selectionPendingForThisCard}
+            // 4973276697 (both card shapes): this options-less card is its
+            // OWN WorkflowCards instance — without forwarding the reset
+            // token, the owner's refusal bump never reached it and a
+            // refused Dismiss/Escalate left THIS card latched as
+            // "Executed" until a presenter remount.
+            resetToken={workflowResetToken}
           />
         )}
 

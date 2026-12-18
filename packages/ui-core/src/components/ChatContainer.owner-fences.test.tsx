@@ -112,7 +112,7 @@ function approvalDetailPayload(reviewToken?: string) {
  * payload omits rr_id entirely, so the card's identity must be resolved and
  * retained by the owner when the decision associates with its turn.
  */
-function decisionArtifact(rrId: string | undefined, taskId: string) {
+function decisionArtifact(rrId: string | undefined, taskId: string, options: Array<Record<string, unknown>> | undefined = undefined) {
   return {
     kind: "artifact-update",
     taskId,
@@ -137,7 +137,7 @@ function decisionArtifact(rrId: string | undefined, taskId: string) {
             completion_tokens: 25,
             total_tokens: 125,
           },
-          options: [
+          options: options ?? [
             {
               workflow_id: "git-revert-v2",
               name: "git-revert-v2",
@@ -973,6 +973,88 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       emitTurnRr?.();
       await Promise.resolve();
     });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "No action needed" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(completeCalls).toHaveLength(1));
+    expect(completeCalls[0][0]).toEqual({ rr_id: "rr-fences-1", reason: "Dismissed by operator: no action needed" });
+  });
+
+  // 4973276697 ("both card shapes"): SELECTION-009 pins the workflow-card
+  // shape. THIS cell pins the options-less escape-hatch card — its own
+  // WorkflowCards instance, which does not forward the reset token until
+  // the AgentBubble fix — against the same unbind → refuse → same-turn
+  // bind → actionable sequence. The rrId-less decision carries NO
+  // workflow options (no_matching_workflows), so only the hatches render.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-010: a refused Dismiss on the options-less card releases its latch — the same turn's RR binding then makes it actionable", async () => {
+    const completeCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_complete_no_action") {
+        completeCalls.push(rest);
+        return Promise.resolve({ result: {} });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    let emitTurnRr: (() => void) | undefined;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      // rrId-less decision with NO workflow options, then the turn
+      // completes without ever reporting an RR — the card stays unbound
+      // until the held-back rr_update below binds it. (The completed-then-
+      // working ordering is synthetic on purpose: useChat binds rr
+      // metadata from the turn's events regardless of task state — the
+      // same merge path SELECTION-009 exercises with the realistic
+      // order.)
+      opts.onEvent?.(decisionArtifact(undefined, "task-1", []));
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "completed", message: { role: "agent", parts: [{ kind: "text", text: "Investigation complete." }] } },
+      });
+      emitTurnRr = () => opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    const dismiss = await waitFor(() => {
+      const btn = screen.getByRole("button", { name: "No action needed" }) as HTMLButtonElement;
+      expect(btn).toBeInTheDocument();
+      return btn;
+    });
+
+    // Unbound refusal: nothing dispatches, the banner names it, and the
+    // options-less card's latch is released (no remount).
+    await act(async () => {
+      fireEvent.click(dismiss);
+      await Promise.resolve();
+    });
+    expect(completeCalls).toHaveLength(0);
+    await waitFor(() => expect(screen.getByText(/not bound to a remediation request/i)).toBeInTheDocument());
+    await waitFor(() => expect(dismiss).not.toBeDisabled());
+    expect(dismiss.textContent).not.toBe("Executed");
+
+    // The same turn now supplies its RR: the card binds and the hatch
+    // dispatches with the card's own RR.
+    await act(async () => {
+      emitTurnRr?.();
+      await Promise.resolve();
+    });
+    // Re-query: the bind re-rendered the transcript.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "No action needed" }));
       await Promise.resolve();
