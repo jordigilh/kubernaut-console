@@ -141,6 +141,15 @@ describe("chat-surface-state (ADR-014 Rev 1 amendment)", () => {
     expect(later.window.sessionId).toBe("s1");
   });
 
+  it("UT-CONSOLE-POPOVER-008b [R3/R7]: the route-mounted(null) emitted right after a navigate-away never displaces the auto-pop-out", () => {
+    const sessions = { s1: session({ streaming: true }) };
+    const popped = step(initialPopoverWindow, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx(sessions));
+    expect(popped.window.sessionId).toBe("s1");
+    const afterLeave = step(popped.window, { type: "route-mounted", sessionId: null }, ctx(sessions, null));
+    expect(afterLeave.window.sessionId).toBe("s1"); // leaving to a non-investigation screen keeps the window
+    expect(afterLeave.announcement).toBeNull();
+  });
+
   it("UT-CONSOLE-POPOVER-009 [R7]: mounting the OCCUPYING session's own route re-attaches it (Open panel semantics) and focuses the panel composer (R5/R8)", () => {
     const sessions = { s1: session({ streaming: true }) };
     const popped = step(initialPopoverWindow, { type: "manual-pop-out", sessionId: "s1" }, ctx(sessions)).window;
@@ -150,6 +159,13 @@ describe("chat-surface-state (ADR-014 Rev 1 amendment)", () => {
     // Re-attach is not a dismissal: a later navigate-away pops again.
     const later = step(attached.window, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx(sessions));
     expect(later.window.sessionId).toBe("s1");
+  });
+
+  it("UT-CONSOLE-POPOVER-009b [R5]: Open panel with no occupying session is a no-op (no announcement, no focus)", () => {
+    const result = step(initialPopoverWindow, { type: "open-panel", sessionId: "s1" }, ctx({ s1: session({ streaming: true }) }));
+    expect(result.window).toEqual(initialPopoverWindow);
+    expect(result.announcement).toBeNull();
+    expect(result.focus).toBe("none");
   });
 
   it("UT-CONSOLE-POPOVER-010 [R10]: live-count projections — the nav count counts non-terminal sessions; 'N more live' excludes the occupant", () => {

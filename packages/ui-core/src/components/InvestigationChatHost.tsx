@@ -151,9 +151,7 @@ export function InvestigationChatHostProvider({
   const [initialPrepared, setInitialPrepared] = useState(!scope);
   const paneIdRef = useRef(0);
   // Un-present transitions mark a live session's retained content cached
-  // until a NEW live observation (D10); a LIST, not a single id (a batched
-  // double transition must never erase the first mark).
-  const pendingUnpresentMarksRef = useRef<string[]>([]);
+  // until a NEW live observation (D10).
   const [staleSinceUnpresent, setStaleSinceUnpresent] = useState<Record<string, string>>({});
   const handlesRef = useRef<Record<string, PaneOwnerHandle>>({});
   useEffect(() => { handlesRef.current = handles; }, [handles]);
@@ -195,7 +193,15 @@ export function InvestigationChatHostProvider({
   const presentedPaneId = mountedPaneId ?? popoverWindow.sessionId;
   const presentedPaneIdRef = useRef<string | null | undefined>(undefined);
 
+  // The abandonment dispatch is kept in its own ref: the owner host
+  // re-creates the closure on every report (it captures gate state), so it
+  // must always be the LATEST one — while the reported VISUAL state is
+  // deduped on its data fields so identical reports never thrash the
+  // surface. Comparing the closure identity instead would defeat the dedupe
+  // on every report (a carried defect, fixed here).
+  const abandonRef = useRef<Record<string, () => void>>({});
   const reportHandle = useCallback((paneId: string, handle: PaneOwnerHandle) => {
+    abandonRef.current[paneId] = handle.abandon;
     setHandles((prev) => {
       const current = prev[paneId];
       if (
@@ -204,10 +210,9 @@ export function InvestigationChatHostProvider({
         current.rrId === handle.rrId &&
         current.streaming === handle.streaming &&
         current.lastAgentText === handle.lastAgentText &&
-        current.restored === handle.restored &&
-        current.abandon === handle.abandon
+        current.restored === handle.restored
       ) return prev;
-      return { ...prev, [paneId]: handle };
+      return { ...prev, [paneId]: { ...handle, abandon: current?.abandon ?? handle.abandon } };
     });
   }, []);
 
@@ -463,29 +468,12 @@ export function InvestigationChatHostProvider({
     setBlockedMessage(message);
   }, [surfaceState.registry]);
 
-  // Flush the cached-until-new-content marks captured by updaters: every
-  // session that stops being presented while live keeps its retained
-  // content labeled CACHED until a NEW live observation arrives.
-  useEffect(() => {
-    if (pendingUnpresentMarksRef.current.length === 0) return;
-    const unpresented = pendingUnpresentMarksRef.current;
-    pendingUnpresentMarksRef.current = [];
-    setStaleSinceUnpresent((prev) => {
-      const next = { ...prev };
-      for (const paneId of unpresented) {
-        next[paneId] = handlesRef.current[paneId]?.lastAgentText ?? "";
-      }
-      return next;
-    });
-  }, [surfaceState.registry]);
-
   // Track presentation changes: a session that stops being presented while
   // live gets the cached-until-new-content mark (D10 provenance).
   useEffect(() => {
     const prev = presentedPaneIdRef.current;
     presentedPaneIdRef.current = presentedPaneId;
     if (prev !== undefined && prev !== null && prev !== presentedPaneId) {
-      pendingUnpresentMarksRef.current.push(prev);
       setStaleSinceUnpresent((state) => ({ ...state, [prev]: handlesRef.current[prev]?.lastAgentText ?? "" }));
     }
   }, [presentedPaneId]);
@@ -513,7 +501,11 @@ export function InvestigationChatHostProvider({
   // operation. A failed discard surfaces — never silently. Rev 1 rule 5:
   // session close happens only from the panel.
   const closeSession = useCallback((paneId: string) => {
-    handles[paneId]?.abandon();
+    // A stale/double close (the panel and a late callback both firing) is a
+    // no-op — the registry's closePane throws on an unknown pane and a
+    // crash must never take the whole surface down (AC-12 availability).
+    if (!surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId)) return;
+    abandonRef.current[paneId]?.();
     const descriptor = surfaceStateRef.current.descriptors.find((d) => d.paneId === paneId);
     if (descriptor?.history.store) {
       // Tri-state mapping: `skipped-peer` = a fresh claim from another tab
@@ -538,7 +530,8 @@ export function InvestigationChatHostProvider({
       delete next[paneId];
       return next;
     });
-  }, [handles, applyTransition]);
+    delete abandonRef.current[paneId];
+  }, [applyTransition]);
 
   // Per-session projections (parity: isolation): projected from each
   // session's OWN handle only.

@@ -160,7 +160,7 @@ export function ChatPopover({
       data-phase={session.phase ? session.phase.toLowerCase() : undefined}
       role="dialog"
       aria-labelledby={TITLE_ID}
-      style={position === null || isMobile ? undefined : { transform: `translate(${position.x}px, ${position.y}px)` }}
+      style={position === null || isMobile ? undefined : { left: `${position.x}px`, top: `${position.y}px` }}
     >
       {isMobile && <div className="kn-chat-popover-sheet-handle" onPointerDown={onSheetPointerDown} onPointerMove={onSheetPointerMove} onPointerUp={onSheetPointerUp} aria-hidden="true" />}
       <div

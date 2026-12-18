@@ -241,6 +241,10 @@ export function surfaceTransition(
     // re-attaches it (same as "Open panel →").
     case "route-mounted": {
       const id = event.sessionId;
+      // Leaving to a non-investigation screen (id null) never displaces: the
+      // auto-pop-out raised by the preceding navigate-away must survive —
+      // this event is emitted right after it by the same route-change.
+      if (id === null) return { ...NO_CHANGE, window };
       if (window.sessionId === null || id === window.sessionId) {
         // Re-attach: the window closes and the session presents at its
         // route. No dismissal record — this is not "Return to case".
