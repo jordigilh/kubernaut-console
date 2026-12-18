@@ -7,13 +7,15 @@ import type { ChatSurfacePresenterComponents } from "./chat-surface-presenter-se
  * The concrete ChatContainer wiring for the chat-surface host's presenter
  * seam. `InvestigationChatHostProvider` consumes the presenter layer ONLY
  * through `ChatSurfacePresenterComponents`; this module supplies the real
- * implementation. The typed assignment below is the drift guard: the seam's
- * mirrored `ChatOwnerHistory`/`PaneOwnerHandle` shapes must stay assignable
- * from #377's real exports, so a change on either side fails this file's
- * typecheck instead of silently diverging at the cutover.
+ * implementation. `ChatOwnerHistory`/`PaneOwnerHandle` are re-exported BY
+ * IDENTITY from ChatContainer (one declaration), so there is no structural
+ * drift to guard; the typed assignment below still pins the COMPONENT
+ * surface (`Presenter`/`OwnerHost` props), failing this file's typecheck if
+ * either side changes shape.
  *
- * Dead-but-tested until #373 mounts the host; nothing on main imports this
- * file yet.
+ * Not exported from the package barrel yet: the barrel has no consumer of
+ * the host seam until #373 lands the provider/seat/types together. Keep
+ * the import path relative until then; nothing else imports this file.
  */
 export const chatContainerPresenter: ChatSurfacePresenterComponents = {
   Presenter: ChatPresenter,

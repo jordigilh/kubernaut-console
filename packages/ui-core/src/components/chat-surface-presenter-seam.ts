@@ -11,10 +11,10 @@ import type { ComponentType, ReactNode } from "react";
  * { Presenter: ChatPresenter, OwnerHost: PaneChatOwnerHost }` — lands with
  * the post-#377 rebase as one thin file next to this one.
  *
- * The types below mirror #377's exports exactly (verified against
- * feat-358-d-presenter@36757bc); they are re-declared here ONLY to keep the
- * build path clean — the wiring file re-exports the real ones, and a drift
- * between the two fails the wiring file's typecheck at the rebase.
+ * Post-#377: `ChatOwnerHistory`/`PaneOwnerHandle` are imported and
+ * RE-EXPORTED by identity from their single declaration (ChatContainer) —
+ * the pre-#377 mirror is gone. The host still consumes them through this
+ * module; the wiring file's typed assignment pins the component surface.
  */
 
 /**

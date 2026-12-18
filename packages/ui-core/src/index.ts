@@ -71,7 +71,6 @@ export { screenHeadings, screenReadinessReasons } from "./console/screen-content
 export { FixtureInvestigations } from "./console/fixture-investigations";
 export type { FixtureInvestigationsProps } from "./console/fixture-investigations";
 // #171: production Investigations screens + live recorded-investigation reads.
-export { chatContainerPresenter } from "./components/chat-surface-chat-container-wiring";
 export { InvestigationsPage } from "./console/investigations-page";
 export type { InvestigationsPageProps, InvestigationsReadService } from "./console/investigations-page";
 export { createInvestigationsRead, createInvestigationsReadService, INVESTIGATIONS_UPSTREAM_ISSUE, INVESTIGATIONS_CASES_PATH, validCaseReference } from "./console/investigations-read";
