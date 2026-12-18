@@ -1455,6 +1455,16 @@ export interface ChatHistoryStore {
    */
   peekDiscardTargetKey(): string;
   /**
+   * R18-5 (#370): EVERY discard target regardless of closed state — the
+   * retained set PLUS the current key (the same set the discard methods and
+   * the heartbeat operate on). The single-target peek is not enough for the
+   * host's duplicate-owner restore check: a rotated pane that saved drawer
+   * B but failed to remove predecessor A keeps A as its FIRST retained key
+   * while its CURRENT key is B — the peek misses B and a second owner
+   * mounts on one drawer (mutual overwrite of the saved transcript).
+   */
+  listDiscardTargetKeys(): string[];
+  /**
    * Round 15 A2 + Round 16 R16-16: refresh this tab's claims for the
    * current drawer AND every retained drawer (heartbeat for idle-open
    * panes; a predecessor left at rest by a failed rotation stays
@@ -2220,6 +2230,12 @@ export function createChatHistoryStore(options: {
      * check), else the current key — regardless of closed state. */
     peekDiscardTargetKey(): string {
       return retainedSnapshotKeys[0] ?? keys.snapshot;
+    },
+    /** R18-5: the full multi-target view — retained keys plus the current
+     * key, exactly the set clearAndFenceCurrent/refreshOwnClaim operate on.
+     * Read-only; never mutates the retained set. */
+    listDiscardTargetKeys(): string[] {
+      return discardTargets();
     },
     /** Round 15 A2 + Round 16 R16-16 + Round 17 R17-1: heartbeat refresh of
      * this tab's claims for the current drawer AND every retained drawer
