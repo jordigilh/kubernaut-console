@@ -139,6 +139,10 @@
   function render() {
     renderPaneHeader(activeId ? panes.get(activeId) : null);
     renderStrip();
+    // Phone contract (ADR-014 §4): the ≤699px rules collapse the sheet
+    // backdrop when no pane is active — the strip + FAB stay as the entry
+    // surface. Desktop styling ignores the attribute.
+    dock.dataset.paneActive = activeId ? "true" : "false";
     if (typeof renderFab === "function") renderFab();
   }
 
@@ -227,6 +231,15 @@
   // --- Case list: open a pane ---
   for (const button of document.querySelectorAll(".open-in-dock")) {
     button.addEventListener("click", () => {
+      if (capReached()) {
+        // Mirrored into the pane footnote so the refusal is visible while
+        // the FAB composer popover is closed (review: the notice alone is
+        // invisible there).
+        capNotice.hidden = false;
+        capNotice.textContent = capRefusalText();
+        paneFootnote.textContent = capRefusalText();
+        return;
+      }
       openPane({
         case: button.dataset.case,
         rr: button.dataset.rr,
@@ -305,6 +318,13 @@
     return capBlocked || panes.size >= SESSION_CAP;
   }
 
+  // One refusal string, shared by the FAB composer notice and the case-list
+  // guard — kept in a single place so the two surfaces cannot drift.
+  function capRefusalText() {
+    return "Session limit reached: at most " + SESSION_CAP
+      + " active investigations per user. Close an investigation first — nothing was started.";
+  }
+
   function renderFab() {
     const blocked = capReached();
     fab.disabled = blocked;
@@ -317,8 +337,7 @@
     if (popoverOpen) {
       capNotice.hidden = !blocked;
       if (blocked) {
-        capNotice.textContent = "Session limit reached: at most " + SESSION_CAP
-          + " active investigations per user. Close an investigation first — nothing was started.";
+        capNotice.textContent = capRefusalText();
         fabStart.disabled = true;
       } else {
         fabStart.disabled = false;
@@ -358,7 +377,14 @@
   // --- Late event for a minimized pane: snippet-only update, pane isolation ---
   document.getElementById("late-event-fire").addEventListener("click", () => {
     const target = document.getElementById("late-event-target").value;
-    const pane = Array.from(panes.values()).find((p) => p.id === target || p.rrId === target);
+    // Repeated RR ids: prefer the pane that is NOT active, so a late event
+    // for a minimized twin is not swallowed by the active-pane rejection;
+    // an exact pane-id hit keeps the rejection path for the active pane's
+    // own id (review).
+    const all = Array.from(panes.values());
+    const pane = all.find((p) => p.id === target)
+      || all.find((p) => p.rrId === target && p.id !== activeId)
+      || all.find((p) => p.rrId === target);
     if (!pane) {
       paneFootnote.textContent = "Late event target has no docked pane — open it from the case list first.";
       return;
@@ -419,7 +445,21 @@
       '<div class="dock-modal-actions"><button type="button" data-variant="cancel">Keep transcript</button>' +
       '<button type="button" data-variant="danger">Clear transcript</button></div></div>';
     modal.addEventListener("click", (event) => {
-      if (event.target === modal || event.target.dataset.variant) hideModal();
+      if (event.target === modal || event.target.dataset.variant) {
+        // The dialog PROMISES the transcript is cleared — make the danger
+        // button actually clear it, via pane state (paneLog is re-rendered
+        // from it). Cancel and backdrop clicks keep the transcript.
+        if (event.target.dataset.variant === "danger" && activeId) {
+          const pane = panes.get(activeId);
+          pane.excerpt = "";
+          // The cleared state is fresh-empty content, never "last observed"
+          // — otherwise the D10 cached label would mark content that was
+          // never observed (fresh-eyes review).
+          pane.cached = false;
+          render();
+        }
+        hideModal();
+      }
     });
     modal.addEventListener("keydown", (event) => {
       // Stop the modal's Escape before it reaches the document handler that

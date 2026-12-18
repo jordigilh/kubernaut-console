@@ -36,7 +36,7 @@
   .rev1-popover { left: 0; right: 0; bottom: 0; width: 100%; height: auto; max-height: min(80vh, 520px); border-radius: 14px 14px 0 0; border-bottom: none; padding-bottom: env(safe-area-inset-bottom, 0); }
   .rev1-titlebar { cursor: default; } /* sheet drag is a swipe-down gesture, not free drag */
 }
-.rev1-titlebar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; cursor: grab; touch-action: none; border-bottom: 1px solid var(--edge, #D9E2EE); user-select: none; flex-wrap: nowrap; }
+.rev1-titlebar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; cursor: grab; touch-action: none; border-bottom: 1px solid var(--edge, #D9E2EE); user-select: none; flex-wrap: wrap; }
 .rev1-titlebar:active { cursor: grabbing; }
 .rev1-titlebar .rev1-phase { flex: 0 0 auto; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--info, #245DD8); background: var(--info-tint, #EAF1FF); color: var(--info, #245DD8); white-space: nowrap; }
 .rev1-titlebar .rev1-phase[data-phase="decision"] { border-color: var(--warning, #825000); background: var(--warning-tint, #FFF0CB); color: var(--warning, #825000); }
@@ -229,7 +229,7 @@
     // Draft continuity is structural: the draft follows the active composer
     // on BOTH transitions (review: the draft must never be lost on pop-out
     // or re-attach).
-    if (on) { composer.value = panelComposer.value; updatesSinceDetach = 0; }
+    if (on) { composer.value = panelComposer.value; updatesSinceDetach = 0; newCount.textContent = ""; newCount.hidden = true; }
     else { panelComposer.value = composer.value; }
     popover.hidden = !on;
     conversation.hidden = on;   // single presenter: panel thread hidden while detached
@@ -253,6 +253,20 @@
     // A window left collapsed must re-open expanded, or the composer is
     // display:none and the focus call fails (review).
     expandWindow();
+    // Normalize saved drag coordinates against the CURRENT viewport — the
+    // resize re-clamp only runs while detached, so a viewport change while
+    // attached leaves stale inline coordinates here (review). On mobile the
+    // sheet's left:0 must win (inline left overrides it); on desktop
+    // re-clamp so a shrunken viewport does not strand the window.
+    // clampHome() writes "auto" — right-anchored, leave it alone.
+    if (!desktop()) {
+      popover.style.left = ""; popover.style.top = "";
+      popover.style.right = ""; popover.style.bottom = "";
+    } else if ((popover.style.left && popover.style.left !== "auto")
+      || (popover.style.top && popover.style.top !== "auto")) {
+      popover.style.left = Math.max(0, Math.min(popover.offsetLeft, window.innerWidth - popover.offsetWidth)) + "px";
+      popover.style.top = Math.max(0, Math.min(popover.offsetTop, window.innerHeight - popover.offsetHeight)) + "px";
+    }
     composer.focus();
   }
   document.getElementById("rev1-popout").addEventListener("click", popOut);

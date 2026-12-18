@@ -217,7 +217,12 @@
   font-style: italic;
 }
 
-/* Phase pill (same semantic vocabulary as the status key). */
+/* Phase pill (same semantic vocabulary as the status key).
+ * [hidden] guard: the display declaration in the .phase-pill rule below
+ * would otherwise override the browser's hidden presentation when
+ * renderPaneHeader(null) hides the pill — same pattern as
+ * .dock-fab-popover[hidden] below. */
+.phase-pill[hidden] { display: none; }
 .phase-pill {
   display: inline-block;
   font-size: 0.68rem;
@@ -338,11 +343,15 @@
 
 /* Narrow screens (ADR-014 §4 phone contract): the rail spans the full
  * width as a bottom sheet and the ACTIVE conversation is the chat
- * surface — the page beneath never splits. Minimized bubbles sit above
- * it, scroll-capped; the desktop-only resize handle hides. */
+ * surface — the page beneath never splits. With NO active pane the sheet
+ * backdrop collapses (transparent, pane hidden) so the page's case
+ * buttons stay reachable; the minimized strip + FAB remain as the entry
+ * surface. The desktop-only resize handle hides. */
 @media (max-width: 699px) {
-  .dock-overlay { width: 100%; border-left: none; border-top: 1px solid var(--ds-primary); }
-  .dock-pane { flex: 1 1 auto; min-height: 40vh; }
+  .dock-overlay { top: auto; height: auto; max-height: 62vh; width: 100%; border-left: none; border-top: 1px solid var(--ds-primary); }
+  .dock-overlay[data-pane-active="false"] { background: transparent; border-top: none; box-shadow: none; }
+  .dock-overlay[data-pane-active="false"] .dock-pane { display: none; }
+  .dock-pane { flex: 1 1 auto; min-height: 0; }
   .dock-resize { display: none; }
   .dock-strip { max-height: 18vh; }
 }
