@@ -1,26 +1,30 @@
 /* eslint-disable react-refresh/only-export-components -- #238: this module is the conversation-surface SEAM (context + types + predicates + boundary + the one extracted component); the mixed exports are the module's contract, not a fast-refresh violation. */
-// #238: the conversation-surface seam between the host-mounted chat
-// (KubernautChat's owner) and the investigations.workspace presentation.
-// The owner (one McpClient, one stream, one draft) stays mounted
-// at host level; only the ChatPresenter is route-scoped and may move
-// between the /chat slot and the workspace conversation region
-// (chat-parity-inventory.md F7). This module is the contract that makes
-// that move honest and fail-closed:
+// #238 + #358 (ADR-014): the conversation-surface seam between the
+// host-mounted chat and the console. TARGET state (after the #373 cutover):
+// the dock is the console's single conversation surface — the phase/D9
+// surfaces below remain the host-slot contract, but NO presenter moves
+// between a /chat slot and the workspace region anymore; the retired
+// single-chat page takes that route with it, and the workspace opens a
+// fresh DOCK pane instead (chat-parity-inventory F7, superseded).
 //
-// - ChatSurfaceContext exposes the chat's lifecycle phase, its
-//   presenter (only while the chat itself is ready — the workspace
-//   conversation must never present through an unverified chat, D9),
-//   the phase surfaces (extracted verbatim from KubernautChat so the
-//   slot and every consumer render the same D9 DOM), and the live
-//   conversation identity the presentation gate consumes.
+// CURRENT state (until the cutover lands): the ready host (KubernautChat)
+// still supplies ChatSurfaceValue.Presenter, and a verified workspace with
+// a matching conversation still mounts that presenter inline
+// (console/investigations-page.tsx). The dock-only contract below is the
+// target; this module keeps every surface honest and fail-closed on the
+// way there:
+//
+// - ChatSurfaceContext exposes the chat's lifecycle phase and the phase
+//   surfaces (extracted verbatim from KubernautChat so the slot and every
+//   consumer render the same D9 DOM). In the TARGET state it exposes NO
+//   presenter (#358 / fresh-eyes round 5: the dock owns the single
+//   presenter); until then a Presenter field on the value is supplied by
+//   the legacy host and consumed by the legacy workspace mount — the
+//   workspace's open-in-dock affordance never consults it.
 // - QualifiedConversationBinding is the host-owned gate contract
 //   (#168/#184): the console never fabricates qualification — a host
 //   that has not qualified its per-case scope source supplies nothing,
 //   and the workspace keeps its #236 honest not-live-ready note.
-// - The two predicates are deliberately asymmetric (loop-3 review): the
-//   slot cannot see the workspace read outcome, so it consumes the
-//   read-free superset and can only suppress more than the workspace —
-//   anomalous states fail toward ZERO presenters, never two.
 
 import { Component, createContext, useContext, useMemo, type ReactNode } from "react";
 import { ChatPresenter, useChatConversationSnapshot } from "./ChatContainer";
@@ -225,6 +229,20 @@ export function matchesLiveConversation(bindingRrId: string, conversation: ChatC
   return lineage.every((rrId) => rrId === bindingRrId);
 }
 
+// ---------------------------------------------------------------------------
+// Legacy seam exports (split PR #358-D compatibility shim).
+//
+// #358 (ADR-014) TARGET state: the dock owns the single presenter and the
+// workspace opens a fresh DOCK pane, retiring the retired single-chat
+// page's presenter-swap predicates and the bridge. CURRENT state (until
+// the cutover sub-issue #373 lands): main's KubernautChat still supplies
+// and consumes these through index.ts — the investigations workspace
+// mounts the presenter inline for a verified conversation with a matching
+// binding. They are carried VERBATIM from the pre-#358 seam so main keeps
+// compiling and behaving identically (dead-but-tested); they retire with
+// the cutover, and nothing new may consume them.
+// ---------------------------------------------------------------------------
+
 /**
  * The full mount condition for the workspace conversation region.
  * Consumed by WorkspaceView ONLY — mounting the presenter is the
@@ -268,7 +286,7 @@ export function slotSuppressesPresenter(input: {
 }
 
 // ---------------------------------------------------------------------------
-// Boundary and bridge
+// Boundary
 // ---------------------------------------------------------------------------
 
 interface ChatOwnerBoundaryProps {
@@ -290,6 +308,14 @@ interface ChatOwnerBoundaryProps {
  * cannot loop) plus a degraded surface: the slot shows the error
  * surface instead of a presenter with a dead owner, and the console
  * screens re-mount fresh and fail closed through their normal reads.
+ * Round 15 A3 (review 6374708954): in the TARGET state presenter
+ * crashes are contained ONE LEVEL LOWER — each dock pane wraps its
+ * presenter in PanePresenterBoundary inside the owner provider, so this
+ * boundary is the backstop for PROVIDER-layer crashes only; a single
+ * pane's presenter failure no longer replaces the whole dock. CURRENT
+ * state (pre-cutover): the legacy host mounts a single presenter under
+ * this boundary, so it still backstops presenter crashes too until the
+ * dock layer lands.
  */
 export class ChatOwnerBoundary extends Component<ChatOwnerBoundaryProps, { failed: boolean }> {
   state = { failed: false };
@@ -335,6 +361,10 @@ export class ChatOwnerBoundary extends Component<ChatOwnerBoundaryProps, { faile
  * is memoized on [phase, rrId, empty] with stable Presenter/Surface
  * refs, so owner re-renders (draft keystrokes) never re-render surface
  * consumers (the repo's identity-stability discipline).
+ *
+ * Legacy seam export (split PR #358-D compatibility shim — see the
+ * legacy block above): retires with the KubernautChat owner layer
+ * (split sub-issue #372); nothing new may consume it.
  */
 export function ChatOwnerSurfaceBridge({ base, children }: { base: ChatSurfaceValue; children: ReactNode }) {
   const ownerConversation = useChatConversationSnapshot();

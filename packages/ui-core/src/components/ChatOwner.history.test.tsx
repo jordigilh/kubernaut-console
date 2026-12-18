@@ -40,15 +40,7 @@ interface SeedInput {
 }
 
 async function seedSnapshot(scope: ChatHistoryScope, input: SeedInput = {}) {
-  // Store-driven signature (ADR-014 §2): the drawer key includes the
-  // conversation id — but the /chat caller wiring lands with the #371/#373
-  // layers, so this branch's app still derives with NO conversation id
-  // (the synthetic single drawer). The seed must match the app's runtime
-  // key derivation, so it passes the same missing argument; the
-  // ts-expect-error documents the boundary and self-cleans when the
-  // presenter/cutover layers pass the real id.
-  // @ts-expect-error — deliberate until #371/#373 wire the conversation id
-  const derived = await deriveChatHistoryKeys(scope);
+  const derived = await deriveChatHistoryKeys(scope, input.conversationId ?? CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
   const { snapshot } = derived;
   localStorage.setItem(snapshot, JSON.stringify({
@@ -100,8 +92,8 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft with zero netw
   expect(callMcpTool).not.toHaveBeenCalled();
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
-  // ADR-014 §2 (round 15 A1, review 6374708954): drawers live under the v2
-  // drawer prefix — invisible to the merge-base console's v1 sweep predicate.
+  // Round 15 A1 (review 6374708954): the drawer lives under the v2 drawer
+  // prefix — invisible to the merge-base console's v1 sweep predicate.
   expect(keys.snapshot.startsWith("kubernaut-console-history-v2:")).toBe(true);
 });
 
@@ -164,6 +156,41 @@ it("IT-CONSOLE-167-004: the draft is persisted debounced and flushed on pagehide
   }
 });
 
+// Round 16 R16-9 (CodeRabbit re-review): a successful New conversation on
+// a RESTORED pane resets the restored marker — the empty conversation is
+// not reported as restored, and the restored notices disappear while the
+// live-RR guard (restored rrIds) stays inert until re-observed.
+// CodeRabbit 4962342091 (round-1, vs 36757bc): the fixture seeds a
+// NONEMPTY draft so the probe cannot pass vacuously — with no draft, the
+// empty transcript hides the draft-restored notice even if the marker
+// stays set. The draft SURVIVES the clear (pinned by
+// IT-CONSOLE-170-004); the marker reset is proven by asserting the kept
+// draft renders WITHOUT the restored notice.
+it("IT-CONSOLE-167-016: New conversation on a restored pane clears the restored marker", async () => {
+  const keys = await seedSnapshot(SCOPE_A, { draft: "kept draft before clear" });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+  expect(screen.getAllByText(/Restored from this browser/i).length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear history" }));
+  await waitFor(() => expect(localStorage.getItem(keys.snapshot)).toBeNull());
+
+  // The fresh conversation is NOT restored: no restored notice, no
+  // read-only gating (the restored banner is gone). The unsent draft
+  // survives the clear (IT-CONSOLE-170-004) — and renders WITHOUT the
+  // "Draft restored" marker: if the marker stayed set, this notice would
+  // show next to the kept draft.
+  await waitFor(() => expect(screen.queryAllByText(/Restored from this browser/i)).toHaveLength(0));
+  expect(screen.queryByText(/live connection was interrupted/i)).not.toBeInTheDocument();
+  // The kept draft proves the notices are absent because the MARKER reset,
+  // not because there is nothing to annotate.
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("kept draft before clear");
+  // The live-RR guard keeps a restored rrId inert: no operational controls
+  // render for it (no Cancel) until a live observation.
+  expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
+});
+
 // ASVS V3.3: session termination deletes the snapshot; the tombstone fences
 // the pagehide flush from re-persisting it mid-sign-out.
 it("IT-CONSOLE-167-005: new conversation drops the snapshot; sign-out sweeps and tombstones", async () => {
@@ -208,8 +235,7 @@ it("IT-CONSOLE-167-006: StrictMode double-mount hydrates once and keeps saving",
 
 // FedRAMP CM-6/SI-10; ASVS V5.1: tampered decision-critical content never renders.
 it("IT-CONSOLE-167-007: tampered snapshots fail closed and render nothing", async () => {
-  // @ts-expect-error — matches the app's 1-arg derivation until #371/#373
-  const derived = await deriveChatHistoryKeys(SCOPE_A);
+  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
   const { snapshot: snapshotKey } = derived;
   localStorage.setItem(snapshotKey, JSON.stringify({
@@ -221,8 +247,13 @@ it("IT-CONSOLE-167-007: tampered snapshots fail closed and render nothing", asyn
   await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByText("tampered")).not.toBeInTheDocument();
-  // Rejected, deleted, and (minimization) not replaced by an empty snapshot.
-  expect(localStorage.getItem(snapshotKey)).toBeNull();
+  // Round 15 M5 (review 6374708954): a snapshot load() would reject now
+  // fails DISCOVERY's loadable-shape check, so no store ever binds it — the
+  // drawer renders nothing and is left at rest until TTL (deletion stays
+  // load-scoped: only a BOUND drawer is rejected-and-deleted). Not replaced
+  // by an empty snapshot either.
+  const remaining = JSON.parse(String(localStorage.getItem(snapshotKey))) as { messages: unknown[] };
+  expect(remaining.messages).toEqual([{ id: "evil", role: "agent", text: "tampered", timestamp: "not-a-number" }]);
 });
 
 // D7 handler guards: operational commands are refused while restored, even
@@ -252,8 +283,7 @@ it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and st
 
 // ASVS V5.1: tampered decision-critical content is rejected at restore.
 it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {
-  // @ts-expect-error — matches the app's 1-arg derivation until #371/#373
-  const derived = await deriveChatHistoryKeys(SCOPE_A);
+  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable");
   localStorage.setItem(derived.snapshot, JSON.stringify({
     version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
@@ -264,7 +294,12 @@ it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionabl
   await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByText("looks fine")).not.toBeInTheDocument();
-  expect(localStorage.getItem(derived.snapshot)).toBeNull();
+  // Round 16 R16-15: the decision-field rejection runs at DISCOVERY now —
+  // no store ever binds this drawer, so it renders nothing and stays at
+  // rest until TTL (deletion is load-scoped: only a BOUND drawer is
+  // rejected-and-deleted). Never rendered, never actionable either way.
+  const remaining = JSON.parse(String(localStorage.getItem(derived.snapshot))) as { messages: { id: string }[] };
+  expect(remaining.messages).toEqual([{ id: "evil", role: "agent", text: "looks fine", timestamp: 1, approvalRequest: expect.any(Object) }]);
 });
 
 // Round-2 review finding: owners without history (page-memory, degraded

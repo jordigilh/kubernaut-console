@@ -18,6 +18,10 @@ interface Props {
    * a terminal RR that executed nothing must still be dismissible.
    */
   selectBlocked?: boolean;
+  /** CodeRabbit #360 round 10 (r4949584032): a selection for THIS rr is
+   * in flight — disables Execute WITHOUT latching the executed state
+   * (pending is not a completed action; a stale result must free the card). */
+  selectionPending?: boolean;
   /** Bumped by the parent after a failed selection so the card re-enables its action buttons. */
   resetToken?: number;
 }
@@ -30,7 +34,7 @@ function targetsAreDifferent(d: TargetDivergence): boolean {
   return s.kind !== t.kind || s.name !== t.name || (s.namespace ?? "") !== (t.namespace ?? "");
 }
 
-export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recoverySignal, alignmentVerdict, targetDivergence, actionTaken = false, selectBlocked = false, resetToken }: Props) {
+export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recoverySignal, alignmentVerdict, targetDivergence, actionTaken = false, selectBlocked = false, selectionPending = false, resetToken }: Props) {
   const recommended = options.find((o) => o.recommended);
   const ruledOut = options.filter((o) => !o.recommended);
   const showDivergence = targetDivergence && targetsAreDifferent(targetDivergence);
@@ -51,15 +55,15 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   // callback against the stale `false` ref before the cancellation lands —
   // useLayoutEffect commits the ref update and the countdown cancellation
   // synchronously, before the browser regains control.
-  const selectBlockedRef = useRef(selectBlocked);
+  const selectBlockedRef = useRef(selectBlocked || selectionPending);
   useLayoutEffect(() => {
-    selectBlockedRef.current = selectBlocked;
-    if (selectBlocked) {
+    selectBlockedRef.current = selectBlocked || selectionPending;
+    if (selectBlocked || selectionPending) {
       setCountdown(null);
       setRuledOutCountdown(null);
       setConfirmingId(null);
     }
-  }, [selectBlocked]);
+  }, [selectBlocked, selectionPending]);
 
   // A failed selection must not leave the card permanently latched: the
   // parent bumps resetToken when kubernaut_select_workflow returns an error
@@ -76,6 +80,21 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   useEffect(() => {
     if (actionTaken) setExecuted(true);
   }, [actionTaken]);
+
+  // CodeRabbit #360 round 10 (r4949584032): when a PENDING selection for
+  // this card clears WITHOUT a completed action (stale result, fenced
+  // response, failed dispatch), release the countdown's local `executed`
+  // latch — the operator can retry. Never touches cards whose action
+  // completed (actionTaken stays the completed-action signal).
+  const prevPendingRef = useRef(selectionPending);
+  useEffect(() => {
+    const wasPending = prevPendingRef.current;
+    prevPendingRef.current = selectionPending;
+    if (wasPending && !selectionPending && !actionTaken) {
+      setExecuted(false);
+      setCountdown(null);
+    }
+  }, [selectionPending, actionTaken]);
 
   useEffect(() => {
     if (countdown === null || countdown <= 0) return;
@@ -256,7 +275,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                   type="button"
                   className="kn-btn kn-btn--primary kn-btn--block"
                   onClick={handleExecute}
-                  disabled={executed || selectBlocked}
+                  disabled={executed || selectBlocked || selectionPending}
                   aria-label={executed ? "Workflow executed" : `Execute ${recommended.name}`}
                 >
                   {executed ? "Executed" : "Execute"}
@@ -338,7 +357,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                   <p>Are you sure you want to proceed?</p>
                   <div className="kn-row--actions">
                     {ruledOutCountdown === null ? (
-                      <button type="button" className="kn-btn kn-btn--warning kn-btn--block" onClick={handleConfirmRuledOut} disabled={executed || selectBlocked} aria-label="Proceed anyway">
+                      <button type="button" className="kn-btn kn-btn--warning kn-btn--block" onClick={handleConfirmRuledOut} disabled={executed || selectBlocked || selectionPending} aria-label="Proceed anyway">
                         Proceed anyway
                       </button>
                     ) : (
@@ -378,7 +397,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               type="button"
               className={`kn-btn kn-btn--block ${highlightDismiss ? "kn-btn--primary" : "kn-btn--secondary"}`}
               onClick={() => { setExecuted(true); onDismiss(); }}
-              disabled={executed || countdown !== null || ruledOutCountdown !== null}
+              disabled={executed || countdown !== null || ruledOutCountdown !== null || selectionPending}
               aria-label="No action needed"
             >
               No action needed
@@ -389,7 +408,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               type="button"
               className={`kn-btn kn-btn--block ${highlightEscalate ? "kn-btn--danger" : "kn-btn--secondary"}`}
               onClick={() => setEscalating(true)}
-              disabled={executed || countdown !== null || ruledOutCountdown !== null}
+              disabled={executed || countdown !== null || ruledOutCountdown !== null || selectionPending}
               aria-label="Escalate to team"
             >
               Escalate to team
@@ -406,7 +425,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
             value={escalateReason}
             onChange={(e) => setEscalateReason(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && escalateReason.trim()) {
+              if (e.key === "Enter" && escalateReason.trim() && !selectionPending) {
                 onEscalate?.(escalateReason.trim());
                 setEscalating(false);
                 setEscalateReason("");
@@ -424,14 +443,14 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
             type="button"
             className="kn-btn kn-btn--danger"
             onClick={() => {
-              if (escalateReason.trim()) {
+              if (escalateReason.trim() && !selectionPending) {
                 onEscalate?.(escalateReason.trim());
                 setEscalating(false);
                 setEscalateReason("");
                 setExecuted(true);
               }
             }}
-            disabled={!escalateReason.trim()}
+            disabled={!escalateReason.trim() || selectionPending}
             aria-label="Submit escalation"
           >
             Send

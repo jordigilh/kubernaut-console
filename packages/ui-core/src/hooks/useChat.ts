@@ -10,7 +10,7 @@ import {
   type ChatStorage,
 } from "../lib/session-state";
 import { CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-session";
-import type { ChatHistoryStore, RestoredChatHistory } from "../lib/chat-history-store";
+import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, type RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
@@ -293,6 +293,204 @@ export interface ChatHistoryIntegration {
   restored: RestoredChatHistory | null;
   /** Supplies the owner layer's current draft at save time. */
   getDraft(): string;
+  /**
+   * #358 (ADR-014 §2): the verified scope, so "New conversation" can derive
+   * the successor conversation's drawer keys and retarget the store.
+   * Absent for page-memory owners.
+   */
+  scope?: ChatHistoryScope;
+  /**
+   * CodeRabbit #360 round 3 (fresh-eyes gap 1A on r4936551292): invoked when
+   * a drawer rotation CANNOT install the successor's keys (digest failure /
+   * non-secure context) — persistence is now off, and the owner must surface
+   * the same degradation it shows for a storage denial, never silently.
+   */
+  onDegraded?: () => void;
+  /**
+   * Round 15 A2 (review 6374708954): a destructive op was skipped because
+   * a fresh PEER claim holds the drawer — the local action proceeded; this
+   * surfaces the peer-kept notice (distinct from onDegraded: no storage
+   * problem exists).
+   */
+  onPeerKept?: () => void;
+  /**
+   * Round 15 A2 fresh-eyes: a later SUCCESSFUL discard clears the peer-kept
+   * notice — the banner must not outlive the drawer it described.
+   */
+  onPeerKeptReset?: () => void;
+}
+
+/**
+ * CodeRabbit #360 round 3: the shared drawer-rekey for every path that
+ * rotates the conversation id (clearHistory AND the terminal-status
+ * resetContext). Guarded by the REKEY epoch (round 5, r4938944059): a newer
+ * rotation rejects this completion — this is deliberately a SEPARATE epoch
+ * from the stream/stale-operation generation, so an automatic terminal
+ * reset never invalidates the retiring stream. Digest failure closes the
+ * store (CodeRabbit finding: never keep writing the successor's
+ * conversation id through the predecessor's key) — the operator's draft
+ * stays in memory; the failure is surfaced through history.onDegraded
+ * (fresh-eyes gap 1A), never silently.
+ *
+ * Round 9 (r4948673737) — mode-aware transcript preservation. The store's
+ * writes are SUSPENDED for the whole rekey window (suspendForRekey), so no
+ * path — the hook's persist effect, the owner's debounced draft flush, or
+ * the pagehide flush — can land the successor's id through the
+ * predecessor's key. AUTOMATIC rotations (terminal reset) preserve the
+ * last valid snapshot: the predecessor is captured before retarget and
+ * RESTORED if the successor save fails, and a derivation failure leaves it
+ * untouched — reload recovers the pre-terminal transcript. EXPLICIT
+ * "New conversation" keeps the discard intent (its predecessor was already
+ * cleared by clearHistory) and still re-saves the retained draft.
+ */
+function rekeyStoreAfterRotation(
+  history: ChatHistoryIntegration,
+  nextConversationId: string,
+  rekeyEpochRef: { current: number },
+  /** Latest transcript/phase read at the ASYNC retarget completion — the
+   * re-save must persist the state the hook holds when the successor keys
+   * arrive, never a stale closure from the rotation call site. */
+  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined } },
+  /** Round 9: automatic (terminal-status rotation) preserves the last
+   * transcript; explicit (New conversation) discards it. */
+  mode: "explicit" | "automatic",
+  /** Round 16 R16-12 (CodeRabbit re-review): the synchronous clear already
+   * SKIPPED the predecessor drawer (fresh peer claim or unreadable
+   * claims) — the rekey must not evaluate the lease again: the explicit
+   * retarget keeps the predecessor and the derivation-failure handlers
+   * skip their clear retry. One action = at most one lease evaluation. */
+  options?: { predecessorKept?: boolean },
+): void {
+  const store = history.store!;
+  const rotationEpoch = rekeyEpochRef.current;
+  // Suspend writes for the whole window (round 9): nothing may land the
+  // successor's id through the predecessor's key while the rekey is
+  // pending. Resume is UNCONDITIONAL on every completion exit below (the
+  // epoch check's early return included — a superseded resume is a no-op
+  // against a newer epoch's suspension) so a reopened store (StrictMode
+  // replay) can never inherit a stuck suspension.
+  // Round 18 (#377 review): AUTOMATIC rotations keep persistence alive for
+  // the whole window — predecessor-bound writes (predecessor key + bound id)
+  // survive a pagehide mid-rekey and the completion migrates them; EXPLICIT
+  // clears keep the hard suspension (a write there would recreate a drawer
+  // the operator discarded, under the wrong lineage).
+  store.suspendForRekey(rotationEpoch, mode === "automatic" ? { allowPredecessorWrites: true } : undefined);
+  void deriveChatHistoryKeys(history.scope!, nextConversationId).then((keys) => {
+    if (rekeyEpochRef.current !== rotationEpoch) {
+      store.resumeFromRekey(rotationEpoch); // no-op if a newer rotation suspended
+      return; // a newer rotation won
+    }
+    // (No inner try: every store method catches internally; a residual
+    // throw propagates to the outer .catch, which resumes the suspension.)
+    if (keys) {
+        if (!store.isClosed()) {
+          // Round 18 (#377 review): the M-6 markers live on the CURRENT
+          // drawer; capture them before the retarget so the successor save
+          // carries them forward (predecessor removal otherwise drops them).
+          const carriedMarkers = mode === "automatic" ? store.readAbandonmentCancelledRrIds() : [];
+          // Round 9/10/12 (r4949149947, r4949885668): capture the
+          // predecessor's KEY — read-independent (a denied raw read must
+          // not drop A from the failure bookkeeping). AUTOMATIC rotations
+          // retarget with keepPredecessor and remove A only AFTER the
+          // successor save succeeds — a storage permitting removals but
+          // rejecting writes can never lose the transcript, and a failed
+          // save still marks the REAL key as retained.
+          const predecessor = mode === "automatic" ? store.peekCurrentSnapshotKey() : null;
+          // Round 16 R16-12: a skipped predecessor is NOT touched again —
+          // keepPredecessor for explicit retargets too.
+          store.retargetKeys(keys, nextConversationId, mode === "automatic" || options?.predecessorKept ? { keepPredecessor: true } : undefined);
+          store.resumeFromRekey(rotationEpoch);
+          // CodeRabbit #360 round 3 (draft residual): the retained draft and
+          // transcript were last saved under the PREDECESSOR's key —
+          // re-persist under the successor's key NOW. Waiting for the next
+          // change-triggered save would leave the draft unsaved
+          // indefinitely (a retained-but-unchanged draft fires no effect).
+          // Same SC-28 minimization as the persist effect: an empty
+          // conversation with no draft is not persisted.
+          const messages = persistState.messagesRef.current;
+          const draft = history.getDraft();
+          if (messages.length > 0 || draft !== "") {
+            const saved = store.save({
+              conversationId: nextConversationId,
+              messages,
+              draft,
+              phase: persistState.phaseRef.current,
+              // Round 18: carry the M-6 markers across the rotation.
+              ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
+            });
+            if (!saved && mode === "automatic" && predecessor) {
+              // Round 10: A was never removed (keepPredecessor) — the last
+              // valid transcript is still at rest. Track it as the RETAINED
+              // drawer so an explicit discard (pane close / New
+              // conversation) can fence and remove it even on the closed
+              // store (r4949584084). Then surface the degradation.
+              store.markRetainedSnapshot(predecessor);
+              store.close();
+              history.onDegraded?.();
+            } else if (saved && predecessor) {
+              // Round 10: the deferred deletion — only now is A safe to
+              // remove (the successor's save is durable).
+              store.removeCapturedSnapshot(predecessor);
+            }
+          }
+          // (Empty-conversation case: no successor save — per the
+          // directive, A is NOT removed; the TTL sweep covers the stale
+          // key, and reload recovering the pre-terminal transcript is the
+          // honest recoverability.)
+        } else {
+          store.resumeFromRekey(rotationEpoch);
+        }
+      } else {
+        store.resumeFromRekey(rotationEpoch);
+        // Digest unavailable (non-secure context / failure): stop writing
+        // through the predecessor's key entirely — and never silently
+        // (fresh-eyes gap 1A): the owner surfaces the same degradation
+        // notice as the storage-denied path via onDegraded.
+        // Round 9: AUTOMATIC rotations leave the predecessor UNTOUCHED —
+        // the suspension guaranteed no artifact landed, and the last valid
+        // snapshot must stay recoverable. EXPLICIT clears keep the gap-1B
+        // clear (the discard intent; clearHistory already removed the
+        // drawer, so this only sweeps any residue).
+        // Note (1C): once closed, recordAbandonmentCancelled also refuses,
+        // so the M-6 marker for a live RR is not persisted on this path —
+        // the honest bound when persistence is off; the server stays the
+        // source of truth for cancellation state.
+        if (mode === "explicit" && !store.isClosed() && !options?.predecessorKept) {
+          // Round 15 A2: a peer-kept skip routes the peer notice; an
+          // unreadable-claims skip falls through to the degradation below.
+          // Round 16 R16-12: skipped already by the synchronous clear — no
+          // second lease evaluation here.
+          const discard = store.clearConversationSnapshot();
+          if (discard === "skipped-peer") history.onPeerKept?.();
+        }
+        if (mode === "automatic" && !store.isClosed()) {
+          // Round 10 (r4949584084): the CURRENT key IS the retained drawer
+          // (no retarget happened on the derivation-failure path) — mark it
+          // so an explicit discard can fence and remove it on the closed
+          // store.
+          // Round 11 (r4949800749): retain the KEY without reading the raw —
+          // a denied read must not degrade the retained key to "".
+          store.retainCurrentSnapshot();
+        }
+        store.close();
+        history.onDegraded?.();
+      }
+  }).catch(() => {
+    store.resumeFromRekey(rotationEpoch);
+    if (rekeyEpochRef.current !== rotationEpoch) return;
+    // Same mode-scoped failure contract as the null-derivation branch.
+    if (mode === "explicit" && !store.isClosed() && !options?.predecessorKept) {
+      const discard = store.clearConversationSnapshot();
+      if (discard === "skipped-peer") history.onPeerKept?.();
+    }
+    if (mode === "automatic" && !store.isClosed()) {
+      // Round 11 (r4949800749): retain the KEY without reading the raw —
+          // a denied read must not degrade the retained key to "".
+          store.retainCurrentSnapshot();
+    }
+    store.close();
+    history.onDegraded?.();
+  });
 }
 
 export function useChatWithSession(session: PageChatSession, history?: ChatHistoryIntegration) {
@@ -349,6 +547,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const terminalReceivedRef = useRef(false);
   const pendingContextRef = useRef<string[]>(loadPendingContext(storage));
   const conversationGenerationRef = useRef(0);
+  // CodeRabbit #360 round 6 (r4939633150): the STREAM epoch — see
+  // sendMessage for the increment and the fence rationale.
+  const streamEpochRef = useRef(0);
+  // CodeRabbit #360 round 5 (r4938944059): the REKEY epoch — bumped by every
+  // drawer rotation (explicit clearHistory AND the terminal-status
+  // resetContext) but used ONLY by rekeyStoreAfterRotation to reject stale
+  // derivation completions. Deliberately SEPARATE from
+  // conversationGenerationRef (the stream/stale-operation fence): an
+  // automatic terminal reset must rotate the drawer without invalidating the
+  // retiring stream, whose response tail and completion still settle
+  // streaming state. Explicit clears bump BOTH (they retire streams too).
+  const rekeyEpochRef = useRef(0);
   const getConversationGeneration = useCallback(() => conversationGenerationRef.current, []);
   const isConversationCurrent = useCallback(
     (generation: number) => conversationGenerationRef.current === generation,
@@ -356,6 +566,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   );
   const [investigationStartTime, setInvestigationStartTime] = useState<number | undefined>(undefined);
   const [currentPhase, setCurrentPhase] = useState<ChatMessage["phase"]>(() => restored?.phase ?? loadPersistedPhase(storage));
+  // CodeRabbit #360 round 3 (draft residual): latest transcript/phase for
+  // the ASYNC rotation re-save (rekeyStoreAfterRotation) — read at the
+  // retarget completion, not captured in the rotation callback's closure.
+  // Written from an effect (react-hooks/refs forbids render-time writes);
+  // the rekey's derivation always resolves after the rotation's render.
+  const messagesRef = useRef(messages);
+  const phaseRef = useRef(currentPhase);
+  useEffect(() => {
+    messagesRef.current = messages;
+    phaseRef.current = currentPhase;
+  });
 
   // D10: rrIds observed on the live stream after restore. Restored rrIds
   // start absent; only live events (or a new send's events) make an rrId
@@ -395,7 +616,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const resetContext = useCallback(() => {
     contextIdRef.current = session.rotateContext();
     if (!contextIdRef.current) setError(FRESH_CONTEXT_ERROR);
-  }, [session]);
+    // CodeRabbit #360 round 3 (terminal-status alignment): rotateContext is
+    // the OTHER path that changes the conversation id. The retained
+    // transcript survives, but the drawer must follow the identity — the
+    // same rekey as clearHistory (shared helper below) so the saved
+    // conversation id and its drawer key always agree. Round 5
+    // (r4938944059): this is an AUTOMATIC rotation — it advances ONLY the
+    // rekey epoch, never the conversation generation, so the retiring
+    // stream's response tail and completion still settle streaming state;
+    // only stale rekey completions are rejected.
+    rekeyEpochRef.current += 1;
+    if (history?.scope && history.store && contextIdRef.current) {
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "automatic");
+    }
+  }, [session, history]);
 
   const addPendingContext = useCallback((text: string) => {
     pendingContextRef.current = [...pendingContextRef.current, text];
@@ -464,6 +698,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const request = buildStreamRequest(effectiveText, contextIdRef.current);
     const controller = new AbortController();
     abortRef.current = controller;
+    // CodeRabbit #360 round 6 (r4939633150): the stream epoch — bumped on
+    // EVERY send. Investigation-scoped responses that were pending across
+    // a rotation are fenced to their rrId (round 6), but a newer
+    // investigation's stream starts BEFORE its rr is live-observed; the
+    // epoch closes that window by fencing the response to the exact
+    // stream it was dispatched against (cancelStream is unrecoverable —
+    // it aborts whatever stream is current).
+    streamEpochRef.current += 1;
 
     const updateAgent = (updates: Partial<ChatMessage>) => {
       if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
@@ -1148,6 +1390,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // rotateContext()) is therefore mandatory: an explicit reset cannot be
   // silently reattached to the prior user session.
   const clearHistory = useCallback(() => {
+    // An EXPLICIT clear retires streams (the conversationGeneration fence
+    // the terminal reset deliberately does not touch — round 5). The
+    // REKEY epoch is NOT bumped here: round 10 (r4949584068) — a FAILED
+    // clear (denied removal / no fresh context) must not supersede an
+    // in-flight rekey, which would otherwise resume writes on the
+    // predecessor with the new context id. The rekey epoch advances only
+    // when the clear COMMITS a new context (below), so a successful
+    // second clear still supersedes the first.
     conversationGenerationRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
@@ -1163,11 +1413,53 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // #167: "New conversation" abandons the persisted snapshot too. A
     // failed deletion must not report a successful reset — the snapshot
     // would resurrect on reload.
-    if (history && history.store.clearConversationSnapshot() === false) return false;
+    // Round 15 A2 (review 6374708954): the discard outcome carries the
+    // message: `skipped-peer` — a fresh peer claim kept the drawer; the
+    // LOCAL reset proceeds (fresh transcript and context) with the
+    // peer-kept notice. `skipped-unreadable` — claims could not be read;
+    // the reset proceeds with the storage-degradation notice (no peer is
+    // known to exist). Only `failed` aborts. A successful `removed` clears
+    // any stale peer-kept notice (fresh-eyes: the banner must not outlive
+    // the drawer it described).
+    const discard = history?.store.clearConversationSnapshot();
+    if (discard === "failed") {
+      // Review round-2 finding 3: a denied snapshot removal must surface,
+      // not vanish — the local transcript is already wiped but the drawer
+      // stays at rest (it would restore on reload), so the operator is
+      // told to retry. (The fresh-context allocation failure below keeps
+      // its own distinct message.)
+      setError("Unable to clear conversation history from this browser. Retry clearing history.");
+      return false;
+    }
+    if (discard === "skipped-peer") {
+      history.onPeerKept?.();
+    } else if (discard === "skipped-unreadable") {
+      history.onDegraded?.();
+    } else if (discard === "removed") {
+      history.onPeerKeptReset?.();
+    }
     contextIdRef.current = session.clearConversation();
     if (!contextIdRef.current) {
       setError(FRESH_CONTEXT_ERROR);
       return false;
+    }
+    // Round 10 (r4949584068): the clear has COMMITTED a new context — NOW
+    // the rekey epoch advances, superseding any in-flight derivation.
+    rekeyEpochRef.current += 1;
+    // #358 (ADR-014 §2) + CodeRabbit #360 finding 6: the rotated
+    // conversation must not keep writing the predecessor's drawer —
+    // re-key the store to the NEW conversation id (retargetKeys, which
+    // also clears any race-window artifact from the predecessor drawer).
+    // Shared with the terminal-status resetContext path; both bump and pass
+    // the REKEY epoch (round 5) — rejected when a newer rotation intervened;
+    // digest failure closes the store (no predecessor writes). Skipped for
+    // page-memory owners (no scope).
+    if (history?.scope && history.store) {
+      // Round 16 R16-12: a skipped discard (peer-kept or unreadable) means
+      // the predecessor drawer stays — the rekey must not evaluate its
+      // lease again (no retarget removal, no failure-path clear retry).
+      const predecessorKept = discard === "skipped-peer" || discard === "skipped-unreadable";
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "explicit", { predecessorKept });
     }
     return true;
   }, [session, history, storage]);
@@ -1192,6 +1484,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     isConversationCurrent,
     /** #167: the current backend conversation/context id (snapshot carrier). */
     getConversationId: () => contextIdRef.current,
+    /** CodeRabbit #360 round 6 (r4939633150): the stream epoch — bumped per
+     * send; investigation-scoped responses fence to it (see sendMessage). */
+    getStreamEpoch: () => streamEpochRef.current,
     /** D10: increments whenever a new rrId becomes live-observed. */
     liveRrIdVersion,
     /** D10: true only for rrIds observed on the live stream (or a new send). */

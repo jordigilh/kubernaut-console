@@ -58,7 +58,9 @@ describe("Chat presentation authentication control", () => {
     await screen.findByRole("link", { name: /sign out as/i });
     // Give the sign-out sweep something to remove: without a matching
     // history key the mode-"all" sweep would not touch storage and the
-    // denial path would not be exercised.
+    // denial path would not be exercised. Round 15 A1: the v1 literal is a
+    // LEGACY namespace entry (pre-upgrade leftover) — the sweep still
+    // enumerates the legacy prefix per ADR-014's migration boundary.
     localStorage.setItem("kubernaut-console-history-v1:fixture/unused", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [] }));
     // The test setup replaces window.localStorage with a MemoryStorage
     // instance, so the spy must target that object, not Storage.prototype.
