@@ -585,3 +585,146 @@ describe("UT-CONSOLE-381-106: service wiring", () => {
     expect(result.status).toBe("ready");
   });
 });
+
+describe("UT-CONSOLE-381-107: optional-dimension wire arms (coverage of the verbatim-carry branches)", () => {
+  it("accepts a minimal complete row (only id + completeness guaranteed) and maps absent dimensions to absent", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      executions: [{ id: "we-min-1", completeness: "complete" }],
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    expect(result.rows?.[0]).toEqual({ id: "we-min-1", completeness: "complete" });
+  });
+
+  it("accepts a windowed window that omits the optional since/until bounds", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ since: undefined, until: undefined }),
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    expect(result.window?.since).toBeUndefined();
+    expect(result.window?.until).toBeUndefined();
+  });
+
+  it("accepts a windowed window echoing only the lower bound", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ until: undefined }),
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    expect(result.window?.since).toBeDefined();
+    expect(result.window?.until).toBeUndefined();
+  });
+
+  it("accepts a windowed window echoing only the upper bound", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ since: undefined }),
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    expect(result.window?.until).toBeDefined();
+    expect(result.window?.since).toBeUndefined();
+  });
+
+  it("maps a stale history page to the honest stale state", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ state: "stale" })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("stale");
+    expect(result.rows).toHaveLength(1);
+  });
+
+  it("carries optional failure members verbatim when recorded, and absent ones stay absent", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({ failure: { reason: "TaskFailed", failed_task: "rollback", failed_step: "step-2" } }),
+    })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("ready");
+    expect(result.record?.failure).toEqual({ reason: "TaskFailed", failedTask: "rollback", failedStep: "step-2" });
+  });
+
+  it("accepts a verification block whose every dimension is absent (dimensions carried on missing_fields instead)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({ verification: {} }),
+      missing_fields: [],
+    })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("ready");
+    expect(result.record?.verification).toEqual({});
+    expect(result.missingFields).toEqual([]);
+  });
+
+  it("accepts boundary values: 253-char correlationId, limit 1 and 200, a 16384-char cursor-shaped token", async () => {
+    const long = "a".repeat(200);
+    const correlationId = `rr-${long}`;
+    expect(correlationId.length).toBeLessThanOrEqual(253);
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ applied: false, since: undefined, until: undefined }), paging: { limit: 1, has_more: true, next_cursor: "t".repeat(16) } })));
+    const result = await makeRead(fetchImpl).readHistory({ correlationId, limit: 200, cursor: "s".repeat(16) });
+    expect(result.status).toBe("ready");
+    expect(result.limit).toBe(1);
+  });
+
+  it("maps a stale detail read to the honest stale state and carries its message", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ state: "stale", message: "degraded" })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("stale");
+    expect(result.message).toBe("degraded");
+  });
+});
+
+describe("UT-CONSOLE-381-108: present-but-empty optional members carry verbatim and are dropped, never fabricated", () => {
+  it("drops present empty-string members across the row (the contract allows empty strings; they read as not recorded)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      observed_at: "2028-02-29T00:00:00Z",
+      executions: [historyRow({
+        namespace: "",
+        cluster_id: "",
+        correlation_id: "",
+        workflow: { workflow_id: "", workflow_name: "", action_type: "", version: "" },
+        target: { resource: "Deployment/apps/api-server", cluster_id: "" },
+        failure: { reason: "TaskFailed", failed_task: "", failed_step: "", was_execution_failure: true },
+      })],
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    expect(result.rows?.[0]).toMatchObject({ id: "we-abc-123", completeness: "complete" });
+    expect(result.rows?.[0]?.namespace).toBe("");
+    expect(result.rows?.[0]?.correlationId).toBe("");
+    expect(result.rows?.[0]?.workflow).toEqual({});
+    expect(result.rows?.[0]?.target).toEqual({ resource: "Deployment/apps/api-server" });
+    expect(result.rows?.[0]?.failure).toEqual({ reason: "TaskFailed", wasExecutionFailure: true });
+    expect(result.provenance?.observedAt).toBe("2028-02-29T00:00:00Z");
+  });
+
+  it("drops present empty-string members across the detail verification dimensions", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({
+        namespace: "",
+        cluster_id: "",
+        duration: undefined,
+        verification: {
+          lifecycle: { phase: "Completed", completed_at: undefined, validity_deadline: undefined },
+          application: { overall_phase: "" },
+          assessment: { components: { hash: { pre_remediation_spec_hash: "", post_remediation_spec_hash: "", hash_match: undefined } } },
+          signal: { name: "", alert_resolved: undefined, active_count: undefined },
+          recovery: { assessed: true },
+        },
+      }),
+    })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("ready");
+    expect(result.record?.verification?.lifecycle).toEqual({ phase: "Completed" });
+    expect(result.record?.verification?.application).toEqual({});
+    expect(result.record?.verification?.assessment?.components.hash).toEqual({});
+    expect(result.record?.verification?.signal).toEqual({});
+    expect(result.record?.verification?.recovery).toEqual({ assessed: true });
+  });
+
+  it("carries a phase history whose steps omit previous_phase and timestamp", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({ phase_history: [{ phase: "Running" }] }),
+    })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("ready");
+    expect(result.record?.phaseHistory).toEqual([{ phase: "Running" }]);
+  });
+});

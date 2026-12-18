@@ -268,3 +268,198 @@ describe("UT-CONSOLE-381-202: history detail screen wiring", () => {
     expect(document.querySelector('[data-not-live="true"]')).not.toBeNull();
   });
 });
+
+describe("UT-CONSOLE-381-203: absent-dimension rendering and honest-state arms", () => {
+  it("renders the window line's not-echoed bounds arms", async () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ window: { tier1Window: "24h", tier2Window: "2160h", effectiveWindow: "2160h", applied: true, eventsTruncated: false, identityLoss: false } })) })} />);
+    expect(await screen.findByText(/applied \(bounds not echoed by the server\)/)).toBeVisible();
+  });
+
+  it("renders the window line's lower-bound-only arm", async () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ window: { tier1Window: "24h", tier2Window: "2160h", effectiveWindow: "2160h", applied: true, eventsTruncated: false, identityLoss: false, until: observedAt } })) })} />);
+    expect(await screen.findByText(/lower bound not echoed by the server/)).toBeVisible();
+  });
+
+  it("names absent row dimensions instead of blanks (namespace, workflow, target, phase, correlation)", async () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [{ id: "we-bare-1", completeness: "complete" as const }] })) })} />);
+    await screen.findByText("Loaded reconstructed executions: 1");
+    expect(screen.getByText("namespace not recorded")).toBeVisible();
+    expect(screen.getAllByText("Not recorded").length).toBeGreaterThan(0);
+    expect(screen.getByText("Not reconstructed")).toBeVisible();
+  });
+
+  it("renders the confirmed-empty correlation-mode wording when no window was applied", async () => {
+    render(<ExecutionsPage route={{ screenId: "workflows.executions", params: {}, query: { historyCorrelationId: "rr-none-99" } }} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ status: "empty", rows: [], hasMore: false, window: { tier1Window: "24h", tier2Window: "2160h", effectiveWindow: "2160h", applied: false, eventsTruncated: false, identityLoss: false } })) })} />);
+    expect(await screen.findByText(/No reconstructed executions exist for this correlation id/)).toBeVisible();
+  });
+
+  it("a forbidden continuation clears the loaded rows (AC-6) and a failed continuation keeps them with its message", async () => {
+    const readHistory = vi.fn()
+      .mockResolvedValueOnce(readyHistoryList({ hasMore: true, nextCursor: "tok-1" }))
+      .mockResolvedValue({ status: "forbidden", message: "revoked mid-session" });
+    const first = render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory })} />);
+    fireEvent.click(await screen.findByText("Load more reconstructed executions"));
+    await screen.findByText("Reconstructed history read: Access denied");
+    expect(screen.queryByText("Loaded reconstructed executions: 1")).toBeNull();
+    first.unmount();
+    // A failed continuation keeps rows and names the failure.
+    const second = vi.fn()
+      .mockResolvedValueOnce(readyHistoryList({ hasMore: true, nextCursor: "tok-1" }))
+      .mockResolvedValueOnce({ status: "unavailable", message: "continuation failed" })
+      .mockResolvedValue({ status: "unavailable", message: "continuation failed" });
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: second })} />);
+    fireEvent.click(await screen.findByText("Load more reconstructed executions"));
+    expect(await screen.findByText("continuation failed")).toBeVisible();
+    expect(screen.getByText("Loaded reconstructed executions: 1")).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-381-204: history detail absent-dimension and state arms", () => {
+  const bareDetail: ExecutionHistoryDetailRead = {
+    status: "ready",
+    record: { id: "we-abc-123", completeness: "complete" },
+    provenance: { source: "workflow-execution-history", observedAt },
+  };
+
+  it("names absent detail dimensions instead of blanks and renders the no-verification note", async () => {
+    render(<ExecutionHistoryDetailPage route={{ screenId: "executions.history", params: { executionId: "we-abc-123" }, query: {} }} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(bareDetail) })} />);
+    expect(await screen.findByText("Reconstructed execution")).toBeVisible();
+    expect(screen.getByText("Namespace: Not recorded")).toBeVisible();
+    expect(screen.getByText("Target: not reconstructed.")).toBeVisible();
+    expect(screen.getByText("Reconstructed phase: Not reconstructed")).toBeVisible();
+    expect(screen.getByText(/No reconstructed verification dimensions were carried by this row/)).toBeVisible();
+    // Back link without a list scope goes to the plain executions screen.
+    expect(screen.getByText("Back to reconstructed history").getAttribute("href")).toBe("/executions");
+  });
+
+  it("renders the stale state with its message and the was_execution_failure unknown arm", async () => {
+    render(<ExecutionHistoryDetailPage route={{ screenId: "executions.history", params: { executionId: "we-abc-123" }, query: {} }} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue({ ...readyHistoryDetail({ status: "stale", message: "degraded" }), record: { ...makeHistoryRow("we-abc-123"), failure: { reason: "TaskFailed" } } }) })} />);
+    expect(await screen.findByText(/Reconstructed execution read: Stale/)).toBeVisible();
+    expect(screen.getByText("degraded")).toBeVisible();
+    expect(screen.getByText("Whether the workflow ran before failing was not recorded.")).toBeVisible();
+  });
+
+  it("renders the signal-without-alert-pair arm and the empty-components arm", async () => {
+    render(<ExecutionHistoryDetailPage route={{ screenId: "executions.history", params: { executionId: "we-abc-123" }, query: {} }} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(readyHistoryDetail({ record: {
+      ...makeHistoryRow("we-abc-123"),
+      verification: { assessment: { components: {} }, signal: { name: "alert-1", alertResolved: false } },
+    } })) })} />);
+    expect(await screen.findByText(/no alert-assessed pair recorded; recorded signal name: alert-1/)).toBeVisible();
+    expect(screen.getByText("No component pairs were recorded.")).toBeVisible();
+  });
+
+  it("a cross-tab signout latches the detail screen denied; a revalidate clears it", async () => {
+    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService()} />);
+    await screen.findByText("Reconstructed execution");
+    notifyAuthLifecycleChanged("signout-started");
+    await act(async () => { await Promise.resolve(); });
+    await waitFor(() => {
+      expect(screen.getByText(/Reconstructed execution read: Access denied/)).toBeVisible();
+    });
+    // The reference stays (it is the request, not data); the reconstruction data is withheld.
+    expect(screen.queryByText(/Reconstructed at /)).toBeNull();
+    notifyAuthLifecycleChanged();
+    await act(async () => { await Promise.resolve(); });
+    await waitFor(() => {
+      expect(screen.getByText("Execution ID: we-abc-123")).toBeVisible();
+    });
+  });
+
+  it("renders the phase trajectory with timestamps and the hash-evidence line", async () => {
+    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService()} />);
+    expect(await screen.findByText(/Phase trajectory \(event order\): Pending; Pending → Completed/)).toBeVisible();
+    expect(screen.getByText(/Reconstructed hash evidence: aaa → bbb \(hash match: true\)/)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-381-205: kitchen-sink dimension coverage (every optional arm rendered at least once)", () => {
+  const fullRecord: NonNullable<ExecutionHistoryDetailRead["record"]> = {
+    id: "we-abc-123",
+    namespace: "kubernaut-system",
+    clusterId: "cluster-a",
+    correlationId: "rr-1",
+    workflow: { workflowId: "wf-hash-1", workflowName: "crashloop-rollback-v1", actionType: "RollbackDeployment", version: "1.0.0" },
+    target: { resource: "Deployment/apps/api-server", clusterId: "" },
+    phase: "Failed",
+    phaseHistory: [{ phase: "Running", previousPhase: "Pending", timestamp: observedAt }],
+    createdAt: observedAt,
+    startedAt: observedAt,
+    completedAt: observedAt,
+    duration: "5m0s",
+    failure: { reason: "TaskFailed", failedTask: "rollback", failedStep: "step-2", wasExecutionFailure: false },
+    error: { code: "contradictory-events", detail: "chain detail X" },
+    verification: {
+      lifecycle: { phase: "Completed", assessmentReason: "Full", completedAt: observedAt, validityDeadline: observedAt },
+      application: { overallPhase: "Completed", outcome: "Remediated" },
+      assessment: { assessmentReason: "Full", components: {
+        health: { assessed: true, score: 1 },
+        alert: { assessed: true, score: 0.8 },
+        metrics: { assessed: false },
+        hash: { preRemediationSpecHash: "aaa", postRemediationSpecHash: "bbb", hashMatch: false },
+      } },
+      signal: { assessed: true, score: 1, name: "alert-1", alertResolved: true, activeCount: 2 },
+      recovery: { assessed: true, score: 1 },
+    },
+    missingFields: ["current_spec_hash: requires live assessment"],
+    completeness: "partial" as const,
+  };
+
+  it("renders a fully populated reconstruction with the partial qualification, every section and the error", async () => {
+    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue({ status: "partial", message: "degraded", record: fullRecord, missingFields: ["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"], provenance: { source: "workflow-execution-history", observedAt } }) })} />);
+    expect(await screen.findByText(/Reconstructed execution read: Partial/)).toBeVisible();
+    expect(screen.getByText("degraded")).toBeVisible();
+    // The empty-string cluster id reads as the local hub (the contract's meaning).
+    expect(screen.getByText("Target: Deployment/apps/api-server · Local hub cluster")).toBeVisible();
+    expect(screen.getByText(/Running \(at 2026-12-14T12:00:00Z\)/)).toBeVisible();
+    expect(screen.getByText("Pre-execution failure (the workflow did not run).")).toBeVisible();
+    expect(screen.getByText(/detail \(verbatim\): chain detail X/)).toBeVisible();
+    expect(screen.getByText("Validity deadline: 2026-12-14T12:00:00Z")).toBeVisible();
+    expect(screen.getByText(/hash match: false/)).toBeVisible();
+    expect(screen.getByText(/Signal \(alert resolution\): 1 \(assessed\)/)).toBeVisible();
+    expect(screen.getByText("Recovery (health): 1 (assessed)")).toBeVisible();
+    expect(screen.getByText("Missing dimensions (verbatim markers): current_spec_hash: requires live assessment")).toBeVisible();
+    expect(screen.getByText(/Envelope missing fields: effectiveness/)).toBeVisible();
+  });
+
+  it("renders a bare reconstructed verification with every dimension present but empty (hash markers, no pairs)", async () => {
+    const bare = (components: Record<string, unknown>) => render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(readyHistoryDetail({ record: {
+      ...makeHistoryRow("we-abc-123"),
+      verification: { lifecycle: {}, application: {}, assessment: { components }, signal: { activeCount: 2 } },
+    } })) })} />);
+    // Empty hash members render the not-recorded markers (never fabricated).
+    bare({ hash: {} });
+    expect(await screen.findByText(/Reconstructed hash evidence: pre-hash not recorded → post-hash not recorded/)).toBeVisible();
+    expect(screen.getByText(/Signal \(alert resolution\): no alert-assessed pair recorded; active count: 2\./)).toBeVisible();
+    // An assessment with no recorded pairs at all names that honestly.
+    bare({});
+    expect(await screen.findByText("No component pairs were recorded.")).toBeVisible();
+  });
+
+  it("renders a fully populated history list row (workflow members, scoped cluster) and the Clear filter arm", async () => {
+    const navigate = vi.fn();
+    render(<ExecutionsPage route={listRoute} navigate={navigate} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({
+      rows: [{ ...fullRecord, completeness: "complete" as const, error: undefined, failure: { reason: "OOMKilled", wasExecutionFailure: true } }],
+    })) })} />);
+    await screen.findByText("Loaded reconstructed executions: 1");
+    expect(screen.getAllByText("wf-hash-1 · RollbackDeployment · v1.0.0").length).toBeGreaterThan(0);
+    // Filter typing + Clear exercises the form's second button arm.
+    const input = screen.getAllByLabelText(/Filter by remediation correlation id/)[0];
+    fireEvent.change(input, { target: { value: "rr-1" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(navigate).toHaveBeenCalledWith("/executions?historyCorrelationId=rr-1");
+  });
+
+  it("renders the loading state while the history read is pending (no rows, no provenance)", () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn(() => new Promise(() => {})) })} />);
+    expect(screen.getByText("Reconstructed history read: Loading")).toBeVisible();
+    expect(screen.queryByText(/Reconstructed at /)).toBeNull();
+    expect(screen.queryByText("Loaded reconstructed executions")).toBeNull();
+  });
+
+  it("renders a windowed list without bounds echoed and the more-may-exist note without a continuation token", async () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ hasMore: true, window: { tier1Window: "24h", tier2Window: "2160h", effectiveWindow: "2160h", applied: true, eventsTruncated: false, identityLoss: false } })) })} />);
+    expect(await screen.findByText(/applied \(bounds not echoed by the server\)/)).toBeVisible();
+    expect(screen.getByText(/More rows may exist within the served window/)).toBeVisible();
+    expect(screen.queryByText("Load more reconstructed executions")).toBeNull();
+  });
+});

@@ -1,32 +1,86 @@
 {
   "scope": "Build-artifact screen-style hook contract for the console bundle; enforced by scripts/check-console-screen-styles.py against packages/standalone/dist (issue #357). Hooks are live mount class names that must appear both in source and, once a screen's CSS lands, as selector tokens in the built stylesheet. Per-hook accounting: a token is shipped only when EVERY hook has rules; hook lists are self-declared, so wholesale hook replacement (swapping a zero-CSS screen's hooks for shipped ones) is only as visible as the manifest diff itself -- review manifest changes in this file like code.",
   "hooks": {
-    "overview": ["kn-overview"],
-    "approvals.inbox": ["kn-approval-console", "kn-approval-panel"],
-    "approvals.review": ["kn-approval-panel"],
-    "investigations.list": ["kn-investigations-live"],
-    "investigations.case": ["kn-inv-case"],
-    "investigations.workspace": ["kn-inv-workspace-view"],
-    "workflows.catalog": ["kn-workflows-page"],
-    "workflows.detail": ["kn-workflows-page"],
-    "workflows.executions": ["kn-executions-live"],
-    "executions.detail": ["kn-executions-live"],
-    "outcomes.verification": ["kn-exec-verification"],
-    "resources.list": ["kn-console-resources"],
-    "resources.detail": ["kn-console-resources"],
-    "clusters.list": ["kn-scope-visual"],
-    "clusters.detail": ["kn-scope-visual"],
-    "governance.policies": ["kn-console-policies-hub"],
-    "policies.context": ["kn-console-policy-context"],
-    "policies.scope": ["kn-console-policy-scope"],
-    "governance.audit": ["kn-audit-query"],
-    "audit.event": ["kn-audit-query"],
-    "administration": ["kn-console-administration"],
-    "settings.console": ["kn-console-settings"],
-    "settings.access": ["kn-console-settings"],
-    "chat": ["kn-chat"]
+    "overview": [
+      "kn-overview"
+    ],
+    "approvals.inbox": [
+      "kn-approval-console",
+      "kn-approval-panel"
+    ],
+    "approvals.review": [
+      "kn-approval-panel"
+    ],
+    "investigations.list": [
+      "kn-investigations-live"
+    ],
+    "investigations.case": [
+      "kn-inv-case"
+    ],
+    "investigations.workspace": [
+      "kn-inv-workspace-view"
+    ],
+    "workflows.catalog": [
+      "kn-workflows-page"
+    ],
+    "workflows.detail": [
+      "kn-workflows-page"
+    ],
+    "workflows.executions": [
+      "kn-executions-live"
+    ],
+    "executions.detail": [
+      "kn-executions-live"
+    ],
+    "outcomes.verification": [
+      "kn-exec-verification"
+    ],
+    "executions.history": [
+      "kn-history-detail"
+    ],
+    "resources.list": [
+      "kn-console-resources"
+    ],
+    "resources.detail": [
+      "kn-console-resources"
+    ],
+    "clusters.list": [
+      "kn-scope-visual"
+    ],
+    "clusters.detail": [
+      "kn-scope-visual"
+    ],
+    "governance.policies": [
+      "kn-console-policies-hub"
+    ],
+    "policies.context": [
+      "kn-console-policy-context"
+    ],
+    "policies.scope": [
+      "kn-console-policy-scope"
+    ],
+    "governance.audit": [
+      "kn-audit-query"
+    ],
+    "audit.event": [
+      "kn-audit-query"
+    ],
+    "administration": [
+      "kn-console-administration"
+    ],
+    "settings.console": [
+      "kn-console-settings"
+    ],
+    "settings.access": [
+      "kn-console-settings"
+    ],
+    "chat": [
+      "kn-chat"
+    ]
   },
-  "shared": ["kn-console-screen"],
+  "shared": [
+    "kn-console-screen"
+  ],
   "pending": {
     "investigations.list": 354,
     "investigations.workspace": 354,
@@ -45,7 +99,8 @@
     "administration": 354,
     "settings.console": 354,
     "settings.access": 354,
-    "kn-console-screen": 354
+    "kn-console-screen": 354,
+    "executions.history": 381
   },
   "unbundled": {
     "console/fixture-governance-visual.css": 355,
