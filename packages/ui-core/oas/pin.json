@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "773b4c9579d29c33e03fa3576bce09447732951f",
-  "branch": "main (merge of PR #2829 — OAS tightening with the 7 accepted console#315 review findings — on top of PR #2826)",
-  "upstream": "kubernaut PRs #2826 + #2829 merged 2026-12-12; single vendoring covering the ratified D1-D3 contract and the tightened schemas (AuditLifecycleCursor bare-decimal tokens, has_more-requires-next_cursor, exactly-one-engine, required workflow record on the detail 200, hub-omit wording, JsonRpc additionalProperties, 429 header optional)",
-  "fetched": "2026-12-12",
-  "spec_sha256": "e304150181b07d13aebe110b25d3498fcba3d1fc737f5dfe8cc777cdca5e5252",
+  "commit": "0086417375052d098cbadc967bf7924bb30adaeb",
+  "branch": "main (merge of PR #2837 — WFE status reconstruction from the ADR-034 stream + audit-sourced execution-history read, kubernaut #2833 — on top of the #2826/#2829 pin)",
+  "upstream": "kubernaut PR #2837 merged 2026-12-14; additive-only delta vs the previous pin (773b4c9): two new sibling routes — GET /api/v1/console/execution-history (listConsoleWorkflowExecutionHistory) and GET /api/v1/console/execution-history/{executionID} (getConsoleWorkflowExecutionHistory) — plus 16 ConsoleExecutionHistory* schemas (3354 -> 4135 lines). History envelopes use source const workflow-execution-history and carry no freshness block; authorized by the distinct kubernaut_list/get_workflow_execution_history capability SARs.",
+  "fetched": "2026-12-17",
+  "spec_sha256": "5a20f6e0f65c3d53e1655972eacb289163152d08fa56e482b10a949953118f57",
   "openapi-typescript": "7.13.0"
 }
