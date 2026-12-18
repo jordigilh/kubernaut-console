@@ -150,6 +150,9 @@ export function InvestigationChatHostProvider({
   // Storage degradation is a PERSISTENT honest notice, not a toast.
   const [degradedNotice, setDegradedNotice] = useState<string | null>(null);
   const [initialPrepared, setInitialPrepared] = useState(!scope);
+  // F1 (round 2): a sign-out fences the ENTIRE surface — the attached panel
+  // included, not just the window. Stays fenced for the provider lifetime.
+  const [surfaceFenced, setSurfaceFenced] = useState(false);
   const paneIdRef = useRef(0);
   // Un-present transitions mark a live session's retained content cached
   // until a NEW live observation (D10).
@@ -190,11 +193,15 @@ export function InvestigationChatHostProvider({
   }, [descriptors, handles, mountedRouteSessionId]);
   const mountedPaneIdRef = useRef(mountedPaneId);
   useEffect(() => { mountedPaneIdRef.current = mountedPaneId; }, [mountedPaneId]);
+  // F2 (round 2): the RAW route id, for gates that must not wait for the
+  // owner's async rrId report (a restore landing runs before any owner).
+  const rawMountedRouteRef = useRef(mountedRouteSessionId);
+  useEffect(() => { rawMountedRouteRef.current = mountedRouteSessionId; }, [mountedRouteSessionId]);
 
   // R7: the mounted route owns the single presenter; the window is its only
   // other home. The state machine guarantees they never coexist; the mount
   // order makes the mounted route win defensively regardless.
-  const presentedPaneId = mountedPaneId ?? popoverWindow.sessionId;
+  const presentedPaneId = surfaceFenced ? null : (mountedPaneId ?? popoverWindow.sessionId);
   const presentedPaneIdRef = useRef<string | null | undefined>(undefined);
 
   // The abandonment dispatch is kept in its own ref: the owner host
@@ -228,7 +235,8 @@ export function InvestigationChatHostProvider({
       mountedRouteSessionId: mountedPaneIdRef.current,
       sessions: sessionInputsRef.current,
     });
-    if (transition.window !== popoverWindowRef.current) {
+    const changed = transition.window !== popoverWindowRef.current;
+    if (changed) {
       popoverWindowRef.current = transition.window;
       setPopoverWindow(transition.window);
     }
@@ -261,7 +269,25 @@ export function InvestigationChatHostProvider({
         }
       }, 0);
     }
+    return changed;
   }, []);
+
+  // Flush the unused restored stores collected by the restore updater
+  // (F16: effects own the side effects; updaters stay pure). F3 (round 2):
+  // the skip paths return `prev`, so the registry IDENTITY never changes and
+  // an effect keyed on it would never run — the scheduled flush below is the
+  // real path; the effect stays as a commit-time backstop.
+  const flushPendingStoreCloses = useCallback(() => {
+    if (pendingStoreCloseRef.current.length === 0) return;
+    const stores = pendingStoreCloseRef.current;
+    pendingStoreCloseRef.current = [];
+    for (const store of stores) store.close();
+  }, []);
+  useEffect(() => {
+    flushPendingStoreCloses();
+  }, [surfaceState.registry, flushPendingStoreCloses]);
+
+
 
   // Liveness projections (R3/R4/R10): epochs advance on NEW terminal
   // segments and NEW decision requests only (a phase flip between two
@@ -408,6 +434,8 @@ export function InvestigationChatHostProvider({
             }
             return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
           });
+          // F3: flush unused restored stores after the transition commits.
+          window.setTimeout(flushPendingStoreCloses, 0);
           // Restore landing: liveness-gated window (rule 3's test).
           const restoredInput: SessionLivenessInput = {
             phase: restored.phase ?? undefined,
@@ -415,12 +443,20 @@ export function InvestigationChatHostProvider({
             terminalEpoch: 0,
             decisionEpoch: 0,
           };
-          if (restoredSessionOpensWindow(restoredInput) && mountedPaneIdRef.current !== paneId) {
-            // R3/R8 (F4): the landing is announced, NEVER focus-stealing —
-            // the restore event opens the window with focus "none".
+          // R3/R8 (F4) + F2 (round 2): a restore landing is only allowed on
+          // a NON-investigation screen. The gate reads the RAW route id — the
+          // resolved pane id is null until the owner reports its rrId, and a
+          // restore has no owner yet, so gating on it would pop the window
+          // over the very route the operator returned to. The announcement
+          // is emitted only when the window actually opened.
+          if (
+            restoredSessionOpensWindow(restoredInput)
+            && rawMountedRouteRef.current === null
+            && mountedPaneIdRef.current !== paneId
+          ) {
             window.setTimeout(() => {
-              applyTransition({ type: "restore-landed", sessionId: paneId });
-              setAnnouncement("A restored investigation needs a decision in the chat window.");
+              const opened = applyTransition({ type: "restore-landed", sessionId: paneId });
+              if (opened) setAnnouncement("A restored investigation needs a decision in the chat window.");
             }, 0);
           }
         }
@@ -499,15 +535,6 @@ export function InvestigationChatHostProvider({
       }, 0);
     });
   }, [scope, maxSessions]);
-
-  // Flush the unused restored stores collected by the restore updater
-  // (F16: effects own the side effects; updaters stay pure).
-  useEffect(() => {
-    if (pendingStoreCloseRef.current.length === 0) return;
-    const stores = pendingStoreCloseRef.current;
-    pendingStoreCloseRef.current = [];
-    for (const store of stores) store.close();
-  }, [surfaceState.registry]);
 
   // Flush an authoritative refusal recorded by an updater.
   useEffect(() => {
@@ -613,11 +640,13 @@ export function InvestigationChatHostProvider({
   useEffect(() => {
     const unsubscribe = subscribeAuthLifecycleNotifications((notification) => {
       if (notification?.action !== "signout-started") return;
+      setSurfaceFenced(true);
       for (const descriptor of surfaceStateRef.current.descriptors) {
         applyTransition({ type: "session-closed", sessionId: descriptor.paneId });
       }
       // Owners stay mounted: their own auth fence (M-7) and sign-out sweep
-      // run from the owner lifecycle; the host only removes the surface.
+      // run from the owner lifecycle; the host removes every presented
+      // surface (panel seat and window) through the fence.
     });
     return unsubscribe;
   }, [applyTransition]);
@@ -746,7 +775,10 @@ function DisabledPresenterNotice() {
 
 function restoredLabel(restored: RestoredChatHistory | null): string {
   if (!restored) return "New investigation";
-  return restored.messages.find((m) => m.role === "user")?.text.slice(0, 48) ?? "Restored conversation";
+  const userText = restored.messages.find((m) => m.role === "user")?.text.slice(0, 48) ?? "";
+  // F7 (round 2): a PRESENT-but-empty user text must not become an empty
+  // dialog accessible name (WCAG 4.1.2).
+  return userText.trim().length > 0 ? userText : "Restored conversation";
 }
 
 /** Host-facing seam for the cutover (#373): opening sessions from the

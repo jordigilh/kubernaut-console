@@ -218,8 +218,11 @@ it("IT-CONSOLE-POPOVER-020: Escape inside a stacked modal or an already-handled 
   document.dispatchEvent(handled);
   expect(onReturnToCase).not.toHaveBeenCalled();
 
-  // A plain Escape on the window still closes it.
-  fireEvent.keyDown(document, { key: "Escape" });
+  // F5 (round 2): focus INSIDE the window's own body — the owning dialog IS
+  // the window, so Escape closes it.
+  const body = document.querySelector(".kn-chat-popover-body") as HTMLElement;
+  body.focus();
+  fireEvent.keyDown(body, { key: "Escape" });
   expect(onReturnToCase).toHaveBeenCalledTimes(1);
   view.unmount();
 });

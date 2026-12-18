@@ -201,9 +201,10 @@ export function surfaceTransition(
       }
       // R2: exactly ONE window. A pop-out for a different session never
       // displaces the occupant (the occupant returns to its route only by
-      // the operator's own action).
+      // the operator's own action) — and the refusal is ANNOUNCED, never a
+      // silent dead end (the ADR §6 honesty discipline).
       if (window.sessionId !== null && window.sessionId !== event.sessionId) {
-        return { ...NO_CHANGE, window };
+        return { ...NO_CHANGE, window, announcement: "The chat window is showing another investigation." };
       }
       return {
         window: { ...window, sessionId: event.sessionId, collapsed: false },

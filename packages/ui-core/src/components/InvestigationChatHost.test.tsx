@@ -25,7 +25,6 @@
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React, { useEffect, useReducer } from "react";
-import { ChatPopover } from "./ChatPopover";
 import {
   ChatSurfacePanelSeat,
   InvestigationChatHostProvider,
@@ -42,6 +41,7 @@ import type { PaneSnippet } from "../lib/investigation-pane-registry";
 // registers BEFORE the restore commits.
 // ---------------------------------------------------------------------------
 const restoreGate: { hold?: Promise<void>; release?: () => void } = {};
+const storeCloseSpy = { count: 0 };
 vi.mock("../lib/chat-history-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/chat-history-store")>();
   return {
@@ -50,6 +50,14 @@ vi.mock("../lib/chat-history-store", async (importOriginal) => {
       restoreGate.hold
         ? restoreGate.hold.then(() => actual.deriveChatHistoryScopeKeys(scope))
         : actual.deriveChatHistoryScopeKeys(scope),
+    // F3 (round 2): the unused restored store's close() is observable —
+    // the skip path must actually close it, not merely intend to.
+    createChatHistoryStore: (options: Parameters<typeof actual.createChatHistoryStore>[0]) => {
+      const store = actual.createChatHistoryStore(options);
+      const originalClose = store.close.bind(store);
+      store.close = () => { storeCloseSpy.count += 1; originalClose(); };
+      return store;
+    },
   };
 });
 
@@ -244,6 +252,7 @@ async function seedDrawer(scope: ChatHistoryScope = SCOPE, rrId = "fixture/rr-su
 
 beforeEach(() => {
   localStorage.clear();
+  storeCloseSpy.count = 0;
   resetFakeState();
   probeRef.api = null;
   Element.prototype.scrollTo = vi.fn();
@@ -429,6 +438,8 @@ it("IT-CONSOLE-DOCK-013: a session's own drawer is never double-owned — the re
   // Still ONE session and ONE owner: the duplicate-key skip fired.
   expect(probeRef.api?.sessions.length).toBe(1);
   expect(drawerKeys().length).toBeGreaterThanOrEqual(2);
+  // F3 (round 2): the unused restored store was actually CLOSED.
+  await waitFor(() => expect(storeCloseSpy.count).toBeGreaterThanOrEqual(1));
   // The seeded drawer was never mounted as a second session.
   expect(probeRef.api!.sessions[0].title).toBe("racing session");
 });
@@ -529,6 +540,9 @@ it("IT-CONSOLE-DOCK-028: a rotated session's retained predecessor never yields a
     expect(probeRef.api?.sessions.length).toBe(1);
     // The successor drawer was never re-saved by a second owner.
     expect(localStorage.getItem(successorKey)).toBe(successorRaw);
+    // F3 (round 2): the unused restored store was actually CLOSED on the
+    // skip path (the scheduled flush, not a registry-identity accident).
+    await waitFor(() => expect(storeCloseSpy.count).toBeGreaterThanOrEqual(1));
     // The retained predecessor stayed at rest; the seeded drawer untouched.
     expect(localStorage.getItem(predecessorKey)).not.toBeNull();
     expect(localStorage.getItem(seededKey)).not.toBeNull();
@@ -822,6 +836,34 @@ it("IT-CONSOLE-POPOVER-017: a restored decision-phase drawer opens the window; a
   expect(document.querySelector('.kn-sr-only[role="status"]')?.textContent).toMatch(/restored investigation needs a decision/i);
 });
 
+// Rule 3 / F2 (round 2): a restore landing never pops the mounted route —
+// the gate uses the RAW route id, because the resolved pane id is null until
+// the owner reports its rrId (a restore has no owner yet).
+it("IT-CONSOLE-POPOVER-038: a restore never opens the window over its own mounted route", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!derived) throw new Error("key derivation unavailable");
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1,
+    conversationId: CONVERSATION,
+    savedAt: Date.now() - 1000,
+    messages: [
+      { id: "m1", role: "user", text: "Investigate", timestamp: 1 },
+      { id: "m2", role: "agent", text: "Decision pending", timestamp: 2, rrId: "rr-mounted-restore", phase: "decision" },
+    ],
+    draft: "",
+    phase: "decision",
+    interruptedAtSave: false,
+  }));
+  renderHost({ withSeat: true, mountedRouteSessionId: "rr-mounted-restore" });
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  // No window over the mounted route, and no false announcement.
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(document.querySelector('.kn-sr-only[role="status"]')?.textContent ?? "").not.toMatch(/chat window/i);
+  // The session presents at the panel seat instead.
+  await waitFor(() => expect(document.querySelector(".kn-chat-panel-seat textarea[aria-label='Type your message']")).not.toBeNull());
+});
+
 // Rule 5: "Open panel →" closes the window and hands navigation to the
 // cutover with the session's rrId — the session is NOT closed.
 it("IT-CONSOLE-POPOVER-018: Open panel closes the window and navigates with the rrId (no session close)", async () => {
@@ -1079,26 +1121,36 @@ it("IT-CONSOLE-POPOVER-031: the sign-out lifecycle broadcast closes the window",
   await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
   act(() => notifyAuthLifecycleChanged("signout-started"));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  // No orphan window; the session itself is closed by the shell/sweep path
-  // (the owners stay mounted for their own fences here).
-  void view;
+  // F1 (round 2): the ATTACHED panel is fenced too — no orphan composer on
+  // either mount after sign-out.
+  view.rerender(hostTree({ withSeat: true, mountedRouteSessionId: paneId }));
+  await act(async () => { await Promise.resolve(); });
+  expect(document.querySelector(".kn-chat-panel-seat textarea[aria-label='Type your message']")).toBeNull();
 });
 
 // Rule 8 / F5: closing the window on a NON-investigation screen returns
 // focus to the triggering control, never an unrelated composer or <body>.
-it("IT-CONSOLE-POPOVER-032: window close on a non-investigation screen restores focus to the trigger", async () => {
-  await openSessionOnFreshHost("focus fallback");
+it("IT-CONSOLE-POPOVER-032: window close restores focus to the triggering control when it survives", async () => {
+  const view = await openSessionOnFreshHost("focus fallback");
   const paneId = sessionIdOf(0);
   act(() => bump(paneId, { rrId: "rr-focus-fallback", streaming: true }));
   act(() => probeRef.api!.popOut(paneId));
   await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
-  const trigger = screen.getByRole("button", { name: /return to case/i });
-  trigger.focus();
-  expect(document.activeElement).toBe(trigger);
-  fireEvent.click(trigger);
+  // An EXTERNAL control holds focus when Escape closes the window — it
+  // survives, so rule 8 returns focus to it (not the landmark).
+  view.rerender(
+    <InvestigationChatHostProvider scope={SCOPE} presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <button type="button">Investigation list</button>
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  const externalTrigger = screen.getByRole("button", { name: /investigation list/i });
+  externalTrigger.focus();
+  fireEvent.keyDown(document, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  // The trigger was removed with the window; focus must not fall to <body>.
-  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  await waitFor(() => expect(document.activeElement).toBe(externalTrigger));
 });
 
 // Rule 8 / F5: with no trigger control and no panel composer, focus falls
@@ -1167,7 +1219,10 @@ it("IT-CONSOLE-POPOVER-037: a restored drawer with no user message gets the fall
     version: 1,
     conversationId: CONVERSATION,
     savedAt: Date.now() - 1000,
-    messages: [{ id: "m2", role: "agent", text: "Agent-only transcript", timestamp: 2 }],
+    messages: [
+      { id: "m1", role: "user", text: "   ", timestamp: 1 },
+      { id: "m2", role: "agent", text: "Agent-only transcript", timestamp: 2 },
+    ],
     draft: "",
     phase: null,
     interruptedAtSave: false,

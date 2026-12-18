@@ -14,15 +14,27 @@ import { describe, expect, it } from "vitest";
 const css = readFileSync(resolve(process.cwd(), "src/styles/investigation-chat-surface.css"), "utf8");
 
 describe("investigation-chat-surface.css (rules 12/14)", () => {
-  it("defines the surface tokens with a DARK override for every semantic color (no light strip in dark mode)", () => {
-    for (const token of ["--kn-cs-surface-2", "--kn-cs-warn-bg", "--kn-cs-warn-edge", "--kn-cs-warn-text", "--kn-cs-ok-bg", "--kn-cs-ok-text", "--kn-cs-bad-bg", "--kn-cs-bad-text", "--kn-cs-info-bg", "--kn-cs-info-text"]) {
-      expect(css, `missing light definition for ${token}`).toContain(`${token}:`);
+  const TOKENS = ["--kn-cs-surface-2", "--kn-cs-warn-bg", "--kn-cs-warn-edge", "--kn-cs-warn-text", "--kn-cs-ok-bg", "--kn-cs-ok-text", "--kn-cs-bad-bg", "--kn-cs-bad-text", "--kn-cs-info-bg", "--kn-cs-info-text"];
+
+  it("defines the surface tokens with a DARK override for EVERY semantic color (no light strip in dark mode, no drift)", () => {
+    const light = /\.kn-chat-popover,\n\.kn-surface-notice \{([\s\S]*?)\n\}/.exec(css);
+    expect(light).not.toBeNull();
+    for (const token of TOKENS) {
+      expect(light![1], `missing light definition for ${token}`).toContain(`${token}:`);
     }
     const dark = /\.kn-foundation\[data-theme="dark"\] \.kn-chat-popover[\s\S]*?\{([\s\S]*?)\n\}/.exec(css);
     expect(dark).not.toBeNull();
-    for (const token of ["--kn-cs-warn-bg", "--kn-cs-warn-text", "--kn-cs-ok-bg", "--kn-cs-bad-bg", "--kn-cs-info-bg"]) {
+    for (const token of TOKENS) {
       expect(dark![1], `dark override missing ${token}`).toContain(`${token}:`);
     }
+    // The dark surface derives from the foundation canvas, never a
+    // coincidence-of-palette literal.
+    expect(dark![1]).toContain("var(--kn-canvas");
+  });
+
+  it("pins the invisible-until-positioned contract (no corner flash before placement)", () => {
+    expect(css).toMatch(/\.kn-chat-popover \{[\s\S]*?visibility: hidden/);
+    expect(css).toMatch(/\.kn-chat-popover\[data-positioned="true"\] \{[\s\S]*?visibility: visible/);
   });
 
   it("uses the console foundation tokens instead of retired --kn-gray/--kn-blue scales", () => {

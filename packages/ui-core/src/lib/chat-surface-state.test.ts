@@ -229,6 +229,8 @@ describe("chat-surface-state (ADR-014 Rev 1 amendment)", () => {
     const attempt = step(occupied, { type: "manual-pop-out", sessionId: "s2" }, ctx(sessions));
     expect(attempt.window.sessionId).toBe("s1");
     expect(attempt.focus).toBe("none");
+    // F4 (round 2): the refusal is ANNOUNCED — never a silent dead end.
+    expect(attempt.announcement).toMatch(/showing another investigation/i);
   });
 
   // F15: closing a BACKGROUNDED session drops its dismissal record (no leak).

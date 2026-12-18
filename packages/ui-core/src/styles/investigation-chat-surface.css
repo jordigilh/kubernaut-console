@@ -30,14 +30,13 @@
 
 .kn-foundation[data-theme="dark"] .kn-chat-popover,
 .kn-foundation[data-theme="dark"] .kn-surface-notice {
-  --kn-cs-surface-2: #0F1724;
+  --kn-cs-surface-2: var(--kn-canvas, #0F1724);
   --kn-cs-warn-bg: #3A2C10;
   --kn-cs-warn-edge: #E2B45A;
   --kn-cs-warn-text: #F5D9A0;
   --kn-cs-ok-bg: #10321F;
   --kn-cs-ok-text: #7BD8A4;
   --kn-cs-bad-bg: #3A1218;
-  --kn-cs-bad-edge: #E8899A;
   --kn-cs-bad-text: #F2A9B6;
   --kn-cs-info-bg: #14213A;
   --kn-cs-info-text: #9DC0FF;
