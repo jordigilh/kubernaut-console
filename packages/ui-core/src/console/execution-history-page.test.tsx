@@ -664,12 +664,15 @@ describe("UT-CONSOLE-381-209: CodeRabbit round-2 probes (page)", () => {
     expect(navigate.mock.calls[0][0]).not.toMatch(/namespace=|clusterId=|correlationId=/);
   });
 
-  it("labels an invalid qualified address (non-label namespace) with the reason, and the supplied field still rides the link", async () => {
+  it("renders an invalid qualified address (non-label namespace) as a reason note with NO link — a refused read is not a lookup", async () => {
     render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [{ ...makeHistoryRow("we-bad-ns"), namespace: "ns.example" }] })) })} />);
-    const link = await screen.findByText(/Name lookup for reconstruction we-bad-ns \(address contains an invalid namespace/);
-    // The invalid field is NOT dropped or broadened away: it rides the
-    // href, the server rejects it (400) and the read maps to unavailable.
-    expect(link.getAttribute("href")).toContain("namespace=ns.example");
+    expect(await screen.findByText(/Reconstruction we-bad-ns cannot be opened: the row's recorded address contains an invalid namespace/)).toBeVisible();
+    expect(screen.getByText(/invalid value is preserved rather than dropped/)).toBeVisible();
+    // No link at all for this row: the detail API rejects the invalid
+    // address with a deterministic 400, so it is never offered as a
+    // lookup — and the invalid field is never dropped/broadened into a
+    // valid request.
+    expect(screen.queryByRole("link", { name: /we-bad-ns/ })).toBeNull();
   });
 
   it("keeps a VALID qualified address exact (constraint validation does not over-reject)", async () => {
@@ -753,9 +756,109 @@ describe("UT-CONSOLE-381-210: round-4 final probes (live namesakes, address reas
     expect(screen.queryByRole("link", { name: /reconstruction we-hub-1/ })).toBeNull();
   });
 
-  it("names an over-long cluster id (defense for direct-mount hosts; adapter rows are bounded)", async () => {
+  it("renders an over-long cluster id as a reason note with NO link (defense for direct-mount hosts; adapter rows are bounded)", async () => {
     const row = { ...makeHistoryRow("we-long-1"), clusterId: "c".repeat(254) };
     render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [row] })) })} />);
-    expect(await screen.findByText(/Name lookup for reconstruction we-long-1 \(address contains an invalid cluster id/)).toBeVisible();
+    expect(await screen.findByText(/Reconstruction we-long-1 cannot be opened: the row's recorded address contains an invalid cluster id/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: /we-long-1/ })).toBeNull();
+  });
+
+  it("a SUPPLIED-EMPTY namespace is an invalid qualifier: reason note, NO link (never silently dropped into a name lookup)", async () => {
+    const row = { ...makeHistoryRow("we-empty-ns"), namespace: "" };
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [row] })) })} />);
+    expect(await screen.findByText(/Reconstruction we-empty-ns cannot be opened: the row's recorded address contains an invalid namespace/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: /we-empty-ns/ })).toBeNull();
+    // Never presented as the unqualified name lookup either.
+    expect(screen.queryByText(/unqualified address/)).toBeNull();
+  });
+
+  it("a SUPPLIED-EMPTY correlation id is an invalid qualifier: reason note, NO link", async () => {
+    const row = { ...makeHistoryRow("we-empty-rr"), correlationId: "" };
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [row] })) })} />);
+    expect(await screen.findByText(/Reconstruction we-empty-rr cannot be opened: the row's recorded address contains an invalid correlation id/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: /we-empty-rr/ })).toBeNull();
+  });
+
+  it("a local-hub row that ALSO carries an invalid namespace renders BOTH notes (no masking)", async () => {
+    const row = { ...makeHistoryRow("we-hub-bad"), clusterId: "", target: { resource: "Deployment/apps/api-server", clusterId: "" }, namespace: "ns.example" };
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [row] })) })} />);
+    expect(await screen.findByText(/Reconstruction we-hub-bad cannot be opened exactly: the recorded local-hub cluster id cannot be addressed by the detail read/)).toBeVisible();
+    expect(screen.getByText(/The row's recorded address also contains an invalid namespace/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: /we-hub-bad/ })).toBeNull();
+  });
+});
+
+describe("UT-CONSOLE-381-211: round-6 probes (collision-free keys, reader replacement)", () => {
+  it("distinct rows whose qualifier pairs collide under delimiter joining both render (qualified tuple keys)", async () => {
+    const rowA = { ...makeHistoryRow("we-coll-1"), clusterId: "fleet|a", namespace: "ns" };
+    const rowB = { ...makeHistoryRow("we-coll-1"), clusterId: "fleet", namespace: "a|ns" };
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [rowA, rowB] })) })} />);
+    expect(await screen.findByText("Loaded reconstructed executions: 2")).toBeVisible();
+    expect(screen.getByText("ns · fleet|a")).toBeVisible();
+    expect(screen.getByText("a|ns · fleet")).toBeVisible();
+  });
+
+  it("a continuation row whose qualifier pair collides under delimiter joining is KEPT by the qualified merge (not deduped)", async () => {
+    const rowA = { ...makeHistoryRow("we-coll-2"), clusterId: "fleet|a", namespace: "ns" };
+    const rowB = { ...makeHistoryRow("we-coll-2"), clusterId: "fleet", namespace: "a|ns" };
+    const readHistory = vi.fn()
+      .mockResolvedValueOnce(readyHistoryList({ rows: [rowA], hasMore: true, nextCursor: "tok-1" }))
+      .mockResolvedValueOnce(readyHistoryList({ rows: [rowB] }));
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory })} />);
+    fireEvent.click(await screen.findByText("Load more reconstructed executions"));
+    expect(await screen.findByText("Loaded reconstructed executions: 2")).toBeVisible();
+  });
+
+  it("an absent clusterId and a recorded local-hub clusterId never collide in the qualified tuple (null vs \"\")", async () => {
+    const hubRow = { ...makeHistoryRow("we-hub-x"), clusterId: "", target: { resource: "Deployment/apps/api-server", clusterId: "" } };
+    const absentRow = { ...makeHistoryRow("we-hub-x"), clusterId: undefined, target: { resource: "Deployment/apps/other", clusterId: undefined } };
+    const readHistory = vi.fn()
+      .mockResolvedValueOnce(readyHistoryList({ rows: [hubRow], hasMore: true, nextCursor: "tok-1" }))
+      // The exact hub tuple re-serves (deduped) while the absent-cluster
+      // namesake of the SAME id/correlation/namespace is KEPT — 2 rows.
+      .mockResolvedValueOnce(readyHistoryList({ rows: [hubRow, absentRow] }));
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory })} />);
+    fireEvent.click(await screen.findByText("Load more reconstructed executions"));
+    expect(await screen.findByText("Loaded reconstructed executions: 2")).toBeVisible();
+    expect(screen.getByText(/local hub cluster/)).toBeVisible();
+    expect(screen.getByText("Deployment/apps/other")).toBeVisible();
+  });
+
+  it("a replaced readHistory service does not retain the previous reader's ready record while the new read is pending", async () => {
+    const view = render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService()} />);
+    expect(await view.findByText("Execution ID: we-abc-123")).toBeVisible();
+    expect(view.getByText(/Reconstructed at /)).toBeVisible();
+    const pendingReader: ExecutionHistoryReadService = { readHistory: vi.fn(), readHistoryExecution: vi.fn(() => new Promise<ExecutionHistoryDetailRead>(() => {})) };
+    view.rerender(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={pendingReader} />);
+    // The prior reader's record is GONE while the replacement read is in
+    // flight — the loading state renders, not the stale record.
+    await view.findByText("Reconstructed execution read: Loading");
+    expect(view.queryByText(/Reconstructed at /)).toBeNull();
+    view.unmount();
+  });
+
+  it("a replaced reader returning forbidden never shows the previous reader's record", async () => {
+    const view = render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService()} />);
+    expect(await view.findByText(/Reconstructed at /)).toBeVisible();
+    const deniedReader: ExecutionHistoryReadService = { readHistory: vi.fn(), readHistoryExecution: vi.fn().mockResolvedValue({ status: "forbidden", message: "revoked reader" }) };
+    view.rerender(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={deniedReader} />);
+    await view.findByText(/Reconstructed execution read: Access denied/);
+    expect(view.queryByText(/Reconstructed at /)).toBeNull();
+    expect(view.getByText("revoked reader")).toBeVisible();
+    view.unmount();
+  });
+
+  it("a same-reader retry retains the prior read state while the retry is in flight (retention is bound to the reader, not dropped)", async () => {
+    const readHistoryExecution = vi.fn()
+      .mockResolvedValueOnce({ status: "unavailable", message: "transient outage" })
+      .mockImplementationOnce(() => new Promise<ExecutionHistoryDetailRead>(() => {}));
+    const view = render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={{ readHistory: vi.fn(), readHistoryExecution } as ExecutionHistoryReadService} />);
+    await view.findByText("transient outage");
+    fireEvent.click(view.getByRole("button", { name: "Retry Reconstructed execution read" }));
+    // The same reader is retrying: the unavailable state stays visible
+    // (retention), it does not flip to a bare loading panel.
+    expect(view.getByText("transient outage")).toBeVisible();
+    expect(view.queryByText("Reconstructed execution read: Loading")).toBeNull();
+    view.unmount();
   });
 });

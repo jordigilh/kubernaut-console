@@ -429,7 +429,8 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                 ...((page.status === "partial" || page.status === "stale") && page.message !== undefined ? { message: page.message } : {}),
               },
           // Continuation rows append, merged by the qualified identity
-          // (id|correlation|cluster|namespace): the contract's page drift
+          // (the JSON tuple of id, correlation, cluster and namespace —
+          // see qualifiedIdentityKey): the contract's page drift
           // may re-serve a row across pages (a duplicate must not
           // double-count or duplicate a React key), while cross-namespace
           // namesakes — distinct records sharing an execution name — both
@@ -631,14 +632,17 @@ interface HistoryListState {
 
 /**
  * Qualified row identity: the execution name plus correlation, cluster and
- * namespace qualifiers. ABSENT and RECORDED-EMPTY fields never collide —
- * a row with no recorded cluster id and a row whose recorded cluster id is
- * the local hub ("") are different records — so an unrepresentable
- * sentinel marks the absent case (no DNS-1123 value can contain it).
+ * namespace qualifiers, encoded as a JSON tuple with `null` for absent
+ * values. A delimiter-joined string would collide across qualifier pairs
+ * (clusterId "fleet|a" + namespace "ns" vs "fleet" + "a|ns"), and the same
+ * encoder feeds both lists' React keys AND the Load-more merges; the tuple
+ * keeps such pairs distinct, still deduplicates an identical tuple, and
+ * preserves the distinction between an ABSENT qualifier (null) and a
+ * RECORDED-EMPTY one ("") — a row with no recorded cluster id and a row
+ * whose recorded cluster id is the local hub ("") are different records.
  */
 function qualifiedIdentityKey(id: string, correlationId: string | undefined, clusterId: string | undefined, namespace: string | undefined): string {
-  const absent = "\u0000absent";
-  return `${id}|${correlationId ?? absent}|${clusterId ?? absent}|${namespace ?? absent}`;
+  return JSON.stringify([id, correlationId ?? null, clusterId ?? null, namespace ?? null]);
 }
 
 /**
@@ -646,18 +650,31 @@ function qualifiedIdentityKey(id: string, correlationId: string | undefined, clu
  * actually carries rides the address (correlationId/clusterId/namespace), so
  * the bounded DS scan resolves exactly the listed row — never a cross-
  * namespace namesake via the newest-wins rule. The applied list filters
- * (both dimensions) ride along so Back returns to the same scope. Only a
- * row whose address is FULLY qualified AND valid against the detail API's
- * parameter constraints (correlationId a DNS-1123 subdomain ≤253;
- * clusterId ≤253; namespace a DNS-1123 label ≤63) is an exact-row address;
- * an unqualified or invalid one is labeled honestly as a name lookup that
- * may resolve a different reconstruction (the contract's newest-wins
- * rule) — a supplied field is never dropped to broaden the lookup. The
- * ONE exception is a recorded LOCAL-HUB row (clusterId === ""): the hub
- * qualifier is real but inexpressible on the detail API (clusterId
- * minLength 1) and the route formatter drops empty query values, so
- * offering a link would silently broaden the scan to every cluster —
- * `disabled` marks that row and NO link renders, only the explanation.
+ * (both dimensions) ride along so Back returns to the same scope. Three
+ * mutually exclusive outcomes:
+ * - exact: a row whose address is FULLY qualified AND valid against the
+ *   detail API's parameter constraints (correlationId a DNS-1123 subdomain
+ *   ≤253; clusterId ≤253; namespace a DNS-1123 label ≤63) renders the
+ *   exact-row "Open reconstruction" link;
+ * - reason: a row carrying an INVALID supplied field renders NO link at
+ *   all — the detail API would refuse the request with a deterministic
+ *   400, so offering it as a "lookup" would mislabel a refused read. An
+ *   invalid field includes a SUPPLIED-EMPTY one: a recorded "" cannot
+ *   satisfy the detail API's minLength/pattern constraints, and dropping
+ *   it would silently broaden the request — the invalid value is never
+ *   dropped or altered to make the request succeed; only the explanation
+ *   renders.
+ * - unqualified (no invalid fields, some omitted): the labeled name
+ *   lookup that may resolve a different reconstruction (the contract's
+ *   newest-wins rule).
+ * The ONE special case is a recorded LOCAL-HUB row (clusterId === ""):
+ * the hub qualifier is real but inexpressible on the detail API
+ * (clusterId minLength 1) and the route formatter drops empty query
+ * values, so offering a link would silently broaden the scan to every
+ * cluster — `disabled` marks that row and NO link renders, only the
+ * explanation. A local-hub row that ALSO carries an invalid correlation
+ * or namespace renders BOTH notes — the hub cause and the invalid field
+ * are each named (no masking).
  */
 const DETAIL_CORRELATION_PATTERN = CORRELATION_ID_PATTERN;
 const DETAIL_NAMESPACE_PATTERN = NAMESPACE_PATTERN;
@@ -692,16 +709,19 @@ function historyDetailRoute(row: ExecutionHistoryRow, workflowId: string | undef
   if (workflowId !== undefined) query.workflowId = workflowId;
   const exact = isFullyQualifiedRow(row);
   // Name the FIRST invalid supplied field so the operator knows why the
-  // row cannot be opened exactly; supplied fields always ride the href
-  // (never dropped to broaden the lookup) — EXCEPT the local-hub case
-  // below, where the empty qualifier cannot ride a URL at all.
+  // row cannot be opened. A SUPPLIED-EMPTY field counts as invalid: it
+  // cannot satisfy the detail API's minLength/pattern constraints, and a
+  // link that silently dropped it would broaden the request (the
+  // patterns reject "" outright, so no length>0 guard is needed; the
+  // correlation/namespace patterns and the clusterId length bound also
+  // cover direct-mount host rows, which are only typed, never
+  // runtime-validated). Fields ride an href ONLY when a link renders at
+  // all: invalid-field rows render no link (see the row-action reason
+  // branch) and the local-hub `disabled` branch renders none either.
   const reason
-    = row.correlationId !== undefined && row.correlationId.length > 0 && (!DETAIL_CORRELATION_PATTERN.test(row.correlationId) || row.correlationId.length > CORRELATION_ID_MAX_LENGTH) ? "correlation id" as const
-    // Defense for direct-mount hosts: adapter rows are bounded at 253, but
-    // a host-supplied row is only typed, never runtime-validated.
+    = row.correlationId !== undefined && (!DETAIL_CORRELATION_PATTERN.test(row.correlationId) || row.correlationId.length > CORRELATION_ID_MAX_LENGTH) ? "correlation id" as const
     : row.clusterId !== undefined && row.clusterId.length > CLUSTER_ID_MAX_LENGTH ? "cluster id" as const
-    : row.clusterId === "" ? "cluster id (the local hub cluster has no addressable cluster id)" as const
-    : row.namespace !== undefined && row.namespace.length > 0 && (!DETAIL_NAMESPACE_PATTERN.test(row.namespace) || row.namespace.length > NAMESPACE_MAX_LENGTH) ? "namespace" as const
+    : row.namespace !== undefined && (!DETAIL_NAMESPACE_PATTERN.test(row.namespace) || row.namespace.length > NAMESPACE_MAX_LENGTH) ? "namespace" as const
     : undefined;
   // A recorded local-hub row offers NO link: the hub qualifier cannot be
   // expressed (the formatter drops empty query values, and the detail API
@@ -1007,21 +1027,33 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
                             <td>
                               <div className="kn-exec-actions">
                                 {link.disabled ? (
-                                  // Local-hub row: the hub qualifier cannot be
-                                  // expressed on the detail API, and a link
-                                  // without it broadens the scan to every
-                                  // cluster — no link is offered, only the
-                                  // explanation. The cause named here is the
-                                  // hub qualifier itself (link.reason would
-                                  // name the FIRST invalid field, which can
-                                  // be a different, co-occurring defect).
-                                  <p role="note">Reconstruction {row.id} cannot be opened exactly: the recorded local-hub cluster id cannot be addressed by the detail read. No lookup is offered — a link would broaden the scan to every cluster.</p>
+                                  <>
+                                    {/* Local-hub row: the hub qualifier cannot
+                                     * be expressed on the detail API, and a
+                                     * link without it broadens the scan to
+                                     * every cluster — no link is offered,
+                                     * only the explanation. The hub cause is
+                                     * named FIRST; a co-occurring invalid
+                                     * field gets its own note below rather
+                                     * than being masked. */}
+                                    <p role="note">Reconstruction {row.id} cannot be opened exactly: the recorded local-hub cluster id cannot be addressed by the detail read. No lookup is offered — a link would broaden the scan to every cluster.</p>
+                                    {link.reason !== undefined && (
+                                      <p role="note">The row's recorded address also contains an invalid {link.reason}, which the detail read rejects.</p>
+                                    )}
+                                  </>
+                                ) : link.reason !== undefined ? (
+                                  // Invalid supplied field: the detail API
+                                  // refuses this address with a
+                                  // deterministic 400, so this is NOT a
+                                  // lookup that may resolve another
+                                  // reconstruction — no link is offered and
+                                  // the invalid field is never dropped or
+                                  // altered to make a request succeed.
+                                  <p role="note">Reconstruction {row.id} cannot be opened: the row's recorded address contains an invalid {link.reason}, which the detail read rejects — no lookup is offered, and the invalid value is preserved rather than dropped.</p>
                                 ) : (
                                 <a href={link.href} onClick={linkClickHandler(navigate)}>{link.exact
                                   ? `Open reconstruction ${row.id}`
-                                  : link.reason !== undefined
-                                    ? `Name lookup for reconstruction ${row.id} (address contains an invalid ${link.reason} — may resolve a different reconstruction)`
-                                    : `Name lookup for reconstruction ${row.id} (unqualified address — may resolve a different reconstruction)`}</a>
+                                  : `Name lookup for reconstruction ${row.id} (unqualified address — may resolve a different reconstruction)`}</a>
                                 )}
                               </div>
                             </td>
@@ -1097,6 +1129,13 @@ export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: Exe
   const [signoutDenied, setSignoutDenied] = useState(signoutFence.latched);
   const [retryNonce, setRetryNonce] = useState(0);
   const readGeneration = useRef(0);
+  // The host can replace the readHistory service instance (a re-verified
+  // session, a changed deployment). A retained ready record belongs to the
+  // READER that produced it: when the reader changes, the prior result is
+  // invalidated even at an unchanged address, so a stale record cannot stay
+  // visible while the replacement read is pending — or after it fails. Same
+  // -reader retries (retryNonce) keep the existing retention.
+  const lastReaderRef = useRef(readHistory);
 
   useEffect(() => {
     if (!readHistory) return;
@@ -1104,6 +1143,8 @@ export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: Exe
     let cancelled = false;
     const generation = readGeneration.current;
     const currentGeneration = () => !cancelled && !signoutFence.latched && generation === readGeneration.current;
+    const readerChanged = lastReaderRef.current !== readHistory;
+    lastReaderRef.current = readHistory;
     const request = {
       kind: "history-detail" as const,
       executionId: executionId ?? "",
@@ -1120,6 +1161,7 @@ export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: Exe
             && previous.request.clusterId === request.clusterId
             && previous.request.namespace === request.namespace
             && read === null
+            && !readerChanged
             ? previous
             : previous !== null && previous.request.kind === "history-detail"
               && previous.request.executionId === request.executionId

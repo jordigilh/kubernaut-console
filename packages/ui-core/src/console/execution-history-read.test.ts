@@ -944,15 +944,21 @@ describe("UT-CONSOLE-381-114: round-2 probe gaps (window modes, error rows, enve
     expect(result.status).toBe("unavailable");
   });
 
-  it("binds a row to a supplied empty clusterId filter (a supplied filter always binds)", async () => {
-    // clusterId="" is forwarded supplied-but-empty (the caller's choice,
-    // SI-10). A row whose recorded cluster id is "" (the local hub)
-    // matches it exactly; a cluster-bearing row does not — the binding
-    // never silently skips a supplied filter.
-    const match = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ cluster_id: "" })] })))).readHistory({ clusterId: "" });
-    expect(match.status).toBe("ready");
-    const offScope = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()))).readHistory({ clusterId: "" });
-    expect(offScope.status).toBe("unavailable");
+  it("rejects a supplied EMPTY list clusterId filter at the gate (pinned minLength 1) without issuing a request", async () => {
+    // The pinned LIST clusterId has minLength 1: a supplied-empty filter
+    // is malformed input, never sent on the wire. (The DETAIL route's
+    // scope fields are forwarded exactly as supplied per the #313 seam
+    // rule — pinned separately; and the row-level `cluster_id: ""`
+    // response value meaning the local hub stays preserved: UT-381-116,
+    // UT-381-117, UT-381-108.)
+    const fetchImpl = vi.fn();
+    const result = await makeRead(fetchImpl).readHistory({ clusterId: "" });
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toBe("The cluster filter is malformed.");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    // An omitted filter stays valid and still issues the unfiltered read.
+    const omitted = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()))).readHistory({});
+    expect(omitted.status).toBe("ready");
   });
 });
 
@@ -1046,6 +1052,13 @@ describe("UT-CONSOLE-381-117: round-4 fresh-eyes follow-ups (absence proof, clus
     expect(proxyHtml.message).toMatch(/unrecognized 404/);
     const wrongState = await makeRead(vi.fn().mockResolvedValue(jsonResponse(404, { state: "success" }))).readHistoryExecution("we-abc-123");
     expect(wrongState.status).toBe("unavailable");
+    // The pinned schema requires a STRING message: a bare state (or a
+    // non-string message) is not proof of absence — unavailable.
+    const noMessage = await makeRead(vi.fn().mockResolvedValue(jsonResponse(404, { state: "not_found" }))).readHistoryExecution("we-abc-123");
+    expect(noMessage.status).toBe("unavailable");
+    expect(noMessage.message).toMatch(/unrecognized 404/);
+    const nonStringMessage = await makeRead(vi.fn().mockResolvedValue(jsonResponse(404, { state: "not_found", message: 42 }))).readHistoryExecution("we-abc-123");
+    expect(nonStringMessage.status).toBe("unavailable");
   });
 
   it("names a detail 400 as refused input in its message (deterministic, not an outage)", async () => {
@@ -1057,7 +1070,7 @@ describe("UT-CONSOLE-381-117: round-4 fresh-eyes follow-ups (absence proof, clus
     expect(bare.message).toMatch(/rejected the reference or row address as malformed/);
   });
 
-  it("preserves a row-level recorded empty cluster id (local hub) distinct from an absent one, and the empty filter matches it", async () => {
+  it("preserves a row-level recorded empty cluster id (local hub) distinct from an absent one", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
       executions: [
         historyRow({ cluster_id: "" }),
@@ -1068,10 +1081,9 @@ describe("UT-CONSOLE-381-117: round-4 fresh-eyes follow-ups (absence proof, clus
     expect(result.status).toBe("ready");
     expect(result.rows?.[0]?.clusterId).toBe("");
     expect(result.rows?.[1]?.clusterId).toBeUndefined();
-    // A clusterId: "" list filter now matches the recorded local-hub row.
-    const filtered = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ cluster_id: "" })] })))).readHistory({ clusterId: "" });
-    expect(filtered.status).toBe("ready");
-    expect(filtered.rows).toHaveLength(1);
+    // (The LIST clusterId REQUEST filter is gated separately at
+    // minLength 1 — UT-381-114; the row-level response value above is
+    // the local-hub record and stays preserved.)
   });
 });
 
@@ -1098,6 +1110,25 @@ describe("UT-CONSOLE-381-118: nanosecond precision and fraction-spelling equalit
     // The original strings echo verbatim (never normalized).
     expect(result.window?.since).toBe("2026-12-14T12:00:00.1Z");
     expect(result.window?.until).toBe("2026-12-14T13:00:00.10+01:00");
+  });
+
+  it("compares fraction digits in LINEAR time (a 20,001-digit fraction never backtracks) and treats a missing fraction as zero", async () => {
+    // A backtracking /0+$/ trim over a long zero run measured 444 ms at
+    // this size in the bot's isolated probe; the pad-only compare is
+    // linear, so a regression here shows up as a sharp per-comparison
+    // slowdown at this size (the probe pins correctness and linear
+    // behavior, not a hard timeout).
+    const fractionA = `${"0".repeat(20000)}1`;
+    const fractionB = `${"0".repeat(20000)}2`;
+    const bigA = `2026-12-14T12:00:00.${fractionA}Z`;
+    const bigB = `2026-12-14T12:00:00.${fractionB}Z`;
+    const reversed = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ since: bigB, until: bigA }) })))).readHistory();
+    expect(reversed.status).toBe("unavailable");
+    const valid = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ since: bigA, until: bigB }) })))).readHistory();
+    expect(valid.status).toBe("ready");
+    // Boundary: a MISSING fraction pads as zero — equal to ".0".
+    const noFraction = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ window: windowBlock({ since: "2026-12-14T12:00:00Z", until: "2026-12-14T12:00:00.0Z" }) })))).readHistory();
+    expect(noFraction.status).toBe("ready");
   });
 });
 

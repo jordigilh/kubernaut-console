@@ -22,7 +22,7 @@ echo ""
 
 # Step 1: Check prerequisites
 echo "==> Checking prerequisites..."
-for cmd in kind kubectl helm npm; do
+for cmd in kind kubectl helm pnpm; do
   if ! command -v "$cmd" &>/dev/null; then
     echo "ERROR: $cmd not found. Please install it first."
     exit 1

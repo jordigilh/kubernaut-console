@@ -210,10 +210,12 @@ export interface ExecutionHistoryWindow {
  * .000000002 and .000000001 round to the same double). The comparison is
  * therefore two-stage: the WHOLE-SECOND instants compare via Date.parse
  * (offsets normalized), and only when those are equal do the fractional
- * digits compare — as RIGHT-padded (trailing zeros) strings, never
- * converted to a number against the epoch. Trailing-zero fractions are
- * value-equal (.1 == .10); equal instants expressed with different
- * offsets still compare equal. */
+ * digits compare — as RIGHT-padded strings (the ORIGINAL fraction digits,
+ * never trimmed: a regex trim of a long zero run backtracks quadratically,
+ * and padding alone already makes .1 == .10 == .100...), never converted
+ * to a number against the epoch. Trailing-zero fractions are value-equal
+ * (.1 == .10); equal instants expressed with different offsets still
+ * compare equal. */
 function instantLess(a: string, b: string): boolean {
   const pattern = /^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/;
   const matchA = pattern.exec(a);
@@ -222,9 +224,10 @@ function instantLess(a: string, b: string): boolean {
   const secondsA = Date.parse(`${matchA[1].replace(" ", "T").replace("t", "T")}${matchA[3].replace("z", "Z")}`);
   const secondsB = Date.parse(`${matchB[1].replace(" ", "T").replace("t", "T")}${matchB[3].replace("z", "Z")}`);
   if (secondsA !== secondsB) return secondsA < secondsB;
-  // Trailing zeros carry no value (.1 == .10 == .100...).
-  const fractionA = (matchA[2] ?? "").replace(/0+$/, "");
-  const fractionB = (matchB[2] ?? "").replace(/0+$/, "");
+  // Linear-time compare: right-pad the ORIGINAL fractions to equal width
+  // (a missing fraction pads as ""->width, equal to an all-zero fraction).
+  const fractionA = matchA[2] ?? "";
+  const fractionB = matchB[2] ?? "";
   const width = Math.max(fractionA.length, fractionB.length);
   return fractionA.padEnd(width, "0") < fractionB.padEnd(width, "0");
 }
@@ -970,15 +973,16 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     }
     // Request-side bounds mirror the response-side echoes the adapter
     // already enforces: the ratified limit range (1..200) and the pinned
-    // clusterId bound (maxLength 253) fail closed at the gate, never as a
-    // server 400. (tier windows carry no contract pattern to validate —
-    // Go duration strings the server enforces against tier1 < tier2,
-    // SI-10; the detail route's scope fields are forwarded EXACTLY as
-    // supplied per the #313 seam rule.)
+    // clusterId bounds (maxLength 253 AND minLength 1 — a supplied-empty
+    // filter is malformed per the pinned schema, never sent) fail closed
+    // at the gate, never as a server 400. (tier windows carry no contract
+    // pattern to validate — Go duration strings the server enforces
+    // against tier1 < tier2, SI-10; the detail route's scope fields are
+    // forwarded EXACTLY as supplied per the #313 seam rule.)
     if (request.limit !== undefined && (!Number.isInteger(request.limit) || request.limit < LIMIT_MIN || request.limit > LIMIT_MAX)) {
       return invalid("The requested page size is outside the ratified 1..200 range.");
     }
-    if (request.clusterId !== undefined && request.clusterId.length > CLUSTER_ID_MAX_LENGTH) {
+    if (request.clusterId !== undefined && (request.clusterId.length === 0 || request.clusterId.length > CLUSTER_ID_MAX_LENGTH)) {
       return invalid("The cluster filter is malformed.");
     }
     const query: Record<string, string | number> = {};
@@ -1106,13 +1110,14 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     if (!response.ok) {
       // 404 is confirmed absence ONLY when the body is a well-formed
       // ConsoleStateEnvelope asserting it (the pinned schema requires
-      // state + message): a proxy or older-upstream 404 (HTML error page,
-      // unrecognized shape) is NOT proof of absence and reads as
+      // BOTH state and a string message): a proxy or older-upstream 404
+      // (HTML error page, a bare state without the required message, or
+      // an unrecognized shape) is NOT proof of absence and reads as
       // unavailable (RA2's three-way distinction).
       if (response.status === 404) {
         const body = response.body;
-        if (isRecord(body) && body.state === "not_found") {
-          return { status: "missing", message: serverMessage(body) };
+        if (isRecord(body) && body.state === "not_found" && typeof body.message === "string") {
+          return { status: "missing", message: body.message as string };
         }
         return { status: "unavailable", message: serverMessage(body) ?? "An unrecognized 404 response was received; absence is not confirmed." };
       }
