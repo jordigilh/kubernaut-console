@@ -219,6 +219,17 @@
   display: none;
 }
 
+/* Rule 9 / D10: cached (retained) content is labeled last-observed in text,
+ * never presented as a live stream. */
+.kn-chat-provenance-note {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 0.72rem;
+  font-style: italic;
+  color: var(--kn-muted, #526575);
+  border-bottom: 1px solid var(--kn-edge, #D9E2EE);
+}
+
 /* Rule 6: the Needs-decision banner — dominant, no decision controls. */
 .kn-chat-needs-decision {
   display: flex;

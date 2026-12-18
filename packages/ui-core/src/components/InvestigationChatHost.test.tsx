@@ -1164,8 +1164,10 @@ it("IT-CONSOLE-POPOVER-033: window close with no trigger falls back to the page 
   // Escape closes with focus on <body> (no trigger control in the window).
   fireEvent.keyDown(document, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  // P2 (round 4): the waitFor encodes the never-<body> guarantee; the
+  // landmark keeps tabindex="-1" so the focus is not blurred back.
   await waitFor(() => expect(document.activeElement?.tagName).toBe("MAIN"));
-  expect(document.activeElement).not.toBe(document.body);
+  expect(document.querySelector("main")?.getAttribute("tabindex")).toBe("-1");
 });
 
 // Rule 10: a terminal transition drops the session from the live count.

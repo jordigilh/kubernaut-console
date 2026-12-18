@@ -262,10 +262,14 @@ export function InvestigationChatHostProvider({
         }
         const landmark = document.querySelector<HTMLElement>("main, [role=\"main\"]");
         if (landmark) {
-          const hadTabIndex = landmark.hasAttribute("tabindex");
-          if (!hadTabIndex) landmark.setAttribute("tabindex", "-1");
+          // Rule 8 / P2 (round 4): the canonical non-tabbable skip-target —
+          // tabindex="-1" STAYS on the landmark. Removing it after focus()
+          // makes the element non-focusable, and the browser (and jsdom's
+          // deferred focus fixup) then BLURS it back to <body>: the exact
+          // "never <body>" guarantee would race. The attribute is also
+          // idempotent page chrome, not a mutation to undo.
+          if (!landmark.hasAttribute("tabindex")) landmark.setAttribute("tabindex", "-1");
           landmark.focus();
-          if (!hadTabIndex) landmark.removeAttribute("tabindex");
         }
       }, 0);
     }

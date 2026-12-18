@@ -214,6 +214,12 @@ export function ChatPopover({
             ref={bodyRef}
             data-provenance={session.provenance}
           >
+            {/* Rule 9 / D10 / P3 (round 4): cached content is LABELED in
+             * text, not only by an attribute — the window is the surface
+             * most likely to present peripheral content as live. */}
+            {session.provenance === "cached" && (
+              <p className="kn-chat-provenance-note">Last observed — not live</p>
+            )}
             {/* The presenter portals here (rule 7: the single role="log"
              * region moves with the presenter; this container adds no
              * second log region). */}

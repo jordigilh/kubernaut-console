@@ -321,6 +321,18 @@ it("IT-CONSOLE-POPOVER-013: a terminal phase keeps the window open with the pill
   // The body carries the provenance label so late content is never presented
   // as live (D10).
   expect(document.querySelector(".kn-chat-popover-body")?.getAttribute("data-provenance")).toBe("live");
+  // P3 (round 4): a live body carries NO last-observed caption.
+  expect(screen.queryByText(/last observed/i)).not.toBeInTheDocument();
+});
+
+// Rule 9 / D10 / P3 (round 4): cached content is labeled in TEXT, not only
+// by the data-provenance attribute.
+it("IT-CONSOLE-POPOVER-022: cached content renders a visible last-observed caption", () => {
+  renderPopover({ session: session({ provenance: "cached", streaming: false }) });
+  const body = document.querySelector(".kn-chat-popover-body")!;
+  expect(body.getAttribute("data-provenance")).toBe("cached");
+  expect(screen.getByText(/last observed — not live/i)).toBeInTheDocument();
+  expect(body.textContent).toMatch(/last observed/i);
 });
 
 // Rule 12 + 14: the window renders inside the themed root (inherits the
