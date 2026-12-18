@@ -240,11 +240,14 @@
     const pane = panes.get(activeId);
     pane.minimized = true;
     pane.cached = true;
+    const minimizedId = activeId;
     activeId = null;
     render();
-    // Focus moves into the stack, not lost to the document.
-    const buttons = entryButtons();
-    if (buttons.length) buttons[0].focus();
+    // Focus moves into the stack — onto the entry of the pane just
+    // minimized, not merely the first entry (Map order ≠ minimized order).
+    const entry = strip.querySelector("#dock-entry-" + minimizedId + " button:first-of-type");
+    if (entry) entry.focus();
+    else { const buttons = entryButtons(); if (buttons.length) buttons[0].focus(); }
   });
 
   closeBtn.addEventListener("click", () => { if (activeId) closePane(activeId); });
@@ -351,8 +354,6 @@
       fab.focus();
     }
   });
-
-  window.InvestigationDockStudy = { panes, openPane, activate, closePane, setPaneWidth, renderFab };
 
   // --- Late event for a minimized pane: snippet-only update, pane isolation ---
   document.getElementById("late-event-fire").addEventListener("click", () => {

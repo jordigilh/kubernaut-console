@@ -111,9 +111,13 @@
     </div>
   </div>
 
-  <div class="dock-strip" id="dock-strip" role="list" aria-label="Docked investigations">
+  <!-- The "Docked" label sits OUTSIDE the role="list": a role=list container
+       may hold only listitems (WCAG 4.1.2 / axe aria-required-children). -->
+  <div class="dock-strip-outer">
     <span class="dock-strip-label" id="dock-strip-label">Docked</span>
-    <!-- minimized bubbles rendered by the study script -->
+    <div class="dock-strip" id="dock-strip" role="list" aria-label="Docked investigations">
+      <!-- minimized bubbles rendered by the study script -->
+    </div>
   </div>
 
   <!-- Entry FAB: bottom of the rail column, below the bubble stack. -->

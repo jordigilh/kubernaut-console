@@ -147,12 +147,16 @@
 }
 
 /* --- Minimized bubble stack (Gmail-style bottom stack) --- */
+.dock-strip-outer {
+  border-top: 1px solid var(--ds-edge);
+  padding: 8px 10px 0;
+}
+
 .dock-strip {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px 4px;
-  border-top: 1px solid var(--ds-edge);
+  padding: 0 0 4px;
   max-height: 40vh;
   overflow-y: auto;
 }
