@@ -537,48 +537,112 @@ it("UT-CONSOLE-CHAT-059: removal-succeeds-writes-fail storage never loses the tr
   expect(storage.getItem(keysB!.snapshot)).toBeNull();
 });
 
-it("UT-CONSOLE-CHAT-060: writes are SUSPENDED for the whole rekey window — no artifact lands through the predecessor's key", async () => {
+it("UT-CONSOLE-CHAT-060: an AUTOMATIC rotation keeps predecessor-bound persistence alive — a mid-window write survives on the predecessor and is migrated at completion", async () => {
   const storage = new MemoryStorage();
   const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
   if (!keysA) throw new Error("key derivation unavailable in test environment");
   const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
-  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE };
+  let draftText = "retained draft";
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => draftText, scope: SCOPE };
   const { result } = renderHook(() => useScopedChat(integration));
 
   act(() => {
     store.save({ conversationId: CONVERSATION_A, messages: [], draft: "pre-rotation", phase: undefined });
   });
-  const rawBefore = storage.getItem(keysA.snapshot);
 
-  // The rotation is gated pending.
+  // The automatic rotation is gated pending.
   gating = true;
   act(() => { result.current.resetContext(); });
   const rotatedId = result.current.getConversationId()!;
-  // 4962342111: the gate captured the ACTUAL successor id.
   expect(derivationRequests).toEqual([rotatedId]);
-  // A write attempt mid-window (the owner's debounced draft flush / the
-  // pagehide flush both route through store.save). Round 16 R16-11
-  // (CodeRabbit): save with the store's OWN bound id (CONVERSATION_A) so
-  // the refusal is exercised by the SUSPENSION, not the id guard — a save
-  // with the rotated id is rejected before the suspension check and proves
-  // nothing. A's stored value must not change.
-  act(() => {
-    const refused = store.save({ conversationId: CONVERSATION_A, messages: [], draft: "mid-window", phase: undefined });
-    expect(refused).toBe(false);
-  });
-  expect(storage.getItem(keysA.snapshot)).toBe(rawBefore);
 
-  // Compute the successor's keys ungated, then release the gate.
+  // Round 18 (#377 review): a MID-WINDOW write — the persist effect, the
+  // debounced draft flush, or the PAGEHIDE flush, all of which pass the
+  // TRANSITION's id — is persisted under the PREDECESSOR key with the BOUND
+  // predecessor id (no wrong-lineage artifact; the successor id never lands
+  // through A's key). This is what a page ending mid-window reloads.
+  act(() => {
+    // The operator's accepted work lands in the owner's draft state, then a
+    // mid-window flush (pagehide/debounce) saves it with the TRANSITION id.
+    draftText = "mid-window work";
+    const accepted = store.save({ conversationId: rotatedId, messages: [], draft: draftText, phase: undefined });
+    expect(accepted).toBe(true);
+  });
+  const midWindow = JSON.parse(String(storage.getItem(keysA.snapshot))) as { conversationId: string; draft: string };
+  expect(midWindow.draft).toBe("mid-window work");
+  expect(midWindow.conversationId).toBe(CONVERSATION_A);
+
+  // RELOAD MID-WINDOW: a fresh store over A's drawer recovers the latest
+  // accepted work (honest recoverability — the rotation never completed).
+  const reloaded = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const restored = reloaded.load();
+  expect(restored?.draft).toBe("mid-window work");
+
+  // The completion migrates the latest state to the SUCCESSOR and removes
+  // the predecessor.
   gating = false;
   const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId);
   gating = true;
   await act(async () => { derivationGates[0](keysB!); });
-
-  // The completion re-saves under the SUCCESSOR's key; A was removed by
-  // the retarget (the success path needs no restore).
-  expect(storage.getItem(keysB!.snapshot)).toContain("retained draft");
+  expect(storage.getItem(keysB!.snapshot)).toContain("mid-window work");
   expect(storage.getItem(keysA.snapshot)).toBeNull();
 });
+});
+
+// Round 18 (#377 review): the EXPLICIT clear keeps the hard suspension — a
+// write during its window would recreate a drawer the operator discarded,
+// under the wrong lineage.
+it("UT-CONSOLE-CHAT-063: an EXPLICIT clear still refuses writes for its whole rekey window", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "", scope: SCOPE };
+  const { result } = renderHook(() => useScopedChat(integration));
+
+  act(() => { store.save({ conversationId: CONVERSATION_A, messages: [], draft: "pre-clear", phase: undefined }); });
+  gating = true;
+  act(() => { result.current.clearHistory(); });
+  // The explicit clear already discarded the predecessor drawer.
+  expect(storage.getItem(keysA.snapshot)).toBeNull();
+
+  // Any write inside the window is refused (the operator's discard stands).
+  act(() => {
+    const setDuringClear = store.save({ conversationId: result.current.getConversationId()!, messages: [], draft: "typed after clear", phase: undefined });
+    expect(setDuringClear).toBe(false);
+    const boundIdSave = store.save({ conversationId: CONVERSATION_A, messages: [], draft: "typed after clear", phase: undefined });
+    expect(boundIdSave).toBe(false);
+  });
+  expect(storage.getItem(keysA.snapshot)).toBeNull();
+  gating = false;
+});
+
+// Round 18 (#377 review): the M-6 cancellation record fired mid-window is
+// persisted (automatic mode) instead of refused — the local audit marker
+// must not depend on the rekey settling before the page ends.
+it("UT-CONSOLE-CHAT-064: an automatic window accepts the abandonment-cancel marker onto the predecessor drawer", async () => {
+  const storage = new MemoryStorage();
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
+  const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+  const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "draft", scope: SCOPE };
+  const { result } = renderHook(() => useScopedChat(integration));
+  act(() => { store.save({ conversationId: CONVERSATION_A, messages: [], draft: "draft", phase: undefined }); });
+
+  gating = true;
+  act(() => { result.current.resetContext(); });
+  const rotatedId = result.current.getConversationId()!;
+  // The unload path records the marker mid-window.
+  act(() => { expect(store.recordAbandonmentCancelled("rr-window")).toBe(true); });
+  const stored = JSON.parse(String(storage.getItem(keysA.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+  expect(stored.abandonmentCancelledRrIds).toContain("rr-window");
+  gating = false;
+  const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId);
+  gating = true;
+  await act(async () => { derivationGates[0](keysB!); });
+  // The completion's re-save carries the same-conversation marker forward.
+  const successor = JSON.parse(String(storage.getItem(keysB!.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+  expect(successor.abandonmentCancelledRrIds).toContain("rr-window");
 });
 
 // CodeRabbit #360 round 11 (r4949800749): a denied snapshot READ during a

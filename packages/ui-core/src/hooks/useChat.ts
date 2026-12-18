@@ -369,7 +369,12 @@ function rekeyStoreAfterRotation(
   // epoch check's early return included — a superseded resume is a no-op
   // against a newer epoch's suspension) so a reopened store (StrictMode
   // replay) can never inherit a stuck suspension.
-  store.suspendForRekey(rotationEpoch);
+  // Round 18 (#377 review): AUTOMATIC rotations keep persistence alive for
+  // the whole window — predecessor-bound writes (predecessor key + bound id)
+  // survive a pagehide mid-rekey and the completion migrates them; EXPLICIT
+  // clears keep the hard suspension (a write there would recreate a drawer
+  // the operator discarded, under the wrong lineage).
+  store.suspendForRekey(rotationEpoch, mode === "automatic" ? { allowPredecessorWrites: true } : undefined);
   void deriveChatHistoryKeys(history.scope!, nextConversationId).then((keys) => {
     if (rekeyEpochRef.current !== rotationEpoch) {
       store.resumeFromRekey(rotationEpoch); // no-op if a newer rotation suspended
@@ -379,6 +384,10 @@ function rekeyStoreAfterRotation(
     // throw propagates to the outer .catch, which resumes the suspension.)
     if (keys) {
         if (!store.isClosed()) {
+          // Round 18 (#377 review): the M-6 markers live on the CURRENT
+          // drawer; capture them before the retarget so the successor save
+          // carries them forward (predecessor removal otherwise drops them).
+          const carriedMarkers = mode === "automatic" ? store.readAbandonmentCancelledRrIds() : [];
           // Round 9/10/12 (r4949149947, r4949885668): capture the
           // predecessor's KEY — read-independent (a denied raw read must
           // not drop A from the failure bookkeeping). AUTOMATIC rotations
@@ -401,7 +410,14 @@ function rekeyStoreAfterRotation(
           const messages = persistState.messagesRef.current;
           const draft = history.getDraft();
           if (messages.length > 0 || draft !== "") {
-            const saved = store.save({ conversationId: nextConversationId, messages, draft, phase: persistState.phaseRef.current });
+            const saved = store.save({
+              conversationId: nextConversationId,
+              messages,
+              draft,
+              phase: persistState.phaseRef.current,
+              // Round 18: carry the M-6 markers across the rotation.
+              ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
+            });
             if (!saved && mode === "automatic" && predecessor) {
               // Round 10: A was never removed (keepPredecessor) — the last
               // valid transcript is still at rest. Track it as the RETAINED
