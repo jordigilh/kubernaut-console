@@ -1656,7 +1656,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
  * single-consumer by construction — the registry, not the context, is
  * multi-pane aware.
  */
-// eslint-disable-next-line react-refresh/only-export-components -- internal seam shared with InvestigationDock (same reason as useChatConversationSnapshot)
+// eslint-disable-next-line react-refresh/only-export-components -- internal seam shared with InvestigationChatHost (same reason as useChatConversationSnapshot)
 export const ChatOwnerContext = createContext<ReturnType<typeof useChatOwner> | null>(null);
 
 /**

@@ -91,7 +91,7 @@ function resetFakeState() {
 const FakeOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ paneId, history, active, onHandle, children }) => {
   const [, force] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
-    fakeState.histories[paneId] = history;
+    fakeState.histories[paneId] = history as ChatOwnerHistory;
     // Mirror the real #377 owner host: a restored transcript reports its
     // restored identity/content as CACHED (D10) — presentation-only, never
     // a live observation.
@@ -425,7 +425,7 @@ it("IT-CONSOLE-DOCK-013: a session's own drawer is never double-owned — the re
   const history = fakeState.histories[sessionIdOf(0)];
   act(() => {
     history!.store!.save({
-      conversationId: history!.conversationId,
+      conversationId: history!.conversationId!,
       messages: [{ id: "m1", role: "user", text: "racing session", timestamp: 1 } as never],
       draft: "racing session",
       phase: undefined,
@@ -488,7 +488,7 @@ it("IT-CONSOLE-DOCK-028: a rotated session's retained predecessor never yields a
     // so far) — the owner persists through this store.
     act(() => {
       history!.store!.save({
-        conversationId: history!.conversationId,
+        conversationId: history!.conversationId!,
         messages: [{ id: "m1", role: "user", text: "rotating session", timestamp: 1 } as never],
         draft: "rotating session",
         phase: undefined,
@@ -918,7 +918,7 @@ it("IT-CONSOLE-POPOVER-020: the sign-out sweep wipes the principal's drawers", a
   const history = fakeState.histories[paneId];
   act(() => {
     history!.store!.save({
-      conversationId: history!.conversationId,
+      conversationId: history!.conversationId!,
       messages: [{ id: "m1", role: "user", text: "sign out session", timestamp: 1 } as never],
       draft: "sign out session",
       phase: undefined,
@@ -996,7 +996,7 @@ it("IT-CONSOLE-POPOVER-024: a failed discard surfaces the honest degraded notice
   const history = fakeState.histories[paneId];
   act(() => {
     history!.store!.save({
-      conversationId: history!.conversationId,
+      conversationId: history!.conversationId!,
       messages: [{ id: "m1", role: "user", text: "failed discard", timestamp: 1 } as never],
       draft: "",
       phase: undefined,
