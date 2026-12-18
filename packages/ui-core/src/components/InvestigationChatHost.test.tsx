@@ -1210,9 +1210,10 @@ it("IT-CONSOLE-POPOVER-036: Open panel without an rrId navigates with the sessio
   await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(paneId));
 });
 
-// Restore fallback (F15-adjacent): a drawer with no user message labels the
-// restored session honestly instead of inventing a title.
-it("IT-CONSOLE-POPOVER-037: a restored drawer with no user message gets the fallback label", async () => {
+// Restore fallback (F7): a restored drawer labels the session honestly when
+// the user text is useless — BOTH shapes are pinned, because they take
+// different branches of restoredLabel (blank-but-present text vs missing).
+it("IT-CONSOLE-POPOVER-037: a restored drawer with BLANK user text gets the fallback label", async () => {
   const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable");
   localStorage.setItem(derived.snapshot, JSON.stringify({
@@ -1223,6 +1224,23 @@ it("IT-CONSOLE-POPOVER-037: a restored drawer with no user message gets the fall
       { id: "m1", role: "user", text: "   ", timestamp: 1 },
       { id: "m2", role: "agent", text: "Agent-only transcript", timestamp: 2 },
     ],
+    draft: "",
+    phase: null,
+    interruptedAtSave: false,
+  }));
+  renderHost();
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  expect(probeRef.api!.sessions[0].title).toBe("Restored conversation");
+});
+
+it("IT-CONSOLE-POPOVER-037b: a restored drawer with NO user message takes the missing-message branch and gets the fallback label", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!derived) throw new Error("key derivation unavailable");
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1,
+    conversationId: CONVERSATION,
+    savedAt: Date.now() - 1000,
+    messages: [{ id: "m2", role: "agent", text: "Agent-only transcript", timestamp: 2 }],
     draft: "",
     phase: null,
     interruptedAtSave: false,
