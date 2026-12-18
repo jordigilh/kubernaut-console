@@ -108,12 +108,12 @@ test("renders the live and reconstructed dimensions separately qualified, never 
   // Each dimension renders its own rows with distinct action wording.
   await expect(page.getByText("Loaded executions: 1")).toBeVisible();
   await expect(page.getByText("Loaded reconstructed executions: 1")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Open execution we-live-1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Name lookup for live execution we-live-1/ })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open reconstruction we-hist-1" })).toBeVisible();
   // The history dimension carries its own audit-sourced qualifier and the
   // reconstruction-time provenance, never the live "Observed" label.
   await expect(page.getByText(/Reconstructed from the DataStorage audit trail/)).toBeVisible();
-  await expect(page.getByText(/Reconstructed at 2026-12-14T12:00:00Z \(time of reconstruction, not observation\)/)).toBeVisible();
+  await expect(page.getByText(/Reconstructed at 2026-12-14T12:00:00Z — the opening page of the loaded set \(time of reconstruction, not observation\)/)).toBeVisible();
   await expect(page.getByText(/Source: workflow-execution-history/)).toHaveCount(0);
   // The AU-11 window echo renders from the served fields.
   await expect(page.getByText(/Effective window: tier1 24h · tier2 2160h · effective 2160h/)).toBeVisible();
@@ -204,5 +204,13 @@ test("the correlation filter rides the address (Back and reload keep the scope)"
   await expect(page.getByText(/no window applied \(correlation mode\)/)).toBeVisible();
   // Reload keeps the scope (the filter rides the address, not local state).
   await page.reload();
+  await expect(page.getByText("Scoped to correlation id rr-1 (exact; no broadening).")).toBeVisible();
+  // Browser Back restores the previous (unfiltered) query — the filter
+  // navigation is a normal history entry, and the scroll-into-view fix
+  // never touched the history semantics.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/executions$/);
+  await expect(page.getByText("Scoped to correlation id")).toHaveCount(0);
+  await page.goForward();
   await expect(page.getByText("Scoped to correlation id rr-1 (exact; no broadening).")).toBeVisible();
 });

@@ -76,11 +76,19 @@ pnpm install --frozen-lockfile && pnpm build
 # 2. Apply Kind manifests
 kubectl apply -f deploy/kind/oauth2-proxy.yaml
 
-# 3. Copy static files into the running nginx container
-CONSOLE_POD=$(kubectl get pod -n kubernaut-system -l app.kubernetes.io/name=kubernaut-console -o jsonpath='{.items[0].metadata.name}')
-kubectl cp packages/standalone/dist/. kubernaut-system/$CONSOLE_POD:/opt/app-root/src/ -c nginx
+# 3. Wait for the rollout the apply may have triggered: the pod template
+#    carries a content-derived config-revision annotation, so a config
+#    change rolls the deployment. The html volume is an emptyDir — the SPA
+#    copy below MUST target the READY pod, never a terminating one.
+kubectl -n kubernaut-system rollout status deployment/kubernaut-console
 
-# 4. Access the console
+# 4. Copy static files into the running nginx container. The Kind nginx
+#    serves from /usr/share/nginx/html (the console-html emptyDir mount) —
+#    the same path demo-setup.sh and the Makefile copy to.
+CONSOLE_POD=$(kubectl get pod -n kubernaut-system -l app.kubernetes.io/name=kubernaut-console -o jsonpath='{.items[0].metadata.name}')
+kubectl cp packages/standalone/dist/. kubernaut-system/$CONSOLE_POD:/usr/share/nginx/html/ -c nginx
+
+# 5. Access the console
 open http://localhost:30418
 # Login: e2e-user@kubernaut.ai / password
 ```

@@ -24,3 +24,11 @@ HTMLDialogElement.prototype.close = HTMLDialogElement.prototype.close || functio
   this.removeAttribute("open");
   this.dispatchEvent(new Event("close"));
 };
+
+// jsdom implements no scrolling; the executions screens scroll the CHANGED
+// section into view after a same-screen filter navigation (#381), so give
+// it a no-op for determinism (tests that assert the behavior install their
+// own spy over this).
+if (typeof Element.prototype.scrollIntoView !== "function") {
+  Element.prototype.scrollIntoView = function scrollIntoViewNoop() {};
+}

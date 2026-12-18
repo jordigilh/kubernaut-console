@@ -36,6 +36,7 @@ import type {
   ExecutionsReadService,
 } from "./executions-read";
 import { validExecutionReference } from "./executions-read";
+import { CORRELATION_ID_PATTERN, NAMESPACE_PATTERN, NAMESPACE_MAX_LENGTH, CORRELATION_ID_MAX_LENGTH, CLUSTER_ID_MAX_LENGTH } from "./execution-history-read";
 import type {
   ExecutionHistoryComponentScore,
   ExecutionHistoryDetailRead,
@@ -163,6 +164,18 @@ function linkClickHandler(navigate: (path: string) => void) {
       navigate(event.currentTarget.getAttribute("href")!);
     }
   };
+}
+
+/**
+ * A same-screen query update (filter apply/clear) must not strand the
+ * operator at the top of the page: navigate() scrolls the document to
+ * the top synchronously (use-console-route), so bring the CHANGED
+ * section back into view right after — the operator sees the filtered
+ * result, not the other dimension. Browser Back/Forward semantics are
+ * unaffected (the pushed history entry still carries the query).
+ */
+function scrollSectionIntoView(headingId: string) {
+  document.getElementById(headingId)?.scrollIntoView();
 }
 
 function ClusterValue({ clusterId }: { clusterId?: string }) {
@@ -422,7 +435,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
           // namesakes — distinct records sharing an execution name — both
           // survive, exactly like the reconstructed sibling's merge.
           rows: (() => {
-            const keyOf = (row: ExecutionRow) => `${row.id}|${row.correlationId ?? ""}|${row.target.clusterId ?? ""}|${row.namespace ?? ""}`;
+            const keyOf = (row: ExecutionRow) => qualifiedIdentityKey(row.id, row.correlationId, row.target.clusterId, row.namespace);
             const seen = new Set(previous.rows.map(keyOf));
             const merged = [...previous.rows];
             for (const row of page.rows ?? []) {
@@ -488,6 +501,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                 // Preserve the OTHER dimension's filter on the address;
                 // only this form's key changes.
                 navigate(formatConsoleRoute("workflows.executions", {}, listQuery(scoped, (route.query.historyCorrelationId ?? "").trim() || undefined)));
+                scrollSectionIntoView("kn-live-executions-h");
               }}
             >
               <label>
@@ -503,6 +517,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                     setFilterDraft("");
                     setAppliedFilter(undefined);
                     navigate(formatConsoleRoute("workflows.executions", {}, listQuery(undefined, (route.query.historyCorrelationId ?? "").trim() || undefined)));
+                    scrollSectionIntoView("kn-live-executions-h");
                   }}
                 >
                   Clear filter
@@ -525,7 +540,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                         </thead>
                         <tbody>
                           {currentList.rows.map((row) => (
-                            <tr key={`${row.id}|${row.correlationId ?? ""}|${row.target.clusterId ?? ""}|${row.namespace ?? ""}`}>
+                            <tr key={qualifiedIdentityKey(row.id, row.correlationId, row.target.clusterId, row.namespace)}>
                               <th scope="row">{row.id}<small>{row.namespace}</small></th>
                               <td>{row.workflow.workflowName}<small>{row.workflow.workflowId} · {row.workflow.actionType} · v{row.workflow.version}</small></td>
                               <td>{row.target.resource}<small><ClusterValue clusterId={row.target.clusterId} /></small></td>
@@ -537,7 +552,7 @@ export function ExecutionsPage({ route, navigate, readExecutions, readHistory }:
                               </td>
                               <td>
                                 <div className="kn-exec-actions">
-                                  <button type="button" onClick={() => navigate(detailRoute(row.id, listQuery(appliedFilter, (route.query.historyCorrelationId ?? "").trim() || undefined)))}>Open execution {row.id}</button>
+                                  <button type="button" onClick={() => navigate(detailRoute(row.id, listQuery(appliedFilter, (route.query.historyCorrelationId ?? "").trim() || undefined)))}>Name lookup for live execution {row.id} (may not open the selected instance)</button>
                                 </div>
                               </td>
                             </tr>
@@ -615,30 +630,74 @@ interface HistoryListState {
 }
 
 /**
+ * Qualified row identity: the execution name plus correlation, cluster and
+ * namespace qualifiers. ABSENT and RECORDED-EMPTY fields never collide —
+ * a row with no recorded cluster id and a row whose recorded cluster id is
+ * the local hub ("") are different records — so an unrepresentable
+ * sentinel marks the absent case (no DNS-1123 value can contain it).
+ */
+function qualifiedIdentityKey(id: string, correlationId: string | undefined, clusterId: string | undefined, namespace: string | undefined): string {
+  const absent = "\u0000absent";
+  return `${id}|${correlationId ?? absent}|${clusterId ?? absent}|${namespace ?? absent}`;
+}
+
+/**
  * Qualified detail link for one reconstructed row: every scope value the row
  * actually carries rides the address (correlationId/clusterId/namespace), so
  * the bounded DS scan resolves exactly the listed row — never a cross-
  * namespace namesake via the newest-wins rule. The applied list filters
  * (both dimensions) ride along so Back returns to the same scope. Only a
- * FULLY qualified row (correlationId AND clusterId AND namespace) is an
- * exact-row address; an unqualified one is labeled honestly as a name
- * lookup that may resolve a different reconstruction (the contract's
- * newest-wins rule).
+ * row whose address is FULLY qualified AND valid against the detail API's
+ * parameter constraints (correlationId a DNS-1123 subdomain ≤253;
+ * clusterId ≤253; namespace a DNS-1123 label ≤63) is an exact-row address;
+ * an unqualified or invalid one is labeled honestly as a name lookup that
+ * may resolve a different reconstruction (the contract's newest-wins
+ * rule) — a supplied field is never dropped to broaden the lookup.
  */
-function isFullyQualifiedRow(row: ExecutionHistoryRow): boolean {
-  return row.correlationId !== undefined && row.correlationId.length > 0
-    && row.clusterId !== undefined && row.clusterId.length > 0
-    && row.namespace !== undefined && row.namespace.length > 0;
+const DETAIL_CORRELATION_PATTERN = CORRELATION_ID_PATTERN;
+const DETAIL_NAMESPACE_PATTERN = NAMESPACE_PATTERN;
+
+/** True when the row's recorded address fields satisfy the detail API's
+ * own parameter constraints — presence alone is not an exact address. */
+function hasValidQualifiedAddress(row: ExecutionHistoryRow): boolean {
+  const correlationOk = row.correlationId !== undefined
+    && row.correlationId.length > 0 && row.correlationId.length <= 253
+    && DETAIL_CORRELATION_PATTERN.test(row.correlationId);
+  // A recorded EMPTY cluster id is the local hub — a real qualifier the
+  // detail API cannot address (clusterId minLength 1), so it is present
+  // and bounded but never an exact address; the reason below names it.
+  const clusterOk = row.clusterId !== undefined
+    && row.clusterId.length <= CLUSTER_ID_MAX_LENGTH && row.clusterId.length > 0;
+  const namespaceOk = row.namespace !== undefined
+    && row.namespace.length > 0 && row.namespace.length <= 63
+    && DETAIL_NAMESPACE_PATTERN.test(row.namespace);
+  return correlationOk && clusterOk && namespaceOk;
 }
 
-function historyDetailRoute(row: ExecutionHistoryRow, workflowId: string | undefined, historyCorrelationId: string | undefined): { href: string; exact: boolean } {
+function isFullyQualifiedRow(row: ExecutionHistoryRow): boolean {
+  return hasValidQualifiedAddress(row);
+}
+
+function historyDetailRoute(row: ExecutionHistoryRow, workflowId: string | undefined, historyCorrelationId: string | undefined): { href: string; exact: boolean; reason?: string } {
   const query: Record<string, string> = {};
   if (row.correlationId !== undefined && row.correlationId.length > 0) query.correlationId = row.correlationId;
   if (row.clusterId !== undefined && row.clusterId.length > 0) query.clusterId = row.clusterId;
   if (row.namespace !== undefined && row.namespace.length > 0) query.namespace = row.namespace;
   if (historyCorrelationId !== undefined) query.historyCorrelationId = historyCorrelationId;
   if (workflowId !== undefined) query.workflowId = workflowId;
-  return { href: formatConsoleRoute("executions.history", { executionId: row.id }, query), exact: isFullyQualifiedRow(row) };
+  const exact = isFullyQualifiedRow(row);
+  // Name the FIRST invalid supplied field so the operator knows why the
+  // row cannot be opened exactly; supplied fields always ride the href
+  // (never dropped to broaden the lookup).
+  const reason
+    = row.correlationId !== undefined && row.correlationId.length > 0 && (!DETAIL_CORRELATION_PATTERN.test(row.correlationId) || row.correlationId.length > CORRELATION_ID_MAX_LENGTH) ? "correlation id" as const
+    // Defense for direct-mount hosts: adapter rows are bounded at 253, but
+    // a host-supplied row is only typed, never runtime-validated.
+    : row.clusterId !== undefined && row.clusterId.length > CLUSTER_ID_MAX_LENGTH ? "cluster id" as const
+    : row.clusterId === "" ? "cluster id (the local hub cluster has no addressable cluster id)" as const
+    : row.namespace !== undefined && row.namespace.length > 0 && (!DETAIL_NAMESPACE_PATTERN.test(row.namespace) || row.namespace.length > NAMESPACE_MAX_LENGTH) ? "namespace" as const
+    : undefined;
+  return { href: formatConsoleRoute("executions.history", { executionId: row.id }, query), exact, reason };
 }
 
 /** The AU-11 window echo, driven ONLY by the fields the server echoed on
@@ -811,7 +870,7 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
           // the composite key keeps both; a repeat of the same qualified
           // row still deduplicates.
           rows: (() => {
-            const keyOf = (row: ExecutionHistoryRow) => `${row.id}|${row.correlationId ?? ""}|${row.clusterId ?? ""}|${row.namespace ?? ""}`;
+            const keyOf = (row: ExecutionHistoryRow) => qualifiedIdentityKey(row.id, row.correlationId, row.clusterId, row.namespace);
             const seen = new Set(previous.rows.map(keyOf));
             const merged = [...previous.rows];
             for (const row of page.rows ?? []) {
@@ -843,7 +902,7 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
         <>
           <div className="kn-history-qualifier">
             <p><strong>Reconstructed from the DataStorage audit trail</strong> — a separate read from the live executions above; the two are never merged. Deleted executions appear while their audit events survive the window.</p>
-            {current?.read?.provenance && <p>Reconstructed at {current.read.provenance.observedAt} (time of reconstruction, not observation).</p>}
+            {current?.read?.provenance && <p>Reconstructed at {current.read.provenance.observedAt} — the opening page of the loaded set (time of reconstruction, not observation).</p>}
           </div>
           <form
             className="kn-executions-filter"
@@ -858,6 +917,7 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
               // Preserve the OTHER dimension's filter on the address; only
               // this form's key changes.
               navigate(formatConsoleRoute("workflows.executions", {}, listQuery((route.query.workflowId ?? "").trim() || undefined, scoped)));
+              scrollSectionIntoView("kn-history-h");
             }}
           >
             <label>
@@ -873,6 +933,7 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
                   setFilterDraft("");
                   setAppliedFilter(undefined);
                   navigate(formatConsoleRoute("workflows.executions", {}, listQuery((route.query.workflowId ?? "").trim() || undefined, undefined)));
+                  scrollSectionIntoView("kn-history-h");
                 }}
               >
                 Clear filter
@@ -912,11 +973,11 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
                           // the documented hazard, so the React key (and the
                           // Load-more merge) uses the full address, not the
                           // bare execution name.
-                          const qualifiedKey = `${row.id}|${row.correlationId ?? ""}|${row.clusterId ?? ""}|${row.namespace ?? ""}`;
+                          const qualifiedKey = qualifiedIdentityKey(row.id, row.correlationId, row.clusterId, row.namespace);
                           const link = historyDetailRoute(row, (route.query.workflowId ?? "").trim() || undefined, appliedFilter);
                           return (
                           <tr key={qualifiedKey}>
-                            <th scope="row">{row.id}<small>{row.namespace !== undefined && row.namespace.length > 0 ? `${row.namespace}${row.clusterId !== undefined ? ` · ${row.clusterId}` : ""}` : "namespace not recorded"}</small></th>
+                            <th scope="row">{row.id}<small>{row.namespace !== undefined && row.namespace.length > 0 ? `${row.namespace}${row.clusterId !== undefined && row.clusterId.length > 0 ? ` · ${row.clusterId}` : row.clusterId === "" ? " · local hub cluster" : ""}` : "namespace not recorded"}</small></th>
                             <td><HistoryWorkflowCell workflow={row.workflow} /></td>
                             <td>{row.target ? <>{row.target.resource}<small><ClusterValue clusterId={row.target.clusterId} /></small></> : "Not recorded"}</td>
                             <td><span className="kn-exec-phase">{row.phase ?? "Not reconstructed"}</span></td>
@@ -936,7 +997,9 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
                               <div className="kn-exec-actions">
                                 <a href={link.href} onClick={linkClickHandler(navigate)}>{link.exact
                                   ? `Open reconstruction ${row.id}`
-                                  : `Name lookup for reconstruction ${row.id} (unqualified address — may resolve a different reconstruction)`}</a>
+                                  : link.reason !== undefined
+                                    ? `Name lookup for reconstruction ${row.id} (address contains an invalid ${link.reason} — may resolve a different reconstruction)`
+                                    : `Name lookup for reconstruction ${row.id} (unqualified address — may resolve a different reconstruction)`}</a>
                               </div>
                             </td>
                           </tr>
@@ -1230,7 +1293,7 @@ function HistoryDetailView({ read }: { read: ExecutionHistoryDetailRead }) {
       </section>
       <section className="kn-exec-scope"><h2>Target and lifecycle</h2>
         <Field label="Namespace" value={record.namespace !== undefined && record.namespace.length > 0 ? record.namespace : undefined} />
-        {record.clusterId !== undefined && <Field label="Cluster" value={record.clusterId} />}
+        {record.clusterId !== undefined && <Field label="Cluster" value={record.clusterId === "" ? "Local hub cluster (recorded)" : record.clusterId} />}
         {record.target ? <p>Target: {record.target.resource} · <ClusterValue clusterId={record.target.clusterId} /></p> : <p role="note">Target: not reconstructed.</p>}
         <p>Reconstructed phase: {record.phase ?? "Not reconstructed"}</p>
         {record.phaseHistory && record.phaseHistory.length > 0 && (

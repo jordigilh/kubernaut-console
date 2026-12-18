@@ -137,14 +137,14 @@ describe("UT-CONSOLE-381-201: history section on the executions list screen", ()
     expect(screen.getByText("Loaded executions: 1")).toBeVisible();
     expect(screen.getByText("Loaded reconstructed executions: 1")).toBeVisible();
     // Row action wording keeps the evidence distinct.
-    expect(screen.getByText("Open execution we-live-1")).toBeVisible();
+    expect(screen.getByText("Name lookup for live execution we-live-1 (may not open the selected instance)")).toBeVisible();
     expect(screen.getByText("Open reconstruction we-hist-1")).toBeVisible();
   });
 
   it("renders the audit-sourced qualifier and the reconstruction-time provenance line — never the panel's Observed label", async () => {
     render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
     expect(await screen.findByText(/Reconstructed from the DataStorage audit trail/)).toBeVisible();
-    expect(screen.getByText(/Reconstructed at 2026-12-14T12:00:00Z \(time of reconstruction, not observation\)/)).toBeVisible();
+    expect(screen.getByText(/Reconstructed at 2026-12-14T12:00:00Z — the opening page of the loaded set \(time of reconstruction, not observation\)/)).toBeVisible();
     // The history panel gets no provenance: a leaked provenance line would
     // read "Source: workflow-execution-history · Observed: …" and contradict
     // the qualifier above (the live block's own Observed line is untouched).
@@ -630,7 +630,7 @@ describe("UT-CONSOLE-381-208: round-2 probe gaps (filter arms, link scopes, sign
     const navigate = vi.fn();
     render(<ExecutionsPage route={bothFiltersRoute} navigate={navigate} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
     await screen.findByText("Loaded executions: 1");
-    fireEvent.click(screen.getByRole("button", { name: "Open execution we-live-1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Name lookup for live execution we-live-1 (may not open the selected instance)" }));
     expect(navigate).toHaveBeenCalledWith("/executions/we-live-1?workflowId=wf-1&historyCorrelationId=rr-1");
   });
 
@@ -647,5 +647,105 @@ describe("UT-CONSOLE-381-208: round-2 probe gaps (filter arms, link scopes, sign
     // The exact not-assessed pair line — never a fabricated score.
     expect(await screen.findByText("Signal (alert resolution): Not assessed")).toBeVisible();
     expect(screen.queryByText(/Signal \(alert resolution\): [0-9]/)).toBeNull();
+  });
+});
+
+describe("UT-CONSOLE-381-209: CodeRabbit round-2 probes (page)", () => {
+  const bothFiltersRoute: ConsoleRoute = { screenId: "workflows.executions", params: {}, query: { workflowId: "wf-1", historyCorrelationId: "rr-1" } };
+
+  it("labels live row actions as name lookups with the mandated caveat, and keeps the href name-only", async () => {
+    const navigate = vi.fn();
+    render(<ExecutionsPage route={bothFiltersRoute} navigate={navigate} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    await screen.findByText("Loaded executions: 1");
+    fireEvent.click(screen.getByRole("button", { name: /Name lookup for live execution we-live-1/ }));
+    // The live endpoint is name-keyed only: the URL carries the name and
+    // the list filters, never scope params it does not support.
+    expect(navigate).toHaveBeenCalledWith("/executions/we-live-1?workflowId=wf-1&historyCorrelationId=rr-1");
+    expect(navigate.mock.calls[0][0]).not.toMatch(/namespace=|clusterId=|correlationId=/);
+  });
+
+  it("labels an invalid qualified address (non-label namespace) with the reason, and the supplied field still rides the link", async () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [{ ...makeHistoryRow("we-bad-ns"), namespace: "ns.example" }] })) })} />);
+    const link = await screen.findByText(/Name lookup for reconstruction we-bad-ns \(address contains an invalid namespace/);
+    // The invalid field is NOT dropped or broadened away: it rides the
+    // href, the server rejects it (400) and the read maps to unavailable.
+    expect(link.getAttribute("href")).toContain("namespace=ns.example");
+  });
+
+  it("keeps a VALID qualified address exact (constraint validation does not over-reject)", async () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    expect(await screen.findByText("Open reconstruction we-hist-1")).toBeVisible();
+  });
+
+  it("scrolls the CHANGED section into view after each of the four filter navigations", async () => {
+    // Record WHICH element scrolled (this.id), and restore the setup
+    // stub afterwards rather than deleting it (later tests rely on it).
+    const prior = Element.prototype.scrollIntoView;
+    const scrolledIds: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledIds.push(this.id);
+    };
+    try {
+      const view = render(<ExecutionsPage route={bothFiltersRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+      // Live Apply + Clear (the live Clear button unmounts once its own
+      // filter is cleared — re-query at each step).
+      const liveInput = screen.getByLabelText(/Filter by exact workflow catalog id/);
+      fireEvent.change(liveInput, { target: { value: "wf-2" } });
+      fireEvent.submit(liveInput.closest("form")!);
+      expect(scrolledIds).toEqual(["kn-live-executions-h"]);
+      fireEvent.click(screen.getAllByRole("button", { name: "Clear filter" })[0]);
+      expect(scrolledIds).toEqual(["kn-live-executions-h", "kn-live-executions-h"]);
+      // History Apply + Clear (the history section's own handlers).
+      const historyInput = screen.getAllByLabelText(/Filter by remediation correlation id/)[0];
+      fireEvent.change(historyInput, { target: { value: "rr-2" } });
+      fireEvent.submit(historyInput.closest("form")!);
+      expect(scrolledIds).toEqual(["kn-live-executions-h", "kn-live-executions-h", "kn-history-h"]);
+      fireEvent.click(screen.getAllByRole("button", { name: "Clear filter" })[0]);
+      expect(scrolledIds).toEqual(["kn-live-executions-h", "kn-live-executions-h", "kn-history-h", "kn-history-h"]);
+      view.unmount();
+    } finally {
+      Element.prototype.scrollIntoView = prior;
+    }
+  });
+
+  it("labels the list provenance as the opening page of the loaded set", async () => {
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService()} />);
+    expect(await screen.findByText(/Reconstructed at 2026-12-14T12:00:00Z — the opening page of the loaded set \(time of reconstruction, not observation\)/)).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-381-210: round-4 final probes (live namesakes, address reasons, local hub)", () => {
+  it("renders BOTH live namesake rows (same id, different namespaces) with the name-lookup label", async () => {
+    const namesake = (namespace: string) => ({
+      id: "we-same-1",
+      namespace,
+      workflow: { workflowId: "wf-1", workflowName: "w", actionType: "a", version: "1" },
+      target: { resource: "Deployment/apps/api", clusterId: "" },
+      phase: "Completed",
+      correlationId: "rr-1",
+    });
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={{
+      readList: vi.fn().mockResolvedValue({ status: "ready" as const, rows: [namesake("ns-a"), namesake("ns-b")], provenance: { source: "workflow-execution", observedAt }, limit: 100, hasMore: false }),
+      readExecution: vi.fn(),
+      readVerification: vi.fn(),
+    }} readHistory={makeHistoryService()} />);
+    await screen.findByText("Loaded executions: 2");
+    expect(screen.getAllByRole("button", { name: /Name lookup for live execution we-same-1/ })).toHaveLength(2);
+    expect(screen.getByText("ns-a")).toBeVisible();
+    expect(screen.getByText("ns-b")).toBeVisible();
+  });
+
+  it("names the local-hub reason when a recorded cluster id is the non-addressable empty string", async () => {
+    // A row whose RECORDED cluster id is "" (the local hub): a real
+    // qualifier the detail API cannot address (clusterId minLength 1).
+    const row = { ...makeHistoryRow("we-hub-1"), clusterId: "" };
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [row] })) })} />);
+    expect(await screen.findByText(/Name lookup for reconstruction we-hub-1 \(address contains an invalid cluster id \(the local hub cluster has no addressable cluster id\)/)).toBeVisible();
+  });
+
+  it("names an over-long cluster id (defense for direct-mount hosts; adapter rows are bounded)", async () => {
+    const row = { ...makeHistoryRow("we-long-1"), clusterId: "c".repeat(254) };
+    render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [row] })) })} />);
+    expect(await screen.findByText(/Name lookup for reconstruction we-long-1 \(address contains an invalid cluster id/)).toBeVisible();
   });
 });

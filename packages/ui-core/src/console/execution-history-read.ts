@@ -40,7 +40,11 @@
 // - The detail route resolves by exact-identity binding (the echoed
 //   execution_id must equal the request, and the row must carry that same
 //   id); a scan that cannot prove absence answers 404/503 and maps to the
-//   honest missing/unavailable — never a substitution.
+//   honest missing/unavailable — never a substitution. A 400 (malformed
+//   reference or row address) is refused INPUT and maps to unavailable on
+//   both routes — never presented as confirmed absence (the live family
+//   maps detail 400 to missing; that divergence is deliberate). state
+//   empty is list-only: a detail envelope claiming it fails closed.
 // - SI-10: the correlationId query filter is validated as a DNS-1123
 //   subdomain at the adapter gate (invalid values are rejected, never
 //   broadened to the windowed list); a whitespace-only filter is absent,
@@ -107,18 +111,24 @@ function validDsCursor(value: string): boolean {
 
 /** RemediationRequest names are RFC 1123 DNS subdomains (max 253 chars) —
  * the exact-identity reconstruction join key; invalid values are rejected
- * at this gate, never broadened to the windowed list. */
-const CORRELATION_ID_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
-const CORRELATION_ID_MAX_LENGTH = 253;
+ * at this gate, never broadened to the windowed list. Exported so the
+ * screens apply the SAME pattern when deciding whether a recorded address
+ * can open an exact detail link (no duplicated drift). */
+export const CORRELATION_ID_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
+export const CORRELATION_ID_MAX_LENGTH = 253;
+
+/** DNS-1123 label (the detail route's namespace parameter pattern): the
+ * screens share it for the exact-address gate. */
+export const NAMESPACE_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
+export const NAMESPACE_MAX_LENGTH = 63;
 
 /** Ratified per-route limit: 1..200, DS default 50. */
 const LIMIT_MIN = 1;
 const LIMIT_MAX = 200;
 
 /** Pinned contract bounds (maxLength in the OAS spec). */
+export const CLUSTER_ID_MAX_LENGTH = 253;
 const EXECUTION_ID_MAX_LENGTH = 253;
-const NAMESPACE_MAX_LENGTH = 63;
-const CLUSTER_ID_MAX_LENGTH = 253;
 
 /** Deadline sentinel: a Symbol cannot collide with any body or token value. */
 const TIMEOUT = Symbol("execution-history-read-deadline");
@@ -141,12 +151,21 @@ function strictOptionalString(value: unknown): string | undefined | null {
 }
 
 /** RFC 3339 validation beyond layout: the calendar date and time-of-day
- * must be real (same defense-in-depth as executions-read). */
+ * must be real (same defense-in-depth as executions-read), INCLUDING
+ * explicit time-of-day bounds — hour < 24, minute < 60, second < 60 —
+ * because spec-compliant engines may accept hour 24 (e.g. Node's
+ * Date.parse reads 2026-12-14T24:00:00Z as the next midnight) and the
+ * adapter returns the ORIGINAL string as provenance, never a re-parsed
+ * value. */
 function isValidRfc3339(value: string): boolean {
   if (!RFC3339_PATTERN.test(value)) return false;
   const year = Number(value.slice(0, 4));
   const month = Number(value.slice(5, 7));
   const day = Number(value.slice(8, 10));
+  const hour = Number(value.slice(11, 13));
+  const minute = Number(value.slice(14, 16));
+  const second = Number(value.slice(17, 19));
+  if (hour > 23 || minute > 59 || second > 59) return false;
   if (month < 1 || month > 12 || day < 1) return false;
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
@@ -185,6 +204,19 @@ export interface ExecutionHistoryWindow {
   until?: string;
 }
 
+/** Parse a validated RFC 3339 timestamp to a comparable instant WITHOUT
+ * discarding the fractional-second remainder: Date.parse truncates to
+ * milliseconds, so sub-millisecond bounds (e.g. .000002Z vs .000001Z)
+ * would compare equal. The fraction is applied as a decimal addition to
+ * the whole-second instant; equal instants expressed with different
+ * offsets still compare equal. */
+function rfc3339Instant(value: string): number {
+  const match = /^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/.exec(value);
+  if (match === null) return Number.NaN;
+  const fraction = match[2] !== undefined ? Number(`0.${match[2]}`) * 1000 : 0;
+  return Date.parse(`${match[1].replace(" ", "T").replace("t", "T")}${match[3].replace("z", "Z")}`) + fraction;
+}
+
 function wireWindow(value: unknown, correlationMode: boolean): ExecutionHistoryWindow | null {
   if (!isRecord(value)) return null;
   const tier1 = asString(value.tier1_window);
@@ -205,7 +237,9 @@ function wireWindow(value: unknown, correlationMode: boolean): ExecutionHistoryW
   // until there); windowed mode may omit either bound but must not echo
   // them in reverse order.
   if (!value.applied && (since !== undefined || until !== undefined)) return null;
-  if (since !== undefined && until !== undefined && Date.parse(since) > Date.parse(until)) return null;
+  // Precision-preserving order check: Date.parse alone truncates to
+  // milliseconds and would accept reversed sub-millisecond bounds.
+  if (since !== undefined && until !== undefined && rfc3339Instant(since) > rfc3339Instant(until)) return null;
   const window: ExecutionHistoryWindow = {
     tier1Window: tier1,
     tier2Window: tier2,
@@ -431,7 +465,13 @@ function wireTarget(value: unknown): ExecutionHistoryTarget | null {
   const target: ExecutionHistoryTarget = { resource: value.resource };
   const clusterId = strictOptionalString(value.cluster_id);
   if (clusterId === null) return null;
-  if (clusterId !== undefined && clusterId.length > 0) target.clusterId = clusterId;
+  if (clusterId !== undefined) {
+    if (clusterId.length > CLUSTER_ID_MAX_LENGTH) return null;
+    // An explicitly recorded EMPTY cluster id means the local hub cluster
+    // (the live family's contract meaning) and is preserved verbatim;
+    // only an omitted cluster_id stays absent.
+    target.clusterId = clusterId;
+  }
   return target;
 }
 
@@ -665,7 +705,10 @@ function wireRow(value: unknown, bound: string | undefined): ExecutionHistoryRow
     if (clusterId === null) return null;
     if (clusterId !== undefined) {
       if (clusterId.length > CLUSTER_ID_MAX_LENGTH) return null;
-      if (clusterId.length > 0) row.clusterId = clusterId;
+      // An explicitly recorded EMPTY cluster id is the local hub cluster —
+      // preserved verbatim (wireTarget's rule); only an omitted cluster_id
+      // stays absent, and the two never collapse in the qualified identity.
+      row.clusterId = clusterId;
     }
   }
   if (value.correlation_id !== undefined) {
@@ -882,11 +925,17 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     return isRecord(body) && typeof body.message === "string" && body.message.length > 0 ? body.message : undefined;
   }
 
-  /** 400 maps list→unavailable and detail→missing (an invalid reference). */
-  function mapHttp(status: number, detail: boolean): ReadStatus | "unhandled" {
+  /** HTTP status mapping: 401/403 → forbidden; 400 → unavailable on BOTH
+   * routes — a rejected request (malformed reference or row address) is
+   * refused input, never evidence of absence (RA2: distinguish rejected
+   * input from confirmed absence; the live family maps detail 400 →
+   * missing — a documented divergence). A detail 404 is handled BEFORE
+   * this mapping (envelope-confirmed absence only); a list 404 is not a
+   * confirmed-empty anything and reads unavailable. */
+  function mapHttp(status: number): ReadStatus | "unhandled" {
     if (status === 401 || status === 403) return "forbidden";
-    if (status === 404) return detail ? "missing" : "unavailable";
-    if (status === 400) return detail ? "missing" : "unavailable";
+    if (status === 404) return "unavailable";
+    if (status === 400) return "unavailable";
     return "unhandled";
   }
 
@@ -930,7 +979,7 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     const response = await send({ route: "list", query });
     if (response === TIMEOUT) return invalid("The reconstructed execution-history read timed out.");
     if (!response.ok) {
-      const mapped = mapHttp(response.status, false);
+      const mapped = mapHttp(response.status);
       if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
       return { status: "unavailable", message: serverMessage(response.body) ?? `The reconstructed execution-history read returned HTTP ${response.status}.` };
     }
@@ -1043,12 +1092,36 @@ export function createExecutionHistoryRead(options: ExecutionHistoryReadFactoryO
     const response = await send({ route: "detail", executionId: id, query });
     if (response === TIMEOUT) return { status: "unavailable", message: "The reconstructed execution-history read timed out." };
     if (!response.ok) {
-      const mapped = mapHttp(response.status, true);
-      if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
+      // 404 is confirmed absence ONLY when the body is a well-formed
+      // ConsoleStateEnvelope asserting it (the pinned schema requires
+      // state + message): a proxy or older-upstream 404 (HTML error page,
+      // unrecognized shape) is NOT proof of absence and reads as
+      // unavailable (RA2's three-way distinction).
+      if (response.status === 404) {
+        const body = response.body;
+        if (isRecord(body) && body.state === "not_found") {
+          return { status: "missing", message: serverMessage(body) };
+        }
+        return { status: "unavailable", message: serverMessage(body) ?? "An unrecognized 404 response was received; absence is not confirmed." };
+      }
+      const mapped = mapHttp(response.status);
+      if (mapped !== "unhandled") {
+        // A 400 is refused INPUT: name it as such — a deterministic
+        // rejection is never an outage and retrying cannot change it.
+        const message = response.status === 400
+          ? serverMessage(response.body) ?? "The server rejected the reference or row address as malformed; retrying will not change this."
+          : serverMessage(response.body);
+        return { status: mapped, message };
+      }
       return { status: "unavailable", message: serverMessage(response.body) ?? `The reconstructed execution-history read returned HTTP ${response.status}.` };
     }
     const envelope = parseEnvelope(response.body);
     if (envelope === null) return { status: "unavailable", message: "The reconstructed execution-history read returned an invalid response." };
+    // state empty is a LIST-only semantic (confirmed-empty population): a
+    // detail 200 answers with the exact record or a state-only projection
+    // (unavailable/forbidden/not_found) — an empty detail claiming a record
+    // (or even without one) is a contract violation and fails closed.
+    if (envelope.state === "empty") return { status: "unavailable", message: "The reconstructed execution-history read returned an invalid response." };
     const stateOnlyStatus = stateOnly(envelope.state);
     if (stateOnlyStatus !== null) return { status: stateOnlyStatus, message: envelope.message };
     // #2757 invariant on the detail read: completeness partial appears

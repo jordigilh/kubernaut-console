@@ -31,7 +31,7 @@ engine="${CONTAINER_ENGINE:-docker}"
 # #381: routing/auth contract for the console API locations (pure-python,
 # no container needed): both execution-history locations must exist in each
 # server-level copy with the AF upstream, the oauth2-proxy bearer identity
-# and the shared api rate-limit zone. Security-header parity below cannot
+# and the dedicated history rate-limit zone. Security-header parity below cannot
 # see a deleted block or a dropped Authorization line — this can.
 python3 "$root/scripts/check-console-api-locations.py"
 

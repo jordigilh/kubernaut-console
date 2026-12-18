@@ -446,11 +446,13 @@ describe("UT-CONSOLE-381-104: detail wire mapping and exact-identity binding", (
     expect(url).toContain("clusterId=cluster-a");
     expect(url).toContain("namespace=kubernaut-system");
     expect(url).toContain("correlationId=");
-    expect(result.status).toBe("missing");
+    // 400 is refused INPUT (RA2): unavailable, never presented as confirmed
+    // absence.
+    expect(result.status).toBe("unavailable");
   });
 
   it.each([
-    ["400 malformed reference maps to missing", 400],
+    ["400 malformed reference or row address maps to unavailable (rejected input, never confirmed absence)", 400],
     ["404 confirmed absence maps to missing (no fallback)", 404],
     ["401 maps to forbidden with data withheld", 401],
     ["403 history-get capability denial maps to forbidden with data withheld", 403],
@@ -459,7 +461,7 @@ describe("UT-CONSOLE-381-104: detail wire mapping and exact-identity binding", (
     const body = { state: status === 403 || status === 503 ? "forbidden" : "not_found", message: `HTTP ${status}` };
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(status, body));
     const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
-    expect(result.status).toBe(status === 401 || status === 403 ? "forbidden" : status === 503 ? "unavailable" : "missing");
+    expect(result.status).toBe(status === 401 || status === 403 ? "forbidden" : status === 400 || status === 503 ? "unavailable" : "missing");
     expect(result.message).toBe(`HTTP ${status}`);
     expect(result.record).toBeUndefined();
   });
@@ -675,7 +677,7 @@ describe("UT-CONSOLE-381-107: optional-dimension wire arms (coverage of the verb
 });
 
 describe("UT-CONSOLE-381-108: present-but-empty optional members carry verbatim and are dropped, never fabricated", () => {
-  it("drops present empty-string members across the row (the contract allows empty strings; they read as not recorded)", async () => {
+  it("preserves present empty-string members verbatim (an empty cluster id is the recorded local hub)", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
       observed_at: "2028-02-29T00:00:00Z",
       executions: [historyRow({
@@ -693,7 +695,12 @@ describe("UT-CONSOLE-381-108: present-but-empty optional members carry verbatim 
     expect(result.rows?.[0]?.namespace).toBe("");
     expect(result.rows?.[0]?.correlationId).toBe("");
     expect(result.rows?.[0]?.workflow).toEqual({});
-    expect(result.rows?.[0]?.target).toEqual({ resource: "Deployment/apps/api-server" });
+    // An explicitly recorded empty cluster id means the local hub cluster
+    // and is preserved verbatim at BOTH the row level and the target (the
+    // live family's contract meaning); workflow members that are
+    // present-but-empty read as not recorded.
+    expect(result.rows?.[0]?.clusterId).toBe("");
+    expect(result.rows?.[0]?.target).toEqual({ resource: "Deployment/apps/api-server", clusterId: "" });
     expect(result.rows?.[0]?.failure).toEqual({ reason: "TaskFailed", wasExecutionFailure: true });
     expect(result.provenance?.observedAt).toBe("2028-02-29T00:00:00Z");
   });
@@ -939,13 +946,11 @@ describe("UT-CONSOLE-381-114: round-2 probe gaps (window modes, error rows, enve
 
   it("binds a row to a supplied empty clusterId filter (a supplied filter always binds)", async () => {
     // clusterId="" is forwarded supplied-but-empty (the caller's choice,
-    // SI-10; the server rejects it with 400). Even if a page comes back,
-    // no served row can match an empty identity filter — the wire mapping
-    // drops empty recorded cluster ids (absent-by-design), so the binding
-    // fails closed instead of silently skipping the filter.
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ cluster_id: "" })] })));
-    const result = await makeRead(fetchImpl).readHistory({ clusterId: "" });
-    expect(result.status).toBe("unavailable");
+    // SI-10). A row whose recorded cluster id is "" (the local hub)
+    // matches it exactly; a cluster-bearing row does not — the binding
+    // never silently skips a supplied filter.
+    const match = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ cluster_id: "" })] })))).readHistory({ clusterId: "" });
+    expect(match.status).toBe("ready");
     const offScope = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope()))).readHistory({ clusterId: "" });
     expect(offScope.status).toBe("unavailable");
   });
@@ -973,5 +978,99 @@ describe("UT-CONSOLE-381-115: request-side bound gates and empty-message passthr
     const result = await makeRead(fetchImpl).readHistory();
     expect(result.status).toBe("empty");
     expect(result.message).toBe("No audit events in the window.");
+  });
+});
+
+describe("UT-CONSOLE-381-116: CodeRabbit round-2 probes (adapter)", () => {
+  it("preserves an explicitly recorded empty cluster id (the local hub cluster), keeps an omitted one absent", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      executions: [
+        historyRow({ target: { resource: "Deployment/apps/api-server", cluster_id: "" } }),
+        historyRow({ id: "we-absent-1", target: { resource: "Deployment/apps/other" } }),
+      ],
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    expect(result.rows?.[0]?.target).toEqual({ resource: "Deployment/apps/api-server", clusterId: "" });
+    expect(result.rows?.[1]?.target).toEqual({ resource: "Deployment/apps/other" });
+  });
+
+  it("rejects hour 24 (and other impossible time-of-day components) before Date.parse", async () => {
+    for (const observed of ["2026-12-14T24:00:00Z", "2026-12-14T12:60:00Z", "2026-12-14T12:00:60Z"]) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at: observed })))).readHistory();
+      expect(result.status).toBe("unavailable");
+    }
+    // A valid leap-second-free timestamp still passes.
+    const valid = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at: "2026-12-14T23:59:59Z" })))).readHistory();
+    expect(valid.status).toBe("ready");
+  });
+
+  it("rejects reversed window bounds at SUB-MILLISECOND precision and preserves the original bound strings", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ since: "2026-12-14T12:00:00.000002Z", until: "2026-12-14T12:00:00.000001Z" }),
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("unavailable");
+    // Equal instants expressed with different offsets stay accepted, and
+    // the bound strings ride through verbatim.
+    const equal = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ since: "2026-12-14T12:00:00.000001Z", until: "2026-12-14T13:00:00.000001+01:00" }),
+    })))).readHistory();
+    expect(equal.status).toBe("ready");
+    expect(equal.window?.since).toBe("2026-12-14T12:00:00.000001Z");
+    expect(equal.window?.until).toBe("2026-12-14T13:00:00.000001+01:00");
+  });
+
+  it("rejects a detail envelope claiming state empty (list-only semantic), with or without a record", async () => {
+    const withRecord = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ state: "empty" })))).readHistoryExecution("we-abc-123");
+    expect(withRecord.status).toBe("unavailable");
+    const withoutRecord = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ state: "empty", execution: undefined })))).readHistoryExecution("we-abc-123");
+    expect(withoutRecord.status).toBe("unavailable");
+  });
+
+  it("maps a detail 400 to unavailable (rejected input, never confirmed absence); 404 stays missing", async () => {
+    const rejected = await makeRead(vi.fn().mockResolvedValue(jsonResponse(400, { title: "Bad Request", status: 400 }))).readHistoryExecution("we-abc-123", { namespace: "ns.example" });
+    expect(rejected.status).toBe("unavailable");
+    const absent = await makeRead(vi.fn().mockResolvedValue(jsonResponse(404, { state: "not_found", message: "confirmed absence" }))).readHistoryExecution("we-abc-123");
+    expect(absent.status).toBe("missing");
+  });
+});
+
+describe("UT-CONSOLE-381-117: round-4 fresh-eyes follow-ups (absence proof, cluster identity)", () => {
+  it("maps a detail 404 to missing ONLY when the body is a well-formed not_found envelope; an unrecognized 404 is unavailable (absence not confirmed)", async () => {
+    const confirmed = await makeRead(vi.fn().mockResolvedValue(jsonResponse(404, { state: "not_found", message: "confirmed absence" }))).readHistoryExecution("we-abc-123");
+    expect(confirmed.status).toBe("missing");
+    expect(confirmed.message).toBe("confirmed absence");
+    const proxyHtml = await makeRead(vi.fn().mockResolvedValue(jsonResponse(404, "<html>404 from an older proxy</html>"))).readHistoryExecution("we-abc-123");
+    expect(proxyHtml.status).toBe("unavailable");
+    expect(proxyHtml.message).toMatch(/unrecognized 404/);
+    const wrongState = await makeRead(vi.fn().mockResolvedValue(jsonResponse(404, { state: "success" }))).readHistoryExecution("we-abc-123");
+    expect(wrongState.status).toBe("unavailable");
+  });
+
+  it("names a detail 400 as refused input in its message (deterministic, not an outage)", async () => {
+    const withMessage = await makeRead(vi.fn().mockResolvedValue(jsonResponse(400, { state: "not_found", message: "namespace is not a DNS label" }))).readHistoryExecution("we-abc-123", { namespace: "ns.example" });
+    expect(withMessage.status).toBe("unavailable");
+    expect(withMessage.message).toBe("namespace is not a DNS label");
+    const bare = await makeRead(vi.fn().mockResolvedValue(jsonResponse(400, "no envelope"))).readHistoryExecution("we-abc-123", { namespace: "ns.example" });
+    expect(bare.status).toBe("unavailable");
+    expect(bare.message).toMatch(/rejected the reference or row address as malformed/);
+  });
+
+  it("preserves a row-level recorded empty cluster id (local hub) distinct from an absent one, and the empty filter matches it", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      executions: [
+        historyRow({ cluster_id: "" }),
+        historyRow({ id: "we-absent-2", cluster_id: undefined }),
+      ],
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    expect(result.rows?.[0]?.clusterId).toBe("");
+    expect(result.rows?.[1]?.clusterId).toBeUndefined();
+    // A clusterId: "" list filter now matches the recorded local-hub row.
+    const filtered = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ executions: [historyRow({ cluster_id: "" })] })))).readHistory({ clusterId: "" });
+    expect(filtered.status).toBe("ready");
+    expect(filtered.rows).toHaveLength(1);
   });
 });

@@ -239,7 +239,7 @@ describe("UT-CONSOLE-319-201: execution history list wiring", () => {
     const navigate = vi.fn();
     render(<ExecutionsPage route={listRoute} navigate={navigate} readExecutions={makeService()} />);
     await screen.findByText("Loaded executions: 2");
-    fireEvent.click(screen.getByRole("button", { name: "Open execution we-abc-123" }));
+    fireEvent.click(screen.getByRole("button", { name: "Name lookup for live execution we-abc-123 (may not open the selected instance)" }));
     expect(navigate).toHaveBeenCalledWith("/executions/we-abc-123");
   });
 
@@ -494,7 +494,7 @@ describe("UT-CONSOLE-319-203: execution detail and verification wiring", () => {
     const navigate = vi.fn();
     render(<ExecutionsPage route={{ ...listRoute, query: { workflowId: "wf-hash-1" } }} navigate={navigate} readExecutions={makeService()} />);
     await screen.findByText("Loaded executions: 2");
-    fireEvent.click(screen.getByRole("button", { name: "Open execution we-abc-123" }));
+    fireEvent.click(screen.getByRole("button", { name: "Name lookup for live execution we-abc-123 (may not open the selected instance)" }));
     expect(navigate).toHaveBeenCalledWith("/executions/we-abc-123?workflowId=wf-hash-1");
   });
 
