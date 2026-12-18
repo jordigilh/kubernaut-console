@@ -83,10 +83,21 @@ kubectl apply -f deploy/kind/oauth2-proxy.yaml
 kubectl -n kubernaut-system rollout status deployment/kubernaut-console
 
 # 4. Copy static files into the running nginx container. The Kind nginx
-#    serves from /usr/share/nginx/html (the console-html emptyDir mount) —
-#    the same path demo-setup.sh and the Makefile copy to.
-CONSOLE_POD=$(kubectl get pod -n kubernaut-system -l app.kubernetes.io/name=kubernaut-console -o jsonpath='{.items[0].metadata.name}')
-kubectl cp packages/standalone/dist/. kubernaut-system/$CONSOLE_POD:/usr/share/nginx/html/ -c nginx
+#    SERVES from /usr/share/nginx/html, but that mount is read-only; the
+#    same console-html emptyDir is also mounted WRITABLE at
+#    /console-html-inbox for population (a copy into the inbox is served
+#    immediately). The dist/. trailing form copies the directory CONTENTS
+#    (kubectl cp nests the source basename otherwise), and pnpm build
+#    emits packages/standalone/dist — demo-setup.sh and the Makefile use
+#    this same command.
+CONSOLE_POD=$(kubectl get pod -n kubernaut-system -l app.kubernetes.io/name=kubernaut-console --field-selector=status.phase=Running --sort-by=.status.startTime -o jsonpath='{.items[*].metadata.name}' | awk '{print $NF}')
+# (Newest Running pod: the sort is ascending by start time, so the LAST name
+# is the replacement — never the outgoing pod.)
+kubectl cp packages/standalone/dist/. kubernaut-system/$CONSOLE_POD:/console-html-inbox/ -c nginx
+
+#    NOTE: any later config-revision bump, drain or image change replaces
+#    the pod and EMPTIES the console-html emptyDir — re-run this step (the
+#    rollout wait above, then the copy) after every such change.
 
 # 5. Access the console
 open http://localhost:30418

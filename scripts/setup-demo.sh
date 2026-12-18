@@ -73,8 +73,8 @@ fi
 echo ""
 echo "==> Building Console SPA..."
 cd "$PROJECT_DIR"
-npm ci
-npm run build
+pnpm install --frozen-lockfile
+pnpm build
 
 # Step 6: Deploy Console + OAuth2 Proxy
 echo ""

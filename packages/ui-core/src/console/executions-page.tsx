@@ -652,7 +652,12 @@ function qualifiedIdentityKey(id: string, correlationId: string | undefined, clu
  * clusterId ≤253; namespace a DNS-1123 label ≤63) is an exact-row address;
  * an unqualified or invalid one is labeled honestly as a name lookup that
  * may resolve a different reconstruction (the contract's newest-wins
- * rule) — a supplied field is never dropped to broaden the lookup.
+ * rule) — a supplied field is never dropped to broaden the lookup. The
+ * ONE exception is a recorded LOCAL-HUB row (clusterId === ""): the hub
+ * qualifier is real but inexpressible on the detail API (clusterId
+ * minLength 1) and the route formatter drops empty query values, so
+ * offering a link would silently broaden the scan to every cluster —
+ * `disabled` marks that row and NO link renders, only the explanation.
  */
 const DETAIL_CORRELATION_PATTERN = CORRELATION_ID_PATTERN;
 const DETAIL_NAMESPACE_PATTERN = NAMESPACE_PATTERN;
@@ -678,7 +683,7 @@ function isFullyQualifiedRow(row: ExecutionHistoryRow): boolean {
   return hasValidQualifiedAddress(row);
 }
 
-function historyDetailRoute(row: ExecutionHistoryRow, workflowId: string | undefined, historyCorrelationId: string | undefined): { href: string; exact: boolean; reason?: string } {
+function historyDetailRoute(row: ExecutionHistoryRow, workflowId: string | undefined, historyCorrelationId: string | undefined): { href: string; exact: boolean; reason?: string; disabled?: boolean } {
   const query: Record<string, string> = {};
   if (row.correlationId !== undefined && row.correlationId.length > 0) query.correlationId = row.correlationId;
   if (row.clusterId !== undefined && row.clusterId.length > 0) query.clusterId = row.clusterId;
@@ -688,7 +693,8 @@ function historyDetailRoute(row: ExecutionHistoryRow, workflowId: string | undef
   const exact = isFullyQualifiedRow(row);
   // Name the FIRST invalid supplied field so the operator knows why the
   // row cannot be opened exactly; supplied fields always ride the href
-  // (never dropped to broaden the lookup).
+  // (never dropped to broaden the lookup) — EXCEPT the local-hub case
+  // below, where the empty qualifier cannot ride a URL at all.
   const reason
     = row.correlationId !== undefined && row.correlationId.length > 0 && (!DETAIL_CORRELATION_PATTERN.test(row.correlationId) || row.correlationId.length > CORRELATION_ID_MAX_LENGTH) ? "correlation id" as const
     // Defense for direct-mount hosts: adapter rows are bounded at 253, but
@@ -697,7 +703,12 @@ function historyDetailRoute(row: ExecutionHistoryRow, workflowId: string | undef
     : row.clusterId === "" ? "cluster id (the local hub cluster has no addressable cluster id)" as const
     : row.namespace !== undefined && row.namespace.length > 0 && (!DETAIL_NAMESPACE_PATTERN.test(row.namespace) || row.namespace.length > NAMESPACE_MAX_LENGTH) ? "namespace" as const
     : undefined;
-  return { href: formatConsoleRoute("executions.history", { executionId: row.id }, query), exact, reason };
+  // A recorded local-hub row offers NO link: the hub qualifier cannot be
+  // expressed (the formatter drops empty query values, and the detail API
+  // rejects an empty clusterId), so a link would broaden the scan to
+  // every cluster — the bot's "disable that link" branch.
+  const disabled = row.clusterId === "";
+  return { href: formatConsoleRoute("executions.history", { executionId: row.id }, query), exact, reason, disabled };
 }
 
 /** The AU-11 window echo, driven ONLY by the fields the server echoed on
@@ -995,11 +1006,23 @@ function ExecutionHistorySection({ route, navigate, readHistory }: { route: Cons
                             </td>
                             <td>
                               <div className="kn-exec-actions">
+                                {link.disabled ? (
+                                  // Local-hub row: the hub qualifier cannot be
+                                  // expressed on the detail API, and a link
+                                  // without it broadens the scan to every
+                                  // cluster — no link is offered, only the
+                                  // explanation. The cause named here is the
+                                  // hub qualifier itself (link.reason would
+                                  // name the FIRST invalid field, which can
+                                  // be a different, co-occurring defect).
+                                  <p role="note">Reconstruction {row.id} cannot be opened exactly: the recorded local-hub cluster id cannot be addressed by the detail read. No lookup is offered — a link would broaden the scan to every cluster.</p>
+                                ) : (
                                 <a href={link.href} onClick={linkClickHandler(navigate)}>{link.exact
                                   ? `Open reconstruction ${row.id}`
                                   : link.reason !== undefined
                                     ? `Name lookup for reconstruction ${row.id} (address contains an invalid ${link.reason} — may resolve a different reconstruction)`
                                     : `Name lookup for reconstruction ${row.id} (unqualified address — may resolve a different reconstruction)`}</a>
+                                )}
                               </div>
                             </td>
                           </tr>

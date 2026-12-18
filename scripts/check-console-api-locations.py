@@ -18,6 +18,16 @@ Kind-only extras:
 - the oauth2-proxy args must include --pass-access-token=true (without it,
   X-Forwarded-Access-Token never reaches nginx and the Authorization header
   expands to an empty bearer on every authenticated API location);
+- the nginx container must mount the console-html volume TWICE: read-only
+  at /usr/share/nginx/html (the serving root — the hardening stays) and
+  writable at /console-html-inbox (the population path: kubectl cp cannot
+  write the read-only mount, and a config-driven rollout replaces the pod
+  with an empty emptyDir that must be repopulated);
+- all FOUR procedure sites (docs/deployment.md, scripts/demo-setup.sh
+  including its existence guard, Makefile, deploy/kind/console-deployment.yaml)
+  must copy packages/standalone/dist/. (the CONTENTS form — kubectl cp nests
+  the source basename otherwise) into the writable inbox — a stale repo-root
+  dist/ or a read-only destination fails here;
 - the console pod template carries kubernaut.ai/console-config-revision,
   a content-derived revision (sha256 prefix of the embedded nginx
   default.conf): a config change MUST change the pod template, so a plain
@@ -52,7 +62,8 @@ REVISION_ANNOTATION = re.compile(r'kubernaut\.ai/console-config-revision:\s*"([0
 
 
 def block_at(text: str, start: int) -> str:
-    """The text from `start` to the matching closing brace."""
+    """An nginx config block from `start` to its matching closing brace
+    (nginx conf IS brace-structured, unlike the YAML manifests)."""
     depth = 0
     opened = False
     for i in range(start, len(text)):
@@ -64,6 +75,49 @@ def block_at(text: str, start: int) -> str:
             if opened and depth == 0:
                 return text[start:i]
     raise AssertionError("unbalanced braces")
+
+
+def container_block(text: str, container: str) -> str:
+    """The container's stanza from a Kind YAML, WITHOUT brace matching
+    (YAML has no braces to match reliably; the old brace matcher swallowed
+    the whole volumes list and accepted commented-out mounts). Slices from
+    the container's `- name:` line to the next sibling key at the same
+    indent (another `- name:` or the `volumes:` section), strips comment
+    lines, and returns the surviving text."""
+    start = text.find(f"- name: {container}")
+    if start < 0:
+        return ""
+    lines = text[start:].split("\n")
+    out = [lines[0]]
+    for line in lines[1:]:
+        # Sibling container or the pod spec's volumes: the stanza ends.
+        if line.startswith("      - name: ") or line.startswith("      volumes:"):
+            break
+        # Strip comment-only lines so a commented-out mount never matches.
+        if line.lstrip().startswith("#"):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def mount_readonly(block: str, mount_path: str) -> bool | None:
+    """True/False for a mount's readOnly flag inside a container stanza;
+    None when the mount is absent. The flag lives on the 1-3 lines AFTER
+    the mountPath line (or before the next mount stanza)."""
+    idx = block.find(f"mountPath: {mount_path}")
+    if idx < 0:
+        return None
+    # The window starts at the line AFTER the mountPath (the mountPath
+    # line itself must not trigger the stanza-boundary break).
+    after = block.find("\n", idx) + 1
+    window = block[after:after + 400]
+    for line in window.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("readOnly:"):
+            return stripped.endswith("true")
+        if stripped.startswith("- name:") or stripped.startswith("mountPath:"):
+            break
+    return False
 
 
 def kind_default_conf(text: str) -> str:
@@ -121,6 +175,36 @@ def main() -> int:
         print("OK deploy/nginx.conf: history zone defined inline")
 
     kind_text = (ROOT / KIND).read_text()
+    # G1: the writable inbox mount must sit on the nginx container ALONGSIDE
+    # the readOnly serving mount (same console-html volume, two mounts).
+    nginx_block = container_block(kind_text, "nginx")
+    inbox_ro = mount_readonly(nginx_block, "/console-html-inbox")
+    serving_ro = mount_readonly(nginx_block, "/usr/share/nginx/html")
+    if inbox_ro is not False or serving_ro is not True:
+        print("FAIL kind nginx container: writable /console-html-inbox mount missing (or readOnly) or the serving mount lost its readOnly hardening")
+        failed = True
+    else:
+        print("OK kind nginx container: writable inbox mount + readOnly serving mount")
+    # G1: all four procedure sites must copy the dist CONTENTS (the `/.`
+    # form) from packages/standalone/dist into the writable inbox — a stale
+    # repo-root dist/ or the read-only serving path fails here (including
+    # demo-setup.sh's existence guard).
+    for site in ["docs/deployment.md", "scripts/demo-setup.sh", "Makefile", "deploy/kind/console-deployment.yaml"]:
+        site_text = (ROOT / site).read_text()
+        if "/console-html-inbox" not in site_text or ":/usr/share/nginx/html" in site_text:
+            print(f"FAIL {site}: kubectl cp must target the writable inbox (no :/usr/share/nginx/html copy destination; prose mentions are fine)")
+            failed = True
+        elif "standalone/dist/." not in site_text:
+            print(f"FAIL {site}: source must be packages/standalone/dist/. (the CONTENTS form)")
+            failed = True
+        else:
+            print(f"OK {site}: packages/standalone/dist/. -> /console-html-inbox")
+    guard_ok = 'if [ -d "$PROJECT_DIR/packages/standalone/dist" ]' in (ROOT / "scripts/demo-setup.sh").read_text()
+    if not guard_ok:
+        print("FAIL scripts/demo-setup.sh: existence guard still checks the nonexistent repo-root dist/")
+        failed = True
+    else:
+        print("OK scripts/demo-setup.sh: existence guard checks packages/standalone/dist")
     # The history zone must be DECLARED in the kind http context too — a
     # location referencing an undefined zone makes nginx refuse to start,
     # so a deleted declaration must fail this check, not the container boot.

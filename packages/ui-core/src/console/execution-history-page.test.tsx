@@ -735,12 +735,22 @@ describe("UT-CONSOLE-381-210: round-4 final probes (live namesakes, address reas
     expect(screen.getByText("ns-b")).toBeVisible();
   });
 
-  it("names the local-hub reason when a recorded cluster id is the non-addressable empty string", async () => {
+  it("renders NO detail link for a local-hub row (the hub qualifier cannot be addressed; a link would broaden the scan)", async () => {
     // A row whose RECORDED cluster id is "" (the local hub): a real
-    // qualifier the detail API cannot address (clusterId minLength 1).
-    const row = { ...makeHistoryRow("we-hub-1"), clusterId: "" };
+    // qualifier the detail API cannot address (clusterId minLength 1) and
+    // the route formatter cannot express — so the link is DISABLED and
+    // only the explanation renders (the bot's "disable" branch).
+    // A row whose RECORDED cluster id is "" (the local hub): a real
+    // qualifier the detail API cannot address (clusterId minLength 1) and
+    // the route formatter cannot express — so the link is DISABLED and
+    // only the explanation renders (the bot's "disable" branch). The
+    // target's cluster id is the SAME recorded hub (both wire fields agree).
+    const row = { ...makeHistoryRow("we-hub-1"), clusterId: "", target: { resource: "Deployment/apps/api-server", clusterId: "" } };
     render(<ExecutionsPage route={listRoute} navigate={vi.fn()} readExecutions={makeLiveService()} readHistory={makeHistoryService({ readHistory: vi.fn().mockResolvedValue(readyHistoryList({ rows: [row] })) })} />);
-    expect(await screen.findByText(/Name lookup for reconstruction we-hub-1 \(address contains an invalid cluster id \(the local hub cluster has no addressable cluster id\)/)).toBeVisible();
+    expect(await screen.findByText(/Reconstruction we-hub-1 cannot be opened exactly: the recorded local-hub cluster id cannot be addressed by the detail read/)).toBeVisible();
+    expect(screen.getByText(/No lookup is offered — a link would broaden the scan to every cluster/)).toBeVisible();
+    // No link at all for this row — neither exact nor name-lookup.
+    expect(screen.queryByRole("link", { name: /reconstruction we-hub-1/ })).toBeNull();
   });
 
   it("names an over-long cluster id (defense for direct-mount hosts; adapter rows are bounded)", async () => {

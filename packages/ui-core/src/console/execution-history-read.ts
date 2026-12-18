@@ -204,17 +204,29 @@ export interface ExecutionHistoryWindow {
   until?: string;
 }
 
-/** Parse a validated RFC 3339 timestamp to a comparable instant WITHOUT
- * discarding the fractional-second remainder: Date.parse truncates to
- * milliseconds, so sub-millisecond bounds (e.g. .000002Z vs .000001Z)
- * would compare equal. The fraction is applied as a decimal addition to
- * the whole-second instant; equal instants expressed with different
+/** Compare two validated RFC 3339 timestamps WITHOUT discarding the
+ * fractional-second remainder: Date.parse truncates to milliseconds and
+ * NUMERIC addition of the fraction collapses at epoch magnitude (both
+ * .000000002 and .000000001 round to the same double). The comparison is
+ * therefore two-stage: the WHOLE-SECOND instants compare via Date.parse
+ * (offsets normalized), and only when those are equal do the fractional
+ * digits compare — as RIGHT-padded (trailing zeros) strings, never
+ * converted to a number against the epoch. Trailing-zero fractions are
+ * value-equal (.1 == .10); equal instants expressed with different
  * offsets still compare equal. */
-function rfc3339Instant(value: string): number {
-  const match = /^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/.exec(value);
-  if (match === null) return Number.NaN;
-  const fraction = match[2] !== undefined ? Number(`0.${match[2]}`) * 1000 : 0;
-  return Date.parse(`${match[1].replace(" ", "T").replace("t", "T")}${match[3].replace("z", "Z")}`) + fraction;
+function instantLess(a: string, b: string): boolean {
+  const pattern = /^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/;
+  const matchA = pattern.exec(a);
+  const matchB = pattern.exec(b);
+  if (matchA === null || matchB === null) return false;
+  const secondsA = Date.parse(`${matchA[1].replace(" ", "T").replace("t", "T")}${matchA[3].replace("z", "Z")}`);
+  const secondsB = Date.parse(`${matchB[1].replace(" ", "T").replace("t", "T")}${matchB[3].replace("z", "Z")}`);
+  if (secondsA !== secondsB) return secondsA < secondsB;
+  // Trailing zeros carry no value (.1 == .10 == .100...).
+  const fractionA = (matchA[2] ?? "").replace(/0+$/, "");
+  const fractionB = (matchB[2] ?? "").replace(/0+$/, "");
+  const width = Math.max(fractionA.length, fractionB.length);
+  return fractionA.padEnd(width, "0") < fractionB.padEnd(width, "0");
 }
 
 function wireWindow(value: unknown, correlationMode: boolean): ExecutionHistoryWindow | null {
@@ -239,7 +251,7 @@ function wireWindow(value: unknown, correlationMode: boolean): ExecutionHistoryW
   if (!value.applied && (since !== undefined || until !== undefined)) return null;
   // Precision-preserving order check: Date.parse alone truncates to
   // milliseconds and would accept reversed sub-millisecond bounds.
-  if (since !== undefined && until !== undefined && rfc3339Instant(since) > rfc3339Instant(until)) return null;
+  if (since !== undefined && until !== undefined && instantLess(until, since)) return null;
   const window: ExecutionHistoryWindow = {
     tier1Window: tier1,
     tier2Window: tier2,

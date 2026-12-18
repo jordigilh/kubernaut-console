@@ -49,12 +49,14 @@ deploy:
 	@echo "NOTE: Add http://localhost:4180/oauth2/callback to Dex redirectURIs"
 
 copy-dist: build
-	$(eval POD := $(shell kubectl get pods -n $(NAMESPACE) -l app.kubernetes.io/name=kubernaut-console -o jsonpath='{.items[0].metadata.name}'))
-	kubectl cp dist/ $(NAMESPACE)/$(POD):/usr/share/nginx/html/ -c nginx
-	@echo "Static files copied to nginx sidecar."
+	$(eval POD := $(shell kubectl get pods -n $(NAMESPACE) -l app.kubernetes.io/name=kubernaut-console --field-selector=status.phase=Running --sort-by=.status.startTime -o jsonpath='{.items[*].metadata.name}' | awk '{print $NF}'))
+	# The serving mount is read-only; copy into the writable inbox mount
+	# (same emptyDir). The dist/. form copies the directory CONTENTS.
+	kubectl cp packages/standalone/dist/. $(NAMESPACE)/$(POD):/console-html-inbox/ -c nginx
+	@echo "Static files copied to nginx sidecar inbox (served at /usr/share/nginx/html)."
 
 clean:
-	rm -rf dist node_modules
+	rm -rf node_modules packages/standalone/dist
 
 ## ─── Visual Regression Baselines ─────────────────────────────────────────────
 

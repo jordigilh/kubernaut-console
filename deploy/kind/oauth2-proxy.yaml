@@ -296,6 +296,14 @@ spec:
             - name: console-html
               mountPath: /usr/share/nginx/html
               readOnly: true
+            # #381: writable population path for the SAME emptyDir. The
+            # serving mount above stays read-only (hardening untouched);
+            # both mounts see one volume, so a copy into the inbox is
+            # served immediately — and a replacement pod's empty emptyDir
+            # can be repopulated after a config-driven rollout without a
+            # writable serving root. kubectl cp targets this path.
+            - name: console-html
+              mountPath: /console-html-inbox
             - name: nginx-config
               mountPath: /etc/nginx/conf.d
               readOnly: true

@@ -1074,3 +1074,41 @@ describe("UT-CONSOLE-381-117: round-4 fresh-eyes follow-ups (absence proof, clus
     expect(filtered.rows).toHaveLength(1);
   });
 });
+
+describe("UT-CONSOLE-381-118: nanosecond precision and fraction-spelling equality", () => {
+  it("rejects reversed bounds at NANOSECOND precision (the bot's regression case)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ since: "2026-12-14T12:00:00.000000002Z", until: "2026-12-14T12:00:00.000000001Z" }),
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("unavailable");
+    // The mirrored order is accepted (a valid window).
+    const valid = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ since: "2026-12-14T12:00:00.000000001Z", until: "2026-12-14T12:00:00.000000002Z" }),
+    })))).readHistory();
+    expect(valid.status).toBe("ready");
+  });
+
+  it("accepts equal instants whose fractions differ only in trailing zeros (.1Z == .10Z)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ since: "2026-12-14T12:00:00.1Z", until: "2026-12-14T13:00:00.10+01:00" }),
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    // The original strings echo verbatim (never normalized).
+    expect(result.window?.since).toBe("2026-12-14T12:00:00.1Z");
+    expect(result.window?.until).toBe("2026-12-14T13:00:00.10+01:00");
+  });
+});
+
+describe("UT-CONSOLE-381-119: nanosecond equality across offsets", () => {
+  it("accepts EQUAL instants at nanosecond precision expressed with different offsets", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      window: windowBlock({ since: "2026-12-14T12:00:00.000000002Z", until: "2026-12-14T13:00:00.000000002+01:00" }),
+    })));
+    const result = await makeRead(fetchImpl).readHistory();
+    expect(result.status).toBe("ready");
+    expect(result.window?.since).toBe("2026-12-14T12:00:00.000000002Z");
+    expect(result.window?.until).toBe("2026-12-14T13:00:00.000000002+01:00");
+  });
+});
