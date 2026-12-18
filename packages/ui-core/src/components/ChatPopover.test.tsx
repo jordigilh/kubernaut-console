@@ -185,6 +185,45 @@ it("IT-CONSOLE-POPOVER-017: a viewport resize re-clamps the window inside the ne
   expect(onToggleCollapse).toHaveBeenCalledTimes(1);
 });
 
+// Rule 12 / F6: an in-pane modal stacks ABOVE the window; Escape pressed
+// inside it must never close (and therefore sticky-dismiss) the chat.
+it("IT-CONSOLE-POPOVER-020: Escape inside a stacked modal or an already-handled key never closes the window", () => {
+  const onReturnToCase = vi.fn();
+  const view = render(
+    <div data-theme="light">
+      <ChatPopover
+        windowState={openWindow}
+        session={session()}
+        moreLive={0}
+        pendingDecision={false}
+        presenterWired={false}
+        bodyRef={() => undefined}
+        onReturnToCase={onReturnToCase}
+        onOpenPanel={() => undefined}
+        onToggleCollapse={() => undefined}
+      />
+      <div role="alertdialog" aria-label="Approve workflow">
+        <button type="button">Approve</button>
+      </div>
+    </div>,
+  );
+  const approve = screen.getByRole("button", { name: /approve/i });
+  approve.focus();
+  fireEvent.keyDown(approve, { key: "Escape" });
+  expect(onReturnToCase).not.toHaveBeenCalled();
+
+  // A defaultPrevented Escape (already handled upstream) is ignored too.
+  const handled = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  handled.preventDefault();
+  document.dispatchEvent(handled);
+  expect(onReturnToCase).not.toHaveBeenCalled();
+
+  // A plain Escape on the window still closes it.
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(onReturnToCase).toHaveBeenCalledTimes(1);
+  view.unmount();
+});
+
 // Rule 2: stray pointer/key events never move or close the window — a move
 // without an active drag, a non-arrow key, and a sheet gesture on desktop
 // are all inert (defensive interaction discipline).
@@ -258,8 +297,11 @@ it("IT-CONSOLE-POPOVER-011: the titlebar is RR-first and the RR id never truncat
   expect(order[4]).toContain("kn-chat-more-live");
   expect(screen.getByText("2 more live")).toBeInTheDocument();
   expect(screen.getByTestId("popover-rr").textContent).toBe("rr-redis-oom");
-  // The title is the element that truncates (ellipsis), not the RR id.
+  // F2: the title element carries the investigation LABEL (never a repeat of
+  // the RR id) and is the element that truncates.
   const title = document.querySelector(".kn-chat-popover-title")!;
+  expect(title.textContent).toBe("Investigate the crashloop on redis-0");
+  expect(title.textContent).not.toBe("rr-redis-oom");
   expect(title.id).toBe("kn-chat-popover-title");
   expect(screen.getByRole("dialog").getAttribute("aria-labelledby")).toBe("kn-chat-popover-title");
 });
@@ -282,6 +324,14 @@ it("IT-CONSOLE-POPOVER-013: a terminal phase keeps the window open with the pill
 // [data-theme] token scope) and carries the popover stacking class; the
 // pop-out transition's reduced-motion handling lives in the stylesheet
 // (.kn-chat-popover + prefers-reduced-motion).
+// Rule 12 / F13: the first paint is already placed (no corner flash).
+it("IT-CONSOLE-POPOVER-021: the window is marked positioned before it is visible", () => {
+  renderPopover();
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.getAttribute("data-positioned")).toBe("true");
+  expect(transformOf(dialog).x).toBeGreaterThan(0);
+});
+
 it("IT-CONSOLE-POPOVER-016: the window inherits the themed root and carries the z-70 popover surface", () => {
   renderPopover({ theme: "dark" });
   const dialog = screen.getByRole("dialog");

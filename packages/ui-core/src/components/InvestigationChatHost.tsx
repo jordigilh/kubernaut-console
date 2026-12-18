@@ -29,6 +29,7 @@ import {
   type PaneSnippet,
 } from "../lib/investigation-pane-registry";
 import { ChatPopover } from "./ChatPopover";
+import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   isDecisionPhase,
   isTerminalPhase,
@@ -153,6 +154,9 @@ export function InvestigationChatHostProvider({
   // Un-present transitions mark a live session's retained content cached
   // until a NEW live observation (D10).
   const [staleSinceUnpresent, setStaleSinceUnpresent] = useState<Record<string, string>>({});
+  // F16: stores closed on the restore-skip paths are collected by the
+  // updaters (which must stay pure) and flushed by an effect.
+  const pendingStoreCloseRef = useRef<NonNullable<ChatOwnerHistory["store"]>[]>([]);
   const handlesRef = useRef<Record<string, PaneOwnerHandle>>({});
   useEffect(() => { handlesRef.current = handles; }, [handles]);
   const [sessionInputs, setSessionInputs] = useState<Record<string, SessionLivenessInput>>({});
@@ -217,6 +221,9 @@ export function InvestigationChatHostProvider({
   }, []);
 
   const applyTransition = useCallback((event: SurfaceEvent) => {
+    // F5: capture the trigger BEFORE the transition removes it — rule 8's
+    // window-close on a non-investigation screen returns focus there.
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const transition = surfaceTransition(popoverWindowRef.current, event, {
       mountedRouteSessionId: mountedPaneIdRef.current,
       sessions: sessionInputsRef.current,
@@ -229,15 +236,29 @@ export function InvestigationChatHostProvider({
     const focus = transition.focus;
     if (focus !== "none") {
       window.setTimeout(() => {
-        // Rule 8 named focus targets: the composer of the surface that now
-        // presents the session. The composer is the SAME component (a
-        // textarea) in both mounts — continuity is structural.
-        const composers = document.querySelectorAll<HTMLTextAreaElement>('textarea[data-composer="true"], textarea[aria-label="Type your message"]');
-        const target = focus === "window-composer" ? composers[composers.length - 1] : composers[0];
-        if (target && !target.disabled) target.focus();
-        // Rule 8 fallback (window close on a non-investigation screen):
-        // the triggering-control / page-landmark resolution is the
-        // cutover's (#373) seam — the host has no router knowledge.
+        // Rule 8 named focus targets — SCOPED to the surface that now
+        // presents the session (never a global textarea guess):
+        //  - window composer: the popover's own composer;
+        //  - panel composer: the panel seat's composer when an
+        //    investigation route is mounted; otherwise the triggering
+        //    control (still connected), else the page's primary landmark.
+        const scope = focus === "window-composer" ? document.querySelector(".kn-chat-popover") : document.querySelector(".kn-chat-panel-seat");
+        const composer = scope?.querySelector<HTMLTextAreaElement>('textarea[data-composer="true"], textarea[aria-label="Type your message"]');
+        if (composer && !composer.disabled) {
+          composer.focus();
+          return;
+        }
+        if (trigger && trigger !== document.body && trigger.isConnected) {
+          trigger.focus();
+          return;
+        }
+        const landmark = document.querySelector<HTMLElement>("main, [role=\"main\"]");
+        if (landmark) {
+          const hadTabIndex = landmark.hasAttribute("tabindex");
+          if (!hadTabIndex) landmark.setAttribute("tabindex", "-1");
+          landmark.focus();
+          if (!hadTabIndex) landmark.removeAttribute("tabindex");
+        }
       }, 0);
     }
   }, []);
@@ -277,10 +298,21 @@ export function InvestigationChatHostProvider({
   useEffect(() => {
     const prev = prevMountedRef.current;
     prevMountedRef.current = mountedPaneId;
-    if (prev === mountedPaneId) return;
+    if (prev === mountedPaneId) {
+      // F7: the route id is NON-NULL but resolves to no registered session
+      // (an investigation with no chat yet). The mounted route still owns
+      // the surface — the window closes with window-close semantics.
+      if (mountedRouteSessionId !== null && mountedPaneId === null) {
+        applyTransition({ type: "route-conflict" });
+      }
+      return;
+    }
     if (prev !== null) applyTransition({ type: "navigate-away", fromSessionId: prev, toRouteSessionId: mountedPaneId });
     applyTransition({ type: "route-mounted", sessionId: mountedPaneId });
-  }, [mountedPaneId, applyTransition]);
+    if (mountedRouteSessionId !== null && mountedPaneId === null) {
+      applyTransition({ type: "route-conflict" });
+    }
+  }, [mountedPaneId, mountedRouteSessionId, applyTransition]);
   const prevMountedRef = useRef<string | null>(mountedPaneId);
 
   // ADR-014 §2 restore rule (parity): at load, the most recently saved
@@ -365,11 +397,15 @@ export function InvestigationChatHostProvider({
             if (prev.descriptors.some((d) => d.history.store
               ? d.history.store.listDiscardTargetKeys().includes(keys.snapshot)
               : d.history.keys?.snapshot === keys.snapshot)) {
-              store.close();
+              pendingStoreCloseRef.current.push(store);
               return prev;
             }
             const result = openPane({ ...prev.registry, maxPanes: maxSessions }, { id: paneId, label });
-            if (result.status !== "opened") return prev;
+            if (result.status !== "opened") {
+              // F16: the refused path closes the unused restored store too.
+              pendingStoreCloseRef.current.push(store);
+              return prev;
+            }
             return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
           });
           // Restore landing: liveness-gated window (rule 3's test).
@@ -380,8 +416,12 @@ export function InvestigationChatHostProvider({
             decisionEpoch: 0,
           };
           if (restoredSessionOpensWindow(restoredInput) && mountedPaneIdRef.current !== paneId) {
-            window.setTimeout(() => applyTransition({ type: "manual-pop-out", sessionId: paneId }), 0);
-            setAnnouncement("A restored investigation needs a decision in the chat window.");
+            // R3/R8 (F4): the landing is announced, NEVER focus-stealing —
+            // the restore event opens the window with focus "none".
+            window.setTimeout(() => {
+              applyTransition({ type: "restore-landed", sessionId: paneId });
+              setAnnouncement("A restored investigation needs a decision in the chat window.");
+            }, 0);
           }
         }
       } catch {
@@ -459,6 +499,15 @@ export function InvestigationChatHostProvider({
       }, 0);
     });
   }, [scope, maxSessions]);
+
+  // Flush the unused restored stores collected by the restore updater
+  // (F16: effects own the side effects; updaters stay pure).
+  useEffect(() => {
+    if (pendingStoreCloseRef.current.length === 0) return;
+    const stores = pendingStoreCloseRef.current;
+    pendingStoreCloseRef.current = [];
+    for (const store of stores) store.close();
+  }, [surfaceState.registry]);
 
   // Flush an authoritative refusal recorded by an updater.
   useEffect(() => {
@@ -555,6 +604,23 @@ export function InvestigationChatHostProvider({
     () => projectLiveCounts(sessionInputs, popoverWindow.sessionId),
     [sessionInputs, popoverWindow.sessionId],
   );
+
+  // Rule 13 (F13): sign-out closes the window together with its session —
+  // no orphan input, no orphan window. The page-wide auth lifecycle
+  // broadcasts "signout-started"; every session vacates the surface and the
+  // window closes with it (the window state machine drops the dismissal
+  // records through the same session-closed events).
+  useEffect(() => {
+    const unsubscribe = subscribeAuthLifecycleNotifications((notification) => {
+      if (notification?.action !== "signout-started") return;
+      for (const descriptor of surfaceStateRef.current.descriptors) {
+        applyTransition({ type: "session-closed", sessionId: descriptor.paneId });
+      }
+      // Owners stay mounted: their own auth fence (M-7) and sign-out sweep
+      // run from the owner lifecycle; the host only removes the surface.
+    });
+    return unsubscribe;
+  }, [applyTransition]);
 
   // Claim heartbeat (parity, review 6374708954): 45s refresh + prune while
   // any session is open, so an idle-open peer still reads as live to

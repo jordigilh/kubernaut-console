@@ -103,6 +103,10 @@ export type SurfaceEvent =
   | { type: "route-mounted"; sessionId: string | null }
   /** A session's observed liveness advanced (epochs may have moved). */
   | { type: "liveness"; sessionId: string; input: SessionLivenessInput }
+  /** A reload-restored pending-decision session claims the window (no focus steal). */
+  | { type: "restore-landed"; sessionId: string }
+  /** An investigation route mounted with no registered chat session (R7). */
+  | { type: "route-conflict" }
   /** A session was closed (discard + abandonment) or signed out. */
   | { type: "session-closed"; sessionId: string };
 
@@ -195,11 +199,32 @@ export function surfaceTransition(
         // R7: never pop the mounted route.
         return { ...NO_CHANGE, window };
       }
+      // R2: exactly ONE window. A pop-out for a different session never
+      // displaces the occupant (the occupant returns to its route only by
+      // the operator's own action).
+      if (window.sessionId !== null && window.sessionId !== event.sessionId) {
+        return { ...NO_CHANGE, window };
+      }
       return {
         window: { ...window, sessionId: event.sessionId, collapsed: false },
         announcement: null,
         // R8: manual pop-out focuses the window composer.
         focus: "window-composer",
+      };
+    }
+
+    // Restore landing (maintainer decision, 2026-12-18, point 2): the
+    // reload-restored owner seeds in the background; a restored
+    // pending-decision session claims the window. R3/R8: announced, NEVER
+    // focus-stealing — the landing is not a user action.
+    case "restore-landed": {
+      if (window.sessionId !== null || ctx.mountedRouteSessionId === event.sessionId) {
+        return { ...NO_CHANGE, window };
+      }
+      return {
+        window: { sessionId: event.sessionId, collapsed: false, dismissed: window.dismissed },
+        announcement: null, // the host supplies the restore-specific wording
+        focus: "none",
       };
     }
 
@@ -268,30 +293,45 @@ export function surfaceTransition(
       if (!record) return { ...NO_CHANGE, window };
       const changed = input.terminalEpoch !== record.terminalEpoch || input.decisionEpoch !== record.decisionEpoch;
       if (!changed) return { ...NO_CHANGE, window };
-      // Refresh the record so a second unchanged epoch cannot re-trigger.
-      // Rule 4's "once" is per dismissal cycle: each "Return to case" re-arms
-      // the bound (a FRESH record), and a single liveness change can reclaim
-      // at most once — a dismissed-again session waits for the NEXT change.
-      const next: DismissalRecord = { ...record, terminalEpoch: input.terminalEpoch, decisionEpoch: input.decisionEpoch, reclaimed: true };
-      const dismissed = { ...window.dismissed, [sessionId]: next };
       // R11: terminal while (previously) detached — the pill flips, nothing
       // is discarded; a terminal session never (re)claims the window.
+      // F1 (adversarial review): a BLOCKED reclaim (already reclaimed this
+      // cycle, terminal, an occupant exists, or the session is mounted at
+      // its route) leaves the record COMPLETELY unchanged. Refreshing the
+      // epochs there would keep the stale suppression alive (the record
+      // would claim the operator dismissed the NEW liveness state) and burn
+      // the cycle's one-reclaim bound. The record only advances when the
+      // window actually opens for this change.
       if (record.reclaimed || !liveForPopOut(input) || window.sessionId !== null || ctx.mountedRouteSessionId === sessionId) {
-        return { ...NO_CHANGE, window: { ...window, dismissed } };
+        return { ...NO_CHANGE, window };
       }
-      next.reclaimed = true;
+      // Rule 4's "once" is per dismissal cycle: each "Return to case"
+      // re-arms the bound (a FRESH record), and a single liveness change
+      // can reclaim at most once — a dismissed-again session waits for the
+      // NEXT change.
+      const next: DismissalRecord = { ...record, terminalEpoch: input.terminalEpoch, decisionEpoch: input.decisionEpoch, reclaimed: true };
       return {
-        window: { sessionId, collapsed: false, dismissed },
+        window: { sessionId, collapsed: false, dismissed: { ...window.dismissed, [sessionId]: next } },
         announcement: "An investigation needs attention in the chat window.",
         focus: "none",
       };
     }
 
-    // R13/window hygiene: a closed or signed-out session vacates the window.
+    // R7 (F7): an investigation route mounted with NO registered chat
+    // session still wins the surface — the window closes with window-close
+    // semantics (the occupying session stays live at its own route).
+    case "route-conflict": {
+      if (window.sessionId === null) return { ...NO_CHANGE, window };
+      return { window: { ...window, sessionId: null, collapsed: false }, announcement: null, focus: "panel-composer" };
+    }
+
+    // R13/window hygiene: a closed or signed-out session vacates the window
+    // and ALWAYS drops its dismissal record (a backgrounded, dismissed
+    // session would otherwise leak its record for the page lifetime).
     case "session-closed": {
-      if (window.sessionId !== event.sessionId) return { ...NO_CHANGE, window };
       const dismissed = { ...window.dismissed };
       delete dismissed[event.sessionId];
+      if (window.sessionId !== event.sessionId) return { ...NO_CHANGE, window: { ...window, dismissed } };
       return { window: { sessionId: null, collapsed: false, dismissed }, announcement: null, focus: "none" };
     }
   }

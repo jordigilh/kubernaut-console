@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PaneSnippet } from "../lib/investigation-pane-registry";
 import type { PopoverWindowState } from "../lib/chat-surface-state";
 
@@ -65,19 +65,24 @@ export function ChatPopover({
     // Rule 12: the window is re-clamped on viewport resize so it can never
     // end up unreachable off-screen.
     const root = rootRef.current;
-    const width = root?.offsetWidth ?? 360;
-    const height = root?.offsetHeight ?? 240;
+    // jsdom (and a collapsed window) reports 0 — fall back to the design
+    // size so the clamp always has real bounds.
+    const width = root?.offsetWidth || 380;
+    const height = root?.offsetHeight || 240;
     const maxX = Math.max(0, window.innerWidth - width);
     const maxY = Math.max(0, window.innerHeight - height);
     return { x: Math.min(Math.max(0, x), maxX), y: Math.min(Math.max(0, y), maxY) };
   }, []);
 
-  // Default placement: bottom-right; position resolves lazily so the first
-  // clamp sees the rendered size.
-  useEffect(() => {
+  // Default placement: bottom-right. F13: resolved in a LAYOUT effect so
+  // the first paint is already placed; while unresolved the stylesheet keeps
+  // the window invisible (never a corner flash).
+  useLayoutEffect(() => {
     if (position === null && rootRef.current) {
       const root = rootRef.current;
-      setPosition(clamp(window.innerWidth - root.offsetWidth - 24, window.innerHeight - root.offsetHeight - 24));
+      const width = root.offsetWidth || 380;
+      const height = root.offsetHeight || 240;
+      setPosition(clamp(window.innerWidth - width - 24, window.innerHeight - height - 24));
     }
   }, [position, clamp]);
 
@@ -96,9 +101,15 @@ export function ChatPopover({
   }, [onReturnToCase]);
 
   // Escape closes the window (desktop AND the mobile sheet — rule 2).
+  // F6: scoped — a modal/dialog stacked above the window (rule 12) owns its
+  // own Escape; an already-handled key is never re-interpreted here.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const owningDialog = target?.closest('[role="dialog"], [role="alertdialog"]');
+      if (owningDialog && owningDialog !== rootRef.current) return;
+      close();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -149,13 +160,16 @@ export function ChatPopover({
   };
 
   const collapsed = windowState.collapsed;
-  const titleText = session.rrId ?? session.title;
+  // F2 / rule 9: the RR id has its own titlebar slot — the title element
+  // always carries the session's investigation label (and truncates first).
+  const titleText = session.title;
 
   return (
     <div
       ref={rootRef}
       className="kn-chat-popover"
       data-mobile={isMobile ? "true" : undefined}
+      data-positioned={position !== null || isMobile ? "true" : "false"}
       data-collapsed={collapsed ? "true" : undefined}
       data-phase={session.phase ? session.phase.toLowerCase() : undefined}
       role="dialog"

@@ -33,6 +33,7 @@ import {
 } from "./InvestigationChatHost";
 import type { ChatOwnerHistory, ChatSurfacePresenterComponents, PaneOwnerHandle } from "./chat-surface-presenter-seam";
 import { deriveChatHistoryKeys, type ChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
+import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import type { PaneSnippet } from "../lib/investigation-pane-registry";
 
 // ---------------------------------------------------------------------------
@@ -300,8 +301,9 @@ it("IT-CONSOLE-DOCK-005: closing a session discards its drawer and fences it aga
   act(() => probeRef.api!.closeSession(sessionIdOf(0)));
   await waitFor(() => expect(probeRef.api?.sessions.length).toBe(0));
   expect(localStorage.getItem(drawerKey)).toBeNull();
-  // The abandonment gate was invoked exactly once (the handle's armed path).
-  expect((fakeState.handles["pane-1"] as { abandonCalls?: number } | undefined)?.abandonCalls ?? 1).toBeGreaterThanOrEqual(0);
+  // The abandonment gate was invoked exactly once (the handle's armed
+  // path) — a missing invocation must FAIL, never pass vacuously.
+  await waitFor(() => expect((fakeState.handles["pane-1"] as { abandonCalls?: number } | undefined)?.abandonCalls).toBe(1));
   // A fresh mount restores nothing.
   const first = renderHost();
   first.unmount();
@@ -666,7 +668,7 @@ it("IT-CONSOLE-POPOVER-005: navigating away from a live session opens the window
 // Rule 4: "Return to case" is sticky; a liveness change may reclaim the
 // window once per dismissal cycle (maintainer-confirmed 2026-12-18).
 it("IT-CONSOLE-POPOVER-006: Return to case suppresses pop-out until liveness changes, then reclaims once", async () => {
-  await openSessionOnFreshHost();
+  const view = await openSessionOnFreshHost();
   const paneId = sessionIdOf(0);
   act(() => bump(paneId, { rrId: "rr-sticky", streaming: true, phase: "investigating" }));
   act(() => probeRef.api!.popOut(paneId));
@@ -674,14 +676,15 @@ it("IT-CONSOLE-POPOVER-006: Return to case suppresses pop-out until liveness cha
   fireEvent.click(screen.getByRole("button", { name: /return to case/i }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
-  // Suppressed: a new navigate-away does not re-open.
-  // (Direct pop-out still works — the operator asked for it.)
-  act(() => probeRef.api!.popOut(paneId));
-  expect(screen.queryByRole("dialog")).toBeInTheDocument();
+  // Suppressed: a REAL navigate-away (mount the route, then leave) does not
+  // re-open the window.
+  view.rerender(hostTree({ withSeat: true, mountedRouteSessionId: paneId }));
+  await waitFor(() => expect(document.querySelector(".kn-chat-panel-seat")).not.toBeNull());
+  view.rerender(hostTree({ withSeat: true, mountedRouteSessionId: null }));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-  // Close again, then a NEW decision request reclaims the window once.
-  fireEvent.click(screen.getByRole("button", { name: /return to case/i }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  // A NEW decision request (liveness change) reclaims the window once.
   act(() => bump(paneId, { phase: "decision" }));
   await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
   expect(screen.getByText(/needs decision/i)).toBeInTheDocument();
@@ -693,6 +696,16 @@ it("IT-CONSOLE-POPOVER-009: panel XOR popover — one presenter at a time, never
   const view = await openSessionOnFreshHost();
   const paneId = sessionIdOf(0);
   act(() => bump(paneId, { rrId: "rr-xor", streaming: true }));
+  // R7 at the host layer: while the route is mounted, a pop-out is refused
+  // (never-pop-the-mounted-route) and no window appears.
+  view.rerender(hostTree({ withSeat: true, mountedRouteSessionId: paneId }));
+  await waitFor(() => expect(document.querySelector(".kn-chat-panel-seat textarea")).not.toBeNull());
+  act(() => probeRef.api!.popOut(paneId));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+  // Leave the route: a manual pop-out now presents in the window.
+  view.rerender(hostTree({ withSeat: true }));
+  await act(async () => { await Promise.resolve(); });
   act(() => probeRef.api!.popOut(paneId));
   await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
   expect(document.querySelectorAll('textarea[aria-label="Type your message"]').length).toBe(1);
@@ -800,6 +813,13 @@ it("IT-CONSOLE-POPOVER-017: a restored decision-phase drawer opens the window; a
   await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
   await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
   expect(screen.getByText(/needs decision/i)).toBeInTheDocument();
+  // Rule 8 / F4: the landing is ANNOUNCED, never focus-stealing — focus is
+  // not moved into the window composer by a reload.
+  await act(async () => { await Promise.resolve(); });
+  expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
+  // The announcement region is the polite status that carries the landing
+  // wording (the window body may carry others, so target the sr-only one).
+  expect(document.querySelector('.kn-sr-only[role="status"]')?.textContent).toMatch(/restored investigation needs a decision/i);
 });
 
 // Rule 5: "Open panel →" closes the window and hands navigation to the
@@ -1033,6 +1053,130 @@ it("IT-CONSOLE-POPOVER-029: Open panel without a navigation seam closes the wind
   void view;
 });
 
+// R7 / F7: opening an investigation route that has NO registered chat
+// session still wins the surface — the window closes (window-close
+// semantics) instead of floating over the new investigation.
+it("IT-CONSOLE-POPOVER-030: a route with no chat session displaces the window", async () => {
+  const view = await openSessionOnFreshHost("displaced session");
+  const paneId = sessionIdOf(0);
+  act(() => bump(paneId, { rrId: "rr-occupant", streaming: true }));
+  act(() => probeRef.api!.popOut(paneId));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  // Mount an investigation route with no chat session at all.
+  view.rerender(hostTree({ mountedRouteSessionId: "rr-not-a-chat-session" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  // The displaced session is still live and backgrounded.
+  expect(probeRef.api?.sessions.length).toBe(1);
+});
+
+// R13 / F13: the page-wide sign-out broadcast closes the window with its
+// session — no orphan input, no orphan window.
+it("IT-CONSOLE-POPOVER-031: the sign-out lifecycle broadcast closes the window", async () => {
+  const view = await openSessionOnFreshHost("signout session");
+  const paneId = sessionIdOf(0);
+  act(() => bump(paneId, { rrId: "rr-signout", streaming: true }));
+  act(() => probeRef.api!.popOut(paneId));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  act(() => notifyAuthLifecycleChanged("signout-started"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  // No orphan window; the session itself is closed by the shell/sweep path
+  // (the owners stay mounted for their own fences here).
+  void view;
+});
+
+// Rule 8 / F5: closing the window on a NON-investigation screen returns
+// focus to the triggering control, never an unrelated composer or <body>.
+it("IT-CONSOLE-POPOVER-032: window close on a non-investigation screen restores focus to the trigger", async () => {
+  await openSessionOnFreshHost("focus fallback");
+  const paneId = sessionIdOf(0);
+  act(() => bump(paneId, { rrId: "rr-focus-fallback", streaming: true }));
+  act(() => probeRef.api!.popOut(paneId));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  const trigger = screen.getByRole("button", { name: /return to case/i });
+  trigger.focus();
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  // The trigger was removed with the window; focus must not fall to <body>.
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+});
+
+// Rule 8 / F5: with no trigger control and no panel composer, focus falls
+// to the page's primary landmark — never <body>.
+it("IT-CONSOLE-POPOVER-033: window close with no trigger falls back to the page landmark", async () => {
+  await openSessionOnFreshHost("landmark fallback");
+  const paneId = sessionIdOf(0);
+  act(() => bump(paneId, { rrId: "rr-landmark", streaming: true }));
+  act(() => probeRef.api!.popOut(paneId));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  // Escape closes with focus on <body> (no trigger control in the window).
+  fireEvent.keyDown(document, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(document.activeElement?.tagName).toBe("MAIN"));
+  expect(document.activeElement).not.toBe(document.body);
+});
+
+// Rule 10: a terminal transition drops the session from the live count.
+it("IT-CONSOLE-POPOVER-034: a terminal phase transition drops the session from the live count", async () => {
+  await openSessionOnFreshHost("terminal count");
+  const paneId = sessionIdOf(0);
+  act(() => bump(paneId, { rrId: "rr-terminal", streaming: true, phase: "investigating" }));
+  await waitFor(() => expect(probeRef.api?.liveCount).toBe(1));
+  act(() => bump(paneId, { phase: "complete", streaming: false }));
+  await waitFor(() => expect(probeRef.api?.liveCount).toBe(0));
+});
+
+// Rule 13: a REVALIDATE lifecycle notification never closes the window —
+// only a sign-out does.
+it("IT-CONSOLE-POPOVER-035: a revalidate notification leaves the window open", async () => {
+  await openSessionOnFreshHost("revalidate session");
+  const paneId = sessionIdOf(0);
+  act(() => bump(paneId, { rrId: "rr-revalidate", streaming: true }));
+  act(() => probeRef.api!.popOut(paneId));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  act(() => notifyAuthLifecycleChanged());
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+});
+
+// Rule 5: "Open panel" on a session with no rrId yet navigates with the
+// session id (the cutover resolves the route once the rr lands).
+it("IT-CONSOLE-POPOVER-036: Open panel without an rrId navigates with the session id", async () => {
+  const onNavigate = vi.fn();
+  render(
+    <InvestigationChatHostProvider scope={SCOPE} presenter={presenter} onNavigateToInvestigation={onNavigate}>
+      <main>console screen beneath the surface</main>
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => expect(probeRef.api).not.toBeNull());
+  await openSession("no rr yet");
+  const paneId = sessionIdOf(0);
+  act(() => probeRef.api!.popOut(paneId)); // no handle rrId yet
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  fireEvent.click(screen.getAllByRole("button", { name: /open panel/i })[0]);
+  await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(paneId));
+});
+
+// Restore fallback (F15-adjacent): a drawer with no user message labels the
+// restored session honestly instead of inventing a title.
+it("IT-CONSOLE-POPOVER-037: a restored drawer with no user message gets the fallback label", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!derived) throw new Error("key derivation unavailable");
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1,
+    conversationId: CONVERSATION,
+    savedAt: Date.now() - 1000,
+    messages: [{ id: "m2", role: "agent", text: "Agent-only transcript", timestamp: 2 }],
+    draft: "",
+    phase: null,
+    interruptedAtSave: false,
+  }));
+  renderHost();
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  expect(probeRef.api!.sessions[0].title).toBe("Restored conversation");
+});
+
 // Carried parity note: the popover is a single window — a second live
 // session never opens a second one (R2 + R10).
 it("IT-CONSOLE-POPOVER-015: a second pop-out does not open a second window (single-window invariant)", async () => {
@@ -1046,7 +1190,8 @@ it("IT-CONSOLE-POPOVER-015: a second pop-out does not open a second window (sing
   await waitFor(() => expect(document.querySelectorAll('[role="dialog"]').length).toBe(1));
   act(() => probeRef.api!.popOut(second));
   await waitFor(() => expect(document.querySelectorAll('[role="dialog"]').length).toBe(1));
-  // The first occupant stays (single window; the state machine ignores the
-  // displacement attempt).
-  expect(ChatPopover).toBeDefined();
+  // R2: exactly one window — the first occupant STAYS; the second pop-out
+  // is refused (never a silent displacement).
+  expect(screen.getByTestId("popover-rr").textContent).toBe(probeRef.api!.sessions.find((s) => s.paneId === first)?.rrId ?? "");
+  expect(screen.getByTestId("popover-rr").textContent).not.toBe(probeRef.api!.sessions.find((s) => s.paneId === second)?.rrId ?? "second");
 });

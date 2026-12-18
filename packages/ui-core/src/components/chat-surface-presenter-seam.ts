@@ -49,7 +49,17 @@ export interface PaneOwnerHandle {
   abandon: () => void;
 }
 
-/** The injected presenter components (#377). */
+/**
+ * TRANSCRIPT SCROLL OWNERSHIP (rule 8, "scroll lands at the BOTTOM on
+ * re-attach"): the presenter owns its transcript's scroll. The host mounts a
+ * FRESH presenter at the destination seat on every attach/detach move
+ * (the accepted remount), and the presenter's own mount discipline lands the
+ * transcript at the bottom — the host must not manipulate transcript scroll
+ * (it has no access to the log element by design: single role="log" region,
+ * owned by the presenter). Verified at the #377 wiring lane when the real
+ * presenter joins; the presentational move is pinned by POPOVER-009/010.
+ *
+ * The injected presenter components (#377). */
 export interface ChatSurfacePresenterComponents {
   /** The single presenter (exactly one live-log region per ADR-014 Rev 1 rule 7). */
   Presenter: ComponentType;

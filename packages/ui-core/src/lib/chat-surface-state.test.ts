@@ -110,11 +110,12 @@ describe("chat-surface-state (ADR-014 Rev 1 amendment)", () => {
     const reclaimed2 = step(closed2, { type: "liveness", sessionId: "s1", input: changed2 }, ctx({ s1: changed2 }));
     expect(reclaimed2.window.sessionId).toBe("s1");
     // Within ONE cycle a second change cannot double-reclaim: the window is
-    // already occupied, so the change only refreshes the record's epochs.
+    // already occupied, so the change is blocked and leaves the record
+    // untouched (F1 — no stale epoch advance, no spent bound).
     const changed3: SessionLivenessInput = { ...changed2, decisionEpoch: 4 };
     const occupied = step(reclaimed2.window, { type: "liveness", sessionId: "s1", input: changed3 }, ctx({ s1: changed3 }));
     expect(occupied.window.sessionId).toBe("s1");
-    expect(occupied.window.dismissed.s1!.decisionEpoch).toBe(4);
+    expect(occupied.window.dismissed.s1!.decisionEpoch).toBe(3);
   });
 
   it("UT-CONSOLE-POPOVER-007 [R4/R11]: a TERMINAL liveness change while dismissed clears suppression but never reclaims the window", () => {
@@ -125,9 +126,10 @@ describe("chat-surface-state (ADR-014 Rev 1 amendment)", () => {
     const terminal: SessionLivenessInput = { phase: "complete", streaming: false, terminalEpoch: 1, decisionEpoch: 0 };
     const result = step(closed, { type: "liveness", sessionId: "s1", input: terminal }, ctx({ s1: terminal }));
     expect(result.window.sessionId).toBeNull(); // terminal never reclaims (R11)
-    // The record tracked the change: the PRE-change (live) input no longer
-    // matches it, so the stale suppression cannot mask a future pop-out.
-    expect(suppressedForPopOut(result.window, "s1", sessions.s1)).toBe(false);
+    // F1: a blocked reclaim leaves the record untouched — the dismissal
+    // still describes the LIVE state the operator actually dismissed, so a
+    // later live change (or navigate-away) is not masked by stale epochs.
+    expect(suppressedForPopOut(result.window, "s1", sessions.s1)).toBe(true);
   });
 
   it("UT-CONSOLE-POPOVER-008 [R7]: a route-vs-popover conflict resolves in favor of the MOUNTED route — window closes with window-close semantics, no session close, no sticky record", () => {
@@ -159,6 +161,84 @@ describe("chat-surface-state (ADR-014 Rev 1 amendment)", () => {
     // Re-attach is not a dismissal: a later navigate-away pops again.
     const later = step(attached.window, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx(sessions));
     expect(later.window.sessionId).toBe("s1");
+  });
+
+  // F1 (review finding): a blocked reclaim (session mounted at its route,
+  // or another session occupying the window) must NOT spend the cycle's
+  // one-reclaim bound — a later navigate-away still auto-pops.
+  it("UT-CONSOLE-POPOVER-030 [R4]: a liveness change while the session is MOUNTED does not spend the reclaim bound", () => {
+    const sessions = { s1: session({ streaming: true }) };
+    const popped = step(initialPopoverWindow, { type: "manual-pop-out", sessionId: "s1" }, ctx(sessions)).window;
+    const closed = step(popped, { type: "return-to-case" }, ctx(sessions)).window;
+
+    const decision: SessionLivenessInput = { ...sessions.s1, phase: "decision", decisionEpoch: 1 };
+    const whileMounted = step(closed, { type: "liveness", sessionId: "s1", input: decision }, ctx({ s1: decision }, "s1"));
+    expect(whileMounted.window.sessionId).toBeNull(); // never pop the mounted route
+    expect(whileMounted.window.dismissed.s1!.reclaimed).toBe(false); // bound NOT spent
+
+    // Operator navigates away: the live session auto-pops (the bound is
+    // still available for this cycle).
+    const away = step(whileMounted.window, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx({ s1: decision }));
+    expect(away.window.sessionId).toBe("s1");
+  });
+
+  it("UT-CONSOLE-POPOVER-031 [R4]: a liveness change while ANOTHER session occupies the window does not spend the reclaim bound", () => {
+    const sessions = { s1: session({ streaming: true }), s2: session({ streaming: true }) };
+    const popped = step(initialPopoverWindow, { type: "manual-pop-out", sessionId: "s1" }, ctx(sessions)).window;
+    const closed = step(popped, { type: "return-to-case" }, ctx(sessions)).window;
+    const occupied: PopoverWindowState = { ...closed, sessionId: "s2" };
+
+    const decision: SessionLivenessInput = { ...sessions.s1, phase: "decision", decisionEpoch: 1 };
+    const blocked = step(occupied, { type: "liveness", sessionId: "s1", input: decision }, ctx({ s1: decision, s2: sessions.s2 }));
+    expect(blocked.window.sessionId).toBe("s2"); // occupant preserved
+    expect(blocked.window.dismissed.s1!.reclaimed).toBe(false);
+
+    // The window frees: a NEW liveness change may reclaim.
+    const freed: PopoverWindowState = { ...blocked.window, sessionId: null };
+    const next: SessionLivenessInput = { ...decision, decisionEpoch: 2 };
+    const reclaimed = step(freed, { type: "liveness", sessionId: "s1", input: next }, ctx({ s1: next }));
+    expect(reclaimed.window.sessionId).toBe("s1");
+  });
+
+  // F7: a non-null investigation route with no registered session still
+  // wins the surface.
+  it("UT-CONSOLE-POPOVER-032 [R7]: mounting an investigation route with no chat session displaces the window", () => {
+    const sessions = { s1: session({ streaming: true }) };
+    const popped = step(initialPopoverWindow, { type: "manual-pop-out", sessionId: "s1" }, ctx(sessions)).window;
+    const displaced = step(popped, { type: "route-conflict" }, ctx(sessions, null));
+    expect(displaced.window.sessionId).toBeNull();
+    expect(displaced.window.dismissed.s1).toBeUndefined(); // not an operator dismissal
+  });
+
+  // F4: the restore landing opens the window WITHOUT focus stealing.
+  it("UT-CONSOLE-POPOVER-033 [R8]: restore-landed opens the window with focus none and no announcement of its own", () => {
+    const sessions = { s1: session({ phase: "decision" }) };
+    const landed = step(initialPopoverWindow, { type: "restore-landed", sessionId: "s1" }, ctx(sessions));
+    expect(landed.window.sessionId).toBe("s1");
+    expect(landed.focus).toBe("none");
+    // The mounted route still wins (a landing never pops the mounted route).
+    const mounted = step(initialPopoverWindow, { type: "restore-landed", sessionId: "s1" }, ctx(sessions, "s1"));
+    expect(mounted.window.sessionId).toBeNull();
+  });
+
+  // F10: exactly one window — a pop-out for a different session never
+  // displaces the occupant.
+  it("UT-CONSOLE-POPOVER-034 [R2]: a second pop-out for a different session leaves the occupant in place", () => {
+    const sessions = { s1: session({ streaming: true }), s2: session({ streaming: true }) };
+    const occupied: PopoverWindowState = { ...initialPopoverWindow, sessionId: "s1" };
+    const attempt = step(occupied, { type: "manual-pop-out", sessionId: "s2" }, ctx(sessions));
+    expect(attempt.window.sessionId).toBe("s1");
+    expect(attempt.focus).toBe("none");
+  });
+
+  // F15: closing a BACKGROUNDED session drops its dismissal record (no leak).
+  it("UT-CONSOLE-POPOVER-035 [R13]: closing a backgrounded dismissed session drops its record", () => {
+    const sessions = { s1: session({ streaming: true }) };
+    const popped = step(initialPopoverWindow, { type: "manual-pop-out", sessionId: "s1" }, ctx(sessions)).window;
+    const closed = step(popped, { type: "return-to-case" }, ctx(sessions)).window;
+    expect(closed.dismissed.s1).toBeDefined();
+    const gone = step(closed, { type: "session-closed", sessionId: "s1" }, ctx(sessions));
+    expect(gone.window.dismissed.s1).toBeUndefined();
   });
 
   it("UT-CONSOLE-POPOVER-009b [R5]: Open panel with no occupying session is a no-op (no announcement, no focus)", () => {

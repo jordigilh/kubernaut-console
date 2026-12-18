@@ -1,0 +1,43 @@
+/**
+ * #358 Rev 1 — chat-surface stylesheet contract (ADR-014 Rev 1 rules 12, 14).
+ *
+ * A jsdom DOM test cannot resolve CSS custom properties or media queries, so
+ * the theme/motion contract is pinned at the source level (same discipline as
+ * approval-console.css.test.ts). Control objectives: WCAG 1.4.3/1.4.11
+ * (contrast in BOTH themes — a dark console must never show a light strip),
+ * WCAG 2.3.3 (motion honored), OWASP ASVS V14 (no untrusted styling).
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const css = readFileSync(resolve(process.cwd(), "src/styles/investigation-chat-surface.css"), "utf8");
+
+describe("investigation-chat-surface.css (rules 12/14)", () => {
+  it("defines the surface tokens with a DARK override for every semantic color (no light strip in dark mode)", () => {
+    for (const token of ["--kn-cs-surface-2", "--kn-cs-warn-bg", "--kn-cs-warn-edge", "--kn-cs-warn-text", "--kn-cs-ok-bg", "--kn-cs-ok-text", "--kn-cs-bad-bg", "--kn-cs-bad-text", "--kn-cs-info-bg", "--kn-cs-info-text"]) {
+      expect(css, `missing light definition for ${token}`).toContain(`${token}:`);
+    }
+    const dark = /\.kn-foundation\[data-theme="dark"\] \.kn-chat-popover[\s\S]*?\{([\s\S]*?)\n\}/.exec(css);
+    expect(dark).not.toBeNull();
+    for (const token of ["--kn-cs-warn-bg", "--kn-cs-warn-text", "--kn-cs-ok-bg", "--kn-cs-bad-bg", "--kn-cs-info-bg"]) {
+      expect(dark![1], `dark override missing ${token}`).toContain(`${token}:`);
+    }
+  });
+
+  it("uses the console foundation tokens instead of retired --kn-gray/--kn-blue scales", () => {
+    expect(css).not.toMatch(/--kn-gray-\d/);
+    expect(css).not.toMatch(/--kn-blue-\d/);
+    expect(css).not.toMatch(/--kn-amber-\d/);
+    for (const token of ["--kn-surface", "--kn-text", "--kn-muted", "--kn-edge", "--kn-primary", "--kn-tint"]) {
+      expect(css).toContain(`var(${token}`);
+    }
+  });
+
+  it("stacks page chrome < popover < in-pane modals and honors reduced motion", () => {
+    expect(css).toMatch(/\.kn-chat-popover \{[\s\S]*?z-index: 70/);
+    expect(css).toMatch(/\.kn-surface-notice \{[\s\S]*?z-index: 80/);
+    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(css).toMatch(/prefers-reduced-motion: reduce\)[\s\S]*?transition: none/);
+  });
+});
