@@ -4,6 +4,13 @@ These23 screen-purpose records reconcile the full-menu studies with the latest a
 
 All screens inherit [design-and-navigation.md](design-and-navigation.md), including eight distinct read states, protected direct-link denial, final-render focus, scope-preserving Back, no first-record fallback, no implicit operational action and no fake missing values. Every interactive control needs an actual authorized handler or a clearly specified deferred state; a disabled prototype button is not a completed feature.
 
+## Shell region — investigation chat surface (panel + popover; supersedes the single-investigation screen)
+
+`shell.investigation-dock` is a console **shell region**, not a menu screen: the chat surface defined by [ADR-014](../../adr/014-owner-per-pane-investigation-dock.md) and its Rev 1 amendment — the conversation mounted as the investigation screen's CENTER column (console navigation left, chat framed center, operator-resizable case-summary rail right), plus ONE floating chat popover that persists over every console screen while the operator navigates. It is the console's chat surface; it replaces the previous single-investigation screen in this unreleased product; there is no dual mode and no feature flag. The pre-amendment bottom-overlay composition (dock strip, minimized-entry row, FAB, overlay resize handle) is archived, not implemented.
+
+Contract: every session composes the unchanged control-bearing internals — `useChatOwner` semantics (live-rrId gating, D10 restored-id presentation-only discipline, M-5 Stop/Cancel/abandonment distinctness), `useRRStatus`, the conversation-keyed #167 history store, the #340 abandonment cancellation (one keepalive POST per live RR on `pagehide`, panel and detached sessions alike) and auth-lifecycle fencing. A session not currently presented stays MOUNTED AT ITS ROUTE with its owner alive; it is surfaced by the Investigations navigation live count ("Investigations · N live") and the popover titlebar's "N more live" projection — there is no minimized-entry strip. Detached-window content is labeled live vs last-observed by the same D10 provenance rules as the panel; only the surface carrying the presenter has `role="log"`/`aria-live` (the popover body carries it while detached, the panel while attached — never both). Late events for a backgrounded session update its projections without touching the presented session. The visual composition is new (greenfield per ADR-010), reusing the `--kn-*` tokens; it does not inherit the retired chat page's presentation tier.
+
+
 ## Operate — first delivery and investigation
 
 | Screen ID / example | Required content | Entry/return, state and action contract |

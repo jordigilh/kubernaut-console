@@ -40,6 +40,14 @@ interface SeedInput {
 }
 
 async function seedSnapshot(scope: ChatHistoryScope, input: SeedInput = {}) {
+  // Store-driven signature (ADR-014 §2): the drawer key includes the
+  // conversation id — but the /chat caller wiring lands with the #371/#373
+  // layers, so this branch's app still derives with NO conversation id
+  // (the synthetic single drawer). The seed must match the app's runtime
+  // key derivation, so it passes the same missing argument; the
+  // ts-expect-error documents the boundary and self-cleans when the
+  // presenter/cutover layers pass the real id.
+  // @ts-expect-error — deliberate until #371/#373 wire the conversation id
   const derived = await deriveChatHistoryKeys(scope);
   if (!derived) throw new Error("key derivation unavailable in test environment");
   const { snapshot } = derived;
@@ -92,7 +100,9 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft with zero netw
   expect(callMcpTool).not.toHaveBeenCalled();
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
-  expect(keys.snapshot.startsWith("kubernaut-console-history-v1:")).toBe(true);
+  // ADR-014 §2 (round 15 A1, review 6374708954): drawers live under the v2
+  // drawer prefix — invisible to the merge-base console's v1 sweep predicate.
+  expect(keys.snapshot.startsWith("kubernaut-console-history-v2:")).toBe(true);
 });
 
 // FedRAMP IA-2; ASVS V3.1: isolation by verified scope, never another owner's data.
@@ -198,6 +208,7 @@ it("IT-CONSOLE-167-006: StrictMode double-mount hydrates once and keeps saving",
 
 // FedRAMP CM-6/SI-10; ASVS V5.1: tampered decision-critical content never renders.
 it("IT-CONSOLE-167-007: tampered snapshots fail closed and render nothing", async () => {
+  // @ts-expect-error — matches the app's 1-arg derivation until #371/#373
   const derived = await deriveChatHistoryKeys(SCOPE_A);
   if (!derived) throw new Error("key derivation unavailable in test environment");
   const { snapshot: snapshotKey } = derived;
@@ -241,6 +252,7 @@ it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and st
 
 // ASVS V5.1: tampered decision-critical content is rejected at restore.
 it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {
+  // @ts-expect-error — matches the app's 1-arg derivation until #371/#373
   const derived = await deriveChatHistoryKeys(SCOPE_A);
   if (!derived) throw new Error("key derivation unavailable");
   localStorage.setItem(derived.snapshot, JSON.stringify({
