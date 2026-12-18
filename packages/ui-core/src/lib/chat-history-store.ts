@@ -1407,7 +1407,29 @@ export interface ChatHistoryStore {
   retargetKeys(keys: ChatHistoryKeys, conversationId?: string, options?: { keepPredecessor?: boolean }): void;
   /** Round 9 (r4948673737): suspend/resume writes around a pending rekey
    * (epoch-aware; silent — see the implementation comment). */
-  suspendForRekey(epoch: number): void;
+  /**
+   * Round 18 (#377 review): `allowPredecessorWrites` (AUTOMATIC rotations
+   * only) keeps persistence ALIVE during the rekey window. A write arriving
+   * mid-window — the hook's persist effect, the owner's debounced draft
+   * flush, or the PAGEHIDE flush — is persisted under the CURRENT
+   * (predecessor) drawer key with the store's BOUND predecessor conversation
+   * id: the successor id never lands through the predecessor key, the
+   * automatic completion re-saves the latest state to the successor and
+   * removes the predecessor, and a page ending mid-window reloads the
+   * predecessor with the LATEST transcript (honest recoverability) instead
+   * of losing the accepted work. EXPLICIT clears pass no option and keep the
+   * hard suspension (a write there would recreate a drawer the operator
+   * discarded, under the wrong lineage).
+   */
+  suspendForRekey(epoch: number, options?: { allowPredecessorWrites?: boolean }): void;
+  /**
+   * Round 18 (#377 review): the abandonment-cancellation markers currently
+   * stored for THIS drawer, best-effort (absent/unreadable/oversized → []).
+   * The automatic-rotation re-save carries them to the successor drawer —
+   * without this, a marker recorded during the window (or before it) would
+   * be dropped when the predecessor's key is removed.
+   */
+  readAbandonmentCancelledRrIds(): string[];
   resumeFromRekey(epoch: number): void;
   /** Round 9: capture the current drawer's key+raw before a retarget
    * (suspension in effect — artifact-free); refuses when closed. */
@@ -1480,6 +1502,9 @@ export function createChatHistoryStore(options: {
   let closed = false;
   let degradedNotified = false;
   let rekeySuspendedEpoch: number | null = null;
+  // Round 18: automatic rotations keep predecessor-bound writes alive during
+  // the window (see suspendForRekey's receipt).
+  let rekeyAllowPredecessorWrites = false;
   // Round 10 (r4949584084) + Round 16 R16-13 (CodeRabbit re-review): the
   // RETAINED drawers — a failed automatic rotation's preserved predecessor,
   // AND a predecessor whose deferred removal FAILED after the successor's
@@ -1748,12 +1773,19 @@ export function createChatHistoryStore(options: {
     // race — refuse it rather than landing B's id under A's key (the
     // bound id is only set for discovered/rotated stores; page-memory
     // owners and fresh drawers are unaffected).
-    if (expectedConversationId !== undefined && input.conversationId !== expectedConversationId) return false;
+    // Round 18 (#377 review): during an AUTOMATIC rotation's window, a write
+    // carrying the TRANSITION's successor id is persisted under the current
+    // (predecessor) key with the store's BOUND predecessor id — see
+    // suspendForRekey. Everywhere else the id guard and the suspension are
+    // unchanged.
+    const allowedPredecessorWrite = rekeySuspendedEpoch !== null && rekeyAllowPredecessorWrites && expectedConversationId !== undefined;
+    if (expectedConversationId !== undefined && input.conversationId !== expectedConversationId && !allowedPredecessorWrite) return false;
     // CodeRabbit #360 round 9: a pending drawer rekey suspends writes —
     // silently (no degrade; the completion re-save persists the final
     // state). This gates every write path: the hook's persist effect, the
-    // owner's debounced draft flush, and the pagehide flush.
-    if (rekeySuspendedEpoch !== null) return false;
+    // owner's debounced draft flush, and the pagehide flush. Round 18: the
+    // automatic mode's predecessor-bound writes are the deliberate exception.
+    if (rekeySuspendedEpoch !== null && !allowedPredecessorWrite) return false;
     // CodeRabbit #379 round 1 (4970210677): a LIVE provisional fence means a
     // discard of this drawer is in flight — DEFER the write (open, silent)
     // instead of closing on it; an aborted discard removes its provisional
@@ -1781,13 +1813,17 @@ export function createChatHistoryStore(options: {
     // or clears the record, which is how a cleared conversation keeps its
     // fresh start. Resolved ONCE here so the size-cap re-serialization
     // loops below serialize a stable field.
+    // Round 18: a predecessor-bound window write must STORE the predecessor
+    // id (the drawer key's lineage) — the successor id would be the exact
+    // wrong-lineage artifact the suspension exists to prevent.
+    const persistedConversationId = allowedPredecessorWrite ? expectedConversationId! : input.conversationId;
     let abandonmentCancelledRrIds: readonly string[] | undefined = input.abandonmentCancelledRrIds;
     if (abandonmentCancelledRrIds === undefined) {
-      abandonmentCancelledRrIds = carriedAbandonmentCancelledRrIds(input.conversationId);
+      abandonmentCancelledRrIds = carriedAbandonmentCancelledRrIds(persistedConversationId);
     }
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
-      conversationId: input.conversationId,
+      conversationId: persistedConversationId,
       savedAt: now(),
       messages,
       draft,
@@ -1859,8 +1895,11 @@ export function createChatHistoryStore(options: {
     if (closed || !rrId) return false;
     // Round 9: suspended while a rekey is pending (the M-6 marker fired
     // mid-window is refused and not re-written — the honest bound, same
-    // class as a closed store; see suspendForRekey's receipt).
-    if (rekeySuspendedEpoch !== null) return false;
+    // class as a closed store; see suspendForRekey's receipt). Round 18: an
+    // AUTOMATIC rotation's window accepts the marker — it amends the
+    // current (predecessor) drawer in place, and the completion migrates
+    // that state to the successor.
+    if (rekeySuspendedEpoch !== null && !(rekeyAllowPredecessorWrites && expectedConversationId !== undefined)) return false;
     // CodeRabbit #379 round 1 (4970210677): a live provisional fence defers
     // this write too (open, silent) — the unload context cannot usefully
     // retry, but the marker's server-side truth stands and an aborted
@@ -1967,9 +2006,27 @@ export function createChatHistoryStore(options: {
     // neither resolves nor rejects leaves the suspension up with no
     // degrade — the same hung-call class the workflow-selection finding
     // accepts; the TTL sweep and the next explicit clear both recover.
-    suspendForRekey(epoch: number) { rekeySuspendedEpoch = epoch; },
+    readAbandonmentCancelledRrIds(): string[] {
+      try {
+        const raw = storage.getItem(keys.snapshot);
+        if (raw === null || BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) return [];
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
+        const wire = (parsed as StoredSnapshot).abandonmentCancelledRrIds;
+        return Array.isArray(wire) ? wire.filter((id): id is string => typeof id === "string") : [];
+      } catch {
+        return [];
+      }
+    },
+    suspendForRekey(epoch: number, options?: { allowPredecessorWrites?: boolean }) {
+      rekeySuspendedEpoch = epoch;
+      rekeyAllowPredecessorWrites = options?.allowPredecessorWrites === true;
+    },
     resumeFromRekey(epoch: number) {
-      if (rekeySuspendedEpoch === epoch) rekeySuspendedEpoch = null;
+      if (rekeySuspendedEpoch === epoch) {
+        rekeySuspendedEpoch = null;
+        rekeyAllowPredecessorWrites = false;
+      }
     },
     /**
      * Round 9: captures the CURRENT (predecessor) drawer's key and raw

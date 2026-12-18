@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { McpClient, isPermissionDeniedError } from "./mcp-client";
+import { McpClient, callMcpTool, isPermissionDeniedError } from "./mcp-client";
 
 function mockSuccessResponse(result: unknown = { content: [{ type: "text", text: "ok" }] }) {
   return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), {
@@ -32,6 +32,140 @@ describe("callMcpTool", () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  // #358 (ADR-014 §7.1, review round-2 finding 6): eager AF session cleanup
+  // — dispose() fires a best-effort keepalive DELETE /mcp carrying the held
+  // Mcp-Session-Id so AF SDK sessions are reclaimed immediately instead of
+  // leaking until SessionIdleTimeout. M-7 (AC-12/AU-2): a STALE lifecycle
+  // never sends; a rejected DELETE is non-fatal; idempotent on double
+  // dispose; no session id means no request.
+  describe("dispose(): eager DELETE /mcp session cleanup", () => {
+    it("UT-CONSOLE-MCP-050: fires the keepalive DELETE with the held session id on a current lifecycle", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(mockResponseWithSessionHeader("sess-abc"));
+      globalThis.fetch = fetchMock;
+      const activeClient = new McpClient();
+      await activeClient.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      fetchMock.mockClear();
+      activeClient.dispose();
+      const deleteCalls = fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith("/mcp") && (init as RequestInit).method === "DELETE");
+      expect(deleteCalls).toHaveLength(1);
+      expect((deleteCalls[0][1] as RequestInit).headers).toMatchObject({ "Mcp-Session-Id": "sess-abc" });
+      expect((deleteCalls[0][1] as RequestInit).keepalive).toBe(true);
+      expect((deleteCalls[0][1] as RequestInit).credentials).toBe("same-origin");
+    });
+
+    it("UT-CONSOLE-MCP-051: never sends the DELETE from a stale (signed-out) lifecycle — M-7 fencing (AC-12)", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(mockResponseWithSessionHeader("sess-stale"));
+      globalThis.fetch = fetchMock;
+      let current = true;
+      const lifecycle = { generation: 1, isCurrent: () => current };
+      const fencedClient = new McpClient({ lifecycle });
+      // A live call learns the session id while the lifecycle is current…
+      await fencedClient.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      fetchMock.mockClear();
+      // …then sign-out fences the lifecycle (M-7): a stale identity never
+      // issues the DELETE.
+      current = false;
+      fencedClient.dispose();
+      expect(fetchMock.mock.calls.filter(([url, init]) => (init as RequestInit | undefined)?.method === "DELETE")).toHaveLength(0);
+    });
+
+    it("UT-CONSOLE-MCP-052: double dispose is idempotent and a missing session id sends nothing", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(mockResponseWithSessionHeader("sess-once"));
+      globalThis.fetch = fetchMock;
+      const onceClient = new McpClient();
+      await onceClient.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      onceClient.dispose();
+      onceClient.dispose();
+      const deleteCalls = fetchMock.mock.calls.filter(([url, init]) => (init as RequestInit | undefined)?.method === "DELETE");
+      expect(deleteCalls).toHaveLength(1);
+
+      // No session id held (call failed before one arrived): no request.
+      const fetchMock2 = vi.fn().mockResolvedValue(new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "boom" } }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      globalThis.fetch = fetchMock2;
+      const bareClient = new McpClient();
+      await bareClient.callTool("kubernaut_cancel", { rr_id: "rr-2" });
+      bareClient.dispose();
+      expect(fetchMock2.mock.calls.filter(([url, init]) => (init as RequestInit | undefined)?.method === "DELETE")).toHaveLength(0);
+    });
+
+    // #358 (review round-2 coverage plan): a pane closing DURING the
+    // initialize settle window must not mark a dead session initialized —
+    // the post-settle isCurrent() check returns stale and the next call
+    // re-initializes. Business case: the pane-close abandonment path
+    // (ADR-014 §3) can land inside a fresh pane's first tool call.
+    it("UT-CONSOLE-MCP-053: dispose during the initialize settle window yields stale, and the session is never marked initialized", async () => {
+      vi.useFakeTimers();
+      try {
+        const fetchMock = vi.fn().mockResolvedValue(mockResponseWithSessionHeader("sess-settle"));
+        globalThis.fetch = fetchMock;
+        const client = new McpClient();
+        const pending = client.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+        // Let the initialize + notifications/initialized round-trips settle.
+        await vi.advanceTimersByTimeAsync(20);
+        // The pane closes mid-settle (dispose: DELETE + abort + cleared
+        // state) — the 300ms timer is still pending.
+        client.dispose();
+        await vi.advanceTimersByTimeAsync(300);
+        await expect(pending).resolves.toMatchObject({ stale: true });
+        // No tools/call was ever dispatched against the dead session.
+        const toolCalls = fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith("/mcp") && (init as RequestInit | undefined)?.method !== "DELETE");
+        expect(toolCalls).toHaveLength(2); // initialize + notifications/initialized only
+      } finally {
+        vi.useRealTimers();
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    // #358 (review round-2 coverage plan): mid-flight teardown — a request
+    // still pending when the pane closes must surface as STALE (a lifecycle
+    // fact), never as a fabricated network error. Both the rejected-fetch
+    // and the late-successful-response variants.
+    it("UT-CONSOLE-MCP-054: a request rejected after dispose resolves stale, not as a network error", async () => {
+      let rejectFetch!: (error: Error) => void;
+      const fetchMock = vi.fn().mockImplementation(() => new Promise<Response>((_resolve, reject) => { rejectFetch = reject; }));
+      globalThis.fetch = fetchMock;
+      const client = new McpClient();
+      const pending = client.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      // Drain microtasks until the request has actually fired (the fetch
+      // call sits behind a couple of awaits inside callTool). Bounded so a
+      // future early-return refactor fails THIS assertion pointedly instead
+      // of spinning to the test timeout.
+      for (let i = 0; i < 1000 && typeof rejectFetch !== "function"; i += 1) await Promise.resolve();
+      expect(typeof rejectFetch).toBe("function");
+      client.dispose();
+      rejectFetch(new TypeError("Failed to fetch"));
+      await expect(pending).resolves.toMatchObject({ stale: true });
+    });
+
+    it("UT-CONSOLE-MCP-055: a response arriving after dispose resolves stale — the dead session observes nothing", async () => {
+      let resolveFetch!: (response: Response) => void;
+      const fetchMock = vi.fn().mockImplementation(() => new Promise<Response>((resolve) => { resolveFetch = resolve; }));
+      globalThis.fetch = fetchMock;
+      const client = new McpClient();
+      const pending = client.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      for (let i = 0; i < 1000 && typeof resolveFetch !== "function"; i += 1) await Promise.resolve();
+      expect(typeof resolveFetch).toBe("function");
+      client.dispose();
+      resolveFetch(mockResponseWithSessionHeader("sess-late"));
+      await expect(pending).resolves.toMatchObject({ stale: true });
+    });
+
+    it("UT-CONSOLE-MCP-056: callMcpTool routes through the caller-provided client (the production ChatContainer wiring)", async () => {
+      // Production passes options.client (mcpOptions) — the compatibility
+      // default (a fresh throwaway client per call) must never be used there.
+      const seen: string[] = [];
+      const stubClient = {
+        callTool: async (name: string) => {
+          seen.push(name);
+          return { result: { ok: true } };
+        },
+      } as unknown as McpClient;
+      const result = await callMcpTool("kubernaut_cancel", { rr_id: "rr-1" }, { client: stubClient });
+      expect(result.result).toEqual({ ok: true });
+      expect(seen).toEqual(["kubernaut_cancel"]);
+    });
   });
 
   it("Console #168: does not repeat a state-changing tool after a session error", async () => {
