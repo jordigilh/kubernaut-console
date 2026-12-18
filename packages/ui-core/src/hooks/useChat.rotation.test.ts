@@ -23,6 +23,13 @@ import { createPageChatSession } from "../lib/page-chat-session";
  */
 type DerivedKeys = Awaited<ReturnType<typeof deriveChatHistoryKeys>>;
 const derivationGates: Array<(value: DerivedKeys) => void> = [];
+/**
+ * CodeRabbit 4962342111 (round-1, vs 36757bc): the gated mock captures the
+ * conversation id each derivation was REQUESTED for, so the ordering cells
+ * can assert the winner writes to the drawer for its ACTUAL successor id —
+ * the gate must never hand back keys for a fixed fixture id.
+ */
+const derivationRequests: Array<string | undefined> = [];
 let gating = false;
 /**
  * CodeRabbit #360 round 5: forces deriveChatHistoryKeys to resolve NULL
@@ -36,9 +43,13 @@ vi.mock("../lib/chat-history-store", async (importOriginal) => {
     ...actual,
     deriveChatHistoryKeys: (...args: Parameters<typeof actual.deriveChatHistoryKeys>) => {
       if (derivationFails) return Promise.resolve(null);
-      return gating
-        ? new Promise<DerivedKeys>((resolve) => { derivationGates.push(resolve); })
-        : actual.deriveChatHistoryKeys(...args);
+      if (gating) {
+        // 4962342111: record the REQUESTED conversation id so the cells can
+        // assert the gate derived for the session's actual successor.
+        derivationRequests.push(args[1]);
+        return new Promise<DerivedKeys>((resolve) => { derivationGates.push(resolve); });
+      }
+      return actual.deriveChatHistoryKeys(...args);
     },
   };
 });
@@ -68,8 +79,6 @@ vi.mock("../lib/a2a-mock", () => ({
 
 const SCOPE: ChatHistoryScope = { source: "https://af-rotation.test", principal: "issuer\u0000jane", session: "sess-rotation" };
 const CONVERSATION_A = "11111111-1111-4111-8111-111111111111";
-const CONVERSATION_B1 = "22222222-2222-4222-8222-222222222222";
-const CONVERSATION_B2 = "33333333-3333-4333-8333-333333333333";
 
 class MemoryStorage {
   private values = new Map<string, string>();
@@ -100,6 +109,7 @@ function useScopedChat(integration: ChatHistoryIntegration) {
 describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
   beforeEach(() => {
     derivationGates.length = 0;
+    derivationRequests.length = 0;
     gating = false;
     derivationFails = false;
     streamGated = false;
@@ -113,13 +123,9 @@ describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
 
   it("UT-CONSOLE-CHAT-051: a stale derivation never retargets after a newer rotation — the last rotation's drawer wins", async () => {
     const storage = new MemoryStorage();
-    // Real digests for the three conversations (computed before gating).
-    const [keysA, keysB1, keysB2] = await Promise.all([
-      deriveChatHistoryKeys(SCOPE, CONVERSATION_A),
-      deriveChatHistoryKeys(SCOPE, CONVERSATION_B1),
-      deriveChatHistoryKeys(SCOPE, CONVERSATION_B2),
-    ]);
-    if (!keysA || !keysB1 || !keysB2) throw new Error("key derivation unavailable in test environment");
+    // Real digest for the predecessor (computed before gating).
+    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keysA) throw new Error("key derivation unavailable in test environment");
 
     const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
     const integration: ChatHistoryIntegration = {
@@ -143,22 +149,28 @@ describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
     const contextAfterSecond = result.current.getConversationId();
     expect(contextAfterSecond).not.toBe(contextAfterFirst);
     expect(derivationGates).toHaveLength(2);
+    // 4962342111: each gate captured the id its rotation actually requested
+    // — the successor the session allocated, not a fixture id.
+    expect(derivationRequests).toEqual([contextAfterFirst, contextAfterSecond]);
 
     // The NEWER rotation's derivation resolves first: the store retargets
-    // to the second successor's drawer. (The digest would derive from the
-    // captured conversation id; resolve with its real keys.)
-    await act(async () => { derivationGates[1](keysB2); });
+    // to the second successor's drawer. Resolve with the REAL keys derived
+    // for the ACTUAL successor id (4962342111).
+    gating = false;
+    const keysFirst = await deriveChatHistoryKeys(SCOPE, contextAfterFirst!);
+    const keysSecond = await deriveChatHistoryKeys(SCOPE, contextAfterSecond!);
+    await act(async () => { derivationGates[1](keysSecond!); });
     // The STALE rotation-1 derivation settles afterwards: the epoch guard
     // must reject it — the store stays keyed to rotation 2's drawer.
-    await act(async () => { derivationGates[0](keysB1); });
+    await act(async () => { derivationGates[0](keysFirst!); });
 
     // Observable: a save under the current conversation lands in the
     // SECOND successor's drawer, and the stale one stays untouched.
     act(() => {
       store.save({ conversationId: contextAfterSecond!, messages: [], draft: "post-rotation draft", phase: undefined });
     });
-    expect(storage.getItem(keysB2.snapshot)).toContain("post-rotation draft");
-    expect(storage.getItem(keysB1.snapshot)).toBeNull();
+    expect(storage.getItem(keysSecond!.snapshot)).toContain("post-rotation draft");
+    expect(storage.getItem(keysFirst!.snapshot)).toBeNull();
     // The predecessor drawer (A) was cleared by the first clearHistory and
     // stays cleared through both retargets.
     expect(storage.getItem(keysA.snapshot)).toBeNull();
@@ -171,11 +183,8 @@ describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
   // but unchanged draft fires none).
   it("UT-CONSOLE-CHAT-052: a gated rotation re-persists the retained draft under the successor's drawer, never the predecessor's", async () => {
     const storage = new MemoryStorage();
-    const [keysA, keysB1] = await Promise.all([
-      deriveChatHistoryKeys(SCOPE, CONVERSATION_A),
-      deriveChatHistoryKeys(SCOPE, CONVERSATION_B1),
-    ]);
-    if (!keysA || !keysB1) throw new Error("key derivation unavailable in test environment");
+    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keysA) throw new Error("key derivation unavailable in test environment");
 
     const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
     const integration: ChatHistoryIntegration = {
@@ -197,12 +206,17 @@ describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
     gating = true;
     act(() => { result.current.clearHistory(); });
     expect(derivationGates).toHaveLength(1);
-    // The rotation's re-persist runs at the retarget completion.
-    await act(async () => { derivationGates[0](keysB1); });
+    const rotatedId = result.current.getConversationId();
+    // 4962342111: the gate captured the ACTUAL successor id.
+    expect(derivationRequests).toEqual([rotatedId]);
+    // Resolve with the real keys for that id.
+    gating = false;
+    const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+    await act(async () => { derivationGates[0](keysB!); });
 
     // The draft is now saved under the successor's drawer; the predecessor
     // stays cleared (retargetKeys removed the race-window artifact).
-    expect(storage.getItem(keysB1.snapshot)).toContain("retained draft");
+    expect(storage.getItem(keysB!.snapshot)).toContain("retained draft");
     expect(storage.getItem(keysA.snapshot)).toBeNull();
   });
 });
@@ -218,6 +232,7 @@ describe("useChat drawer rotation epoch (CodeRabbit #360 finding 6)", () => {
 describe("useChat rekey epoch vs stream fence (CodeRabbit #360 round 5)", () => {
   beforeEach(() => {
     derivationGates.length = 0;
+    derivationRequests.length = 0;
     gating = false;
     derivationFails = false;
     streamGated = false;
@@ -342,12 +357,8 @@ it("UT-CONSOLE-CHAT-055: an explicit clearHistory STILL retires the stream — a
 
 it("UT-CONSOLE-CHAT-056: two terminal rotations before the first rekey resolves — the stale first rekey is rejected and never re-saves", async () => {
   const storage = new MemoryStorage();
-  const [keysA, keysB1, keysB2] = await Promise.all([
-    deriveChatHistoryKeys(SCOPE, CONVERSATION_A),
-    deriveChatHistoryKeys(SCOPE, CONVERSATION_B1),
-    deriveChatHistoryKeys(SCOPE, CONVERSATION_B2),
-  ]);
-  if (!keysA || !keysB1 || !keysB2) throw new Error("key derivation unavailable in test environment");
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
   const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
   const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE };
   const { result } = renderHook(() => useScopedChat(integration));
@@ -359,24 +370,25 @@ it("UT-CONSOLE-CHAT-056: two terminal rotations before the first rekey resolves 
   const secondId = result.current.getConversationId();
   expect(firstId).not.toBe(secondId);
   expect(derivationGates).toHaveLength(2);
+  // 4962342111: the gates captured the ACTUAL successor ids.
+  expect(derivationRequests).toEqual([firstId, secondId]);
+  gating = false;
+  const keysFirst = await deriveChatHistoryKeys(SCOPE, firstId!);
+  const keysSecond = await deriveChatHistoryKeys(SCOPE, secondId!);
 
   // The FIRST (stale) rekey resolves: the rekey epoch rejects it — no
   // retarget, no re-save under its conversation id.
-  await act(async () => { derivationGates[0](keysB1); });
-  expect(storage.getItem(keysB1.snapshot)).toBeNull();
+  await act(async () => { derivationGates[0](keysFirst!); });
+  expect(storage.getItem(keysFirst!.snapshot)).toBeNull();
   // The SECOND rotation's rekey wins and re-saves the retained draft.
-  await act(async () => { derivationGates[1](keysB2); });
-  expect(storage.getItem(keysB2.snapshot)).toContain("retained draft");
+  await act(async () => { derivationGates[1](keysSecond!); });
+  expect(storage.getItem(keysSecond!.snapshot)).toContain("retained draft");
 });
 
 it("UT-CONSOLE-CHAT-057: a terminal rotation after an explicit clear — the clear's rekey loses to the newer epoch, its stream fence survives, and no degradation fires from the rejected branch", async () => {
   const storage = new MemoryStorage();
-  const [keysA, keysB1, keysB2] = await Promise.all([
-    deriveChatHistoryKeys(SCOPE, CONVERSATION_A),
-    deriveChatHistoryKeys(SCOPE, CONVERSATION_B1),
-    deriveChatHistoryKeys(SCOPE, CONVERSATION_B2),
-  ]);
-  if (!keysA || !keysB1 || !keysB2) throw new Error("key derivation unavailable in test environment");
+  const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+  if (!keysA) throw new Error("key derivation unavailable in test environment");
   const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
   const onDegraded = vi.fn();
   const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE, onDegraded };
@@ -393,6 +405,13 @@ it("UT-CONSOLE-CHAT-057: a terminal rotation after an explicit clear — the cle
   act(() => { result.current.clearHistory(); });
   act(() => { result.current.resetContext(); });
   expect(derivationGates).toHaveLength(2);
+  const clearId = derivationRequests[0];
+  const terminalId = derivationRequests[1];
+  // 4962342111: the gates captured the ACTUAL successor ids.
+  expect(derivationRequests).toHaveLength(2);
+  gating = false;
+  const keysClear = await deriveChatHistoryKeys(SCOPE, clearId!);
+  const keysTerminal = await deriveChatHistoryKeys(SCOPE, terminalId!);
 
   // The explicit-clear stream fence survives: the retiring stream's late
   // error is discarded.
@@ -406,12 +425,12 @@ it("UT-CONSOLE-CHAT-057: a terminal rotation after an explicit clear — the cle
   // The CLEAR's rekey (older rekey epoch) resolves: rejected — no retarget,
   // no re-save, and no degradation (the epoch guard returns before the
   // failure branches).
-  await act(async () => { derivationGates[0](keysB1); });
-  expect(storage.getItem(keysB1.snapshot)).toBeNull();
+  await act(async () => { derivationGates[0](keysClear!); });
+  expect(storage.getItem(keysClear!.snapshot)).toBeNull();
   expect(onDegraded).not.toHaveBeenCalled();
   // The terminal rotation's rekey wins.
-  await act(async () => { derivationGates[1](keysB2); });
-  expect(storage.getItem(keysB2.snapshot)).toContain("retained draft");
+  await act(async () => { derivationGates[1](keysTerminal!); });
+  expect(storage.getItem(keysTerminal!.snapshot)).toContain("retained draft");
 });
 });
 
@@ -426,6 +445,7 @@ it("UT-CONSOLE-CHAT-057: a terminal rotation after an explicit clear — the cle
 describe("useChat automatic-rotation transcript preservation (CodeRabbit round 9)", () => {
   beforeEach(() => {
     derivationGates.length = 0;
+    derivationRequests.length = 0;
     gating = false;
     derivationFails = false;
     streamGated = false;
@@ -490,6 +510,8 @@ it("UT-CONSOLE-CHAT-059: removal-succeeds-writes-fail storage never loses the tr
   const rotatedId = result.current.getConversationId();
   expect(rotatedId).not.toBe(CONVERSATION_A);
   expect(derivationGates).toHaveLength(1);
+  // 4962342111: the gate captured the ACTUAL successor id.
+  expect(derivationRequests).toEqual([rotatedId]);
   gating = false;
   const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
   gating = true;
@@ -532,6 +554,8 @@ it("UT-CONSOLE-CHAT-060: writes are SUSPENDED for the whole rekey window — no 
   gating = true;
   act(() => { result.current.resetContext(); });
   const rotatedId = result.current.getConversationId()!;
+  // 4962342111: the gate captured the ACTUAL successor id.
+  expect(derivationRequests).toEqual([rotatedId]);
   // A write attempt mid-window (the owner's debounced draft flush / the
   // pagehide flush both route through store.save). Round 16 R16-11
   // (CodeRabbit): save with the store's OWN bound id (CONVERSATION_A) so
@@ -624,6 +648,8 @@ it("UT-CONSOLE-CHAT-062: a denied read + a failed successor save — the explici
   act(() => { result.current.resetContext(); });
   const rotatedId = result.current.getConversationId();
   expect(rotatedId).not.toBe(CONVERSATION_A);
+  // 4962342111: the gate captured the ACTUAL successor id.
+  expect(derivationRequests).toEqual([rotatedId]);
   gating = false;
   const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
   gating = true;
@@ -651,6 +677,7 @@ it("UT-CONSOLE-CHAT-062: a denied read + a failed successor save — the explici
 // (vitest applies top-level hooks to top-level tests only).
 beforeEach(() => {
   derivationGates.length = 0;
+  derivationRequests.length = 0;
   gating = false;
   derivationFails = false;
   streamGated = false;

@@ -1,20 +1,26 @@
 /* eslint-disable react-refresh/only-export-components -- #238: this module is the conversation-surface SEAM (context + types + predicates + boundary + the one extracted component); the mixed exports are the module's contract, not a fast-refresh violation. */
 // #238 + #358 (ADR-014): the conversation-surface seam between the
-// host-mounted chat and the console. The dock is the console's single
-// conversation surface: the phase/D9 surfaces below remain the host-slot
-// contract, but NO presenter moves between a /chat slot and the workspace
-// region anymore — the retired single-chat page took that route with it,
-// and the workspace opens a fresh DOCK pane instead (chat-parity-inventory
-// F7, superseded). This module is the contract that keeps every surface
-// honest and fail-closed:
+// host-mounted chat and the console. TARGET state (after the #373 cutover):
+// the dock is the console's single conversation surface — the phase/D9
+// surfaces below remain the host-slot contract, but NO presenter moves
+// between a /chat slot and the workspace region anymore; the retired
+// single-chat page takes that route with it, and the workspace opens a
+// fresh DOCK pane instead (chat-parity-inventory F7, superseded).
+//
+// CURRENT state (until the cutover lands): the ready host (KubernautChat)
+// still supplies ChatSurfaceValue.Presenter, and a verified workspace with
+// a matching conversation still mounts that presenter inline
+// (console/investigations-page.tsx). The dock-only contract below is the
+// target; this module keeps every surface honest and fail-closed on the
+// way there:
 //
 // - ChatSurfaceContext exposes the chat's lifecycle phase and the phase
 //   surfaces (extracted verbatim from KubernautChat so the slot and every
-//   consumer render the same D9 DOM). It exposes NO presenter (#358 /
-//   fresh-eyes round 5): the dock owns the single presenter; a Presenter
-//   field on the value is a hostile-input seam only — never mounted by a
-//   production consumer, and the workspace's open-in-dock affordance never
-//   consults it.
+//   consumer render the same D9 DOM). In the TARGET state it exposes NO
+//   presenter (#358 / fresh-eyes round 5: the dock owns the single
+//   presenter); until then a Presenter field on the value is supplied by
+//   the legacy host and consumed by the legacy workspace mount — the
+//   workspace's open-in-dock affordance never consults it.
 // - QualifiedConversationBinding is the host-owned gate contract
 //   (#168/#184): the console never fabricates qualification — a host
 //   that has not qualified its per-case scope source supplies nothing,
@@ -226,14 +232,15 @@ export function matchesLiveConversation(bindingRrId: string, conversation: ChatC
 // ---------------------------------------------------------------------------
 // Legacy seam exports (split PR #358-D compatibility shim).
 //
-// #358 (ADR-014) retires the retired single-chat page's presenter-swap
-// predicates and the bridge: the dock owns the single presenter and the
-// workspace opens a fresh DOCK pane instead. Until the KubernautChat owner
-// layer (split sub-issue #372) lands its updated consumer, main still
-// imports these from this module through index.ts — they are carried
-// VERBATIM from the pre-#358 seam so main keeps compiling and behaving
-// identically (dead-but-tested). They retire with #372; nothing new may
-// consume them.
+// #358 (ADR-014) TARGET state: the dock owns the single presenter and the
+// workspace opens a fresh DOCK pane, retiring the retired single-chat
+// page's presenter-swap predicates and the bridge. CURRENT state (until
+// the cutover sub-issue #373 lands): main's KubernautChat still supplies
+// and consumes these through index.ts — the investigations workspace
+// mounts the presenter inline for a verified conversation with a matching
+// binding. They are carried VERBATIM from the pre-#358 seam so main keeps
+// compiling and behaving identically (dead-but-tested); they retire with
+// the cutover, and nothing new may consume them.
 // ---------------------------------------------------------------------------
 
 /**
@@ -301,11 +308,14 @@ interface ChatOwnerBoundaryProps {
  * cannot loop) plus a degraded surface: the slot shows the error
  * surface instead of a presenter with a dead owner, and the console
  * screens re-mount fresh and fail closed through their normal reads.
- * Round 15 A3 (review 6374708954): presenter crashes are contained ONE
- * LEVEL LOWER — each dock pane wraps its presenter in
- * PanePresenterBoundary inside the owner provider, so this boundary is
- * now the backstop for PROVIDER-layer crashes only; a single pane's
- * presenter failure no longer replaces the whole dock.
+ * Round 15 A3 (review 6374708954): in the TARGET state presenter
+ * crashes are contained ONE LEVEL LOWER — each dock pane wraps its
+ * presenter in PanePresenterBoundary inside the owner provider, so this
+ * boundary is the backstop for PROVIDER-layer crashes only; a single
+ * pane's presenter failure no longer replaces the whole dock. CURRENT
+ * state (pre-cutover): the legacy host mounts a single presenter under
+ * this boundary, so it still backstops presenter crashes too until the
+ * dock layer lands.
  */
 export class ChatOwnerBoundary extends Component<ChatOwnerBoundaryProps, { failed: boolean }> {
   state = { failed: false };

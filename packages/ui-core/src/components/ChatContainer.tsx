@@ -572,30 +572,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     });
   }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation]);
 
-  // R18-1 (CodeRabbit 4956070387): resolve and RETAIN the RR identity of an
-  // rrId-less decision message at the moment it associates with its turn —
-  // the message entering the transcript carrying workflowOptions (the same
-  // shape covers the empty-options escape-hatch card). The stamp happens
-  // ONCE per message id; AgentBubble's selectionPending and the owner-side
-  // action guard then read this stable identity instead of re-resolving
-  // against the live effective RR (which drifts to a newer investigation
-  // after rotation — pre-fix, clicking investigation A's old card sent A's
-  // workflow_id with rr_id: B). A message that lands while NO RR is
-  // observed stays unstamped: the owner guard refuses it (fail-closed)
-  // rather than borrowing a later investigation's identity.
-  const decisionStampedRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!effectiveRrId) return;
-    let stamped = false;
-    const next = messages.map((msg) => {
-      if (msg.rrId || msg.workflowOptions === undefined || decisionStampedRef.current.has(msg.id)) return msg;
-      decisionStampedRef.current.add(msg.id);
-      stamped = true;
-      return { ...msg, rrId: effectiveRrId };
-    });
-    if (stamped) setMessages(next);
-  }, [messages, effectiveRrId, setMessages]);
-
   useEffect(() => {
     if (statusPhase && PHASE_MAP[statusPhase]) {
       const mapped = PHASE_MAP[statusPhase];
@@ -606,28 +582,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
     }
   }, [statusPhase, setCurrentPhase]);
-
-  // R18-1 (CodeRabbit 4956070387): resolve and RETAIN an RR identity for an
-  // rrId-less decision message at the moment it associates with its turn —
-  // the RR current when the decision (workflow options, including the
-  // empty-options escape-hatch shape) lands in this transcript. The stamp
-  // is one-shot per message id: it must never drift to a later investigation,
-  // so a rotation cannot re-resolve investigation A's card onto B. Messages
-  // that land before ANY RR is observed stay unstamped and keep the live
-  // effective-RR fallback in AgentBubble; the owner-side action guard then
-  // fails them closed if their identity is no longer current.
-  const decisionStampedRrRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!effectiveRrId) return;
-    let stamped = false;
-    const next = messages.map((msg) => {
-      if (msg.rrId || msg.workflowOptions === undefined || decisionStampedRrRef.current.has(msg.id)) return msg;
-      decisionStampedRrRef.current.add(msg.id);
-      stamped = true;
-      return { ...msg, rrId: effectiveRrId };
-    });
-    if (stamped) setMessages(next);
-  }, [messages, effectiveRrId, setMessages]);
 
   const sessionResetRef = useRef<Set<string>>(new Set(restoredRrIds));
   // When a restored rrId is re-referenced on the live stream, re-enable its
@@ -1029,15 +983,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const handleExecuteWorkflow = useCallback(
     async (workflowId: string, decisionRrId?: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
-      // R18-1 (CodeRabbit 4956070387): the card's RETAINED RR identity —
-      // resolved when the decision associated with its turn (stamped on the
-      // message in useChat/this owner), never re-resolved from the live
-      // effective RR at click time. The pre-fix fallback drifted: clicking
-      // investigation A's card after a rotation sent A's workflow_id with
-      // rr_id: B.
-      const dispatchedRrId = decisionRrId ?? effectiveRrId;
+      // R18-1 (CodeRabbit 4956070387): the card's TURN-BOUND RR identity —
+      // the rrId useChat bound from the card's own turn (its stream's rr
+      // events land on the active message), never re-resolved from the live
+      // effective RR at click time. An rrId-less card is a card whose turn
+      // observed NO remediation request: refuse it rather than borrowing a
+      // later turn's RR; a rotated card fails closed instead of pairing A's
+      // workflow_id with rr_id: B.
+      const dispatchedRrId = decisionRrId;
       if (!dispatchedRrId) {
-        setError("Cannot select workflow: no active remediation request found.");
+        setError("This decision card is not bound to a remediation request. Start a new investigation to act on it.");
         return;
       }
       if (dispatchedRrId !== effectiveRrId) {
@@ -1112,7 +1067,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setWorkflowResetToken((token) => token + 1);
         return;
       }
-      markWorkflowResolved(rrId, session.storage);
+      // CodeRabbit 4962342038: record the resolution against the RR the
+      // request was DISPATCHED for (=== effectiveRrId here, guaranteed by the
+      // guard above) so the recorded id always matches the request and its
+      // response fence.
+      markWorkflowResolved(dispatchedRrId, session.storage);
       setCurrentPhase((prev) => maxChatPhase(prev, "remediation") ?? "remediation");
       const resBody = res.result as { phase?: string } | undefined;
       if (resBody?.phase && PHASE_MAP[resBody.phase]) {
@@ -1176,6 +1135,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // (R18-4, 4956070405): this is the bare DISPATCH — the pending-by-RAR
   // guard and settle-clearing live in the submitApprovalDecision wrapper
   // below, so every exit path (fence returns included) releases its entry.
+  // (CodeRabbit 4962342051): the decision DISPATCH is RAR-scoped and
+  // records server-side regardless of rotation. A CONFIRMED SUCCESS
+  // returns to the caller (with the investigation-drift flag) so the
+  // resolution records on the matching RETAINED RAR card as long as the
+  // auth session and transcript generation still match — the merge base
+  // recorded the result without requiring the RAR to stay the current
+  // investigation. Only the LOCAL FEEDBACK stays investigation-fenced:
+  // error banners, the binding-denial re-read notices, and
+  // handleDecline's phase flip. Error and fence paths keep returning
+  // undefined so both callers skip their mutations.
   const dispatchApprovalDecision = useCallback(
     async (rarName: string, decision: "Approved" | "Rejected", reason: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
@@ -1214,9 +1183,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // derived or re-fingerprinted in the browser.
         review_token: reviewToken,
       }, mcpOptions);
+      // Hard fences (auth lifecycle, transcript generation, stale MCP
+      // result) still discard the outcome entirely.
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return;
-      if (!stillSameInvestigation()) return;
+      const sameInvestigation = stillSameInvestigation();
       if (res.error) {
+        // Local error FEEDBACK stays investigation-fenced (round 8).
+        if (!sameInvestigation) return;
         if (isReviewBindingDenial(res.error.message)) {
           // Definitive denial (kubernaut#2760): nothing was recorded. Drop the
           // stale binding and re-read so the next decision binds to the
@@ -1236,7 +1209,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setError(res.error.message);
         return;
       }
-      return res;
+      // Confirmed success: the RAR-scoped result survives investigation
+      // drift; sameInvestigation tells the callers whether the LOCAL phase
+      // flip may still apply.
+      return { res, sameInvestigation };
     },
     [setError, getConversationGeneration, getStreamEpoch, refreshApprovalBinding, mcpOptions, lifecycle, isConversationCurrent, isSameInvestigation, restoredReadOnly, messages, effectiveRrId],
   );
@@ -1268,8 +1244,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
   const handleApprove = useCallback(
     async (rarName: string, reason: string) => {
-      const res = await submitApprovalDecision(rarName, "Approved", reason);
-      if (!res) return;
+      const out = await submitApprovalDecision(rarName, "Approved", reason);
+      if (!out) return;
+      // CodeRabbit 4962342051: RAR-scoped — a confirmed success records on
+      // the matching RETAINED card even after a newer investigation took
+      // over (the map matches by RAR name; nothing lands on B).
       setMessages((prev) => prev.map((msg) =>
         msg.approvalRequest?.name === rarName
           ? { ...msg, approvalResolution: { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email } }
@@ -1281,45 +1260,64 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
   const handleDecline = useCallback(
     async (rarName: string, reason: string) => {
-      const res = await submitApprovalDecision(rarName, "Rejected", reason);
-      if (!res) return;
+      const out = await submitApprovalDecision(rarName, "Rejected", reason);
+      if (!out) return;
+      // CodeRabbit 4962342051: the resolution is RAR-scoped like Approve…
       setMessages((prev) => prev.map((msg) =>
         msg.approvalRequest?.name === rarName
           ? { ...msg, approvalResolution: { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email } }
           : msg,
       ));
-      setCurrentPhase("failed");
+      // …but the LOCAL phase flip stays investigation-fenced: A's decline
+      // must not fail B's live conversation.
+      if (out.sameInvestigation) setCurrentPhase("failed");
     },
     [submitApprovalDecision, setMessages, setCurrentPhase, user.name, user.email],
   );
 
   const handleDismiss = useCallback(
-    async () => {
+    async (decisionRrId?: string) => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
-      // Use the live-observed rrId: a restored rrId must not drive an
-      // operational command even after the read-only flag lifts.
-      if (!effectiveRrId) {
-        setError("Cannot dismiss: no active remediation request found.");
+      // CodeRabbit 4962342059 (R18-1 sibling): the escape hatches dispatch
+      // with the CARD's turn-bound RR, never the live effective RR — an
+      // unbound card (its turn observed no RR) or a rotated card is refused
+      // instead of sending kubernaut_complete_no_action for a newer
+      // investigation.
+      const dispatchedRrId = decisionRrId;
+      if (!dispatchedRrId) {
+        setError("This decision card is not bound to a remediation request. Start a new investigation to act on it.");
+        return;
+      }
+      if (dispatchedRrId !== effectiveRrId) {
+        setError("This decision belongs to a previous remediation request that is no longer active. Start a new investigation to act on it.");
         return;
       }
       if (workflowActionTaken) {
         setError("Workflow action already taken for this remediation.");
         return;
       }
+      // CodeRabbit 4962342099: a pending workflow selection for this RR owns
+      // the decision window — the escape hatch must not race it with a
+      // complete_no_action dispatch (WorkflowCards also disables the button;
+      // this message surfaces for a race through a remounted card).
+      if (pendingWorkflowSelection === dispatchedRrId) {
+        setError("A workflow selection is still in flight for this remediation. Wait for it to settle before dismissing.");
+        return;
+      }
       const conversationGeneration = getConversationGeneration();
       // Round 6 (r4939633150): the stream-epoch fence (see handleCancelInvestigation).
       const dispatchedStreamEpoch = getStreamEpoch();
       const res = await callMcpTool("kubernaut_complete_no_action", {
-        rr_id: effectiveRrId,
+        rr_id: dispatchedRrId,
         reason: "Dismissed by operator: no action needed",
       }, mcpOptions);
       // Round 6 (r4939583120): the rrId fence (see isSameInvestigation).
-      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
+      if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(dispatchedRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
       if (res.error) {
         setError(res.error.message);
         return;
       }
-      markWorkflowResolved(rrId, session.storage);
+      markWorkflowResolved(dispatchedRrId, session.storage);
       setMessages((prev) => [...prev, {
         id: `msg-${Date.now()}`,
         role: "agent" as const,
@@ -1328,36 +1326,45 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }]);
       setCurrentPhase("complete");
     },
-    [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly],
+    [effectiveRrId, pendingWorkflowSelection, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly],
   );
 
-  const handleEscalate = useCallback(async (reason: string) => {
+  const handleEscalate = useCallback(async (reason: string, decisionRrId?: string) => {
     if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return; }
-    // Use the live-observed rrId: a restored rrId must not drive an
-    // operational command even after the read-only flag lifts.
-    if (!effectiveRrId) {
-      setError("Cannot escalate: no active remediation request found.");
+    // CodeRabbit 4962342059 (R18-1 sibling): same card-RR guard as Dismiss.
+    const dispatchedRrId = decisionRrId;
+    if (!dispatchedRrId) {
+      setError("This decision card is not bound to a remediation request. Start a new investigation to act on it.");
+      return;
+    }
+    if (dispatchedRrId !== effectiveRrId) {
+      setError("This decision belongs to a previous remediation request that is no longer active. Start a new investigation to act on it.");
       return;
     }
     if (workflowActionTaken) {
       setError("Workflow action already taken for this remediation.");
       return;
     }
+    // CodeRabbit 4962342099: same pending-selection guard as Dismiss.
+    if (pendingWorkflowSelection === dispatchedRrId) {
+      setError("A workflow selection is still in flight for this remediation. Wait for it to settle before escalating.");
+      return;
+    }
     const conversationGeneration = getConversationGeneration();
     // Round 6 (r4939633150): the stream-epoch fence (see handleCancelInvestigation).
     const dispatchedStreamEpoch = getStreamEpoch();
     const res = await callMcpTool("kubernaut_complete_no_action", {
-      rr_id: effectiveRrId,
+      rr_id: dispatchedRrId,
       reason: "Escalated by operator",
       escalation_reason: reason,
     }, mcpOptions);
     // Round 6 (r4939583120): the rrId fence (see isSameInvestigation).
-    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(effectiveRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
+    if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(dispatchedRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
     if (res.error) {
       setError(res.error.message);
       return;
     }
-    markWorkflowResolved(rrId, session.storage);
+    markWorkflowResolved(dispatchedRrId, session.storage);
     setMessages((prev) => [...prev, {
       id: `msg-${Date.now()}`,
       role: "agent" as const,
@@ -1365,7 +1372,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       timestamp: Date.now(),
     }]);
     setCurrentPhase("complete");
-  }, [effectiveRrId, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
+  }, [effectiveRrId, pendingWorkflowSelection, workflowActionTaken, setMessages, setCurrentPhase, setError, mcpOptions, lifecycle, session, getConversationGeneration, getStreamEpoch, isConversationCurrent, isSameInvestigation, restoredReadOnly]);
 
   const handleClearHistory = useCallback(() => {
     if (messages.length === 0) {
@@ -1908,10 +1915,16 @@ export function ChatPresenter() {
         {messages.length === 0 ? (
           <WelcomeState onSuggest={handleSuggest} onFillTemplate={handleFillTemplate} />
         ) : (
-          messages.map((msg) =>
-            msg.role === "user" ? (
-              <UserBubble key={msg.id} text={msg.text} timestamp={msg.timestamp} />
-            ) : (
+          messages.map((msg) => {
+            if (msg.role === "user") {
+              return <UserBubble key={msg.id} text={msg.text} timestamp={msg.timestamp} />;
+            }
+            // CodeRabbit 4962342070: read the optional name into a local and
+            // use a direct truthiness check before calling has() — the
+            // Boolean(...)/optional-chain form does not narrow for the right
+            // operand. Messages without an approval request pass false.
+            const approvalRarName = msg.approvalRequest?.name;
+            return (
               <AgentBubble
                 key={msg.id}
                 message={msg}
@@ -1937,18 +1950,15 @@ export function ChatPresenter() {
                 // in flight — both Approve and Decline disable until it
                 // settles (survives a minimize→restore presenter remount,
                 // unlike ApprovalCard's local `submitted` latch).
-                approvalDecisionPending={Boolean(msg.approvalRequest?.name) && pendingApprovalDecisionRars.has(msg.approvalRequest.name)}
-                // R18-1: the effective RR is a LAST-RESORT fallback only —
-                // rrId-less decision messages are stamped with the RR
-                // current when they associated with their turn (see the
-                // stamping effect in the owner), so an older card never
-                // re-resolves to a newer investigation.
-                effectiveRrId={effectiveRrId}
-                workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
+                // 4962342070: direct truthiness check on the local —
+                // undefined and empty-string names are falsy, so messages
+                // without a real approval request pass false (and the &&
+                // narrows for has()).
+                approvalDecisionPending={Boolean(approvalRarName) && approvalRarName != null && pendingApprovalDecisionRars.has(approvalRarName)}                workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
                 workflowResetToken={workflowResetToken}
               />
-            ),
-          )
+            );
+          })
         )}
       </main>
 

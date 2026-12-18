@@ -397,7 +397,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               type="button"
               className={`kn-btn kn-btn--block ${highlightDismiss ? "kn-btn--primary" : "kn-btn--secondary"}`}
               onClick={() => { setExecuted(true); onDismiss(); }}
-              disabled={executed || countdown !== null || ruledOutCountdown !== null}
+              disabled={executed || countdown !== null || ruledOutCountdown !== null || selectionPending}
               aria-label="No action needed"
             >
               No action needed
@@ -408,7 +408,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               type="button"
               className={`kn-btn kn-btn--block ${highlightEscalate ? "kn-btn--danger" : "kn-btn--secondary"}`}
               onClick={() => setEscalating(true)}
-              disabled={executed || countdown !== null || ruledOutCountdown !== null}
+              disabled={executed || countdown !== null || ruledOutCountdown !== null || selectionPending}
               aria-label="Escalate to team"
             >
               Escalate to team
@@ -425,7 +425,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
             value={escalateReason}
             onChange={(e) => setEscalateReason(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && escalateReason.trim()) {
+              if (e.key === "Enter" && escalateReason.trim() && !selectionPending) {
                 onEscalate?.(escalateReason.trim());
                 setEscalating(false);
                 setEscalateReason("");
@@ -443,14 +443,14 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
             type="button"
             className="kn-btn kn-btn--danger"
             onClick={() => {
-              if (escalateReason.trim()) {
+              if (escalateReason.trim() && !selectionPending) {
                 onEscalate?.(escalateReason.trim());
                 setEscalating(false);
                 setEscalateReason("");
                 setExecuted(true);
               }
             }}
-            disabled={!escalateReason.trim()}
+            disabled={!escalateReason.trim() || selectionPending}
             aria-label="Submit escalation"
           >
             Send

@@ -626,8 +626,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         metadata: { type: "rr_update", rr_id: rrId, phase: "Investigating", alert_name: "KubePodCrashLooping" },
       });
       if (streams.length === 1) {
-        // The options artifact carries NO rr_id — the card's message has no
-        // rrId and must associate with the owner's effective RR.
+        // The options artifact carries NO rr_id, but the turn's rr_update
+        // (above) already bound the active message to the turn's RR — the
+        // card's identity comes from its own turn, never a transcript-wide
+        // pass over the live effective RR.
         opts.onEvent?.({
           kind: "artifact-update",
           taskId: "task-1",
@@ -684,8 +686,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       }
     });
     await waitFor(() => expect(resolveSelect).toBeDefined());
-    // The no-rrId card is latched while its (effective-RR-scoped) selection
-    // is pending.
+    // The no-rrId card (bound to its turn's RR via the rr_update) is
+    // latched while its selection is pending.
     await waitFor(() => expect(screen.getByRole("button", { name: /workflow executed/i })).toBeDisabled());
 
     // B starts; A's selection settles STALE (the stream epoch advanced) —

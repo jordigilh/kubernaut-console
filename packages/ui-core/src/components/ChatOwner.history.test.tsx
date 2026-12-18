@@ -160,8 +160,14 @@ it("IT-CONSOLE-167-004: the draft is persisted debounced and flushed on pagehide
 // a RESTORED pane resets the restored marker — the empty conversation is
 // not reported as restored, and the restored notices disappear while the
 // live-RR guard (restored rrIds) stays inert until re-observed.
+// CodeRabbit 4962342091 (round-1, vs 36757bc): the fixture seeds a
+// NONEMPTY draft so the probe cannot pass vacuously — with no draft, the
+// empty transcript hides the draft-restored notice even if the marker
+// stays set. The draft SURVIVES the clear (pinned by
+// IT-CONSOLE-170-004); the marker reset is proven by asserting the kept
+// draft renders WITHOUT the restored notice.
 it("IT-CONSOLE-167-016: New conversation on a restored pane clears the restored marker", async () => {
-  const keys = await seedSnapshot(SCOPE_A);
+  const keys = await seedSnapshot(SCOPE_A, { draft: "kept draft before clear" });
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
   expect(screen.getAllByText(/Restored from this browser/i).length).toBeGreaterThan(0);
@@ -171,9 +177,15 @@ it("IT-CONSOLE-167-016: New conversation on a restored pane clears the restored 
   await waitFor(() => expect(localStorage.getItem(keys.snapshot)).toBeNull());
 
   // The fresh conversation is NOT restored: no restored notice, no
-  // read-only gating (the restored banner and draft notice are gone).
+  // read-only gating (the restored banner is gone). The unsent draft
+  // survives the clear (IT-CONSOLE-170-004) — and renders WITHOUT the
+  // "Draft restored" marker: if the marker stayed set, this notice would
+  // show next to the kept draft.
   await waitFor(() => expect(screen.queryAllByText(/Restored from this browser/i)).toHaveLength(0));
   expect(screen.queryByText(/live connection was interrupted/i)).not.toBeInTheDocument();
+  // The kept draft proves the notices are absent because the MARKER reset,
+  // not because there is nothing to annotate.
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("kept draft before clear");
   // The live-RR guard keeps a restored rrId inert: no operational controls
   // render for it (no Cancel) until a live observation.
   expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();

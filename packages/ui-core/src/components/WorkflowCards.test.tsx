@@ -446,4 +446,51 @@ describe("WorkflowCards", () => {
     act(() => { vi.advanceTimersByTime(15000); });
     expect(onExecute).not.toHaveBeenCalled();
   });
+
+  // CodeRabbit 4962342099 (round-1, vs 36757bc): while a workflow selection
+  // is PENDING for this card's RR, both escape hatches and the escalation
+  // form submit are disabled/inert — a pending selection owns the decision
+  // window and must not race a kubernaut_complete_no_action dispatch. A
+  // blocked selection alone (selectBlocked, terminal/lost RR) leaves the
+  // escape hatches available per the merge-base contract.
+  // Control objectives: FedRAMP AU-2/AU-3 (one decision record per RR);
+  // WCAG 4.1.2 (the disabled state reflects the real in-flight request).
+  it("UT-CONSOLE-WORKFLOW-SELECTION-PENDING: escape hatches disable during a pending selection and stay enabled when only select-blocked", () => {
+    const onDismiss = vi.fn();
+    const onEscalate = vi.fn();
+
+    // Pending selection: both escape hatches disabled.
+    const pending = render(
+      <WorkflowCards options={[]} onDismiss={onDismiss} onEscalate={onEscalate} selectionPending />,
+    );
+    expect(screen.getByRole("button", { name: "No action needed" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Escalate to team" })).toBeDisabled();
+    pending.unmount();
+
+    // Select-blocked alone (no pending decision): escape hatches available.
+    const blocked = render(
+      <WorkflowCards options={[]} onDismiss={onDismiss} onEscalate={onEscalate} selectBlocked />,
+    );
+    expect(screen.getByRole("button", { name: "No action needed" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Escalate to team" })).toBeEnabled();
+    blocked.unmount();
+
+    // The escalation form opened BEFORE the selection became pending: the
+    // submit button and the Enter handler stay inert while pending
+    // (defense-in-depth — the card-side disable cannot close an open form).
+    const form = render(
+      <WorkflowCards options={[]} onDismiss={onDismiss} onEscalate={onEscalate} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Escalate to team" }));
+    const reasonInput = screen.getByRole("textbox", { name: "Escalation reason" });
+    fireEvent.change(reasonInput, { target: { value: "why not" } });
+    form.rerender(
+      <WorkflowCards options={[]} onDismiss={onDismiss} onEscalate={onEscalate} selectionPending />,
+    );
+    expect(screen.getByRole("button", { name: "Submit escalation" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Submit escalation" }));
+    expect(onEscalate).not.toHaveBeenCalled();
+    fireEvent.keyDown(reasonInput, { key: "Enter" });
+    expect(onEscalate).not.toHaveBeenCalled();
+  });
 });

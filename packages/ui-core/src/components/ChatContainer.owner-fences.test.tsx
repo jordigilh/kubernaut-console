@@ -454,4 +454,284 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
   });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. CodeRabbit
+  // 4962341992 (round-1 fresh finding against 36757bc): a decision card
+  // whose turn observed NO RR must never borrow a LATER turn's first live
+  // RR. Pre-fix, the owner's transcript-wide stamping effect (and the
+  // live-RR fallbacks) re-bound the earlier card to the new RR and Execute
+  // dispatched A's workflow_id with rr_id: B.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-004: an unbound decision card never borrows a later turn's RR — Execute and the escape hatches are refused", async () => {
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const dispatchCalls: string[] = [];
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_select_workflow" || toolName === "kubernaut_complete_no_action") {
+        dispatchCalls.push(toolName);
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      if (streams.length === 1) {
+        // Turn A reports NO rr at all: the decision artifact (no rr_id in
+        // the payload either) lands on an rrId-less active message. The
+        // card stays UNBOUND forever — its turn observed no RR.
+        opts.onEvent?.(decisionArtifact(undefined, "task-1"));
+      } else {
+        // Turn B supplies the first live RR.
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "task-2",
+          contextId: "ctx-2",
+          status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+          metadata: { type: "rr_update", rr_id: "rr-fences-2", phase: "Investigating", alert_name: "KubePodCrashLooping" },
+        });
+      }
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeInTheDocument());
+
+    // Turn B starts; its rr becomes live-observed. The old card must NOT
+    // have borrowed it.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // Execute on A's unbound card: refused — no dispatch leaves the console.
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: /execute git-revert-v2/i })[0]);
+      for (let i = 0; i < 11; i += 1) {
+        vi.advanceTimersByTime(1_000);
+        await Promise.resolve();
+      }
+    });
+    expect(dispatchCalls).toHaveLength(0);
+    await waitFor(() => {
+      expect(screen.getByText(/not bound to a remediation request/i)).toBeInTheDocument();
+    });
+
+    // The escape hatches on the same unbound card are refused too — no
+    // kubernaut_complete_no_action for the newer investigation's RR.
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "No action needed" })[0]);
+      fireEvent.click(screen.getAllByRole("button", { name: "Escalate to team" })[0]);
+      await Promise.resolve();
+    });
+    expect(dispatchCalls).toHaveLength(0);
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, ASVS V4.1.1. Boundary cell for
+  // CodeRabbit 4962341992: the decision artifact lands BEFORE its own
+  // turn's rr_update. The card must bind to the turn's RR when the rr
+  // event subsequently merges into the still-active message — and Execute
+  // then succeeds for that RR. If the merge ever regressed, every such
+  // Execute would silently refuse (the guard rejects the unbound card).
+  it("IT-CONSOLE-WORKFLOW-SELECTION-005: a card landing before its turn's rr_update still binds to that RR and Execute succeeds", async () => {
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const selectCalls: Array<unknown[]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_select_workflow") {
+        selectCalls.push(rest);
+        return Promise.resolve({ result: { status: "selected", phase: "Executing" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      // The decision artifact (rrId-less payload) lands FIRST…
+      opts.onEvent?.(decisionArtifact(undefined, "task-1"));
+      // …then the turn's rr_update merges into the still-active message.
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeInTheDocument());
+
+    // Execute on the card: its own turn's RR is current, so the dispatch
+    // proceeds with that RR (never refused, never a live-RR fallback).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /execute git-revert-v2/i }));
+      for (let i = 0; i < 11; i += 1) {
+        vi.advanceTimersByTime(1_000);
+        await Promise.resolve();
+      }
+    });
+    await waitFor(() => expect(selectCalls).toHaveLength(1));
+    expect(selectCalls[0][0]).toEqual({ rr_id: "rr-fences-1", workflow_id: "git-revert-v2" });
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3 (one decision per RAR; the
+  // confirmation records on the card it belongs to), ASVS V4.1.1.
+  // CodeRabbit 4962342051: a CONFIRMED approval success records its
+  // resolution on the matching RETAINED RAR card even after a newer
+  // investigation took over — only the local feedback (banners, phase
+  // flips) stays investigation-fenced. Mirror of APPROVAL-DECISION-001
+  // (the error path) for the success path.
+  it("IT-CONSOLE-APPROVAL-DECISION-004: a late approval SUCCESS records its resolution on A's retained card and never surfaces in B", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      if (toolName === "kubernaut_approve") return new Promise((resolve) => { resolveApprove = resolve; });
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "status", rr_id: `rr-fences-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      if (rrId === "rr-fences-1") {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+      } else {
+        opts.onPhaseChange("Investigating", {});
+      }
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // The operator approves A: the decision dispatches and stays in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
+
+    // B takes over mid-decision.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // A's decision SUCCEEDS server-side: the resolution records on A's
+    // retained card (RAR-scoped), B's conversation stays untouched — no
+    // error banner, no phase change applied to B, B's stream not aborted.
+    await act(async () => {
+      resolveApprove?.({ result: { status: "recorded" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(streams[1].signal?.aborted).toBe(false);
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
+  });
+
+  // Control objective: FedRAMP AU-2/AU-3. CodeRabbit 4962342099 (owner-side
+  // half): while a workflow selection is PENDING for the current RR, the
+  // owner rejects a Dismiss raced through the UI (the card disables its
+  // button, but the owner guard is the backstop — WorkflowCards' local
+  // latch resets on a remount).
+  it("IT-CONSOLE-WORKFLOW-SELECTION-006: Dismiss during a pending selection for the same RR never dispatches kubernaut_complete_no_action", async () => {
+    let resolveSelect: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    const completeCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_select_workflow") {
+        return new Promise((resolve) => { resolveSelect = resolve; });
+      }
+      if (toolName === "kubernaut_complete_no_action") {
+        completeCalls.push(rest);
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      opts.onEvent?.(decisionArtifact("rr-fences-1", "task-1"));
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeInTheDocument());
+
+    // A selection is dispatched and stays pending.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /execute git-revert-v2/i }));
+      for (let i = 0; i < 11; i += 1) {
+        vi.advanceTimersByTime(1_000);
+        await Promise.resolve();
+      }
+    });
+    await waitFor(() => expect(resolveSelect).toBeDefined());
+
+    // The escape hatch's card-side disable is asserted in the WorkflowCards
+    // unit suite; this cell proves the OWNER-side backstop: a Dismiss raced
+    // through (e.g. a remounted card re-enabling its local latch) must not
+    // dispatch kubernaut_complete_no_action while the selection is pending.
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "No action needed" })[0]);
+      await Promise.resolve();
+    });
+    expect(completeCalls).toHaveLength(0);
+
+    // The selection settles with an ERROR (no action recorded — the card
+    // stays retryable): the escape hatch becomes available again.
+    await act(async () => {
+      resolveSelect?.({ error: { code: -1, message: "transient backend failure" } });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "No action needed" })[0]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(completeCalls).toHaveLength(1));
+    expect(completeCalls[0][0]).toEqual({ rr_id: "rr-fences-1", reason: "Dismissed by operator: no action needed" });
+  });
 });
