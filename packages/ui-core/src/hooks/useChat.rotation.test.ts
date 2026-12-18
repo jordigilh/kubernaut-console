@@ -400,18 +400,18 @@ it("UT-CONSOLE-CHAT-057: a terminal rotation after an explicit clear — the cle
 
   // The explicit clear (bumps BOTH epochs, queues rekey 1) is followed
   // immediately by a terminal rotation (bumps only the rekey epoch, queues
-  // rekey 2).
+  // rekey 2). 4962342111 follow-up: capture the session's ACTUAL successor
+  // id after EACH rotation and compare with what the gates requested.
   gating = true;
   act(() => { result.current.clearHistory(); });
+  const afterClear = result.current.getConversationId();
   act(() => { result.current.resetContext(); });
+  const afterTerminal = result.current.getConversationId();
   expect(derivationGates).toHaveLength(2);
-  const clearId = derivationRequests[0];
-  const terminalId = derivationRequests[1];
-  // 4962342111: the gates captured the ACTUAL successor ids.
-  expect(derivationRequests).toHaveLength(2);
+  expect(derivationRequests).toEqual([afterClear, afterTerminal]);
   gating = false;
-  const keysClear = await deriveChatHistoryKeys(SCOPE, clearId!);
-  const keysTerminal = await deriveChatHistoryKeys(SCOPE, terminalId!);
+  const keysClear = await deriveChatHistoryKeys(SCOPE, afterClear!);
+  const keysTerminal = await deriveChatHistoryKeys(SCOPE, afterTerminal!);
 
   // The explicit-clear stream fence survives: the retiring stream's late
   // error is discarded.

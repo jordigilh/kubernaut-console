@@ -461,7 +461,12 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
   // RR. Pre-fix, the owner's transcript-wide stamping effect (and the
   // live-RR fallbacks) re-bound the earlier card to the new RR and Execute
   // dispatched A's workflow_id with rr_id: B.
-  it("IT-CONSOLE-WORKFLOW-SELECTION-004: an unbound decision card never borrows a later turn's RR — Execute and the escape hatches are refused", async () => {
+  // CodeRabbit 4962342059 follow-up: the escape-hatch clicks run BEFORE the
+  // Execute click, and a presenter REMOUNT (minimize→restore) between each
+  // hatch resets the card's local `executed` latch — the click the bot
+  // flagged as vacuous — so every refusal genuinely exercises the OWNER
+  // guard. The escalation SUBMIT path is probed too.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-004: an unbound decision card never borrows a later turn's RR — Execute, Dismiss, and the escalation submit are all refused", async () => {
     const streams: Array<Parameters<typeof streamA2A>[1]> = [];
     const dispatchCalls: string[] = [];
     mockCallMcpTool.mockImplementation((toolName: string) => {
@@ -493,7 +498,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       opts.onPhaseChange("Investigating", {});
     });
 
-    renderChat();
+    const { toggle } = renderRemountableChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate A" } });
@@ -510,7 +515,46 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     });
     await waitFor(() => expect(streams).toHaveLength(2));
 
-    // Execute on A's unbound card: refused — no dispatch leaves the console.
+    // The escape hatch on the unbound card is refused by the OWNER guard:
+    // no kubernaut_complete_no_action leaves the console and the honest
+    // banner names the unbound state. (The click latches the card locally;
+    // the remount below resets that latch — the owner state persists.)
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "No action needed" })[0]);
+      await Promise.resolve();
+    });
+    expect(dispatchCalls).toHaveLength(0);
+    await waitFor(() => {
+      expect(screen.getByText(/not bound to a remediation request/i)).toBeInTheDocument();
+    });
+
+    // Minimize → restore: fresh card (local latch reset), same owner.
+    toggle(false);
+    await act(async () => { await Promise.resolve(); });
+    toggle(true);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Escalate to team" })[0]).toBeInTheDocument());
+
+    // The escalation SUBMIT path is refused too: the form opens (the card
+    // is unlatched), the reason submits, and the owner guard rejects the
+    // unbound RR before any dispatch.
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Escalate to team" })[0]);
+      await Promise.resolve();
+    });
+    const reasonInput = screen.getByRole("textbox", { name: "Escalation reason" });
+    fireEvent.change(reasonInput, { target: { value: "stale card" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Submit escalation" }));
+      await Promise.resolve();
+    });
+    expect(dispatchCalls).toHaveLength(0);
+
+    // Remount again; Execute on A's unbound card: refused — no dispatch
+    // leaves the console.
+    toggle(false);
+    await act(async () => { await Promise.resolve(); });
+    toggle(true);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /execute git-revert-v2/i })[0]).toBeInTheDocument());
     await act(async () => {
       fireEvent.click(screen.getAllByRole("button", { name: /execute git-revert-v2/i })[0]);
       for (let i = 0; i < 11; i += 1) {
@@ -522,15 +566,6 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     await waitFor(() => {
       expect(screen.getByText(/not bound to a remediation request/i)).toBeInTheDocument();
     });
-
-    // The escape hatches on the same unbound card are refused too — no
-    // kubernaut_complete_no_action for the newer investigation's RR.
-    await act(async () => {
-      fireEvent.click(screen.getAllByRole("button", { name: "No action needed" })[0]);
-      fireEvent.click(screen.getAllByRole("button", { name: "Escalate to team" })[0]);
-      await Promise.resolve();
-    });
-    expect(dispatchCalls).toHaveLength(0);
   });
 
   // Control objectives: FedRAMP AU-2/AU-3, ASVS V4.1.1. Boundary cell for
@@ -733,5 +768,150 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     });
     await waitFor(() => expect(completeCalls).toHaveLength(1));
     expect(completeCalls[0][0]).toEqual({ rr_id: "rr-fences-1", reason: "Dismissed by operator: no action needed" });
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, WCAG 4.1.2. CodeRabbit
+  // 4962342059 follow-up: the CURRENT-RR escape-hatch cell for the
+  // escalation submit path — a card whose turn-bound RR is still current
+  // and TERMINAL (selectBlocked: Execute is blocked, the hatches are not)
+  // escalates with the card's own RR when no action was recorded.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-007: the escalation submit dispatches with the card's current terminal RR when no action was recorded", async () => {
+    const completeCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_complete_no_action") {
+        completeCalls.push(rest);
+        return Promise.resolve({ result: {} });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      opts.onEvent?.(decisionArtifact("rr-fences-1", "task-1"));
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void; onTerminal?: (phase: string) => void }) => {
+      // TERMINAL RR: the subscription delivers both the terminal phase and
+      // the onTerminal signal — Execute is select-blocked (isTerminal), the
+      // escape hatches stay on the workflowActionTaken gate so a terminal
+      // RR that executed nothing remains dismissible.
+      opts.onPhaseChange("Completed", {});
+      opts.onTerminal?.("Completed");
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "No action needed" })).toBeInTheDocument());
+
+    // Execute is blocked (terminal RR); the escape hatches are not.
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Escalate to team" })).toBeEnabled();
+
+    // The escalation submit dispatches with the CARD's RR.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Escalate to team" }));
+      await Promise.resolve();
+    });
+    const reasonInput = screen.getByRole("textbox", { name: "Escalation reason" });
+    fireEvent.change(reasonInput, { target: { value: "needs a human" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Submit escalation" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(completeCalls).toHaveLength(1));
+    expect(completeCalls[0][0]).toEqual({ rr_id: "rr-fences-1", reason: "Escalated by operator", escalation_reason: "needs a human" });
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, ASVS V4.1.1. CodeRabbit
+  // 4962342059 follow-up: the ROTATED-card escape-hatch cells — a card
+  // bound to A's RR with B current must refuse BOTH escape hatches (no
+  // kubernaut_complete_no_action for B's RR). Each hatch click latches the
+  // card locally, so a presenter remount (minimize→restore) resets the
+  // latch between the two probes — the clicks genuinely reach the owner
+  // guards both times.
+  it("IT-CONSOLE-WORKFLOW-SELECTION-008: escape hatches on a rotated card are refused — Dismiss and the escalation submit never dispatch for the newer RR", async () => {
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const completeCalls: unknown[][] = [];
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_complete_no_action") {
+        completeCalls.push(rest);
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      const rrId = `rr-fences-${streams.length}`;
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: rrId, phase: "Investigating", alert_name: "KubePodCrashLooping" },
+      });
+      // A's decision artifact carries NO rr_id — the rr_update above bound
+      // the card to its own turn's RR (rr-fences-1); B's carries its own.
+      opts.onEvent?.(decisionArtifact(streams.length === 1 ? undefined : rrId, `task-${streams.length}`));
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    const { toggle } = renderRemountableChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /execute git-revert-v2/i })).toBeInTheDocument());
+
+    // B takes over; A's card stays bound to rr-fences-1.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    // Dismiss on A's rotated card: refused by the owner guard — the banner
+    // names the rotated state and NOTHING dispatches for rr-fences-2.
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "No action needed" })[0]);
+      await Promise.resolve();
+    });
+    expect(completeCalls).toHaveLength(0);
+    await waitFor(() => {
+      expect(screen.getByText(/belongs to a previous remediation request/i)).toBeInTheDocument();
+    });
+
+    // Minimize → restore (resets the local latch), then the escalation
+    // submit on the same rotated card: refused the same way.
+    toggle(false);
+    await act(async () => { await Promise.resolve(); });
+    toggle(true);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Escalate to team" })[0]).toBeInTheDocument());
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Escalate to team" })[0]);
+      await Promise.resolve();
+    });
+    const reasonInput = screen.getByRole("textbox", { name: "Escalation reason" });
+    fireEvent.change(reasonInput, { target: { value: "stale card" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Submit escalation" }));
+      await Promise.resolve();
+    });
+    expect(completeCalls).toHaveLength(0);
+    await waitFor(() => {
+      expect(screen.getByText(/belongs to a previous remediation request/i)).toBeInTheDocument();
+    });
   });
 });
