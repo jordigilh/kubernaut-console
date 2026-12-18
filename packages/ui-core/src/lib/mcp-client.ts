@@ -236,11 +236,32 @@ export class McpClient {
         return malformed("no result member");
       }
       if ((body.result as Record<string, unknown>).isError) {
+        // 4981715904 follow-up (r4982044419): validate each content item's
+        // text BEFORE any coercion — String() on an object whose
+        // toString is null THROWS, which rejected the caller and released
+        // the card's latch on a possibly-recorded approve. An item that
+        // DECLARES a text must carry a string (anything else is a
+        // malformed envelope → unknown-outcome -1); items WITHOUT a text
+        // property are legal non-text AnnotatedContent members
+        // (image/audio/resource per the MCP spec) and are skipped.
         const content = (body.result as { content?: unknown }).content;
-        const msg = (Array.isArray(content)
-          ? content.map((c) => (typeof c === "object" && c !== null && "text" in c ? String((c as { text?: unknown }).text ?? "") : "")).filter(Boolean).join("; ")
-          : "") || "Tool call failed";
-        return { error: { code: -32000, message: msg } };
+        let msg = "";
+        if (Array.isArray(content)) {
+          const parts: string[] = [];
+          for (const c of content) {
+            if (typeof c !== "object" || c === null) {
+              return malformed("invalid isError content item");
+            }
+            const text = (c as { text?: unknown }).text;
+            if (text === undefined) continue;
+            if (typeof text !== "string") {
+              return malformed("invalid isError content item");
+            }
+            if (text) parts.push(text);
+          }
+          msg = parts.join("; ");
+        }
+        return { error: { code: -32000, message: msg || "Tool call failed" } };
       }
       return { result: body.result };
     } finally {

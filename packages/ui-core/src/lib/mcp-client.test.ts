@@ -758,14 +758,16 @@ describe("malformed post-dispatch envelopes (CodeRabbit 4981715904, PR #385)", (
   // unknown-outcome error (code -1) — it must never REJECT the caller (the
   // owner's finally clears the pending guard and the card's latch releases
   // on a possibly-recorded decision) and never masquerade as a success.
-  const malformedCells: Array<{ label: string; body: string; expect: "unknown" | "isErrorWrap" }> = [
-    { label: "null body", body: "null", expect: "unknown" },
-    { label: "array envelope", body: "[]", expect: "unknown" },
-    { label: "empty object envelope", body: "{}", expect: "unknown" },
-    { label: "non-object result", body: '{"jsonrpc":"2.0","id":1,"result":"text"}', expect: "unknown" },
-    { label: "error member is a string", body: '{"jsonrpc":"2.0","id":1,"error":"denied"}', expect: "unknown" },
-    { label: "error member without numeric code", body: '{"jsonrpc":"2.0","id":1,"error":{"code":"x","message":"denied"}}', expect: "unknown" },
+  const malformedCells: Array<{ label: string; body: string; expect: "unknown" | "isErrorWrap"; branch?: string }> = [
+    { label: "null body", body: "null", expect: "unknown", branch: "not an object envelope" },
+    { label: "array envelope", body: "[]", expect: "unknown", branch: "not an object envelope" },
+    { label: "empty object envelope", body: "{}", expect: "unknown", branch: "no result member" },
+    { label: "non-object result", body: '{"jsonrpc":"2.0","id":1,"result":"text"}', expect: "unknown", branch: "no result member" },
+    { label: "error member is a string", body: '{"jsonrpc":"2.0","id":1,"error":"denied"}', expect: "unknown", branch: "invalid error member" },
+    { label: "error member without numeric code", body: '{"jsonrpc":"2.0","id":1,"error":{"code":"x","message":"denied"}}', expect: "unknown", branch: "invalid error member" },
     { label: "isError with non-array content", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":42}}', expect: "isErrorWrap" },
+    { label: "isError content text is a coercible-looking object (r4982044419)", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"text":{"toString":null}}]}}', expect: "unknown", branch: "invalid isError content item" },
+    { label: "isError content item without a text property (spec-legal non-text item)", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"image","data":"aa","mimeType":"image/png"},{"type":"text","text":"boom"}]}}', expect: "isErrorWrap" },
   ];
 
   for (const cell of malformedCells) {
@@ -791,6 +793,9 @@ describe("malformed post-dispatch envelopes (CodeRabbit 4981715904, PR #385)", (
         expect(result.result).toBeUndefined();
         expect(result.error).toBeDefined();
         expect(result.error!.code).toBe(-1);
+        // Pin WHICH branch fired so a regression rerouting the body to a
+        // different malformed arm cannot pass silently.
+        expect(result.error!.message).toContain(cell.branch);
       } else {
         // The isError wrap shape survives (content defended, not
         // destroyed) and still classifies as an unknown outcome upstream.

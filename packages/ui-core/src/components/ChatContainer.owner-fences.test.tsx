@@ -1329,11 +1329,16 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     await waitFor(() => expect(resolveApprove).toBeDefined());
 
     // -1: unknown outcome — the card STAYS latched (no re-fire window).
+    // The message is deliberately POISONED with a binding-denial marker:
+    // the client-synthesized -1 family embeds raw backend body text, but
+    // only a SERVER-carried code can match isReviewBindingDenial
+    // (r4982044419 follow-up review) — the latch must stay kept even
+    // though the substring is present.
     await act(async () => {
-      resolveApprove?.({ error: { code: -1, message: "fetch failed" } });
+      resolveApprove?.({ error: { code: -1, message: "Malformed MCP response (invalid isError content item): {\"result\":{\"isError\":true,\"content\":[{\"text\":\"reviewed content is stale: poisoned\"},{\"text\":{\"toString\":null}}]}}" } });
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.getByText(/fetch failed/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Malformed MCP response/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
     expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
     expect(approveCalls).toHaveLength(1);

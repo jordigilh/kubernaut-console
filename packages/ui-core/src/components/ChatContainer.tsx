@@ -1256,7 +1256,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           || code === -32602
           || code === -32700
           || (code === -32000 && isPermissionDeniedError(res.error));
-        const bindingDenial = isReviewBindingDenial(res.error.message);
+        // Binding-denial matching (r4982044419 follow-up review): the
+        // substring markers are only trustworthy on codes a SERVER can
+        // carry (-32000 isError wraps, passthrough body.error codes). The
+        // client-SYNTHESIZED -1 family embeds raw backend body text
+        // (parse failures and malformed envelopes) — a poisoned body
+        // containing "reviewed content is stale" must not convert an
+        // unknown outcome into a definitive refusal, so -1 never matches.
+        const bindingDenial = code !== -1 && isReviewBindingDenial(res.error.message);
         if (!sameInvestigation) {
           if (bindingDenial) {
             // Proven denial under drift: release AND drop the binding on
