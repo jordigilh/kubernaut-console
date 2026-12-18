@@ -758,13 +758,19 @@ describe("malformed post-dispatch envelopes (CodeRabbit 4981715904, PR #385)", (
   // unknown-outcome error (code -1) — it must never REJECT the caller (the
   // owner's finally clears the pending guard and the card's latch releases
   // on a possibly-recorded decision) and never masquerade as a success.
-  const malformedCells: Array<{ label: string; body: string; expect: "unknown" | "isErrorWrap"; branch?: string }> = [
+  const malformedCells: Array<{ label: string; body: string; expect: "unknown" | "isErrorWrap" | "serverError" | "auth"; branch?: string }> = [
     { label: "null body", body: "null", expect: "unknown", branch: "not an object envelope" },
     { label: "array envelope", body: "[]", expect: "unknown", branch: "not an object envelope" },
     { label: "empty object envelope", body: "{}", expect: "unknown", branch: "no result member" },
     { label: "non-object result", body: '{"jsonrpc":"2.0","id":1,"result":"text"}', expect: "unknown", branch: "no result member" },
     { label: "error member is a string", body: '{"jsonrpc":"2.0","id":1,"error":"denied"}', expect: "unknown", branch: "invalid error member" },
     { label: "error member without numeric code", body: '{"jsonrpc":"2.0","id":1,"error":{"code":"x","message":"denied"}}', expect: "unknown", branch: "invalid error member" },
+    { label: "result and error members both present (r4982606535)", body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad params"},"result":{"content":[{"type":"text","text":"recorded"}]}}', expect: "unknown", branch: "result and error members both present" },
+    { label: "auth rejection with a result member — malformed wins, auth path not taken", body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Unauthenticated"},"result":{}}', expect: "unknown", branch: "result and error members both present" },
+    { label: "auth rejection with result null (Go serialization) — the auth path still fires", body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"access_denied"},"result":null}', expect: "auth" },
+    { label: "result null alongside a real error (Go error serialization)", body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"invalid input: reviewed content is stale: x"},"result":null}', expect: "serverError" },
+    { label: "array result member (r4982606538)", body: '{"jsonrpc":"2.0","id":1,"result":[]}', expect: "unknown", branch: "array result member" },
+    { label: "non-boolean isError member (r4982606553)", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":"false","content":[{"type":"text","text":"permission denied: role lacks access"}]}}', expect: "unknown", branch: "non-boolean isError member" },
     { label: "isError with non-array content", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":42}}', expect: "isErrorWrap" },
     { label: "isError content text is a coercible-looking object (r4982044419)", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"text":{"toString":null}}]}}', expect: "unknown", branch: "invalid isError content item" },
     { label: "isError content item without a text property (spec-legal non-text item)", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"image","data":"aa","mimeType":"image/png"},{"type":"text","text":"boom"}]}}', expect: "isErrorWrap" },
@@ -796,6 +802,20 @@ describe("malformed post-dispatch envelopes (CodeRabbit 4981715904, PR #385)", (
         // Pin WHICH branch fired so a regression rerouting the body to a
         // different malformed arm cannot pass silently.
         expect(result.error!.message).toContain(cell.branch);
+      } else if (cell.expect === "serverError") {
+        // The Go error serialization: a real server error passes through
+        // verbatim (a binding-denial marker on a SERVER code must stay
+        // matchable — r4982044419's gate excludes only synthesized -1).
+        expect(result.result).toBeUndefined();
+        expect(result.error).toBeDefined();
+        expect(result.error!.code).toBe(-32000);
+        expect(result.error!.message).toContain("reviewed content is stale");
+      } else if (cell.expect === "auth") {
+        // The Go serialization with result null does NOT demote the auth
+        // path: the authentication-rejection flow still fires.
+        expect(result.authenticationRequired).toBe(true);
+        expect(result.error).toBeDefined();
+        expect(result.error!.code).toBe(-32002);
       } else {
         // The isError wrap shape survives (content defended, not
         // destroyed) and still classifies as an unknown outcome upstream.

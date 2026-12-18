@@ -86,13 +86,21 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   const submitDecision = (dispatch: (reason: string) => ApprovalAcceptance) => {
     if (decisionPending) return;
     setSubmitted(true);
+    // 4982606515: releasing the latch must recalculate the deadline FIRST
+    // — while submitted, the countdown interval is paused, so timeRemaining
+    // holds a stale positive value and an EXPIRED request would briefly
+    // re-enable both buttons until the next tick.
+    const releaseLatch = () => {
+      setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
+      setSubmitted(false);
+    };
     // Promise.resolve().then(...) — NOT Promise.resolve(dispatch(reason)) —
     // so a SYNCHRONOUS throw from the handler lands in the rejection
     // handler instead of propagating out of the click and stranding the
     // latch (round-5 review).
     Promise.resolve().then(() => dispatch(reason)).then(
-      (accepted) => { if (accepted === false) setSubmitted(false); },
-      () => setSubmitted(false),
+      (accepted) => { if (accepted === false) releaseLatch(); },
+      () => releaseLatch(),
     );
   };
 

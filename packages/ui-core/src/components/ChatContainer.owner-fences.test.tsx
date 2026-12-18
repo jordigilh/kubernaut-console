@@ -1559,6 +1559,126 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
   });
 
   // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. CodeRabbit
+  // 4982606523 (PR #385): a LATE status-path fetch resolving after a
+  // stale-binding denial must never land its token in the cache — the
+  // cache write now happens only together with the card content it
+  // describes, and the strip clears the cache under both keys. Reachable
+  // shape (per plan review): the FIRST status fetch errors (releasing the
+  // fetch latch), the SSE artifact renders the card with token v1, a
+  // replayed status fetch stays pending with a v2 payload, the denial
+  // settles with a failed re-read, and only THEN does the replay resolve
+  // — the retry must re-read, never send v2.
+  it("IT-CONSOLE-APPROVAL-DECISION-013: a late status-path token never reaches the cache after a stale denial — the retry re-reads", async () => {
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let resolveReplayFetch: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const approveCalls: Array<Record<string, unknown>> = [];
+    let reads = 0;
+    mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        reads += 1;
+        if (reads === 1) {
+          // Status fetch #1 fails: the fetch latch is released, so a
+          // replay can start later.
+          return Promise.resolve({ error: { code: -32000, message: "Tool call failed" } });
+        }
+        if (reads === 2) {
+          // The replayed status fetch stays pending (it would carry v2).
+          return new Promise((resolve) => { resolveReplayFetch = resolve; });
+        }
+        // Every later read (the denial's binding refresh and the retry's)
+        // fails tokenless.
+        return Promise.resolve({ error: { code: -32000, message: "Tool call failed" } });
+      }
+      if (toolName === "kubernaut_approve") {
+        approveCalls.push(rest[0] as Record<string, unknown>);
+        return new Promise((resolve) => { resolveApprove = resolve; });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-fences-1", phase: "Investigating" },
+      });
+      // The SSE artifact renders the card with token v1 (the status fetch
+      // failed above).
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "task-1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "kubernaut-system/rar-fences",
+          confidence: 0.9,
+          confidenceLevel: "High",
+          reason: "Rollback requires approval",
+          requiredBy: new Date(Date.now() + 3_600_000).toISOString(),
+          review_token: "v1:" + "aa".repeat(32),
+        }) }] } },
+        metadata: { type: "approval_request" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      // Starts status fetch #1 (which fails).
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate redis" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // The replayed status fetch starts (fetch #2, pending).
+    await act(async () => {
+      statusOpts?.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveReplayFetch).toBeDefined());
+
+    // Approve with the ARTIFACT's token v1: stale-binding denial; the
+    // re-read fails; the strip removes the card token and clears the
+    // cache; the card re-enables with the honest notice.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+    expect(approveCalls[0]).toMatchObject({ review_token: "v1:" + "aa".repeat(32) });
+    await act(async () => {
+      resolveApprove?.({ error: { code: -32000, message: "invalid input: reviewed content is stale: this request changed after it was read" } });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/could not be re-read/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(approveCalls).toHaveLength(1);
+
+    // The LATE status write: the replay resolves with a v2 payload AFTER
+    // the strip — the card already exists, so the cache must NOT receive
+    // v2 (pre-fix this write landed and the next click sent it).
+    await act(async () => {
+      resolveReplayFetch?.(approvalDetailPayload("v2:" + "bb".repeat(32)));
+      await Promise.resolve();
+    });
+
+    // The retry (Decline) must re-read, never send v2.
+    const readsBeforeRetry = reads;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(reads).toBeGreaterThan(readsBeforeRetry));
+    expect(approveCalls).toHaveLength(1);
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. CodeRabbit
   // 4981715933 (PR #385): the recovery notice ("No decision was sent…")
   // is cleared by the SAME RAR's later SUCCESS (the banner must not linger
   // beside the resolution), and the clear is prefix-gated so an UNRELATED

@@ -530,9 +530,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       const parsed = parseApprovalToolResult(res.result);
       const approvalData = toApprovalRequest(parsed, rarName);
-      if (approvalData.reviewToken) {
-        approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
-      }
       // CodeRabbit full review: a recovered fetch clears exactly the error
       // its own previous failed attempt set — a functional update preserves
       // any newer operation's different error.
@@ -551,9 +548,28 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         const idx = findApprovalMessageIndex(prev, effectiveRrId, approvalData.name);
         if (idx !== -1) {
           if (prev[idx].approvalRequest) return prev; // already rendered by either path
+          // 4982606523: cache the token TOGETHER with the card content it
+          // describes — writing it before this bail-out let a late status
+          // fetch cache a token for content the reviewer never saw, which
+          // a later retry would then send. NOTE (fresh-eyes round): this
+          // ref write inside the updater is impure — StrictMode
+          // double-invocation rewrites the same value (idempotent), and a
+          // DISCARDED concurrent render could orphan a token; that orphan
+          // is unreachable for dispatch (dispatchApprovalDecision
+          // overwrites the cache from the card's own token before
+          // reading, and a tokenless card can only exist when this
+          // updater BAILS — so an orphaned write never meets a card that
+          // would select it).
+          if (approvalData.reviewToken) {
+            approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+          }
           const updated = [...prev];
           updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRequest: approvalData };
           return updated;
+        }
+        // 4982606523: same invariant on the append branch.
+        if (approvalData.reviewToken) {
+          approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
         }
         // role is always "agent": the A2A stream is the sole contract for
         // rendering anything in the chat, and only AF (on the agent's behalf)
@@ -1148,12 +1164,20 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // newer investigation's status path injected a FRESH token for the SAME
   // RAR between the denial and this strip, the strip deletes it too —
   // benign (the retry re-reads and rebinds), accepted residual.
+  // 4982606523: the strip also drops the CACHE entry — under both the
+  // requested name and the card's canonical name (which coincide on every
+  // reachable path: the strip is called with the same name the click
+  // bound from the card, so the belt-and-braces second delete is
+  // redundant today but guards against future divergence) — so a cache
+  // write racing the strip can never be selected by a retry.
   const stripCardBindingToken = useCallback((rarName: string) => {
     setMessages((prev) => prev.map((msg) => {
       if (msg.approvalRequest?.name !== rarName) return msg;
+      delete approvalReviewTokensRef.current[msg.approvalRequest.name];
       const { reviewToken: _stale, ...rest } = msg.approvalRequest;
       return { ...msg, approvalRequest: rest };
     }));
+    delete approvalReviewTokensRef.current[rarName];
   }, [setMessages]);
 
   // CodeRabbit 4981715933 (PR #385): the RAR whose recovery notice

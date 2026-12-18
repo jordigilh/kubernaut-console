@@ -227,15 +227,36 @@ export class McpClient {
         if (typeof body.error !== "object" || typeof body.error.code !== "number" || typeof body.error.message !== "string") {
           return malformed("invalid error member");
         }
+        // 4982606535: an envelope carrying BOTH a result and a non-null
+        // error is contradictory — it cannot establish whether the tool
+        // executed, so it normalizes to the unknown outcome instead of
+        // letting a whitelist code release the card. ("result": null
+        // alongside a real error is the Go error serialization — tolerated
+        // like error: null on the success side.)
+        if (body.result !== undefined && body.result !== null) {
+          return malformed("result and error members both present");
+        }
         if (isMcpAuthenticationRejection(body.error)) {
           return this.authenticationRejection(body.error);
         }
         return { error: body.error };
       }
+      // 4982606538: an ARRAY result is never a valid tools/call or
+      // initialize result — it must not masquerade as success.
       if (body.result === undefined || body.result === null || typeof body.result !== "object") {
         return malformed("no result member");
       }
-      if ((body.result as Record<string, unknown>).isError) {
+      if (Array.isArray(body.result)) {
+        return malformed("array result member");
+      }
+      const isError = (body.result as Record<string, unknown>).isError;
+      // 4982606553: isError must be absent or Boolean — a truthy
+      // non-boolean ("false" as a string) must not enter the error wrap
+      // and hand a permission-denied prefix to the release whitelist.
+      if (isError !== undefined && typeof isError !== "boolean") {
+        return malformed("non-boolean isError member");
+      }
+      if (isError === true) {
         // 4981715904 follow-up (r4982044419): validate each content item's
         // text BEFORE any coercion — String() on an object whose
         // toString is null THROWS, which rejected the caller and released
