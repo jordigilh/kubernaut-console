@@ -21,7 +21,6 @@ export default defineConfig({
         // literally by picomatch and silently matched nothing.
         "src/**/*.stories.tsx",
         "src/test/**",
-        "src/spikes/**",
       ],
       thresholds: {
         // Documented business-logic coverage floors (production-readiness
@@ -62,6 +61,10 @@ export default defineConfig({
         // form; the array form is silently ignored on vitest 5.1.0).
         "src/lib/chat-history-store.ts": { lines: 90, branches: 90, functions: 90, statements: 90 },
         "src/lib/page-chat-session.ts": { lines: 90, branches: 90, functions: 90, statements: 90 },
+        // #358-B (#369) restores the registry file to the coverage corpus and
+        // pins it to the issue's own ≥90% bar (the #379 exclude is removed
+        // above; the registry suite is this PR's unique diff).
+        "src/lib/investigation-pane-registry.ts": { lines: 90, branches: 90, functions: 90, statements: 90 },
       },
     },
     server: {

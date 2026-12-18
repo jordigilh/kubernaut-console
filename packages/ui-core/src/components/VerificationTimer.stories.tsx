@@ -3,7 +3,7 @@ import { VerificationTimer } from "./VerificationTimer";
 
 const meta: Meta<typeof VerificationTimer> = {
   component: VerificationTimer,
-  decorators: [(Story) => <div style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
+  decorators: [(Story) => <div className="kn-chat" style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
 };
 export default meta;
 

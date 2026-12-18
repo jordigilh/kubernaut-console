@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExecutionsPage, VerificationPage } from "./executions-page";
 import type { ExecutionsReadService } from "./executions-read";
 import type { ExecutionListRead, ExecutionRead, ExecutionVerificationRead } from "./executions-read";
-import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
+import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import type { ConsoleRoute } from "./routes";
 
 const observedAt = "2026-12-11T12:00:00Z";
@@ -79,16 +79,61 @@ function makeService(overrides: Partial<ExecutionsReadService> = {}): Executions
 // notification queued by a previous test (its trailing revalidate) can
 // otherwise land in this test's freshly mounted component and consume a
 // queued readList mock. Drain pending deliveries before mounting.
+// Redundant with the awaited afterEach unlatch below (which cannot return
+// with a delivery pending); kept defensively in case a future test queues
+// a notification after afterEach has run.
 beforeEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   // The signout fence is module-scoped by design (it must survive
   // remounts across the screen family): unlatch it between tests with a
   // well-formed revalidate, exactly as the runtime would.
-  notifyAuthLifecycleChanged();
+  //
+  // Delivery is asynchronous (Node's BroadcastChannel under vitest — jsdom
+  // implements none, and the storage-event fallback is dead under the test
+  // setup's MemoryStorage), and its ordering versus a just-armed timer is
+  // event-loop-phase dependent. A fire-and-forget unlatch can therefore land
+  // AFTER the next test mounts, and a latch true at mount never recovers
+  // (VerificationPage seeds useState(signoutFence.latched) and gates its read
+  // on !latched). Await the delivery instead: subscribe a sentinel, send the
+  // revalidate, and resolve when the sentinel observes it. Node queues each
+  // receiver's delivery at post time in channel-registration order, and
+  // pending deliveries flush before a later-armed timer fires, so the
+  // module-scope fence subscriber — armed at module-eval time, before the
+  // sentinel — is necessarily served first. That ordering is an undocumented
+  // implementation detail, not a spec guarantee, hence the timeout fallback:
+  // it keeps a transport change from hanging the suite, and the delivered
+  // flag turns a fallback hit into a failure AT this afterEach (a latched
+  // fence here would otherwise surface dozens of lines later as a confusing
+  // "denied" assertion in an unrelated test).
+  //
+  // Drain one macrotask BEFORE arming the sentinel so a notification still
+  // queued by the test body (e.g. a trailing in-test revalidate) delivers
+  // first and cannot fire the sentinel ahead of our own revalidate. The
+  // sentinel only accepts a well-formed revalidate payload: a stray
+  // signout-started would leave the fence latched and must not resolve the
+  // await.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const delivered = await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (observed: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      unsubscribe();
+      resolve(observed);
+    };
+    const timeout = setTimeout(() => finish(false), 250);
+    const unsubscribe = subscribeAuthLifecycleNotifications((notification) => {
+      if (notification === undefined || notification.action === "signout-started") return;
+      finish(true);
+    });
+    notifyAuthLifecycleChanged();
+  });
+  expect(delivered, "signout-fence unlatch was not observed within 250ms").toBe(true);
 });
 
 describe("UT-CONSOLE-319-201: execution history list wiring", () => {

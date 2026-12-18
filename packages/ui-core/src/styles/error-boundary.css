@@ -1,0 +1,96 @@
+/* #271 review: the crash fallback renders *outside* the shell when it wraps
+ * it (standalone App.tsx mounts ErrorBoundary around the console), so its
+ * rules cannot live only in console/foundation.css — a host that imports the
+ * public styles entry, or follows docs/design/console and imports just
+ * `console-foundation.css`, would otherwise get the markup with no layout,
+ * colour or button sizing. That was the exact defect this file fixes.
+ *
+ * Loaded by:
+ *   - packages/ui-core/src/index.css               (public ./styles umbrella,
+ *                                                   which Storybook imports)
+ *   - packages/ui-core/src/console/foundation.css  (documented shell entry;
+ *                                                   the standalone app and the
+ *                                                   source-only fixture both
+ *                                                   reach it through this one)
+ * Keep both: dropping the umbrella import hides the fallback from Storybook
+ * and bare embedders; dropping the foundation import re-creates the bug for
+ * the entry the docs actually name.
+ *
+ * Light values are the defaults; the media block restores dark-canvas
+ * readability outside the shell, and .kn-foundation data-theme overrides
+ * below keep the shell's explicit theme winning over the OS preference.
+ *
+ * #271 a11y (F3): the surface is painted here, not inherited — outside the
+ * shell there is no .kn-foundation canvas, so the fallback used to render
+ * #E8F0F9 text on the UA's white page in OS dark. `color-scheme` is
+ * load-bearing, not cosmetic: the base `light` value would otherwise win over
+ * the dark scheme inherited from .kn-foundation[data-theme="dark"] on this
+ * very element, and only the theme overrides restore it in-shell. */
+.kn-error-boundary {
+  --knb-text: var(--kn-text, #172B3A);
+  --knb-muted: var(--kn-muted, #526575);
+  --knb-link: var(--kn-link, #06636D);
+  --knb-surface: var(--kn-surface, #FFFFFF);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  padding: 2rem 1.5rem;
+  text-align: center;
+  /* The page canvas in a full-app crash: document-base.css only zeroes the
+     margin, and this PR removed PF's base.css, so nothing else supplies a
+     document font. border-box is required because `.kn-foundation *` (the
+     usual reset) has no say outside the shell: without it the 100dvh minimum
+     would exclude the vertical padding below and add 64px of dead scroll. */
+  box-sizing: border-box;
+  min-height: 100dvh;
+  background: var(--knb-surface);
+  color: var(--knb-text);
+  color-scheme: light;
+  font-family: var(--kn-font-body, "Red Hat Text", system-ui, sans-serif);
+}
+@media (prefers-color-scheme: dark) {
+  .kn-error-boundary {
+    --knb-text: #E8F0F9;
+    --knb-muted: #A5B5CA;
+    --knb-link: #79E1DB;
+    --knb-surface: #182334;
+    color-scheme: dark;
+  }
+}
+.kn-error-boundary__icon { color: var(--knb-link); width: 2rem; height: 2rem; }
+.kn-error-boundary h2 { margin: 0; font-size: 1.15rem; color: var(--knb-text); }
+.kn-error-boundary p { margin: 0; color: var(--knb-muted); max-width: 48rem; overflow-wrap: anywhere; }
+.kn-error-boundary__retry {
+  font: inherit;
+  min-height: 44px;
+  padding: 0 1rem;
+  border-radius: 5px;
+  border: 1px solid var(--knb-link);
+  color: var(--knb-surface);
+  background: var(--knb-link);
+  cursor: pointer;
+}
+.kn-foundation[data-theme="dark"] .kn-error-boundary {
+  --knb-text: #E8F0F9;
+  --knb-muted: #A5B5CA;
+  --knb-link: #79E1DB;
+  --knb-surface: #182334;
+  color-scheme: dark;
+}
+.kn-foundation[data-theme="light"] .kn-error-boundary {
+  --knb-text: #172B3A;
+  --knb-muted: #526575;
+  --knb-link: #06636D;
+  --knb-surface: #FFFFFF;
+  color-scheme: light;
+}
+/* #271 a11y (F3): inside the shell the boundary replaces a slot, not the
+ * document — the console's own canvas and layout own the surface and height
+ * (the chat slot is `calc(100vh - 4.75rem)` and this rule is the only thing
+ * between `100dvh` above and that box). */
+.kn-foundation .kn-error-boundary {
+  min-height: 0;
+  background: transparent;
+}

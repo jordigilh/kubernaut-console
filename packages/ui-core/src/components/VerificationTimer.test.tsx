@@ -70,4 +70,25 @@ describe("VerificationTimer", () => {
     render(<VerificationTimer stabilizationWindow={120} steps={steps} />);
     expect(screen.getByText("+45s")).toBeInTheDocument();
   });
+
+  it("UT-CONSOLE-VERIFY-010: a future startedAt (backward clock skew) clamps the countdown, aria and bar", () => {
+    // #271 CodeRabbit F2: `remaining` used to overshoot the window, so the
+    // countdown announced more time than exists and the bar width went
+    // negative (browsers drop it, freezing the bar at its last width).
+    render(<VerificationTimer stabilizationWindow={120} startedAt={Date.now() + 300_000} />);
+    const bar = screen.getByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "0");
+    expect(bar.querySelector(".kn-progress__bar")).toHaveStyle({ width: "0%" });
+    expect(screen.getByText("2m 0s remaining")).toBeInTheDocument();
+    expect(screen.queryByText(/^2m [1-9]/)).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-VERIFY-011: a zero-second window reports completion, not a phantom countdown", () => {
+    // The `:100` arm of the progress expression: a zero window completes
+    // immediately. Under the old unclamped arithmetic a future startedAt made
+    // this render a positive countdown on a zero-second window.
+    render(<VerificationTimer stabilizationWindow={0} startedAt={Date.now() + 300_000} />);
+    expect(screen.getByText("completing...")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+  });
 });

@@ -85,9 +85,10 @@ describe("WorkflowCards", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
     render(<WorkflowCards options={options} />);
-    fireEvent.click(screen.getByRole("button", { name: "ID: patch-co" }));
+    fireEvent.click(screen.getByRole("button", { name: /copy full workflow ID patch-configuration-v1/i }));
     expect(writeText).toHaveBeenCalledWith("patch-configuration-v1");
-    // stopPropagation: the card's confirm flow must not have opened.
+    // The copy control is a sibling of the toggle (not inside it), so the
+    // copy click cannot open the confirm panel.
     expect(screen.queryByText(/Are you sure you want to proceed\?/)).not.toBeInTheDocument();
   });
 
@@ -139,8 +140,8 @@ describe("WorkflowCards", () => {
 
   it("UT-CONSOLE-WF-013: SI-10 — clicking ruled-out card shows confirmation with reason", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
-    const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    fireEvent.click(card);
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
+    fireEvent.click(toggle);
     expect(screen.getByText(/selfHeal:true will revert/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /proceed anyway/i })).toBeInTheDocument();
   });
@@ -149,8 +150,8 @@ describe("WorkflowCards", () => {
     vi.useFakeTimers();
     const onExecute = vi.fn();
     render(<WorkflowCards options={options} onExecute={onExecute} />);
-    const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    fireEvent.click(card);
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
+    fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: /proceed anyway/i }));
     expect(screen.getByText(/Proceeding in 10s/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /cancel/i })).toBeInTheDocument();
@@ -164,16 +165,30 @@ describe("WorkflowCards", () => {
 
   it("UT-CONSOLE-WF-015: SI-10 — clicking ruled-out card again dismisses confirmation", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
-    const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    fireEvent.click(card);
-    fireEvent.click(card);
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
     expect(screen.queryByRole("button", { name: /proceed anyway/i })).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-WF-016: ruled-out cards are clickable PF6 cards", () => {
+  it("UT-CONSOLE-WF-015b: WCAG 2.1.1 — the ruled-out toggle is a focusable button whose aria-expanded reflects the confirm state", () => {
+    // #271 review: the old PF selectable card supplied keyboard activation;
+    // the replacement must be a real control, not a clickable div. A native
+    // button carries Enter/Space activation by construction; the assertion
+    // pins focusability and the expanded state semantics.
+    render(<WorkflowCards options={options} onExecute={vi.fn()} />);
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
+    toggle.focus();
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("UT-CONSOLE-WF-016: ruled-out cards are selectable kn- cards", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
     const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    expect(card.className).toContain("pf-m-clickable");
+    expect(card.className).toContain("kn-card--selectable");
   });
 
   // --- Escape hatches (AC-6: structural LLM bypass for operator decisions) ---
@@ -273,7 +288,7 @@ describe("WorkflowCards", () => {
   it("UT-CONSOLE-WF-023: IR-5 — Dismiss button is visually emphasized when recoverySignal='problem_resolved'", () => {
     render(<WorkflowCards options={options} recoverySignal="problem_resolved" onDismiss={vi.fn()} />);
     const dismissBtn = screen.getByRole("button", { name: /no action needed/i });
-    expect(dismissBtn.className).toContain("pf-m-primary");
+    expect(dismissBtn.className).toContain("kn-btn--primary");
   });
 
   // --- Alignment verdict inline findings (SI-4: security findings display) ---
@@ -421,7 +436,7 @@ describe("WorkflowCards", () => {
   it("UT-CONSOLE-WF-037: selectBlocked cancels the ruled-out countdown and blocks the auto-fire at zero", () => {
     const onExecute = vi.fn();
     const { rerender } = render(<WorkflowCards options={options} onExecute={onExecute} />);
-    fireEvent.click(screen.getByTestId("workflow-card-patch-configuration-v1"));
+    fireEvent.click(screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }));
     fireEvent.click(screen.getByRole("button", { name: /proceed anyway/i }));
     expect(screen.getByText(/Proceeding in 10s/)).toBeInTheDocument();
 

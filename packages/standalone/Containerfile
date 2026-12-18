@@ -1,5 +1,5 @@
 # registry.access.redhat.com/ubi9/nodejs-22-minimal:1-1791924375 (linux/amd64, linux/arm64)
-FROM registry.access.redhat.com/ubi9/nodejs-22-minimal:1796214305@sha256:3f125bfff796e9d288959ad572cdb63744518f5b6b8414d2ed3e5d5c73b6c679 AS build
+FROM registry.access.redhat.com/ubi9/nodejs-22-minimal:1796907365@sha256:7c874c530796d2ddad50fb52ca9288a0f08bdfa630fe0e8e6df3f775f94cbdfd AS build
 # Root is limited to build-time dependency installation; the runtime stage is non-root.
 USER 0
 WORKDIR /build
@@ -20,7 +20,7 @@ RUN pnpm --filter @kubernaut/ui-core build \
 # registry.access.redhat.com/ubi10/nginx-126:1795479895 (linux/amd64, linux/arm64)
 # RHEL 10 package set: the image ships full `curl` (not `curl-minimal`) and
 # has no `glibc-locale-source` subpackage; `glibc-langpack-en` covers locales.
-FROM registry.access.redhat.com/ubi10/nginx-126:1796645786@sha256:475ed85c11bc6b6f6f880c71b077ca024a1703d553456b0fde595ebe9703ee12
+FROM registry.access.redhat.com/ubi10/nginx-126:1796943336@sha256:0a6486c5dcfcb2824e964c4e5115de5882b7ce90d850e1d43816af2d6f138627
 # Keep security upgrades at build time so rebuilds consume current UBI
 # advisory fixes between vendor image refreshes; the running container remains
 # USER 1001 below. Plain full upgrade, not --security: UBI repos ship no
@@ -56,6 +56,75 @@ USER 1001
 RUN sh -c 'nginx -g "daemon off;" 2>&1 & pid=$!; sleep 3; if kill -0 "$pid" 2>/dev/null; then echo "nginx: still running after 3s (OK)"; kill "$pid"; else echo "nginx: EXITED at startup"; exit 1; fi'
 USER 0
 COPY --from=build /build/packages/standalone/dist /opt/app-root/src
+# Security-control probe (#362, OWASP ASVS V3.4/V14.4). The image ships NO
+# nginx config of its own: cluster installs subPath-mount the ConfigMap
+# rendered by kubernaut-operator (kubernaut-operator#638) into this exact
+# image at /opt/app-root/etc/nginx.d/ and /opt/app-root/etc/nginx.default.d/,
+# and a baked conf would coexist with the mounted file in the same server
+# context (duplicate location blocks -> nginx [emerg] -> crash-loop).
+# Instead the build wires the operator-mirror sources — deploy/nginx-http.conf
+# at http level and deploy/nginx-server.conf inside the base image's default
+# server block, the same two include points the operator mounts into —
+# asserts the security headers, and then removes the injected files so the
+# shipped image stays stock.
+COPY deploy/nginx-http.conf /opt/app-root/etc/nginx.d/console-probe-http.conf
+COPY deploy/nginx-server.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
+# nginx resolves static proxy_pass hosts at config load and refuses to
+# start when the host cannot be resolved — and BuildKit mounts /etc/hosts
+# read-only in RUN steps, so the upstream cannot be stubbed there (that
+# variant works under podman but fails under docker/BuildKit). Rewrite only
+# the proxy_pass target to a loopback literal; nothing is listening there,
+# which is fine — the probe never requests the proxied paths. The locations
+# under test (/, hashed assets, /healthz) are byte-untouched. The CI
+# nginx-config job validates the same file with the real upstream name via
+# docker's --add-host, which RUN steps cannot use.
+RUN sed -i 's/apifrontend\.kubernaut-system\.svc:8443/127.0.0.1:8443/g' /opt/app-root/etc/nginx.default.d/console-probe-server.conf \
+    && chmod 0644 /opt/app-root/etc/nginx.d/console-probe-http.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
+
+# Serve the real built dist exactly as the runtime does (USER 1001, daemon
+# off) and assert that the SPA shell, a hashed asset and /healthz all carry
+# the full six-header security set, and that the asset carries exactly one
+# Cache-Control. This fails the build if a location's own add_header ever
+# cancels the inherited server-level security headers again (#362).
+# The probe listens on a random high port via a throwaway copy of the base
+# image's main config: multi-architecture buildx builds execute the RUN
+# steps of all platforms in one network namespace, so a fixed port would
+# collide across the platform builds (EADDRINUSE) — the stock server block
+# cannot be re-listened via -g, and the shipped /etc/nginx/nginx.conf stays
+# untouched.
+USER 1001
+RUN sh -c 'port=$((RANDOM % 2000 + 20000)); \
+    sed "s/8080/${port}/g" /etc/nginx/nginx.conf > /tmp/probe-nginx.conf; \
+    nginx -c /tmp/probe-nginx.conf -g "daemon off;" 2>&1 & pid=$!; \
+    fail=0; \
+    asset_file="$(ls /opt/app-root/src/assets/*.css 2>/dev/null | head -n1)"; \
+    if [ -z "$asset_file" ]; then echo "probe: no hashed css asset found in dist/assets"; fail=1; \
+    else \
+      asset_uri="/assets/$(basename "$asset_file")"; \
+      for uri in / "$asset_uri" /healthz; do \
+        headers="$(curl -fsS --retry 5 --retry-connrefused -o /dev/null -D - "http://127.0.0.1:${port}${uri}")" || { echo "probe: GET $uri failed"; fail=1; continue; }; \
+        for h in "^content-security-policy:" "^x-content-type-options: nosniff" "^x-frame-options: deny" "^referrer-policy: strict-origin-when-cross-origin" "^permissions-policy: camera=\(\), microphone=\(\), geolocation=\(\)" "^strict-transport-security: max-age=31536000; includesubdomains"; do \
+          printf "%s\n" "$headers" | grep -qiE "$h" || { echo "probe: $uri missing $h"; fail=1; }; \
+        done; \
+      done; \
+      asset_headers="$(curl -fsS -o /dev/null -D - "http://127.0.0.1:${port}${asset_uri}")" || { echo "probe: asset re-request failed"; fail=1; }; \
+      echo "$asset_headers" | grep -qi "^cache-control: public, max-age=31536000, immutable" || { echo "probe: asset missing Cache-Control: public, max-age=31536000, immutable"; fail=1; }; \
+      asset_cc_count="$(printf "%s\n" "$asset_headers" | grep -ci "^cache-control:")"; \
+      [ "$asset_cc_count" -eq 1 ] || { echo "probe: asset carries ${asset_cc_count} Cache-Control headers (expected exactly 1 — check for a reintroduced expires directive)"; fail=1; }; \
+      index_headers="$(curl -fsS -o /dev/null -D - "http://127.0.0.1:${port}/")" || { echo "probe: index re-request failed"; fail=1; }; \
+      echo "$index_headers" | grep -qi "^cache-control: no-cache" || { echo "probe: index missing Cache-Control: no-cache"; fail=1; }; \
+    fi; \
+    if ! kill -0 "$pid" 2>/dev/null; then echo "probe: nginx EXITED during probe"; fail=1; fi; \
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -f /tmp/probe-nginx.conf; \
+    [ "$fail" -eq 0 ] && echo "probe: security headers verified on / , asset and /healthz" || exit 1'
+# Strip the probe config so the shipped image filesystem is stock: cluster
+# installs mount the operator-rendered ConfigMap, and the leftover files
+# would collide with it (duplicate locations). (The probe confs stay present
+# in the intermediate build layers — they are public repo files, so there is
+# nothing to scrub; only the final filesystem matters to the operator mount
+# and the runtime user.)
+USER 0
+RUN rm -f /opt/app-root/etc/nginx.d/console-probe-http.conf /opt/app-root/etc/nginx.default.d/console-probe-server.conf
 
 USER 1001
 EXPOSE 8080

@@ -150,9 +150,15 @@ release's attestation/provenance manifest.
 
 ## Nginx Hardening
 
-The production nginx configuration (`deploy/nginx.conf`) includes:
+The nginx configuration copies — `deploy/nginx.conf` (standalone) and the
+`deploy/nginx-http.conf` + `deploy/nginx-server.conf` pair mirrored into the
+operator-rendered ConfigMap for cluster installs — include:
 
 - Content-Security-Policy with restrictive directives
+- Location-level re-declaration of the full security-header set: nginx
+  cancels inherited `add_header` in any block that declares its own
+  `add_header`, so the asset cache, SPA fallback and `/healthz` locations
+  each repeat the server-level set (CSP, nosniff included) (#362)
 - Rate limiting zones (configurable burst)
 - Proxy buffering disabled for SSE streams
 - Long-lived connection timeouts for streaming (3600s)

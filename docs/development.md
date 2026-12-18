@@ -231,7 +231,7 @@ pnpm --filter @kubernaut/ui-core exec vitest run --coverage
 
 ### CSS
 
-- PatternFly 6 components for `ui-core` (the shared library)
+- Custom `kn-` primitives with paired light/dark tokens for `ui-core` (the shared library); PatternFly was removed in #271
 - Tailwind CSS v4 in `standalone` package only (CSS-native config, no `tailwind.config.js`)
 - Custom design tokens in `packages/ui-core/src/styles/kubernaut-chat.css`
 - Component-scoped styling via className props
@@ -261,7 +261,14 @@ docker build -f packages/standalone/Containerfile -t kubernaut-console:dev .
 
 Multi-stage build:
 1. `ubi9/nodejs-22-minimal:1` — `pnpm install --frozen-lockfile && pnpm build`
-2. `ubi10/nginx-126` — serves `dist/` with `deploy/nginx.conf`
+2. `ubi10/nginx-126` — serves `dist/` with the stock base-image server
+   block. The image ships no nginx config of its own: cluster installs
+   subPath-mount the ConfigMap rendered by kubernaut-operator from
+   `deploy/nginx-http.conf` + `deploy/nginx-server.conf`
+   (`deploy/nginx.conf` is the standalone full-server copy). The
+   Containerfile's build-time probe wires those same files, asserts the
+   security headers on `/`, a hashed asset and `/healthz`, then removes
+   them again
 
 ### CI Pipeline
 

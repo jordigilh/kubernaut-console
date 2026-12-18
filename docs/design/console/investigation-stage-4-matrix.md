@@ -299,6 +299,8 @@ transcript, draft, storage, network, operational action, or live chat owner.
 Displayed workspace eligibility is a synthetic fixture assertion only. The
 presenter does not implement the accepted live workspace layout or chat parity.
 Use `@kubernaut/ui-core/styles/console-foundation.css` for the fixture shell.
+That entry re-exports the crash fallback; a custom entry also needs
+`@kubernaut/ui-core/styles/error-boundary.css`.
 Fixture tests cover the local ID/scope/read-state/relationship presentation
 boundaries only, not authorization or the G1–G5/INV/OWN/SAFE exit gates.
 

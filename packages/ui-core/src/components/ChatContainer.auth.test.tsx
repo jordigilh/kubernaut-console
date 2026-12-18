@@ -81,7 +81,7 @@ describe("Chat presentation authentication control", () => {
     );
 
     const profile = screen.getByRole("link", {
-      name: "Sign out as sre-user (sre-user@kubernaut.ai)",
+      name: /sign out as sre-user \(sre-user@kubernaut\.ai\)/i,
     });
     expect(profile).toHaveAttribute("title", "sre-user (sre-user@kubernaut.ai)");
     expect(profile).toHaveAttribute("href", "/oauth2/sign_out");

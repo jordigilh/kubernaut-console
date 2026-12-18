@@ -154,7 +154,7 @@
       "prototypeRouteTemplate": "#investigation/{rrId}",
       "routeKind": "offline hash study, not mandated production URL/API",
       "headingHint": "Interactive workspace",
-      "purpose": "Preserve current chat capabilities in accepted presentation; source parity gates open",
+      "purpose": "Preserve current chat capabilities in accepted presentation; source parity gates closed (#271: the workspace conversation mounts the same shared ChatPresenter as /chat — one conversation, one presenter; the PatternFly stack was removed after the parity ruling)",
       "sourceBoundary": "A2A/MCP/SSE owner/typed public projection",
       "actions": "explicit supported chat/workflow actions after guards; no RAR in conversation",
       "normativeSpec": "screen-contracts.md",

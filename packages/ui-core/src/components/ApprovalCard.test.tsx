@@ -230,7 +230,7 @@ describe("AC-6: ApprovalCard component", () => {
     // the level qualifies workflow selection, never RCA confidence
     const levelLabel = screen.getByTitle("Qualifies workflow-selection confidence");
     expect(levelLabel).toHaveTextContent("High");
-    expect(levelLabel.className).toContain("pf-m-green");
+    expect(levelLabel.className).toContain("kn-badge--green");
     // legacy unlabeled confidence labels are replaced, not supplemented
     expect(screen.queryByText("72%")).not.toBeInTheDocument();
     expect(screen.queryByText("Medium")).not.toBeInTheDocument();
@@ -286,8 +286,8 @@ describe("AC-6: ApprovalCard component", () => {
 
     const levelLabel = screen.getByTitle("Qualifies workflow-selection confidence");
     expect(levelLabel).toHaveTextContent("Unrecognized");
-    // unmapped level renders without a borrowed severity color class (grey is PatternFly's default)
-    for (const severity of ["pf-m-green", "pf-m-red", "pf-m-orange", "pf-m-yellow"]) {
+    // unmapped level renders without a borrowed severity color class (grey is the neutral default)
+    for (const severity of ["kn-badge--green", "kn-badge--red", "kn-badge--orange", "kn-badge--yellow"]) {
       expect(levelLabel.className).not.toContain(severity);
     }
   });

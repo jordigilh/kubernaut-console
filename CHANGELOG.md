@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **PatternFly chat stack (#271, after the production-parity gate closed):**
+  the last PatternFly surface in the app is gone. Stage 1 ruled the parity
+  gate closed on #271: the `investigations.workspace` conversation and the
+  `/chat` slot mount the **same** shared `ChatPresenter` over the same
+  single conversation (#238/#292, #308), so every displayed interaction has
+  an accepted replacement by identity; `screen-inventory.json` now records
+  the closed gate. Removed: `@patternfly/chatbot` (production usage was
+  already zero — only the pf6 spike tests imported it, and those are
+  deleted), `@patternfly/react-core`, `@patternfly/react-icons`,
+  `@patternfly/react-styles` from `packages/ui-core` and the root, the
+  app-wide `base.css` imports (`packages/ui-core/src/index.css`,
+  `packages/standalone/src/index.css`), the vendored PF dark-theme token
+  block in `kubernaut-chat.css`, and the `@patternfly` vite extern. The
+  in-chat cards (`RCACard`, `WorkflowCards`, `VerificationTimer`,
+  `ApprovalCard`) and `ErrorBoundary` now render `kn-` primitives themed
+  through the paired `--kn-chat-*`/foundation tokens in both shell themes
+  (the crash fallback's rules live in `styles/error-boundary.css`, which the
+  public styles entry, the documented shell entry and the standalone app all
+  load) —
+  DOM semantics, ARIA, data-testids, countdown/latch/guard logic and all
+  `UT-CONSOLE-*` contracts unchanged; the bare-control audit the issue
+  asked for is covered by the existing `theme-contrast.css.test.ts` pins
+  plus the `E2E-CONSOLE-175` qualification matrix (keyboard/zoom/VKB/axe
+  contrast in both themes), rerun against the replacement chat. No PF
+  default is one regression away from reappearing: a control without an
+  explicit rule now falls back to the UA palette inside `color-scheme`
+  scopes, and every operator-read control carries a token rule.
+
 ### Changed
 - **outcomes.verification route-key redesign (#322):** the verification/outcome
   console surface is re-keyed from the assessment id
@@ -196,6 +225,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Approval decisions forward the server-issued reviewed-content `review_token` verbatim; a missing binding is never sent and a stale/missing-token denial now surfaces as a required re-read instead of an unresolved decision (kubernaut#2760, #2783)
+- Crash fallback styles moved to `styles/error-boundary.css` so the public `@kubernaut/ui-core/styles` entry and the documented `console-foundation.css` entry both reach them (#271 review)
+- Crash fallback paints its themed surface, restores the app font and stays in flow inside the shell instead of a `100dvh` overflow (#271 review)
+- Verification countdown, `aria-valuenow` and progress width clamp to their declared range under backward clock skew (#271 review)
+- Approval and escalation reason fields and the composer carry a 3:1 input border in both themes (`--kn-chat-input-border`) instead of the 1.19:1/1.75:1 frame border (#271 review)
+- Long unbreakable workflow names wrap inside the card title instead of overflowing (#271 review)
+- Chat surfaces declare the `border-box` model the stylesheet assumes, so Storybook and bare embedders match production geometry — the reason fields and the composer wrapper now size like production (the text field 36px tall instead of 50px, the composer 54px instead of 66px); `<button>` elements were already border-box through the UA sheet (#271 review)
 - Investigation timer not clearing on new session start
 - Phase indicator regression from stale status stream data
 - Status stream reconnection flashing before initial connection

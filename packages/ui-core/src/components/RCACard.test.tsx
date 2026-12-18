@@ -69,10 +69,11 @@ describe("RCACard", () => {
     expect(section.style.overflowY).toBe("auto");
   });
 
-  it("UT-CONSOLE-RCA-008: renders as PF6 Card with severity label (critical=red)", () => {
+  it("UT-CONSOLE-RCA-008: renders the card root with the severity data attribute (critical=red)", () => {
     render(<RCACard rca={rca} />);
     const card = screen.getByTestId("severity-accent");
-    expect(card.className).toContain("pf-v6-c-card");
+    expect(card.className).toContain("kn-card");
+    expect(card).toHaveAttribute("data-severity", "red");
   });
 
   it("UT-CONSOLE-RCA-009: renders orange label for high severity", () => {
