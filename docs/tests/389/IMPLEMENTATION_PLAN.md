@@ -111,7 +111,11 @@
 ## 3. Design decisions
 
 > Round-1 adversarial review (2026-12-19): findings 1-12 addressed inline
-> below; receipts in the §9 execution record.
+> below. Round-2 review: 1 BLOCKER + 2 MAJOR + 5 MINOR/NIT addressed
+> (existing-session consumption guard, stale contradictory §3.3 paragraph
+> deleted, workspace-read-authoritative gating, phase trim, distinct
+> history-composer label, race pin, three-way honest lookup notes,
+> seat-replacement statement); receipts in the §9 execution record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -169,38 +173,53 @@ backend-sourced history is strand 2).
 ### 3.3 PR B — per-case "chat" action on the investigations list
 
 Each row gains a "Chat" action (same `validCaseReference` gate as
-`CaseOpenButton`). The click handler navigates to `workspaceRoute(caseId)`
-AND — only when the row's server-recorded phase is NOT terminal (3.4a) and
-the binding qualifies (`bindingQualifiesRoute(conversation?.resolveBinding
-(caseId), caseId)`, evaluated at the list — fail closed: unqualified navigates
-without an open) — records a pending-open intent on the route bridge.
-The intent is a SINGLE slot (`{rrId}`; a later request replaces it) with two
-clearers: consumption, and the sign-out fence (the bridge hook subscribes
-`signout-started` and drops it — the provider remount alone cannot, because
-the bridge state lives in KubernautChat ABOVE the keyed provider).
+`CaseOpenButton`). The click navigates to `workspaceRoute(caseId)` and —
+only when the row's phase is non-terminal AND the binding qualifies at the
+list (`bindingQualifiesRoute`, fail closed: unqualified navigates without a
+request) — records a pending-open intent on the route bridge. The list-time
+gates are a UX filter only; the AUTHORITATIVE gates run at the workspace
+(round-2 finding 3 — the list snapshot can be stale). The intent is a
+SINGLE-slot state machine on the bridge: `requested` → (`armed` | `dropped`)
+→ consumed; a later request replaces it; sign-out drops it (the bridge hook
+subscribes `signout-started` — the intent must NOT survive the fence; the
+bridge state lives in KubernautChat ABOVE the keyed provider, so the
+provider remount alone cannot clear it).
 
-**Consumption is PROVIDER-side (round-1 finding 2):** a consumer-side mount
-effect in the workspace area runs BEFORE the provider's
+**Authoritative gating at the workspace (round-2 finding 3):**
+`WorkspaceConversationArea`'s effect settles the intent once its workspace
+read settles: terminal phase (`isTerminalRemediationPhase`, 3.4a) or a
+denied/unavailable read ⇒ `drop` (fail closed — terminality unknown means no
+auto-open; the honest note is already visible); non-terminal and
+`bindingQualifiesRoute` (re-checked FRESH here) ⇒ `arm`. Arming has no
+route-timing hazard — it does not call `openSession`.
+
+**Consumption is PROVIDER-side (round-1 finding 2):** a consumer-side
+effect calling `openSession` would run BEFORE the provider's
 `rawMountedRouteRef` sync effect (`InvestigationChatHost.tsx:265`) in the
-same commit — descendant effects precede ancestor effects — so `openSession`
-would capture the OLD route (the list ⇒ `null` ⇒ list-open/window semantics).
-Instead the bridge hook's pending state is passed INTO
-`InvestigationChatHostProvider` as a prop, and a provider-side effect
-(declared after the :265 ref-sync effect, so the ref is fresh in the same
-commit) consumes the intent when `rawMountedRouteRef.current === rrId` and
-calls `openSession(`Investigate case ${rrId}`)` — the existing
-committed-open machinery then attaches at the panel seat. The terminal and
-binding gates already ran at the click (the list row's phase and the
-binding are known there); the provider does not re-derive them.
+same commit — descendant effects precede ancestor effects — capturing the
+OLD route (the list ⇒ `null` ⇒ list-open/window semantics). Instead the
+bridge's intent state is passed into `InvestigationChatHostProvider` as a
+prop, and a provider-side effect (declared after the :265 ref-sync effect,
+so the ref is fresh) consumes an ARMED intent when
+`rawMountedRouteRef.current === rrId` AND **no descriptor's handle has
+resolved `rrId === intent.rrId`** (round-2 BLOCKER finding 1: a case whose
+investigation already runs must NOT double-open — the by-rrId resolution
+presents the existing session at the seat; the supersede-close only
+closes provably-empty predecessors). Then
+`openSession(`Investigate case ${rrId}`)`; the committed-open machinery
+attaches at the panel seat. Consumption transitions the slot to `consumed`
+exactly once (state-machine transitions are idempotent under StrictMode).
 
 **Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
 NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
-auto-open proceeds and the backend answers honestly. Pinned.
+workspace read settling non-terminal arms the open; the backend answers
+honestly. Pinned.
 
 **Accepted residual:** a LIST-opened session that later resolves the same
 rrId does not clear a prior explicit selection for that route (no
 committed-open attach at the route; the PR#376 receipt covers workspace
 opens only). Consistent with cell 056's carve-out; documented, not fixed.
+
 
 
 Each row gains a "Chat" action (same `validCaseReference` gate as
@@ -218,18 +237,21 @@ direct (non-intent) arrivals.
 
 ### 3.4 PR B — read-only terminal chat history view
 
-**(a) Server-phase vocabulary (round-1 BLOCKER):** `isTerminalPhase`
-(chat-surface-state.ts:48) matches the lowercase chat-session vocabulary
-(`complete`/`completed`/`failed`/`timed_out`/`cancelled`/`canceled`); the
-investigations read passes the SERVER enum through raw
-(`investigations-read.ts:58` PHASES: `Pending…Completed, Failed, TimedOut,
-Skipped, Cancelled` — `"TimedOut"` lowercased is `timedout`, not
-`timed_out`; `Skipped` matches nothing). A new
-`isTerminalRemediationPhase(phase)` helper (investigations-read.ts, next to
-the vocabulary it interprets) maps the SERVER vocabulary explicitly:
-`Completed`, `Failed`, `TimedOut`, `Skipped`, `Cancelled` ⇒ terminal;
-everything else including absent ⇒ non-terminal. Cells pin `TimedOut`,
-`Skipped`, `Cancelled`, and absent.
+**(`a`) Server-phase vocabulary (round-1 BLOCKER; round-2 finding 4):**
+`isTerminalPhase` (chat-surface-state.ts:48) matches the lowercase
+chat-session vocabulary (`complete`/`completed`/`failed`/`timed_out`/
+`cancelled`/`canceled`); the investigations read passes the SERVER enum
+through raw (list/case rows via `investigations-read.ts:58` PHASES:
+`Pending, Processing, Analyzing, AwaitingApproval, Executing, Verifying,
+Blocked, Cancelling, Completed, Failed, TimedOut, Skipped, Cancelled` —
+`"TimedOut"` lowercased is `timedout`, not `timed_out`), and the WORKSPACE
+path (`:660`, `asOptionalString`) is unvalidated free text (no trim, no
+enum gate). A new `isTerminalRemediationPhase(phase)` helper
+(investigations-read.ts, next to the vocabulary it interprets) TRIMS its
+input and maps the server vocabulary explicitly: `Completed`, `Failed`,
+`TimedOut`, `Skipped`, `Cancelled` ⇒ terminal; everything else including
+absent ⇒ non-terminal (`Cancelling` stays non-terminal). Cells pin
+`TimedOut`, `Skipped`, `Cancelled`, absent, and a padded `" Completed "`.
 
 **(b) Live-at-route signal (round-1 finding 6):** the gate is
 `seatPresented?.rrId === caseId` where `seatPresented` is the session found
@@ -263,18 +285,29 @@ a mixed-lineage cell.
 
 **(e) Composition:** in `WorkspaceConversationArea`, when `canOpenPanel` AND
 `isTerminalRemediationPhase(workspace.phase)` AND NOT live-at-route (b):
-render `TerminalChatHistoryView` — an async lookup (3.2) through the
-qualified binding's scope presenting the saved transcript as a static
-document region (`role="region"`, `aria-label` — NOT a second `role="log"`;
-rule 7's single-log contract stays with the live presenter), a DISABLED
-composer (`<textarea disabled aria-label="Type your message">` — the focus
-machinery already skips disabled composers, InvestigationChatHost.tsx:312),
-and an honest "remediation closed — history is read-only" notice; when no
-drawer matches, the honest "no recorded history in this browser session"
-note. Never a session: no owner mounts, no MCP session, no sends —
-follow-ups remain AF-managed behind kubernaut#2884. A disabled history
-composer never coexists with a live presenter (mutual-exclusivity cell;
-existing `textarea[aria-label]` count assertions rely on it).
+the history view REPLACES the panel-seat branch entirely — no
+`ChatSurfacePanelSeat`, no "Open investigation in panel" button (opening a
+new investigation against a dead case is not an offered action; follow-ups
+are AF-managed behind kubernaut#2884). It renders `TerminalChatHistoryView`
+— an async lookup (3.2) through the qualified binding's scope presenting
+the saved transcript as a static document region (`role="region"`,
+`aria-label` — NOT a second `role="log"`; rule 7's single-log contract
+stays with the live presenter), a DISABLED composer with a DISTINCT label
+(`aria-label="Conversation history — read-only"`; round-2 finding 5 — the
+live composer owns "Type your message", and the popover-over-terminal
+shape must not put two identically-labeled textareas on one page; the
+focus machinery already skips disabled composers, InvestigationChatHost.tsx:312),
+and an honest "remediation closed — history is read-only" notice. Lookup
+outcomes are THREE-WAY honest (round-2 finding 7): a matching drawer ⇒
+transcript; no match ⇒ "no recorded history in this browser session"; a
+denied/unavailable storage read ⇒ the degraded-storage notice (never the
+no-history note). **The live seat wins races (round-2 finding 6):** the
+gate re-evaluates per render; the async lookup applies its result only
+when the gate still holds at resolution time (a session attaching at the
+route mid-lookup flips the branch back to the panel seat and the history
+view never paints) — pinned by a cell. Never a session: no owner mounts,
+no MCP session, no sends. The non-destructive reader (c) is a standalone
+export with NO `degrade()` side effects on any live store.
 
 ### 3.5 PR C — runbook requalification
 
@@ -332,20 +365,27 @@ descriptive placeholders.
   open record survives the open's commit).
 - **`investigations-read.test.ts` / `investigations-page.test.tsx`**:
   `isTerminalRemediationPhase` vocabulary cells (`Completed`, `Failed`,
-  `TimedOut`, `Skipped`, `Cancelled`, absent, chat-vocabulary strings never
-  leaking in); list Chat action navigates + requests the open only for
-  non-terminal qualified rows; terminal + saved drawer → read-only
-  transcript + disabled composer + the "conversation that referenced this
+  `TimedOut`, `Skipped`, `Cancelled`, `Cancelling`, absent, padded
+  `" Completed "`, chat-vocabulary strings never leaking in); list Chat
+  action navigates + requests the open only for non-terminal qualified
+  rows; a STALE non-terminal row over a terminal workspace read drops the
+  intent (no auto-open); Chat on an already-running case (handle resolved
+  to the rrId) presents the EXISTING session, never a double-open;
+  terminal + saved drawer → read-only transcript + disabled
+  distinctly-labeled composer + the "conversation that referenced this
   case" label (mixed-lineage cell); terminal + no drawer → honest note;
+  terminal + denied storage → degraded notice, never the no-history note;
   terminal + live presenting session → panel seat + ENABLED composer
   (rule 11 pinned); popover presenting ANOTHER case over a terminal
-  workspace → history view still renders, one `role="log"` max;
-  disabled history composer never coexists with a live presenter;
-  unqualified binding → honest note. (AC-6, ASVS V4, CC6.1, AU-2/AU-3,
-  WCAG 4.1.2/1.3.1 for the a11y-shaped cells.)
-- **Route-bridge cells**: pending-open intent consumed exactly once,
+  workspace → history view still renders, one `role="log"` max, exactly
+  one "Type your message" textarea; lookup-vs-attach race → live seat
+  wins; unqualified binding → honest note. (AC-6, ASVS V4, CC6.1,
+  AU-2/AU-3, WCAG 4.1.2/1.3.1 for the a11y-shaped cells.)
+- **Route-bridge cells**: pending-open intent requested→armed/dropped→
+  consumed transitions run exactly once (StrictMode-safe); consumption
   provider-side after the route commits (rawAtOpen === rrId); dropped for
-  terminal rows; cleared on sign-out; a later request replaces it.
+  terminal/denied workspace reads; cleared on sign-out; a later request
+  replaces it.
 
 ## 6. Run sequence
 
@@ -363,20 +403,21 @@ descriptive placeholders.
 ## 7. Open owner decisions
 
 1. Ratification of this plan (issue #389).
-2. The read-only view's disabled-composer presentation (spec-literal disabled
-   textarea + notice vs notice alone) — spec-literal chosen; flag for review.
+2. The read-only view's disabled-composer presentation: a DISABLED textarea
+   with the DISTINCT label `aria-label="Conversation history — read-only"`
+   plus the visible notice (round-2 finding 5 — never colliding with the
+   live composer's "Type your message" label). Flag for review.
 3. PR C's terminal-history journey documents PR B's UI; if PR B is still
    unmerged when PR C is reviewed, the journey is marked
    "requires the #389 read-only history view".
 
 ## 8. Confidence score
 
-**0.91** after the round-1 adversarial loop (was 0.88): the loop's BLOCKER
-(server-phase vocabulary mismatch), the consumption-ordering MAJOR, and the
-destructive-read MAJOR are now designed out with named mechanisms
-(`isTerminalRemediationPhase`, provider-side consumption, non-destructive
-reader), and the remaining risks are sized execution risks: the
-`load()`-refactor's regression surface in `chat-history-store.ts` (the
-existing 93.72% statement coverage is the backstop) and the bridge plumbing
-through KubernautChat's keyed provider remount. Each has a pinned cell
-before integration.
+**0.92** after the round-2 adversarial loop: every mechanism the two rounds
+challenged (phase vocabulary + trim, provider-side consumption with the
+existing-session guard and workspace-authoritative gating, non-destructive
+reader, timestamped clear, race resolution, honest three-way lookup notes)
+is now named and cell-pinned. Residual execution risk concentrates in the
+bridge state machine's plumbing through KubernautChat's keyed provider
+remount and the breadth of the investigations-page cells — both sized, both
+gated by the test plan before integration.
