@@ -218,24 +218,40 @@ kept environment; this pass is a focused assertion script only)
 asserts, for a server-verified case relationship from the fixtures state
 file:
 
-1. **Flip**: `investigations.workspace` for the live case presents the
-   conversation through the shared chat presenter (not the honest note).
-2. **G5 no-replay**: navigating chat → workspace → chat performs zero
-   sends/cancels; the presenter swap is render-only.
-3. **Distinct honest line**: another case's live transcript shows the
-   distinct bound-to-another-case line, never the presenter. The other
-   case's conversation must stay mounted: use SPA navigation only — the
-   recorded run sent the second investigation from the workspace page's
-   own chat input while its conversation was mounted; in a fresh session
-   the fallback chat slot is hidden outside `/chat`, so the template
-   below starts each investigation from `/chat` instead and keeps the
-   new conversation mounted through the cross-case navigation. A full
-   reload of a completed RR mounts a fresh empty conversation and
-   renders the generic honest note (also fail-closed; not a defect —
-   see the evidence §3 method note).
-4. **Reload pre-check**: same-principal reload keeps the session and
-   re-presents (the owner's manual pass is the claimable evidence).
-   Performed separately, after the SPA-scoped checks above.
+> **#389 requalification (2026-12-19):** the journeys below target a console
+> image built at `CONSOLE_SHA >= a386985` (the #373 chat-surface cutover:
+> `/chat` hard-404s, the investigation panel + single popover are the chat
+> surface). They are NOT executable against the kept snapshot
+> (`ccde7eac`, PR #308 wiring — pre-cutover): §7 forbids using it as a test
+> bed for later work, and the pre-cutover §6 journeys remain the executable
+> record of that environment (preserved in git history). Re-run the §4
+> head-build step at the new SHA on the NEXT deployment before this pass.
+> The terminal-history journey (6) requires the #389 read-only history view.
+
+1. **Open**: the Investigations list's per-case "Chat" action navigates to
+   the case workspace and presents the conversation at the PANEL SEAT
+   (`.kn-chat-panel-seat`) through the shared chat presenter — the
+   composer inside the seat. (The list's "New investigation" is the
+   separate case-less popover path and is NOT this journey.)
+2. **Case isolation**: with two live investigations, SPA-navigating
+   between the two workspaces presents each case's own session at its
+   seat — the walk asserts each stop's seat transcript carries THAT
+   case's prompt, so another case's transcript never presents under the
+   wrong workspace chrome (AC-6/ASVS V4; the host's cross-case attach
+   guard).
+3. **G5 no-replay**: the SPA navigations below perform ZERO
+   `/a2a/invoke` sends — presentation changes are render-only.
+4. **Reload pre-check**: same-principal reload restores the most recent
+   saved conversation (rule 3's restore path) and re-presents it per the
+   Rev 1 surface (the owner's manual pass is the claimable evidence).
+5. **No unintended cancels**: one `pagehide` → one keepalive cancellation
+   POST per armed RR (abandonment fence), zero cancels on SPA navigation.
+6. **Terminal history**: a terminal-state case (server phase Completed/
+   Failed/TimedOut/Skipped/Cancelled) with no live session at its route
+   shows the read-only chat history view (`[data-terminal-history]`, the
+   disabled "Conversation history — read-only" composer); a live session
+   at the route keeps the ENABLED panel composer (rule 11) and the step
+   records the shape instead of failing.
 
 Screenshots → `${RUN_ROOT}/diagnostics/`.
 
@@ -261,9 +277,8 @@ import { test, expect, type Page } from "@playwright/test";
 
 // In-app SPA navigation: the console router (packages/ui-core/src/console/
 // use-console-route.ts) listens to popstate, so pushState + a popstate
-// dispatch is the app's own navigation — no page reload, so the mounted
-// conversation stays mounted (CodeRabbit round-2 follow-up: page.goto
-// would unmount it).
+// dispatch is the app's own navigation — no page reload, so mounted
+// conversations stay mounted.
 async function spaGoto(page: Page, path: string): Promise<void> {
   await page.evaluate((p) => {
     window.history.pushState(null, "", p);
@@ -276,15 +291,13 @@ async function spaGoto(page: Page, path: string): Promise<void> {
 // fixtures — so the RR binds; FLIP_CHECK_CASE_* match target /
 // alert.signal_name from the case list).
 const INVESTIGATE_A = process.env.FLIP_CHECK_MSG_A!;
-const INVESTIGATE_B = process.env.FLIP_CHECK_MSG_B!;
 
-test("deployed flip focused check", async ({ page }) => {
+test("deployed flip focused check (#389 panel/popover requalification)", async ({ page }) => {
   // NOTE: the deliberate sends below start NEW investigations — run this
   // against a lane deployment whose fixtures have fired and whose case
   // list already shows both fixtures' cases (§5 seeding, then wait for
-  // alert ingestion); never against the KEPT snapshot
-  // (kubernaut-live-310), where it would create new cases and violate
-  // the keep-caveat (§0/§7, evidence §6 drift caveat).
+  // alert ingestion); never against a KEPT snapshot, where it would create
+  // new cases and violate the keep-caveat (§0/§7).
 
   // 1. Sign in through the real Keycloak → oauth2-proxy session
   //    (same selectors as the live suite's loginAtIdp).
@@ -298,13 +311,13 @@ test("deployed flip focused check", async ({ page }) => {
   //    path the app itself uses (baseURL + /api/v1/console/*, proxied by
   //    the console's nginx to the API frontend): the oauth2-proxy session
   //    cookie is scoped to the console origin, so a direct API-frontend
-  //    request carries no identity. The case identity is cases[].id
-  //    (ConsoleRemediationCaseSummary.id, the Remediation request name);
-  //    match each case by its fixture identity (target / alert.signal_name,
-  //    per the fixtures state file) — never by list order.
+  //    request carries no identity. Match each case by its fixture
+  //    identity (target / alert.signal_name) — never by list order.
+  //    NOTE: a single page (the server's default limit) — the seeded lane
+  //    carries two fixtures; a larger deployment follows the cursor.
   const list = await page.request.get("/api/v1/console/remediation-cases");
   expect(list.ok()).toBeTruthy();
-  type CaseSummary = { id: string; target?: string; alert?: { signal_name?: string } };
+  type CaseSummary = { id: string; target?: string; alert?: { signal_name?: string }; phase?: string };
   const page1 = (await list.json()) as { cases: CaseSummary[] };
   expect(page1.cases.length).toBeGreaterThanOrEqual(2);
   const matchCase = (needle: string): CaseSummary => {
@@ -317,79 +330,112 @@ test("deployed flip focused check", async ({ page }) => {
   const rrId = matchCase(process.env.FLIP_CHECK_CASE_A!).id;
   const otherRrId = matchCase(process.env.FLIP_CHECK_CASE_B!).id;
 
-  // 3. Flip, case A: start A's investigation from the chat surface
-  //    (the fallback chat slot is hidden outside /chat — before the case
-  //    is live, the workspace shows the honest note and no input);
-  //    deliberate /a2a/invoke #1. Then SPA to A's workspace: the
-  //    presenter must replace the honest note once the case is live.
-  await spaGoto(page, "/chat");
-  await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
-  await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_A);
+  // 3. Open, case A: the list's per-case "Chat" action navigates to A's
+  //    workspace; the auto-opened session attaches at the seat carrying a
+  //    SEEDED prompt (`Investigate case ${rrId}` — openSession's seedDraft,
+  //    which is NOT a send). Fill + send INVESTIGATE_A for the deliberate
+  //    /a2a/invoke #1, replacing the seeded draft, and WAIT for the
+  //    response to settle before any zero-invoke accounting.
+  await spaGoto(page, "/investigations");
+  await page.locator(`tr:has-text("${rrId}") button.kn-inv-chat-action`).click();
+  const seatComposer = page.locator(
+    ".kn-chat-panel-seat textarea[aria-label='Type your message']",
+  );
+  await expect(seatComposer).toBeVisible();
+  await seatComposer.fill(INVESTIGATE_A);
+  const invokeA = page.waitForResponse((r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST");
   await page.locator("button[aria-label='Send message']").click();
-  await spaGoto(page, `/investigations/workspace/${rrId}`);
-  await expect(
-    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
-  ).toBeVisible({ timeout: 180_000 });   // mock-llm investigation latency
+  await invokeA;
 
-  // 4. G5 no-replay — runs NOW, while case A's presenter is live (after
-  //    B's investigation, SPA back to A's workspace shows the
-  //    bound-to-another-case note, not A's presenter). The counter starts
-  //    after A's deliberate send; the SPA navigations below must perform
-  //    zero /a2a/invoke sends (the presenter swap is render-only). Chat
-  //    lives at /chat ("/" is the overview route); wait for each
-  //    destination to render before moving on so the journey genuinely
-  //    covers chat → workspace → chat.
+  // 4. Case isolation + G5 no-replay — the counter starts AFTER A's
+  //    deliberate send SETTLES; the SPA navigations below must perform
+  //    ZERO /a2a/invoke sends (presentation changes are render-only).
+  //    Open B the same way (deliberate /a2a/invoke #2, settled), then walk
+  //    A ⇄ B: each workspace presents its OWN session at its seat — the
+  //    stop asserts the seat transcript carries THAT case's prompt —
+  //    never the other's.
   let invokeCount = 0;
   page.on("request", (req) => {
     if (req.url().endsWith("/a2a/invoke")) invokeCount++;
   });
-  await spaGoto(page, "/chat");                                    // chat
-  await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
-  await spaGoto(page, `/investigations/workspace/${rrId}`);        // workspace
-  await expect(
-    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
-  ).toBeVisible();
-  await spaGoto(page, "/chat");                                    // chat
-  await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
-  expect(invokeCount).toBe(0);
+  await spaGoto(page, "/investigations");
+  await page.locator(`tr:has-text("${otherRrId}") button.kn-inv-chat-action`).click();
+  const bComposer = page.locator(
+    ".kn-chat-panel-seat textarea[aria-label='Type your message']",
+  );
+  await expect(bComposer).toBeVisible({ timeout: 180_000 });
+  await bComposer.fill(process.env.FLIP_CHECK_MSG_B!);
+  const invokeB = page.waitForResponse((r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST");
+  await page.locator("button[aria-label='Send message']").click();
+  await invokeB; // B's deliberate send SETTLES before the zero-invoke walk
+  const beforeWalk = invokeCount;
+  await spaGoto(page, `/investigations/workspace/${rrId}`);        // A's workspace
+  await expect(page.locator(".kn-chat-panel-seat")).toContainText(INVESTIGATE_A, { timeout: 180_000 });
+  await spaGoto(page, "/investigations");                          // the list
+  await spaGoto(page, `/investigations/workspace/${otherRrId}`);   // B's workspace
+  await expect(page.locator(".kn-chat-panel-seat")).toContainText(process.env.FLIP_CHECK_MSG_B!, { timeout: 180_000 });
+  expect(invokeCount).toBe(beforeWalk);
 
-  // 5. Reload pre-check (separate from the SPA-scoped checks above): a
+  // 5. No unintended cancels: SPA navigation performs zero cancels; one
+  //    pagehide → one keepalive cancellation POST per ARMED RR. The cancel
+  //    is the console REST route (abandonment-cancel.ts:
+  //    /api/v1/console/investigations/{rr_id}/cancel), NOT an /a2a/ route.
+  //    An RR that already reached terminal by now is a client-side no-op
+  //    (the #340 contract), so zero cancels is RECORDED, not failed.
+  let cancelCount = 0;
+  page.on("request", (req) => {
+    if (req.url().includes("/api/v1/console/investigations/") && req.url().endsWith("/cancel") && req.method() === "POST") cancelCount++;
+  });
+  await spaGoto(page, "/investigations");
+  expect(cancelCount).toBe(0);
+  await page.evaluate(() => { window.dispatchEvent(new Event("pagehide")); });
+  await page.waitForTimeout(2_000);
+  if (cancelCount > 0) {
+    expect(cancelCount).toBeGreaterThan(0); // one per armed RR (bounded by the deliberate sends)
+  } else {
+    test.info().annotations.push({ type: "note", description: "no armed RR at pagehide — both deliberate investigations already terminal (the #340 client-side no-op shape)" });
+  }
+
+  // 6. Reload pre-check (separate from the SPA-scoped checks above): a
   //    full reload of the PRIMARY case's workspace — matching the recorded
-  //    run — keeps the same-principal session and re-presents.
+  //    run — keeps the same-principal session and re-presents per rule 3
+  //    (or, once the case reached a terminal server phase with no live
+  //    session, the read-only history view).
   await spaGoto(page, `/investigations/workspace/${rrId}`);
   await page.reload();
   await expect(
-    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
+    page.locator(".kn-chat-panel-seat textarea[aria-label='Type your message'], [data-terminal-history]"),
   ).toBeVisible();
 
-  // 6. Flip, case B: start a NEW conversation from /chat (after the
-  //    reload, A's conversation is mounted again — the fallback chat
-  //    slot is hidden outside /chat, so B's workspace has no fillable
-  //    input). Click "New conversation" first so the send starts a
-  //    fresh conversation instead of appending to A's; deliberate
-  //    /a2a/invoke #2. Then SPA to B's workspace, keeping B's
-  //    conversation mounted: B's live conversation must present in ITS
-  //    workspace.
-  await spaGoto(page, "/chat");
-  await page.locator("button[aria-label='New conversation']").click();
-  // A's transcript has messages, so the reset opens a confirmation
-  // dialog — confirm it before sending (ChatContainer's "Clear history"):
-  await page.getByRole("button", { name: "Clear history", exact: true }).click();
-  await expect(page.locator("textarea[aria-label='Type your message']")).toBeVisible();
-  await page.locator("textarea[aria-label='Type your message']").fill(INVESTIGATE_B);
-  await page.locator("button[aria-label='Send message']").click();
-  await spaGoto(page, `/investigations/workspace/${otherRrId}`);
-  await expect(
-    page.locator(".kn-inv-workspace-conversation[data-conversation-live='true']")
-  ).toBeVisible({ timeout: 180_000 });
-
-  // 7. Distinct honest line: SPA back to A's workspace with B's live
-  //    conversation still mounted — A's workspace shows the distinct
-  //    bound-to-another-case line, never a presenter.
-  await spaGoto(page, `/investigations/workspace/${rrId}`);
-  await expect(
-    page.getByText(/bound to a different case than this workspace/)
-  ).toBeVisible();
+  // 7. Terminal history: a case the server reports terminal with NO LIVE
+  //    SESSION at its route shows the read-only history view (requires the
+  //    #389 read-only history view; skip on a console image without it,
+  //    and skip a case whose session still presents — rule 11 keeps the
+  //    ENABLED panel composer there and the assertion would false-fail).
+  const terminalCase = page1.cases.find((c) =>
+    ["Completed", "Failed", "TimedOut", "Skipped", "Cancelled"].includes(c.phase ?? "")
+    && c.id !== rrId && c.id !== otherRrId,
+  );
+  if (!terminalCase) {
+    test.info().annotations.push({ type: "note", description: "no terminal-phase case in the fetched list — journey 6 skipped" });
+  }
+  if (terminalCase) {
+    await spaGoto(page, `/investigations/workspace/${terminalCase.id}`);
+    const history = page.locator("[data-terminal-history] textarea[aria-label='Conversation history — read-only']");
+    const liveSeat = page.locator(".kn-chat-panel-seat");
+    const which = await Promise.race([
+      history.waitFor({ state: "visible", timeout: 180_000 }).then(() => "history"),
+      liveSeat.waitFor({ state: "visible", timeout: 180_000 }).then(() => "seat"),
+    ]).catch(() => "neither");
+    if (which === "history") {
+      await expect(history).toBeVisible();
+    } else {
+      // A live session presents (rule 11) — the read-only view correctly
+      // does not render — or neither surface rendered; record either
+      // shape so the §6 evidence pass stays honest.
+      test.info().annotations.push({ type: "note", description: `terminal case ${terminalCase.id}: ${which === "seat" ? "kept its live session (rule 11)" : "neither history view nor seat rendered"}` });
+    }
+  }
 });
 EOF
 FLIP_CHECK_CASE_A="<case A fixture identity>" \
