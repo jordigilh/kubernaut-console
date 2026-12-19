@@ -4,6 +4,7 @@ import {
   parseConsoleRoute,
   sectionForScreen,
   sectionScreens,
+  type ConsoleScreenId,
 } from "./routes";
 import { screenIds, type NavigationId } from "./registry";
 
@@ -218,7 +219,10 @@ describe("UT-CONSOLE-169-007: sections map to canonical screens", () => {
   });
 
   it("maps screens back to their navigation section", () => {
-    expect(sectionForScreen("chat")).toBeUndefined();
+    // #358: "chat" left the union with the retired /chat destination
+    // (hard-404, #233 precedent) — the retired id is cast to pin that it
+    // maps to no section rather than resolving by name.
+    expect(sectionForScreen("chat" as ConsoleScreenId)).toBeUndefined();
     const expected: Record<string, NavigationId> = {
       "overview": "overview",
       "approvals.inbox": "approvals",

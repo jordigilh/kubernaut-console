@@ -6,7 +6,9 @@ import { checkConsoleAccess } from "../lib/access-check";
 import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
 import { type ChatOwnerScopeProp } from "./ChatContainer";
-import { InvestigationDockProvider } from "./InvestigationDock";
+import { InvestigationChatHostProvider } from "./InvestigationChatHost";
+import { chatContainerPresenter } from "./chat-surface-chat-container-wiring";
+import { InvestigationRouteBridgeProvider, useInvestigationRouteBridgeState } from "./chat-surface-route-bridge";
 import { ChatOwnerBoundary, ChatSurface, ChatSurfaceContext, type ChatSurfacePhase, type ChatSurfaceValue } from "./chat-surface";
 import { deriveChatHistoryScopeKeys, derivePrincipalHash, fenceSessionDrawers, isIdentityLossSweepReason, removeSessionDrawers, sweepScopedChatHistory, writeSessionFenceThenSweep, type ChatHistoryScopeKeys } from "../lib/chat-history-store";
 
@@ -38,8 +40,6 @@ export interface KubernautChatProps {
 // shared KubernautChat component (not packages/standalone/App.tsx) so it
 // covers every consumer -- standalone, plugin-backstage, plugin-ocm -- for
 // free, since they all mount through this single integration point.
-type Phase = ChatSurfacePhase; // #238: the phase type lives in chat-surface (the extracted D9 surfaces)
-
 // console#48: in mock-A2A mode (standalone/accessibility E2E, local `pnpm dev`)
 // there is no real AF backend to answer GET /a2a/access, so the fail-closed
 // check would otherwise always resolve to "access-error" and block every
@@ -586,13 +586,14 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   // #238: the chat's own retry (unchanged behavior; stable so the surface
   // value does not churn) and the base ChatSurfaceContext value —
   // memoized so KubernautChat re-renders never re-render surface
-  // consumers. #358 (ADR-014): no Presenter is exposed on the surface —
-  // the dock owns the single presenter; workspace case areas open panes
-  // through useInvestigationDock. The ready phase still requires the
-  // owner to be really bound to THIS source (phase ready AND a current
-  // lifecycle AND the verified source matches this provider/backend); in
-  // a provider/backendUrl swap transient the surface reports loading —
-  // the honest phase (CodeRabbit review, minor).
+  // consumers. #358 (ADR-014 Rev 1): no Presenter is exposed on the
+  // surface — the investigation panel + single popover (the
+  // InvestigationChatHostProvider below) own the single presenter; the
+  // workspace opens sessions through useInvestigationChatHost. The ready
+  // phase still requires the owner to be really bound to THIS source
+  // (phase ready AND a current lifecycle AND the verified source matches
+  // this provider/backend); in a provider/backendUrl swap transient the
+  // surface reports loading — the honest phase (CodeRabbit review, minor).
   const retryAuth = useCallback(() => {
     setAuthError(null);
     setPhase("loading");
@@ -602,8 +603,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     && lifecycle !== null
     && verifiedSource?.provider === authProvider
     && verifiedSource.backendUrl === config.backendUrl;
-  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- stable surface identity across KubernautChat re-renders (same discipline as the retired baseSurface)
-  const dockSurface = useMemo<ChatSurfaceValue>(
+  const hostSurface = useMemo<ChatSurfaceValue>(
     () => ({
       phase: ownerReady ? "ready" : (phase === "ready" ? "loading" : phase),
       Surface: ChatSurface,
@@ -613,13 +613,21 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     [ownerReady, phase, authError, retryAuth],
   );
 
+  // #373 cutover (plan v6): the investigation route bridge — the routed
+  // console reports the mounted workspace rrId and registers its
+  // rrId→workspace navigator; both feed InvestigationChatHostProvider
+  // (mountedRouteSessionId for rules 3/7, onNavigateToInvestigation for
+  // rule 5's "Open panel →"). The bridge state lives HERE (above the
+  // keyed host) so a provider remount never loses the mounted route.
+  const { bridge, mountedRoute, navigateToInvestigation } = useInvestigationRouteBridgeState();
+
   // #238 children-composition mode: children render in EVERY phase and
   // consume the surface context in the host slot; non-ready phases keep
   // their D9 surfaces (rendered by the slot via the context — never a
   // blank space, never a competing session surface).
   if (children !== undefined) {
     if (ownerReady) {
-      // The dock/provider layer sits above the children; the custom
+      // The host/provider layer sits above the children; the custom
       // boundary re-renders the children (with a degraded surface) if the
       // provider layer ever crashes — loop-safe because that crash
       // originates above the children's own inner boundary.
@@ -629,17 +637,30 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       // chat invalidation is a session-level transition and the screens
       // fail closed and re-read through their own fences, matching the
       // existing session-key remount discipline.
+      //
+      // #373 cutover (ADR-014 Rev 1): ONE InvestigationChatHostProvider at
+      // the app root — the panel seat mounts inside the investigation
+      // workspace (via ChatSurfacePanelSeat) and the single popover is
+      // provider-internal, persisting over every console screen. The key
+      // is the #373 lifecycle binding the host's fence names: a
+      // principal/session change remounts the provider, starting a clean
+      // surface after a sign-out.
       return (
         <ConfigContext.Provider value={config}>
           <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
             <ChatOwnerBoundary resetKey={lifecycleResetKey} fallbackChildren={children}>
-              <ChatSurfaceContext.Provider value={dockSurface}>
-                <InvestigationDockProvider
-                  key={`${user!.principalKey}\u0000${user!.authSession}`}
-                  scope={historyScope}
-                >
-                  {children}
-                </InvestigationDockProvider>
+              <ChatSurfaceContext.Provider value={hostSurface}>
+                <InvestigationRouteBridgeProvider bridge={bridge}>
+                  <InvestigationChatHostProvider
+                    key={`${user!.principalKey}\u0000${user!.authSession}`}
+                    scope={historyScope}
+                    presenter={chatContainerPresenter}
+                    mountedRouteSessionId={mountedRoute}
+                    onNavigateToInvestigation={navigateToInvestigation}
+                  >
+                    {children}
+                  </InvestigationChatHostProvider>
+                </InvestigationRouteBridgeProvider>
               </ChatSurfaceContext.Provider>
             </ChatOwnerBoundary>
           </AuthContext.Provider>
@@ -647,7 +668,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       );
     }
     return (
-      <ChatSurfaceContext.Provider value={dockSurface}>
+      <ChatSurfaceContext.Provider value={hostSurface}>
         {children}
       </ChatSurfaceContext.Provider>
     );
@@ -674,18 +695,22 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   }
 
   // Children-less composition: the standalone single-investigation page is
-  // RETIRED (ADR-014: the dock becomes the console's chat surface in the
-  // same unreleased product — one surface, no dual mode, no flag). The dock
-  // renders with no console children beneath it; the phase surfaces above
-  // are unchanged.
+  // RETIRED (ADR-014 Rev 1: the investigation panel + popover are the
+  // console's chat surface in the same unreleased product — one surface,
+  // no dual mode, no flag). The host provider renders with no console
+  // children beneath it — the popover is the only visible surface; the
+  // phase surfaces above are unchanged.
   return (
     <ConfigContext.Provider value={config}>
       <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
         <ChatOwnerBoundary resetKey={lifecycleResetKey}>
-          <ChatSurfaceContext.Provider value={dockSurface}>
-            <InvestigationDockProvider
+          <ChatSurfaceContext.Provider value={hostSurface}>
+            <InvestigationChatHostProvider
               key={`${user!.principalKey}\u0000${user!.authSession}`}
               scope={historyScope}
+              presenter={chatContainerPresenter}
+              mountedRouteSessionId={mountedRoute}
+              onNavigateToInvestigation={navigateToInvestigation}
             />
           </ChatSurfaceContext.Provider>
         </ChatOwnerBoundary>

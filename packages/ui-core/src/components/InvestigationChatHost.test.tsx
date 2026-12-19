@@ -1203,9 +1203,10 @@ it("IT-CONSOLE-POPOVER-035: a revalidate notification leaves the window open", a
   expect(screen.getByRole("dialog")).toBeInTheDocument();
 });
 
-// Rule 5: "Open panel" on a session with no rrId yet navigates with the
-// session id (the cutover resolves the route once the rr lands).
-it("IT-CONSOLE-POPOVER-036: Open panel without an rrId navigates with the session id", async () => {
+// Rule 5 + #373 cutover (T7/plan v6): a case-less session has NO route —
+// "Open panel" is SUPPRESSED until the rrId resolves (a pane-id navigation
+// would hard-404); once resolved, the navigation carries the rrId.
+it("IT-CONSOLE-POPOVER-036: Open panel is suppressed while rrId-less, then navigates by rrId once resolved", async () => {
   const onNavigate = vi.fn();
   render(
     <InvestigationChatHostProvider scope={SCOPE} presenter={presenter} onNavigateToInvestigation={onNavigate}>
@@ -1218,8 +1219,14 @@ it("IT-CONSOLE-POPOVER-036: Open panel without an rrId navigates with the sessio
   const paneId = sessionIdOf(0);
   act(() => probeRef.api!.popOut(paneId)); // no handle rrId yet
   await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
-  fireEvent.click(screen.getAllByRole("button", { name: /open panel/i })[0]);
-  await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(paneId));
+  // Suppressed: no route to open (rule 1 — every investigation has its
+  // route; a fresh conversation has none yet).
+  expect(screen.queryByRole("button", { name: /open panel/i })).not.toBeInTheDocument();
+  // Resolved: the control appears and navigates by the rrId (rule 5).
+  act(() => bump(paneId, { rrId: "rr-open-panel" }));
+  const openPanelButtons = await screen.findAllByRole("button", { name: /open panel/i });
+  fireEvent.click(openPanelButtons[0]);
+  await waitFor(() => expect(onNavigate).toHaveBeenCalledWith("rr-open-panel"));
 });
 
 // Restore fallback (F7): a restored drawer labels the session honestly when
@@ -1310,6 +1317,14 @@ it("IT-CONSOLE-POPOVER-040: a cap-rejected decision restore never claims the win
     // The operator opens the ONE allowed session inside the gated window.
     await openSession("cap occupant");
     expect(probeRef.api?.sessions.length).toBe(1);
+
+    // #373 cutover (plan v6): the operator's own open now CLAIMS the window
+    // (the Rev 1 list entry replaces the FAB) — close it via "Return to
+    // case" (sticky dismissal) so the cell's subject stays the RESTORE's
+    // claim discipline, not the operator's own action.
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /return to case/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // Release: the decision-phase restore is refused by the cap (registry
     // full) — the landing timer must NOT claim the window.
@@ -1488,4 +1503,108 @@ it("IT-CONSOLE-POPOVER-015: a second pop-out does not open a second window (sing
   // is refused (never a silent displacement).
   expect(screen.getByTestId("popover-rr").textContent).toBe(probeRef.api!.sessions.find((s) => s.paneId === first)?.rrId ?? "");
   expect(screen.getByTestId("popover-rr").textContent).not.toBe(probeRef.api!.sessions.find((s) => s.paneId === second)?.rrId ?? "second");
+});
+
+// ---------------------------------------------------------------------------
+// #373 cutover (plan v6): the operator-open window policy. Control
+// objectives: WCAG 4.1.3 (polite announcements, named focus targets),
+// ASVS V5.1 (exactly one presenter; stale projections never seat a ghost),
+// AU-2/AU-3 (close/discard evidence discipline unchanged).
+// ---------------------------------------------------------------------------
+
+// R1: the Rev 1 list entry — an operator open on a NON-investigation screen
+// claims the window (the FAB's replacement).
+it("IT-CONSOLE-POPOVER-046 [R1/R2]: an operator open on a non-investigation screen claims the window for the new session", async () => {
+  renderHost();
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("list entry");
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  expect(document.querySelectorAll('[role="dialog"]').length).toBe(1);
+  expect(screen.getByRole("dialog").querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
+});
+
+// R7: a workspace open attaches at the panel seat before the owner resolves
+// the case rrId — the window never opens over the mounted route.
+it("IT-CONSOLE-POPOVER-047 [R7/R8]: a workspace open presents in the panel seat immediately (pendingRouteAttach); the window stays closed; the attach survives route-away and breaks on a cross-case rrId", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-work-1" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("Investigate case rr-work-1");
+  await waitFor(() => {
+    const seat = document.querySelector(".kn-chat-panel-seat");
+    expect(seat?.querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  // Navigating away un-presents; navigating BACK re-presents the fresh
+  // session at its route (D4b: the attach record survives route-away —
+  // the stay-at-route class; no Rev 1 stranding).
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId={null} presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => expect(document.querySelector(".kn-chat-panel-seat")?.querySelector('textarea[aria-label="Type your message"]')).toBeNull());
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-work-1" presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => {
+    const seat = document.querySelector(".kn-chat-panel-seat");
+    expect(seat?.querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
+  });
+  // Cross-case guard (ErrB2): the moment the owner reports an rrId for a
+  // DIFFERENT case, the attach breaks — another case's transcript never
+  // presents under this case's chrome.
+  const paneId = sessionIdOf(0);
+  act(() => bump(paneId, { rrId: "rr-OTHER-case", streaming: false }));
+  await waitFor(() => expect(document.querySelector(".kn-chat-panel-seat")?.querySelector('textarea[aria-label="Type your message"]')).toBeNull());
+  // And when it reports THIS route's rrId, the by-rrId resolution takes over.
+  act(() => bump(paneId, { rrId: "rr-work-1" }));
+  await waitFor(() => {
+    const seat = document.querySelector(".kn-chat-panel-seat");
+    expect(seat?.querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
+  });
+});
+
+// D4b last-wins: a repeat workspace open replaces the attach record; the
+// superseded EMPTY duplicate closes (no stranding, no double presentation).
+it("IT-CONSOLE-POPOVER-048 [AU-2/AU-3]: a repeat workspace open supersedes — the empty duplicate closes, the new session presents", async () => {
+  renderHost({ withSeat: true, mountedRouteSessionId: "rr-work-2" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("first open");
+  const first = sessionIdOf(0);
+  await openSession("second open");
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  const second = sessionIdOf(0);
+  expect(second).not.toBe(first);
+  await waitFor(() => {
+    const seat = document.querySelector(".kn-chat-panel-seat");
+    expect(seat?.querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
+  });
+  expect(probeRef.api?.sessions.some((s) => s.paneId === first)).toBe(false);
+});
+
+// P2 reclaim: closing the window's occupant hands the window to the oldest
+// never-dismissed case-less session — announced, never focus-stealing; the
+// dying session itself is never the candidate (ghost exclusion).
+it("IT-CONSOLE-POPOVER-049 [WCAG 4.1.3/R10]: closing the occupant reclaims the window for the oldest case-less session, then frees it for good", async () => {
+  renderHost();
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("first");
+  await openSession("second");
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  const [first, second] = [sessionIdOf(0), sessionIdOf(1)];
+  // The window shows the SECOND open (displacement); close it from the seam.
+  act(() => probeRef.api!.closeSession(second));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  expect(screen.getByRole("status").textContent).toMatch(/moved to the chat window/i);
+  // Closing the reclaim occupant frees the window for good — no more
+  // candidates, no ghost.
+  act(() => probeRef.api!.closeSession(first));
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(0));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });

@@ -2,26 +2,42 @@ import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
 /**
- * #358 (ADR-014): the /chat route is retired — the investigation dock is
- * the console's chat surface on every screen. Opens a fresh pane from the
- * FAB so composer-level assertions keep their meaning.
+ * #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
+ * Investigations list — the Rev 1 replacement for the dropped FAB. The
+ * live list read is stubbed at the network layer so the list screen (the
+ * entry's home) renders; the synthetic fixture-fallback path carries no
+ * live affordance.
  */
 async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.route(/\/api\/v1\/console\/remediation-cases(\?.*)?$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        state: "success",
+        source: "remediation-request",
+        observed_at: new Date().toISOString(),
+        completeness: "complete",
+        cases: [{ id: "rr-e2e-a", name: "rr-e2e-a", namespace: "kubernaut-system", phase: "Analyzing", target: "Deployment/api-server", alert: { signal_name: "HighErrorRate", severity: "warning" } }],
+        paging: { limit: 50, has_more: false },
+      }),
+    });
+  });
+  await page.goto("/investigations");
   await page.getByRole("button", { name: /new investigation/i }).first().click();
-  await page.getByRole("button", { name: /start investigation/i }).click();
-  // ADR-014 §4 + CodeRabbit #360 finding 1: at viewport widths of 699px or
-  // less the pane collapses (display:none) — the ENTRY STRIP is the visible
-  // surface. Wait for whichever the viewport shows, never a hidden composer.
-  await page.locator(".kn-dock-entry, textarea").first().waitFor({ state: "visible" });
-  // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
-  // animation mid-flight composites translucent text against the backdrop
-  // and reports phantom contrast failures (the retired /chat page had
-  // finished animating before axe ran). Wait for mount animations to finish.
+  // The fresh case-less session claims the floating chat window (rule 2);
+  // at viewport widths of 699px or less the popover degrades to the
+  // bottom sheet — the composer is the visible surface in both. Never wait
+  // for a hidden composer.
+  await page.locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle").first().waitFor({ state: "visible" });
+  // #358 (kept): the welcome state mounts with kn-fade-in; axe sampling
+  // the animation mid-flight composites translucent text against the
+  // backdrop and reports phantom contrast failures. Wait for mount
+  // animations to finish.
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
-  // The popover's Start button unmounts on click; Chromium continues
-  // sequential tab navigation from that removed position (next Tab lands on
-  // the FAB, then wraps to <body> and stalls). Reset focus so any traversal
-  // that follows starts from the document's first tabbable.
+  // #358 (kept): reset focus so any traversal that follows starts from the
+  // document's first tabbable (the click's button stays mounted, but the
+  // discipline is cheap and keeps parity with the retired flow).
   await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
 }
 test.describe("Accessibility (WCAG 2.1 AA)", () => {
@@ -188,10 +204,16 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
           ? `${el.tagName}.${String(el.className).slice(0, 60)}`
           : el === document.body ? "body" : "none";
       });
+    // #373 cutover (ADR-014 Rev 1 rule 8): the walk moves through the
+    // popover's own controls — the window's tab order is self-contained
+    // (titlebar collapse, Return to case). Every stop stays inside the
+    // window while its controls last; the dock-resize/FAB stops retired
+    // with the dock composition.
+    const inPopover = async () => page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.closest(".kn-chat-popover") !== null);
     await page.keyboard.press("Tab");
-    await expect(page.locator(".kn-dock-resize"), `after Tab 1 activeElement=${await active()}`).toBeFocused();
+    expect(await inPopover(), `after Tab 1 activeElement=${await active()}`).toBe(true);
     await page.keyboard.press("Tab");
-    await expect(page.locator(".kn-dock-fab"), `after Tab 2 activeElement=${await active()}`).toBeFocused();
+    expect(await inPopover(), `after Tab 2 activeElement=${await active()}`).toBe(true);
   });
 
   // #113: the routed Workflows catalog reads the #2751 contract through the

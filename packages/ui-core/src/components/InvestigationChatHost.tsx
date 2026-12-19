@@ -41,6 +41,7 @@ import {
   type PopoverWindowState,
   type SessionLivenessInput,
   type SurfaceEvent,
+  type SurfaceFocusTarget,
 } from "../lib/chat-surface-state";
 import type { ChatSurfacePresenterComponents, ChatOwnerHistory, PaneOwnerHandle } from "./chat-surface-presenter-seam";
 
@@ -177,6 +178,13 @@ export function InvestigationChatHostProvider({
 
   // ---- Rev 1: the single popover window (chat-surface-state machine) ----
   const [popoverWindow, setPopoverWindow] = useState<PopoverWindowState>(initialPopoverWindow);
+  // #373 cutover (plan v6): the workspace-open attach override. Set by
+  // openSession when the open happens at a mounted investigation route;
+  // cleared by a dedicated effect (route change away / session close /
+  // rrId handover). The provider remount (the #373 lifecycle binding in
+  // KubernautChat) is the clearer of last resort; paneIds are monotonic,
+  // so a stale record can never alias a newer session.
+  const [pendingRouteAttach, setPendingRouteAttach] = useState<{ paneId: string; routeId: string } | null>(null);
   const popoverWindowRef = useRef(popoverWindow);
   useEffect(() => { popoverWindowRef.current = popoverWindow; }, [popoverWindow]);
   const [announcement, setAnnouncement] = useState<string | null>(null);
@@ -196,9 +204,29 @@ export function InvestigationChatHostProvider({
     if (mountedRouteSessionId === null) return null;
     const byHandle = descriptors.find((d) => handles[d.paneId]?.rrId === mountedRouteSessionId);
     if (byHandle) return byHandle.paneId;
+    // #373 cutover (pendingRouteAttach, plan v6): a workspace-opened
+    // session presents in the PANEL SEAT before its owner resolves the
+    // case rrId — seedDraft only pre-fills the composer, so gating
+    // presentation on the async rrId report would leave the operator
+    // staring at an empty seat after "Open investigation in panel".
+    // LAST-WINS: a repeat open at the same route replaces the record; the
+    // superseded fresh session falls to the P2 reclaim path.
+    if (
+      pendingRouteAttach !== null
+      && pendingRouteAttach.routeId === mountedRouteSessionId
+      && descriptors.some((d) => d.paneId === pendingRouteAttach.paneId)
+      // Cross-case guard (ErrB2 discipline): the attach presents only while
+      // the session's rrId is UNRESOLVED. The moment the owner reports an
+      // rrId it differs from this route, the by-rrId resolution takes over
+      // (same route) or the attach breaks (another case's transcript never
+      // presents under this case's chrome).
+      && handles[pendingRouteAttach.paneId]?.rrId === undefined
+    ) {
+      return pendingRouteAttach.paneId;
+    }
     const byId = descriptors.find((d) => d.paneId === mountedRouteSessionId);
     return byId ? byId.paneId : null;
-  }, [descriptors, handles, mountedRouteSessionId]);
+  }, [descriptors, handles, mountedRouteSessionId, pendingRouteAttach]);
   const mountedPaneIdRef = useRef(mountedPaneId);
   useEffect(() => { mountedPaneIdRef.current = mountedPaneId; }, [mountedPaneId]);
   // F2 (round 2): the RAW route id, for gates that must not wait for the
@@ -235,12 +263,59 @@ export function InvestigationChatHostProvider({
     });
   }, []);
 
+  // #373 cutover (plan v6): rule-8 named focus targets, extracted so
+  // openSession can request the panel-composer focus directly (a
+  // workspace-open attaches at the seat without a machine transition that
+  // carries focus).
+  const applyFocus = useCallback((focus: SurfaceFocusTarget, trigger: HTMLElement | null) => {
+    if (focus === "none") return;
+    window.setTimeout(() => {
+      // Rule 8 named focus targets — SCOPED to the surface that now
+      // presents the session (never a global textarea guess):
+      //  - window composer: the popover's own composer;
+      //  - panel composer: the panel seat's composer when an
+      //    investigation route is mounted; otherwise the triggering
+      //    control (still connected), else the page's primary landmark.
+      const scope = focus === "window-composer" ? document.querySelector(".kn-chat-popover") : document.querySelector(".kn-chat-panel-seat");
+      const composer = scope?.querySelector<HTMLTextAreaElement>('textarea[data-composer="true"], textarea[aria-label="Type your message"]');
+      if (composer && !composer.disabled) {
+        composer.focus();
+        return;
+      }
+      if (trigger && trigger !== document.body && trigger.isConnected) {
+        trigger.focus();
+        return;
+      }
+      const landmark = document.querySelector<HTMLElement>("main, [role=\"main\"]");
+      if (landmark) {
+        // Rule 8 / P2 (round 4): the canonical non-tabbable skip-target —
+        // tabindex="-1" STAYS on the landmark. Removing it after focus()
+        // makes the element non-focusable, and the browser (and jsdom's
+        // deferred focus fixup) then BLURS it back to <body>: the exact
+        // "never <body>" guarantee would race. The attribute is also
+        // idempotent page chrome, not a mutation to undo.
+        if (!landmark.hasAttribute("tabindex")) landmark.setAttribute("tabindex", "-1");
+        landmark.focus();
+      }
+    }, 0);
+  }, []);
+
   const applyTransition = useCallback((event: SurfaceEvent) => {
     // F5: capture the trigger BEFORE the transition removes it — rule 8's
     // window-close on a non-investigation screen returns focus there.
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // #373 cutover (plan v6): the machine's context carries the RAW route
+    // id (claims never open over a mounted route, rrId-report lag included)
+    // and the case-less projection (P2 reclaim candidates, oldest-first —
+    // descriptor append order; a session leaves the set when its handle
+    // reports an rrId). Both project from refs at dispatch time, mirroring
+    // the existing ref-feeding discipline (no memo churn).
     const transition = surfaceTransition(popoverWindowRef.current, event, {
       mountedRouteSessionId: mountedPaneIdRef.current,
+      rawMountedRouteSessionId: rawMountedRouteRef.current,
+      caseLessSessionIds: surfaceStateRef.current.descriptors
+        .filter((d) => handlesRef.current[d.paneId]?.rrId === undefined)
+        .map((d) => d.paneId),
       sessions: sessionInputsRef.current,
     });
     const changed = transition.window !== popoverWindowRef.current;
@@ -249,40 +324,9 @@ export function InvestigationChatHostProvider({
       setPopoverWindow(transition.window);
     }
     if (transition.announcement !== null) setAnnouncement(transition.announcement);
-    const focus = transition.focus;
-    if (focus !== "none") {
-      window.setTimeout(() => {
-        // Rule 8 named focus targets — SCOPED to the surface that now
-        // presents the session (never a global textarea guess):
-        //  - window composer: the popover's own composer;
-        //  - panel composer: the panel seat's composer when an
-        //    investigation route is mounted; otherwise the triggering
-        //    control (still connected), else the page's primary landmark.
-        const scope = focus === "window-composer" ? document.querySelector(".kn-chat-popover") : document.querySelector(".kn-chat-panel-seat");
-        const composer = scope?.querySelector<HTMLTextAreaElement>('textarea[data-composer="true"], textarea[aria-label="Type your message"]');
-        if (composer && !composer.disabled) {
-          composer.focus();
-          return;
-        }
-        if (trigger && trigger !== document.body && trigger.isConnected) {
-          trigger.focus();
-          return;
-        }
-        const landmark = document.querySelector<HTMLElement>("main, [role=\"main\"]");
-        if (landmark) {
-          // Rule 8 / P2 (round 4): the canonical non-tabbable skip-target —
-          // tabindex="-1" STAYS on the landmark. Removing it after focus()
-          // makes the element non-focusable, and the browser (and jsdom's
-          // deferred focus fixup) then BLURS it back to <body>: the exact
-          // "never <body>" guarantee would race. The attribute is also
-          // idempotent page chrome, not a mutation to undo.
-          if (!landmark.hasAttribute("tabindex")) landmark.setAttribute("tabindex", "-1");
-          landmark.focus();
-        }
-      }, 0);
-    }
+    applyFocus(transition.focus, trigger);
     return changed;
-  }, []);
+  }, [applyFocus]);
 
   // Flush the unused restored stores collected by the restore updater
   // (F16: effects own the side effects; updaters stay pure). F3 (round 2):
@@ -360,6 +404,31 @@ export function InvestigationChatHostProvider({
     }
   }, [mountedPaneId, mountedRouteSessionId, applyTransition]);
   const prevMountedRef = useRef<string | null>(mountedPaneId);
+
+  // #373 cutover (plan v6, D4b): pendingRouteAttach clearing. The record
+  // SURVIVES a route change away — a fresh session stays "at its route"
+  // (ADR rule 3's stay-at-route class) and re-presents when the operator
+  // returns; without this the session would be invisible at its own
+  // workspace with no Rev 1 recovery path. Cleared when: the session
+  // closes, its rrId RESOLVES to this route (the by-rrId resolution takes
+  // over — handover complete), or its rrId resolves to a DIFFERENT case
+  // (cross-case guard: never another case's transcript under this case's
+  // chrome). The provider remount (the #373 lifecycle binding in
+  // KubernautChat) is the clearer of last resort; paneIds are monotonic,
+  // so a stale record can never alias a newer session. Returning the
+  // previous object keeps the state identity stable (no churn on
+  // unrelated handle reports); the machine's route-mounted branch is
+  // NO_CHANGE for windowless ids, so set/clear cannot re-fire transitions
+  // spuriously.
+  useEffect(() => {
+    setPendingRouteAttach((prev) => {
+      if (prev === null) return null;
+      if (!descriptors.some((d) => d.paneId === prev.paneId)) return null;
+      const rrId = handles[prev.paneId]?.rrId;
+      if (rrId !== undefined) return null;
+      return prev;
+    });
+  }, [descriptors, handles]);
 
   // ADR-014 §2 restore rule (parity): at load, the most recently saved
   // drawer seeds an owner; if none was saved, NO session opens.
@@ -535,11 +604,31 @@ export function InvestigationChatHostProvider({
   }, [scope]);
 
   const pendingRefusalRef = useRef<string | null>(null);
+  // #373 cutover (plan v6): the open action's trigger element (rule 8's
+  // focus fallback resolves to the button when the seat composer is not
+  // focusable yet); captured at openSession entry, before any await.
+  const openTriggerRef = useRef<HTMLElement | null>(null);
+  // #373 cutover (plan v6): opens awaiting the COMMITTED descriptor. The
+  // resolve tick can run before React commits (carried semantics), so the
+  // window claim / seat attach is processed by the committed-open effect.
+  const pendingOpenRef = useRef<{ paneId: string; rawAtOpen: string | null; recordedAt: number }[]>([]);
+  // #373 cutover (plan v6, D4b): last-wins supersede — a repeat workspace
+  // open replaces the attach record; the superseded session CLOSES (not
+  // strands) when it is provably an empty duplicate: no rrId, no phase,
+  // not streaming. Close goes through a ref (closeSession is declared
+  // below openSession; the dep array cannot reference it).
+  const closeSessionRef = useRef<(paneId: string) => void>(() => {});
+  // #373 cutover (plan v6): ref mirror of pendingRouteAttach for
+  // effect-time reads (the supersede check).
+  const pendingRouteAttachRef = useRef<{ paneId: string; routeId: string } | null>(null);
+  useEffect(() => { pendingRouteAttachRef.current = pendingRouteAttach; }, [pendingRouteAttach]);
   // New-session entry (parity with openNewPane, minus the FAB): Rev 1 opens
   // sessions from the Investigations list/workspace (#373 cutover) through
   // this context seam. Atomic against interleaved opens: the registry and
   // descriptor transitions share ONE functional update.
   const openSession = useCallback(async (prompt: string): Promise<boolean> => {
+    // #373 cutover (plan v6): rule-8 focus fallback anchor.
+    openTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // CodeRabbit #382 (delta round): a fenced surface admits nothing. The
     // TOKEN is checked (bumped synchronously at sign-out) — the state-mirrored
     // ref only catches up after the commit, so a sign-out landing mid-open
@@ -603,7 +692,12 @@ export function InvestigationChatHostProvider({
       return { registry: result.state, descriptors: [...prev.descriptors, { paneId, label, history }] };
     });
     // Resolve AFTER the transition commits so the caller can distinguish a
-    // refused open from a committed session.
+    // refused open from a committed session. NOTE (carried semantics): this
+    // tick can run BEFORE React commits the updater, so the boolean is only
+    // authoritative for the SYNCHRONOUS refusal path. #373 cutover (plan
+    // v6): the window claim / seat attach is processed by the
+    // committed-open effect below, once the descriptor is observable.
+    pendingOpenRef.current.push({ paneId, rawAtOpen: rawMountedRouteRef.current, recordedAt: Date.now() });
     return new Promise<boolean>((resolve) => {
       setTimeout(() => {
         resolve(surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId));
@@ -709,6 +803,60 @@ export function InvestigationChatHostProvider({
       }
     }
   }, [surfaceState.registry]);
+
+  // #373 cutover (plan v6, D4b): the supersede-close seam (declared-order
+  // indirection — openSession cannot list closeSession in its deps).
+  useEffect(() => { closeSessionRef.current = closeSession; }, [closeSession]);
+
+  // #373 cutover (plan v6): the committed-open effect — processes each
+  // open ONCE its descriptor is observable in a committed render. A
+  // workspace open (raw route matches the open-time route) attaches at the
+  // panel seat via pendingRouteAttach and focuses the panel composer (R8);
+  // a list open claims the window through session-opened — the machine's
+  // raw-route gate makes that dispatch safe under any interleaving. A
+  // route that changed between open and commit claims nothing (the window
+  // never opens over a mounted route); the session stays backgrounded with
+  // the rule-3/10 recovery paths. Refused opens never admit a descriptor;
+  // their records prune after a bounded window. Control objectives:
+  // WCAG 4.1.3 (named focus target), AU-2/AU-3 (supersede close runs the
+  // serialized discard path).
+  useEffect(() => {
+    const now = Date.now();
+    const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number }[] = [];
+    let attachChanged = false;
+    for (const record of pendingOpenRef.current) {
+      const admitted = descriptors.some((d) => d.paneId === record.paneId);
+      if (!admitted) {
+        if (now - record.recordedAt < 2_000) remaining.push(record);
+        continue;
+      }
+      if (surfaceFencedRef.current) continue;
+      if (record.rawAtOpen !== null && rawMountedRouteRef.current === record.rawAtOpen) {
+        // D4b last-wins supersede: close the empty duplicate the record
+        // replaces (honest dedup — an empty fresh conversation for the
+        // same case has no transcript to lose and no live RR to abandon;
+        // keeping it would strand it invisible while rule 10 counts it
+        // live).
+        const prev = pendingRouteAttachRef.current;
+        if (
+          prev !== null
+          && prev.routeId === record.rawAtOpen
+          && prev.paneId !== record.paneId
+          && handlesRef.current[prev.paneId]?.rrId === undefined
+          && handlesRef.current[prev.paneId]?.phase === undefined
+          && handlesRef.current[prev.paneId]?.streaming !== true
+        ) {
+          closeSessionRef.current(prev.paneId);
+        }
+        setPendingRouteAttach({ paneId: record.paneId, routeId: record.rawAtOpen });
+        attachChanged = true;
+      } else if (rawMountedRouteRef.current === null) {
+        applyTransition({ type: "session-opened", sessionId: record.paneId });
+      }
+    }
+    pendingOpenRef.current = remaining;
+    if (attachChanged) applyFocus("panel-composer", openTriggerRef.current);
+  }, [descriptors, applyTransition, applyFocus]);
 
   // Per-session projections (parity: isolation): projected from each
   // session's OWN handle only.

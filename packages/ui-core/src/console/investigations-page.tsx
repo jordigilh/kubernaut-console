@@ -37,11 +37,10 @@ import { FixtureInvestigations } from "./fixture-investigations";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   bindingQualifiesRoute,
-  useChatSurface,
   type QualifiedConversationBinding,
   type WorkspaceConversationHost,
 } from "../components/chat-surface";
-import { useInvestigationDock } from "../components/InvestigationDock";
+import { ChatSurfacePanelSeat, useInvestigationChatHost } from "../components/InvestigationChatHost";
 import {
   INVESTIGATIONS_UPSTREAM_ISSUE,
   validCaseReference,
@@ -138,8 +137,30 @@ function isWorkspaceState(state: LiveState): state is WorkspaceState {
   return state !== null && state.request.kind === "workspace";
 }
 
-export function InvestigationsPage({ route, navigate, readInvestigations, conversation }: InvestigationsPageProps) {
-  const isCase = route.screenId === "investigations.case";
+/**
+ * #373 cutover (ADR-014 Rev 1 rule 1): the Investigations list's session
+ * entry — the Rev 1 replacement for the dropped FAB. Renders only when a
+ * chat-surface host exists (the pre-verification console and every
+ * not-live-ready host render nothing); a case-less fresh conversation
+ * occupies the floating chat window until its agent resolves a case.
+ */
+function NewInvestigationAffordance() {
+  const host = useInvestigationChatHost();
+  if (host === null) return null;
+  return (
+    <p>
+      <button
+        type="button"
+        className="kn-inv-new-investigation"
+        onClick={() => { void host.openSession(""); }}
+      >
+        New investigation
+      </button>
+    </p>
+  );
+}
+
+export function InvestigationsPage({ route, navigate, readInvestigations, conversation }: InvestigationsPageProps) {  const isCase = route.screenId === "investigations.case";
   const caseId = isCase ? route.params.caseId : undefined;
   const isWorkspace = route.screenId === "investigations.workspace";
   const rrId = isWorkspace ? route.params.rrId : undefined;
@@ -392,6 +413,12 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
   return (
     <section className="kn-console-screen kn-investigations-live" data-live="true" data-screen={route.screenId}>
       <h1>{screenHeadings[route.screenId] ?? route.screenId}</h1>
+      {/* #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
+       * Investigations list — the Rev 1 replacement for the dropped FAB. A
+       * fresh conversation is case-less: it occupies the floating chat
+       * window (never over a mounted investigation route) and moves to its
+       * panel when its agent resolves the case. */}
+      <NewInvestigationAffordance />
       {isCase && (
         <p>
           <a
@@ -602,38 +629,45 @@ function WorkspaceConversationArea({ caseId, verified, conversation }: {
   verified: boolean;
   conversation?: WorkspaceConversationHost;
 }) {
-  const surface = useChatSurface();
-  const dock = useInvestigationDock();
+  const host = useInvestigationChatHost();
   const binding: QualifiedConversationBinding | undefined = conversation?.resolveBinding(caseId);
-  // #358 (ADR-014 §5): the workspace no longer mounts an inline presenter —
-  // the dock owns the single presenter. A qualified, server-verified
-  // relationship opens a NEW conversation pane for this case; every other
-  // combination fails closed to an honest line. The binding gate still
-  // applies: no fabricated relationship, no cross-case pane.
-  const canOpenInDock = verified && bindingQualifiesRoute(binding, caseId);
+  // #358 (ADR-014 Rev 1, rule 1): the workspace no longer mounts an inline
+  // presenter — the panel seat inside this region is the single presenter's
+  // mount point, and the popover (provider-internal, above the console) is
+  // its only other home (rule 7: panel XOR popover). A qualified,
+  // server-verified relationship opens a NEW investigation session for this
+  // case; every other combination fails closed to an honest line. The
+  // binding gate still applies: no fabricated relationship, no cross-case
+  // session.
+  const canOpenPanel = verified && bindingQualifiesRoute(binding, caseId);
   return (
     <>
-      {canOpenInDock && dock ? (
+      {canOpenPanel && host ? (
         <div className="kn-inv-workspace-conversation">
+          {/* #373 cutover: the panel seat — the host portals the presented
+           * session's presenter here while this workspace route is mounted
+           * (pendingRouteAttach presents it immediately, before the owner
+           * resolves the case rrId). */}
+          <ChatSurfacePanelSeat />
           <p className="kn-inv-not-supplied">
-            The workspace conversation opens as a new investigation pane for this case.
+            The workspace conversation opens as a new investigation session for this case.
           </p>
           <button
             type="button"
-            className="kn-inv-open-in-dock"
-            onClick={() => { void dock.openNewPane(`Investigate case ${caseId}`); }}
+            className="kn-inv-open-panel"
+            onClick={() => { void host.openSession(`Investigate case ${caseId}`); }}
           >
-            Open investigation in dock
+            Open investigation in panel
           </button>
         </div>
       ) : (
         <p role="note" className="kn-inv-not-supplied">
           The interactive conversation surface is not live-ready in this workspace (source-parity gates G1–G5 open;
           the scoped chat-owner contract is tracked in #168/#184). No second conversation is created here; the
-          dock remains the console&apos;s single conversation surface.
+          investigation panel and floating chat window remain the console&apos;s single conversation surface.
         </p>
       )}
-      {!canOpenInDock && (
+      {!canOpenPanel && (
         <p className="kn-inv-not-supplied">Chat and workflow actions inside the workspace are not supplied by a qualified surface; no actions render.</p>
       )}
     </>

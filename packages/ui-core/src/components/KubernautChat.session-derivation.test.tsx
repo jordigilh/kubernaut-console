@@ -33,17 +33,21 @@ vi.mock("./ChatContainer", () => {
     ChatPresenter: MockChatPresenter,
     PageLifetimeChatOwnerProvider: ({ children }: { children: React.ReactNode }) => React.createElement(React.Fragment, null, children),
     ScopedChatOwnerProvider: ({ children }: { children: React.ReactNode }) => React.createElement(React.Fragment, null, children),
+    // #373 cutover: the presenter-seam stubs chat-surface-chat-container-wiring needs.
+    PaneChatOwnerHost: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children ?? null),
+    useChatConversationSnapshot: () => undefined,
   };
 });
 
 // #358 (ADR-014): the dock is the chat surface; this suite pins the
 // lifecycle derivation race, not dock internals.
-vi.mock("./InvestigationDock", async () => {
+vi.mock("./InvestigationChatHost", async () => {
   const React = await import("react");
   return {
-    InvestigationDockProvider: ({ children }: { children?: React.ReactNode }) =>
-      React.createElement("div", { "data-testid": "dock-surface" }, children ?? null),
-    useInvestigationDock: () => null,
+    InvestigationChatHostProvider: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement("div", { "data-testid": "chat-surface-host" }, children ?? null),
+    useInvestigationChatHost: () => null,
+    ChatSurfacePanelSeat: () => React.createElement("div", { "data-testid": "panel-seat" }),
   };
 });
 
@@ -144,7 +148,7 @@ describe("KubernautChat #167 D11 derivation race", () => {
       .mockResolvedValue(userWith("s2"));
     const provider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("mock-token"), getUser };
     render(<KubernautChat authProvider={provider} config={makeMockConfig()}><ContextProbe /></KubernautChat>);
-    await waitFor(() => expect(screen.getByTestId("dock-surface")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
     // The s1 verification completed; its pre-derivation is still gated.
 
     // The rotation notification lands BEFORE the derivation settles.
@@ -235,7 +239,7 @@ describe("KubernautChat auth-session-replaced cleanup under a throwing localStor
       // from the best-effort cleanup's storage denial.
       await waitFor(() => expect(getUser).toHaveBeenCalledTimes(3), { timeout: 5000 });
       expect(screen.queryByText(/unable to verify authentication/i)).not.toBeInTheDocument();
-      expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+      expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
     } finally {
       restore();
     }
@@ -256,7 +260,7 @@ describe("KubernautChat auth-session-replaced cleanup under a throwing localStor
       .mockResolvedValue(userWith("s2"));
     const provider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("mock-token"), getUser };
     render(<KubernautChat authProvider={provider} config={makeMockConfig()}><ContextProbe /></KubernautChat>);
-    await waitFor(() => expect(screen.getByTestId("dock-surface")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const original = window.localStorage;
     const restore = stubThrowingLocalStorage();
@@ -272,7 +276,7 @@ describe("KubernautChat auth-session-replaced cleanup under a throwing localStor
       // fails this suite), and the successor lifecycle keeps rendering.
       derivationGate.release?.();
       await act(async () => {});
-      expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+      expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
     } finally {
       restore();
     }

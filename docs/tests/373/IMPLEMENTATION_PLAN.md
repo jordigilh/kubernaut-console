@@ -160,7 +160,18 @@ selector names = main's, except the open-in-panel affordance.
 2. The `kn-inv-open-in-dock` successor name (`kn-inv-open-panel`
    proposed) — decided at implementation unless the owner pre-empts.
 
-## 8. Confidence score
+## 9. Execution record (2026-12-18, working session)
+
+Executed per this plan with the TDD order T0 → unit(T2+T3+T4+T1) → T5 → T6 → T7 → T8. Deviations and additions, each grounded in a defect the plan rounds surfaced or in verified runtime behavior:
+
+- **D4b (pendingRouteAttach survives route-away + last-wins supersede-close).** The ratified v5 clearing list said route-change-away clears the record; executing the round-3 stranding scenario showed that leaves a fresh session invisible at its own workspace on return. The record now survives route-away (the stay-at-route class) and clears on session close or any rrId report (handover same-route, cross-case guard otherwise). A repeat workspace open replaces the record (last-wins) and CLOSES the superseded session when it is provably an empty duplicate (no rrId, no phase, not streaming) — closing is the honest dedup; keeping it would strand it invisible while rule 10 counts it live.
+- **Committed-open effect.** openSession's resolve tick can run before React commits the descriptor (the boolean's own carried semantics note), so the window claim / seat attach is processed by a committed-descriptors effect (records open attempts; processes once observable; refused opens prune after 2s).
+- **ChatPopover suppression (T7) covers both "Open panel →" sites** (actions row AND the needs-decision banner) — a case-less session has no route; a pane-id navigation would hard-404.
+- **The e2e helper (T8) stubs the remediation-cases list read** in the mock lanes so the live list screen (the rule-1 entry's home) renders; the fixture-fallback path carries no live affordance by design. Live lanes keep their real reads. `local-auth.setup.ts` waits on the console nav's Investigations link (the retired FAB wait went with the dock).
+- **ChatSurfaceValue carries only the D9 phase contract** (no Presenter/conversation) — the retired fields' retirement cells live in chat-surface.test/KubernautChat.children.test; the ErrB2 region-crash class is structurally unreachable.
+- **Routes/console surface gate parity:** ui-core vitest 2802+ green at the T0/unit boundary vs main baseline 2788; standalone 140 green; eslint 0 errors both packages; tsc shows ZERO new-error files vs the main baseline (4 baseline errors removed; the standalone module-resolution deltas are the documented not-built-locally class that CI resolves by building ui-core first).
+
+
 
 **0.86** — high. Grounded: every carry/rebuild claim above was verified
 against `b83f27e` (file:line receipts in §2), including the two

@@ -134,3 +134,69 @@ describe("source-only console foundation", () => {
     expect(await screen.findByText("Deployment/demo-operator")).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// #373 cutover (ADR-014 Rev 1 rule 10): the nav live-count projection.
+// Control objectives: WCAG 4.1.3 (the count is a labelled text projection,
+// not a second live region), AU-2/AU-3 (live sessions stay visible while
+// backgrounded). The count renders ONLY on link items and ONLY when
+// positive — zero-count and deferred shapes are byte-identical to the
+// pre-cutover DOM (visual-regression baseline discipline).
+// ---------------------------------------------------------------------------
+describe("UT-CONSOLE-169-040: nav live-count projection (rule 10)", () => {
+  it("renders '· N live' on the link item when the count is positive", () => {
+    render(
+      <ConsoleShell
+        access={["overview", "investigations"]}
+        topology="local"
+        current="overview"
+        hrefs={{ overview: "#overview", investigations: "#investigations" }}
+        productionLinks
+        navLiveCounts={{ investigations: 2 }}
+      >
+        <h1>Overview</h1>
+      </ConsoleShell>,
+    );
+    // The accessible-name computation collapses the label/count boundary
+    // space; the suffix itself is what carries the rule-10 wording.
+    const investigationsLink = screen.getByRole("link", { name: /Investigations\s*·\s*2 live/ });
+    expect(investigationsLink).toBeInTheDocument();
+    expect(investigationsLink.querySelector(".kn-nav-live-count")).toHaveTextContent("· 2 live");
+    // A section without a count keeps its exact label.
+    expect(screen.getByRole("link", { name: "Overview" })).toBeInTheDocument();
+  });
+
+  it("renders NO count when zero or absent — the DOM matches the pre-cutover baseline byte-for-byte", () => {
+    render(
+      <ConsoleShell
+        access={["overview", "investigations"]}
+        topology="local"
+        current="overview"
+        hrefs={{ overview: "#overview", investigations: "#investigations" }}
+        productionLinks
+        navLiveCounts={{ investigations: 0 }}
+      >
+        <h1>Overview</h1>
+      </ConsoleShell>,
+    );
+    expect(screen.getByRole("link", { name: "Investigations" })).toBeInTheDocument();
+    expect(screen.queryByText(/· 0 live/)).not.toBeInTheDocument();
+    expect(document.querySelector(".kn-nav-live-count")).toBeNull();
+  });
+
+  it("never renders the count on a DEFERRED (non-link) item", () => {
+    const { container } = render(
+      <ConsoleShell
+        access={["investigations"]}
+        topology="unknown"
+        hrefs={{}}
+        navLiveCounts={{ investigations: 3 }}
+      >
+        <h1>Overview</h1>
+      </ConsoleShell>,
+    );
+    const deferred = container.querySelector(".kn-foundation-deferred");
+    expect(deferred).not.toBeNull();
+    expect(deferred!.textContent).not.toMatch(/3 live/);
+  });
+});

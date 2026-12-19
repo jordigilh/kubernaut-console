@@ -1,26 +1,42 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 /**
- * #358 (ADR-014): the /chat route is retired — the investigation dock is
- * the console's chat surface on every screen. Opens a fresh pane from the
- * FAB so composer-level assertions keep their meaning.
+ * #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
+ * Investigations list — the Rev 1 replacement for the dropped FAB. The
+ * live list read is stubbed at the network layer so the list screen (the
+ * entry's home) renders; the synthetic fixture-fallback path carries no
+ * live affordance.
  */
 async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.route(/\/api\/v1\/console\/remediation-cases(\?.*)?$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        state: "success",
+        source: "remediation-request",
+        observed_at: new Date().toISOString(),
+        completeness: "complete",
+        cases: [{ id: "rr-e2e-a", name: "rr-e2e-a", namespace: "kubernaut-system", phase: "Analyzing", target: "Deployment/api-server", alert: { signal_name: "HighErrorRate", severity: "warning" } }],
+        paging: { limit: 50, has_more: false },
+      }),
+    });
+  });
+  await page.goto("/investigations");
   await page.getByRole("button", { name: /new investigation/i }).first().click();
-  await page.getByRole("button", { name: /start investigation/i }).click();
-  // ADR-014 §4 + CodeRabbit #360 finding 1: at viewport widths of 699px or
-  // less the pane collapses (display:none) — the ENTRY STRIP is the visible
-  // surface. Wait for whichever the viewport shows, never a hidden composer.
-  await page.locator(".kn-dock-entry, textarea").first().waitFor({ state: "visible" });
-  // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
-  // animation mid-flight composites translucent text against the backdrop
-  // and reports phantom contrast failures (the retired /chat page had
-  // finished animating before axe ran). Wait for mount animations to finish.
+  // The fresh case-less session claims the floating chat window (rule 2);
+  // at viewport widths of 699px or less the popover degrades to the
+  // bottom sheet — the composer is the visible surface in both. Never wait
+  // for a hidden composer.
+  await page.locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle").first().waitFor({ state: "visible" });
+  // #358 (kept): the welcome state mounts with kn-fade-in; axe sampling
+  // the animation mid-flight composites translucent text against the
+  // backdrop and reports phantom contrast failures. Wait for mount
+  // animations to finish.
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
-  // The popover's Start button unmounts on click; Chromium continues
-  // sequential tab navigation from that removed position (next Tab lands on
-  // the FAB, then wraps to <body> and stalls). Reset focus so any traversal
-  // that follows starts from the document's first tabbable.
+  // #358 (kept): reset focus so any traversal that follows starts from the
+  // document's first tabbable (the click's button stays mounted, but the
+  // discipline is cheap and keeps parity with the retired flow).
   await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
 }
 // E2E-CONSOLE-169-NAV: the remaining #169 NAV-01–05 browser-tier evidence the
@@ -318,10 +334,12 @@ test.describe("NAV-05: navigating and opening an existing record invokes no oper
     await page.getByRole("link", { name: "Workflows" }).first().click();
     await expect(page.getByText(`Loaded workflow versions: ${tallRecords.length}`)).toBeVisible();
 
-    // #358 (ADR-014): the retired hidden-slot chat took its always-mounted
-    // composer with it. With no pane opened, the dock mounts NO presenter
-    // and NO transport (O01/O02: the dock surface itself — the FAB — stays
-    // mounted); the journey must still issue only declared reads.
+    // #358 (ADR-014 Rev 1, #373 cutover): the retired hidden-slot chat took
+    // its always-mounted composer with it. With no session opened, the
+    // chat-surface host mounts NO presenter and NO transport (O01/O02: the
+    // host itself stays mounted — the Investigations-list entry and the
+    // rule-10 nav count are its projections); the journey must still issue
+    // only declared reads.
     await expect(page.locator(".kn-chat")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /new investigation/i }).first()).toBeAttached();
 

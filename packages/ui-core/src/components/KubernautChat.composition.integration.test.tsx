@@ -1,16 +1,18 @@
 /**
- * #238 + #358 — IT composition: dock pane lifecycle through the real
- * owner pipeline (ADR-014 supersedes the presenter-swap contract).
+ * #238 + #358 Rev 1 — IT composition: panel/popover session lifecycle
+ * through the real owner pipeline (ADR-014 Rev 1 supersedes the
+ * presenter-swap contract; #373 cutover, plan v6).
  *
  * Pyramid Invariant: this is the wiring-level proof (IT proves wiring).
  * UT proved the gate logic (chat-surface.test) and the surface exposure
  * (KubernautChat.children.test); this file proves the full composition:
- * the shared owner (real ChatContainer, real useChatWithSession) survives
- * the minimize→restore presenter remount — the draft persists, no
- * transport call fires on the move, and exactly one presenter exists
- * at any moment (the dock's active pane; no second chat). The retired
- * presenter-swap-between-slot-and-workspace behavior went with the
- * single-chat page; the workspace now opens a fresh dock pane.
+ * the always-mounted owner (real ChatContainer, real useChatWithSession)
+ * survives the un-present → re-present presenter remount — the draft
+ * persists, no transport call fires on the move, and exactly one presenter
+ * exists at any moment (the panel seat XOR the popover; rule 7). The
+ * retired presenter-swap-between-slot-and-workspace behavior went with
+ * the single-chat page; the workspace now opens a fresh session through
+ * useInvestigationChatHost.
  *
  * FedRAMP/SOC2/ASVS business behavior pinned here: no automatic sends,
  * replays or reconnects on navigation (SOC 2 CC6.1 session discipline /
@@ -18,10 +20,11 @@
  * transport surface to leak through (FedRAMP AC-6).
  */
 import { render, screen, fireEvent, act, cleanup, waitFor } from "@testing-library/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef } from "react";
 import { KubernautChat } from "./KubernautChat";
 import { bindingQualifiesRoute } from "./chat-surface";
-import { useInvestigationDock } from "./InvestigationDock";
+import { ChatSurfacePanelSeat, useInvestigationChatHost } from "./InvestigationChatHost";
+import { useInvestigationRouteBridge } from "./chat-surface-route-bridge";
 import type { QualifiedConversationBinding, WorkspaceConversationHost } from "./chat-surface";
 import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
@@ -66,37 +69,69 @@ const conversationHost = (): WorkspaceConversationHost => ({
 });
 
 /**
- * #358 (ADR-014 §5): the workspace gate harness — a miniature of the
- * production WorkspaceConversationArea. A qualified, server-verified
- * binding offers "Open investigation in dock" through the dock context;
- * every other combination fails closed to the honest note. The presenter
- * never moves between slot and region — that contract was superseded with
- * the single-chat page.
+ * #373 cutover (plan v6): a miniature of the production composition — the
+ * console reports its mounted workspace route through the route bridge
+ * (exactly as ConsoleApp does), renders the panel seat plus the workspace
+ * open affordance, and carries the Investigations-list "New investigation"
+ * entry (ADR-014 Rev 1 rule 1). A qualified, server-verified binding offers
+ * "Open investigation in panel" through the host seam; every other
+ * combination fails closed to the honest note.
  */
-function WorkspaceGate({ conversation, verified = true }: { conversation?: WorkspaceConversationHost; verified?: boolean }) {
-  const dock = useInvestigationDock();
+function ConsoleHarness({
+  conversation,
+  verified = true,
+  mountedRoute = "rr-1",
+}: {
+  conversation?: WorkspaceConversationHost;
+  verified?: boolean;
+  mountedRoute?: string | null;
+}) {
+  const bridge = useInvestigationRouteBridge();
+  const host = useInvestigationChatHost();
   const binding = conversation?.resolveBinding("rr-1");
-  if (verified && bindingQualifiesRoute(binding, "rr-1") && dock) {
-    return (
-      <button
-        type="button"
-        data-testid="open-in-dock"
-        onClick={() => { void dock.openNewPane("Investigate case rr-1"); }}
-      >
-        Open investigation in dock
-      </button>
-    );
-  }
-  return <p role="note" data-testid="workspace-note">not live-ready</p>;
+  // Mirrors ConsoleApp's final-render focus effect: after a route change,
+  // focus moves to the route container — never left on <body> (the
+  // production owner of post-navigation focus; the host never steals it).
+  const routeRef = useRef<HTMLElement>(null);
+  const previousRoute = useRef<string | null>(null);
+  useEffect(() => {
+    bridge?.reportMountedInvestigation(mountedRoute);
+    if (previousRoute.current !== mountedRoute) {
+      previousRoute.current = mountedRoute;
+      routeRef.current?.focus({ preventScroll: true });
+    }
+  }, [bridge, mountedRoute]);
+  return (
+    <main ref={routeRef} tabIndex={-1}>
+      {/* The Investigations-list entry (rule 1). */}
+      {host && (
+        <button
+          type="button"
+          data-testid="new-investigation"
+          onClick={() => { void host.openSession(""); }}
+        >
+          New investigation
+        </button>
+      )}
+      {verified && bindingQualifiesRoute(binding, "rr-1") && host ? (
+        <>
+          <ChatSurfacePanelSeat />
+          <button
+            type="button"
+            data-testid="open-in-panel"
+            onClick={() => { void host.openSession("Investigate case rr-1"); }}
+          >
+            Open investigation in panel
+          </button>
+        </>
+      ) : (
+        <p role="note" data-testid="workspace-note">not live-ready</p>
+      )}
+    </main>
+  );
 }
 
-/** Opens a fresh pane through the FAB (the dock's v1 entry point). */
-async function openPaneViaFab() {
-  fireEvent.click(await screen.findByRole("button", { name: /new investigation/i }));
-  fireEvent.click(await screen.findByRole("button", { name: /start investigation/i }));
-}
-
-describe("IT-CONSOLE-238-130: dock pane lifecycle keeps the shared owner (F7 / no second chat, ADR-014)", () => {
+describe("IT-CONSOLE-238-130: panel/popover session lifecycle keeps the shared owner (F7 / no second chat, ADR-014 Rev 1)", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -115,34 +150,46 @@ describe("IT-CONSOLE-238-130: dock pane lifecycle keeps the shared owner (F7 / n
     globalThis.fetch = originalFetch;
   });
 
-  // Supersedes the chat→workspace presenter-swap draft test: the pane's
-  // owner survives the minimize/restore remount, and the moves send
-  // nothing (G5 / CC6.1 / ASVS V4: no automatic sends on navigation).
-  it("IT-CONSOLE-238-131: the draft survives the minimize→restore pane remount and the moves send nothing", async () => {
-    render(
-      <KubernautChat authProvider={makeAuthProvider()} config={{ backendUrl: "https://kubernaut.test" } satisfies KubernautConfig}>
-        <WorkspaceGate conversation={conversationHost()} />
+  // Supersedes the chat→workspace presenter-swap draft test: the session's
+  // owner survives the un-present → re-present presenter remount, and the
+  // moves send nothing (G5 / CC6.1 / ASVS V4: no automatic sends on
+  // navigation).
+  it("IT-CONSOLE-238-131: the draft survives the navigate-away→back presenter remount and the moves send nothing", async () => {
+    const provider = makeAuthProvider();
+    const config = { backendUrl: "https://kubernaut.test" } satisfies KubernautConfig;
+    const { rerender } = render(
+      <KubernautChat authProvider={provider} config={config}>
+        <ConsoleHarness conversation={conversationHost()} mountedRoute="rr-1" />
       </KubernautChat>,
     );
 
-    await openPaneViaFab();
+    // Open from the workspace: pendingRouteAttach presents the session in
+    // the panel seat immediately (before any rrId resolves).
+    const openButton = await screen.findByTestId("open-in-panel");
+    await act(async () => {
+      fireEvent.click(openButton);
+    });
     const composer = await screen.findByLabelText("Type your message");
     await act(async () => {
       fireEvent.change(composer, { target: { value: "draft for case rr-1" } });
     });
 
-    // Exactly one presenter — the dock's active pane (F7: no second chat).
+    // Exactly one presenter — the panel seat (F7: no second chat).
     expect(screen.getAllByLabelText("Type your message")).toHaveLength(1);
 
-    // Minimize → restore: the presenter unmounts and remounts; the OWNER
+    // Navigate away → back: the presenter unmounts and remounts; the OWNER
     // (conversation state, draft) survives by construction.
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /minimize/i }));
-    });
-    expect(screen.queryByLabelText("Type your message")).not.toBeInTheDocument();
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /in the active pane/i }));
-    });
+    rerender(
+      <KubernautChat authProvider={provider} config={config}>
+        <ConsoleHarness conversation={conversationHost()} mountedRoute={null} />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.queryByLabelText("Type your message")).not.toBeInTheDocument());
+    rerender(
+      <KubernautChat authProvider={provider} config={config}>
+        <ConsoleHarness conversation={conversationHost()} mountedRoute="rr-1" />
+      </KubernautChat>,
+    );
     const restoredComposer = await screen.findByLabelText("Type your message");
     expect(restoredComposer).toHaveValue("draft for case rr-1");
     expect(screen.getAllByLabelText("Type your message")).toHaveLength(1);
@@ -151,17 +198,22 @@ describe("IT-CONSOLE-238-130: dock pane lifecycle keeps the shared owner (F7 / n
     expect(mockSubscribeStatus).not.toHaveBeenCalled();
   });
 
-  // Supersedes the quiet-presenter-move test: the restore is quiet.
-  it("IT-CONSOLE-238-133: the minimize→restore remount is quiet — no scroll anchoring, no focus theft (loop-1 MINOR-6)", async () => {
+  // Supersedes the quiet-presenter-move test: the re-present is quiet.
+  it("IT-CONSOLE-238-133: the navigate-away→back remount is quiet — no scroll anchoring, no focus theft (loop-1 MINOR-6)", async () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
-      render(
-        <KubernautChat authProvider={makeAuthProvider()} config={{ backendUrl: "https://kubernaut.test" } satisfies KubernautConfig}>
-          <WorkspaceGate conversation={conversationHost()} />
+      const provider = makeAuthProvider();
+      const config = { backendUrl: "https://kubernaut.test" } satisfies KubernautConfig;
+      const { rerender } = render(
+        <KubernautChat authProvider={provider} config={config}>
+          <ConsoleHarness conversation={conversationHost()} mountedRoute="rr-1" />
         </KubernautChat>,
       );
-      await openPaneViaFab();
+      const openButton = await screen.findByTestId("open-in-panel");
+      await act(async () => {
+        fireEvent.click(openButton);
+      });
       const composer = await screen.findByLabelText("Type your message");
       composer.focus();
       await act(async () => {
@@ -169,22 +221,25 @@ describe("IT-CONSOLE-238-130: dock pane lifecycle keeps the shared owner (F7 / n
       });
       expect(document.activeElement).toBe(composer);
 
-      await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: /minimize/i }));
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: /in the active pane/i }));
-      });
+      rerender(
+        <KubernautChat authProvider={provider} config={config}>
+          <ConsoleHarness conversation={conversationHost()} mountedRoute={null} />
+        </KubernautChat>,
+      );
+      rerender(
+        <KubernautChat authProvider={provider} config={config}>
+          <ConsoleHarness conversation={conversationHost()} mountedRoute="rr-1" />
+        </KubernautChat>,
+      );
       const restoredComposer = await screen.findByLabelText("Type your message");
       expect(restoredComposer).toHaveValue("typing a question");
       // A presenter remount with no new content fires no programmatic
-      // scrolling and steals no focus. CodeRabbit #360 round 3 (finding
-      // 1190): minimize moves focus INTO the strip (the minimized pane's
-      // entry), never to <body> — and the remounted presenter leaves the
-      // operator's focus where the dock put it.
+      // scrolling and never leaves focus on <body> (CodeRabbit #360 round
+      // 3 finding 119, carried): the operator's focus stays where the
+      // console put it — never a body stall, never a steal.
       expect(scrollIntoView).not.toHaveBeenCalled();
       expect(document.activeElement).toBeInstanceOf(HTMLElement);
-      expect(document.activeElement?.className).toContain("kn-dock-entry-main");
+      expect(document.activeElement).not.toBe(document.body);
       expect(restoredComposer).not.toHaveFocus();
     } finally {
       delete (Element.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView;
@@ -192,53 +247,65 @@ describe("IT-CONSOLE-238-130: dock pane lifecycle keeps the shared owner (F7 / n
   });
 
   // Supersedes the binding-withdrawal swap: the gate dynamics now govern
-  // the OPEN AFFORDANCE, and the pane's draft is position-independent.
-  it("IT-CONSOLE-238-134: withdrawing the binding closes the open affordance — the pane and its draft are unaffected", async () => {
+  // the OPEN AFFORDANCE, and the session's draft is position-independent.
+  it("IT-CONSOLE-238-134: withdrawing the binding closes the open affordance — the session's draft survives the gate dynamics", async () => {
     const provider = makeAuthProvider();
     const config = { backendUrl: "https://kubernaut.test" } satisfies KubernautConfig;
     const { rerender } = render(
       <KubernautChat authProvider={provider} config={config}>
-        <WorkspaceGate conversation={conversationHost()} />
+        <ConsoleHarness conversation={conversationHost()} mountedRoute="rr-1" />
       </KubernautChat>,
     );
-    // Qualified binding: the workspace offers the dock entry.
-    expect(await screen.findByTestId("open-in-dock")).toBeInTheDocument();
+    // Qualified binding: the workspace offers the panel entry.
+    expect(await screen.findByTestId("open-in-panel")).toBeInTheDocument();
 
-    await openPaneViaFab();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("open-in-panel"));
+    });
     const composer = await screen.findByLabelText("Type your message");
     await act(async () => {
       fireEvent.change(composer, { target: { value: "draft survives gate dynamics" } });
     });
 
     // The host withdraws the qualification (session fence, later binding
-    // update): the gate closes — honest note, no open affordance — while
-    // the docked pane keeps its draft. Same provider/config: a pure gate
-    // dynamics change, not a lifecycle transition.
+    // update): the gate closes — honest note, no open affordance, no seat
+    // — while the session's owner keeps its draft. Same provider/config:
+    // a pure gate dynamics change, not a lifecycle transition.
     rerender(
       <KubernautChat authProvider={provider} config={config}>
-        <WorkspaceGate />
+        <ConsoleHarness mountedRoute="rr-1" />
       </KubernautChat>,
     );
     await waitFor(() => expect(screen.getByTestId("workspace-note")).toBeInTheDocument());
-    expect(screen.queryByTestId("open-in-dock")).not.toBeInTheDocument();
-    const composerAgain = screen.getByLabelText("Type your message");
+    expect(screen.queryByTestId("open-in-panel")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Type your message")).not.toBeInTheDocument();
+    // Re-qualify: the seat returns and the presenter shows the SAME draft —
+    // the owner never lost state.
+    rerender(
+      <KubernautChat authProvider={provider} config={config}>
+        <ConsoleHarness conversation={conversationHost()} mountedRoute="rr-1" />
+      </KubernautChat>,
+    );
+    const composerAgain = await screen.findByLabelText("Type your message");
     expect(composerAgain).toHaveValue("draft survives gate dynamics");
     expect(screen.getAllByLabelText("Type your message")).toHaveLength(1);
     expect(mockStreamA2A).not.toHaveBeenCalled();
   });
 
-  it("IT-CONSOLE-238-132: without a qualified binding the workspace shows the honest note and never opens a pane (gate closed)", async () => {
+  it("IT-CONSOLE-238-132: without a qualified binding the workspace shows the honest note and never opens a session (gate closed)", async () => {
     render(
       <KubernautChat authProvider={makeAuthProvider()} config={{ backendUrl: "https://kubernaut.test" } satisfies KubernautConfig}>
-        <WorkspaceGate />
+        <ConsoleHarness mountedRoute="rr-1" />
       </KubernautChat>,
     );
 
     // The workspace area fails closed: honest note, no open affordance,
-    // no pane created anywhere.
+    // no session created anywhere. The list entry still opens (rule 1) —
+    // into the popover, never over the mounted route (rule 7).
     await waitFor(() => expect(screen.getByTestId("workspace-note")).toBeInTheDocument());
-    expect(screen.queryByTestId("open-in-dock")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("open-in-panel")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Type your message")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mockStreamA2A).not.toHaveBeenCalled();
   });
 });
@@ -310,11 +377,14 @@ describe("IT-CONSOLE-238-160: populated transcripts through the real pipeline (l
     const config = { backendUrl: "https://kubernaut.test" } satisfies KubernautConfig;
     render(
       <KubernautChat authProvider={provider} config={config}>
-        <WorkspaceGate conversation={conversationHost()} />
+        <ConsoleHarness conversation={conversationHost()} mountedRoute="rr-1" />
       </KubernautChat>,
     );
 
-    await openPaneViaFab();
+    const openButton = await screen.findByTestId("open-in-panel");
+    await act(async () => {
+      fireEvent.click(openButton);
+    });
     const composer = await screen.findByLabelText("Type your message");
     await act(async () => {
       fireEvent.change(composer, { target: { value: "Investigate this alert" } });
@@ -326,10 +396,11 @@ describe("IT-CONSOLE-238-160: populated transcripts through the real pipeline (l
     expect(await screen.findByText(/ConfigMap contains invalid directive/)).toBeVisible();
     expect(screen.queryByText(/conversation surface failed/i)).not.toBeInTheDocument();
 
-    // The dock stays alive and the qualified workspace still offers the
-    // dock entry — the live rrId lineage crashes nothing.
-    expect(await screen.findByTestId("open-in-dock")).toBeInTheDocument();
-    expect(document.querySelectorAll(".kn-chat").length).toBe(1);
+    // The surface stays alive and the qualified workspace still offers the
+    // panel entry — the live rrId lineage crashes nothing. Exactly one
+    // presenter exists (rule 7).
+    expect(await screen.findByTestId("open-in-panel")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Type your message")).toHaveLength(1);
     expect(screen.queryByText(/conversation surface failed/i)).not.toBeInTheDocument();
   });
 });

@@ -16,7 +16,6 @@ import {
   ChatOwnerBoundary,
   ChatSurfaceContext,
   bindingQualifiesRoute,
-  matchesLiveConversation,
   type ChatSurfaceValue,
   type QualifiedConversationBinding,
 } from "./chat-surface";
@@ -48,27 +47,11 @@ describe("chat-surface binding validation (UT-CONSOLE-238-B01 access control: ne
   });
 });
 
-describe("chat-surface matchesLiveConversation (UT-CONSOLE-238-B02 cross-case presentation)", () => {
-  it("a missing conversation identity never qualifies (fail-closed on non-ready edges)", () => {
-    expect(matchesLiveConversation("rr-1", undefined)).toBe(false);
-  });
-
-  it("a fresh conversation (or a first send whose rrId has not resolved) qualifies — nothing case-scoped can leak (CodeRabbit minor)", () => {
-    expect(matchesLiveConversation("rr-1", { rrId: undefined, empty: true, rrIds: [] })).toBe(true);
-    // First-send window: non-empty, live rrId not yet observed.
-    expect(matchesLiveConversation("rr-1", { rrId: undefined, empty: false, rrIds: [] })).toBe(true);
-  });
-
-  it("a single-case transcript qualifies only its own case (AC-6 / ASVS V4: never case A's transcript under case B's chrome)", () => {
-    expect(matchesLiveConversation("rr-1", { rrId: "rr-1", empty: false, rrIds: ["rr-1"] })).toBe(true);
-    expect(matchesLiveConversation("rr-1", { rrId: "rr-2", empty: false, rrIds: ["rr-2"] })).toBe(false);
-  });
-
-  it("a MIXED-case transcript (investigated A then B without a reset) never presents under either case (CodeRabbit major: validate the lineage, not the latest rrId)", () => {
-    expect(matchesLiveConversation("rr-1", { rrId: "rr-1", empty: false, rrIds: ["rr-1", "rr-2"] })).toBe(false);
-    expect(matchesLiveConversation("rr-2", { rrId: "rr-2", empty: false, rrIds: ["rr-1", "rr-2"] })).toBe(false);
-  });
-});
+// #373 cutover (2026-12-18): the UT-CONSOLE-238-B02 matchesLiveConversation
+// suite is RETIRED with the legacy presenter-swap seam (ADR-014 Rev 1 rule
+// 7 — the cross-case protection moved into the chat-surface host's
+// pendingRouteAttach guard; see InvestigationChatHost.test.tsx
+// IT-CONSOLE-POPOVER-047's cross-case cell).
 
 describe("ChatSurface D9 phase surfaces (UT-CONSOLE-238-S01: verbatim phase DOM)", () => {
   it("renders the loading surface", () => {
@@ -122,7 +105,6 @@ describe("ChatOwnerBoundary error isolation (UT-CONSOLE-238-E01 ErrB3, loop-3 MA
   it("the degraded fallback provides a surface with no presenter, so a consumer sees the error surface only", () => {
     let observed: ChatSurfaceValue | null = null;
     const Consumer = () => {
-      // eslint-disable-next-line react-hooks/rules-of-hooks -- context read via useContext below
       const Consumer2 = () => {
         observed = (React.useContext(ChatSurfaceContext) as ChatSurfaceValue | null);
         return null;
@@ -136,7 +118,10 @@ describe("ChatOwnerBoundary error isolation (UT-CONSOLE-238-E01 ErrB3, loop-3 MA
     );
     expect(observed).not.toBeNull();
     expect(observed!.phase).toBe("auth-error");
-    expect(observed!.Presenter).toBeUndefined();
+    // #373 cutover: the Presenter field is RETIRED from ChatSurfaceValue
+    // (rule 7 — the panel seat / popover own the single presenter); the
+    // degraded surface carries only the D9 phase contract.
+    expect("Presenter" in observed!).toBe(false);
   });
 
   it("a resetKey change re-attempts the subtree (loop-4 MINOR-2: no stale snapshot past a session fence)", () => {

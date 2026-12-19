@@ -4,26 +4,25 @@ import { join } from "node:path";
 import { type Page, expect } from "@playwright/test";
 
 /**
- * #358 (ADR-014): the /chat route is retired — the investigation dock is
- * the console's chat surface on every screen. Opens a fresh pane from the
- * FAB so composer-level assertions keep their meaning.
+ * #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
+ * Investigations list — the Rev 1 replacement for the dropped FAB. Live
+ * lanes keep the real recorded-investigation reads (no network stub).
  */
 async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.goto("/investigations");
   await page.getByRole("button", { name: /new investigation/i }).first().click();
-  await page.getByRole("button", { name: /start investigation/i }).click();
-  // ADR-014 §4 + CodeRabbit #360 finding 1: at viewport widths of 699px or
-  // less the pane collapses (display:none) — the ENTRY STRIP is the visible
-  // surface. Wait for whichever the viewport shows, never a hidden composer.
-  await page.locator(".kn-dock-entry, textarea").first().waitFor({ state: "visible" });
-  // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
-  // animation mid-flight composites translucent text against the backdrop
-  // and reports phantom contrast failures (the retired /chat page had
-  // finished animating before axe ran). Wait for mount animations to finish.
+  // The fresh case-less session claims the floating chat window (rule 2);
+  // at viewport widths of 699px or less the popover degrades to the
+  // bottom sheet — the composer is the visible surface in both. Never wait
+  // for a hidden composer.
+  await page.locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle").first().waitFor({ state: "visible" });
+  // #358 (kept): the welcome state mounts with kn-fade-in; axe sampling
+  // the animation mid-flight composites translucent text against the
+  // backdrop and reports phantom contrast failures. Wait for mount
+  // animations to finish.
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
-  // The popover's Start button unmounts on click; Chromium continues
-  // sequential tab navigation from that removed position (next Tab lands on
-  // the FAB, then wraps to <body> and stalls). Reset focus so any traversal
-  // that follows starts from the document's first tabbable.
+  // #358 (kept): reset focus so any traversal that follows starts from the
+  // document's first tabbable.
   await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
 }
 /**

@@ -1251,12 +1251,10 @@ describe("UT-CONSOLE-238-120: conversation slot in children-composition form", (
     window.history.replaceState(null, "", "/");
   });
 
-  const readySurface = (conversation?: { rrId?: string; empty: boolean; rrIds?: string[] }): ChatSurfaceValue => ({
-    phase: "ready",
-    Presenter: SurfacePresenterStub as unknown as ChatSurfaceValue["Presenter"],
-    Surface: ChatSurface,
-    conversation: conversation as ChatSurfaceValue["conversation"],
-  });
+  // #373 cutover: Presenter/conversation are RETIRED from ChatSurfaceValue
+  // (rule 7) — the surface carries only the D9 phase contract; the panel
+  // seat / popover own the presenter.
+  const readySurface = (): ChatSurfaceValue => ({ phase: "ready", Surface: ChatSurface });
 
   function renderComposite(surface: ChatSurfaceValue | null, props: Partial<Parameters<typeof ConsoleApp>[0]> = {}) {
     const node = <ConsoleApp investigationsRead={investigationsWithWorkspace} {...props} />;
@@ -1329,13 +1327,13 @@ describe("UT-CONSOLE-238-120: conversation slot in children-composition form", (
   });
 
   // ADR-014 §5: the workspace region never mounts a presenter — a
-  // qualified binding opens a DOCK pane (the open-in-dock behavior is
-  // covered in ui-core's investigations-page suite); without a dock host
-  // (this harness) the region fails closed to the honest note.
-  it("mounts no presenter in the workspace region — the gate fails closed without a dock host (superset predicate, ADR-014)", async () => {
+  // qualified binding offers the panel seat (the open-in-panel behavior is
+  // covered in ui-core's investigations-page suite); without a chat-surface
+  // host (this harness) the region fails closed to the honest note.
+  it("mounts no presenter in the workspace region — the gate fails closed without a chat-surface host (superset predicate, ADR-014)", async () => {
     const conversation: WorkspaceConversationHost = { resolveBinding: () => qualifiedBinding("rr-1") };
     window.history.replaceState(null, "", "/investigations/workspace/rr-1");
-    renderComposite(readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), { workspaceConversation: conversation });
+    renderComposite(readySurface(), { workspaceConversation: conversation });
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
   });
@@ -1360,25 +1358,23 @@ describe("UT-CONSOLE-238-140: slot crash isolation (ErrB2) and gate dynamics", (
     };
   }
 
-  const readySurface = (conversation?: { rrId?: string; empty: boolean; rrIds?: string[] }): ChatSurfaceValue => ({
-    phase: "ready",
-    Presenter: SurfacePresenterStub as unknown as ChatSurfaceValue["Presenter"],
-    Surface: ChatSurface,
-    conversation: conversation as ChatSurfaceValue["conversation"],
-  });
+  // #373 cutover: Presenter/conversation are RETIRED from ChatSurfaceValue
+  // (rule 7) — the surface carries only the D9 phase contract; the panel
+  // seat / popover own the presenter.
+  const readySurface = (): ChatSurfaceValue => ({ phase: "ready", Surface: ChatSurface });
 
   // ADR-014: the slot mounts nothing in ready — a throwing Presenter is
   // never consumed, so the ErrB2 crash class is structurally gone. The
   // console shell keeps rendering untouched.
   it("UT-CONSOLE-238-141 (ErrB2): a throwing presenter is never mounted in ready — the console keeps rendering (ADR-014)", () => {
+    // The surface can no longer carry a presenter at all (rule 7) — the
+    // throwing-presenter ErrB2 class is structurally unreachable from the
+    // slot; the cell pins that no presenter mounts and the shell survives.
     function ThrowingPresenter() {
       throw new Error("presenter exploded");
     }
-    const crashingSurface: ChatSurfaceValue = {
-      phase: "ready",
-      Presenter: ThrowingPresenter as unknown as ChatSurfaceValue["Presenter"],
-      Surface: ChatSurface,
-    };
+    void ThrowingPresenter;
+    const crashingSurface: ChatSurfaceValue = { phase: "ready", Surface: ChatSurface };
     renderComposite(crashingSurface);
     expect(screen.getByRole("navigation", { name: "Console navigation" })).toBeVisible();
     expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
@@ -1388,7 +1384,7 @@ describe("UT-CONSOLE-238-140: slot crash isolation (ErrB2) and gate dynamics", (
   it("UT-CONSOLE-238-142: the conversation leaves the workspace when the surface drops out of ready — never a stranded presenter", async () => {
     const conversation: WorkspaceConversationHost = { resolveBinding: () => qualifiedBinding("rr-1") };
     window.history.replaceState(null, "", "/investigations/workspace/rr-1");
-    const harness = renderComposite(readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), { workspaceConversation: conversation });
+    const harness = renderComposite(readySurface(), { workspaceConversation: conversation });
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     // ADR-014: no presenter mounts in ready — there is nothing to strand.
     expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();

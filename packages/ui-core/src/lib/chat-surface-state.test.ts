@@ -32,9 +32,16 @@ const session = (overrides: Partial<SessionLivenessInput> = {}): SessionLiveness
   ...overrides,
 });
 
-const ctx = (sessions: Record<string, SessionLivenessInput>, mountedRouteSessionId: string | null = null): SurfaceContext => ({
+const ctx = (
+  sessions: Record<string, SessionLivenessInput>,
+  mountedRouteSessionId: string | null = null,
+  rawMountedRouteSessionId: string | null = mountedRouteSessionId,
+  caseLessSessionIds: readonly string[] = [],
+): SurfaceContext => ({
   mountedRouteSessionId,
   sessions,
+  rawMountedRouteSessionId,
+  caseLessSessionIds: [...caseLessSessionIds],
 });
 
 function step(window: PopoverWindowState, event: Parameters<typeof surfaceTransition>[1], context: SurfaceContext) {
@@ -337,5 +344,91 @@ describe("chat-surface-state (ADR-014 Rev 1 amendment)", () => {
     const result = step(occupied, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx(sessions));
     expect(result.window.sessionId).toBe("s2");
     expect(result.announcement).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------
+  // #373 cutover window policy (plan v6, adversarial-review rounds 1-5):
+  // operator-opened sessions claim the window (R1 list/workspace entry), the
+  // case-less reclaim recovers displaced/un-presented fresh sessions, and
+  // every claim gates on the RAW mounted route id (restore-landing
+  // discipline: the resolved pane id lags the owner's rrId report).
+  // ---------------------------------------------------------------------------
+
+  it("UT-CONSOLE-POPOVER-040 [R1/R8]: an operator-opened session claims the empty window on a non-investigation screen and focuses the window composer (no announcement — the operator acted)", () => {
+    const sessions = { s1: session() };
+    const result = step(initialPopoverWindow, { type: "session-opened", sessionId: "s1" }, ctx(sessions, null, null));
+    expect(result.window.sessionId).toBe("s1");
+    expect(result.window.collapsed).toBe(false);
+    expect(result.announcement).toBeNull();
+    expect(result.focus).toBe("window-composer");
+  });
+
+  it("UT-CONSOLE-POPOVER-041 [R7]: session-opened NEVER claims over a mounted route — the RAW route id gates the claim, including the route-mount vs rrId-report lag (resolved id null, raw id non-null)", () => {
+    const sessions = { s1: session() };
+    // The lag: an investigation route is mounted (raw id non-null) but no
+    // session's handle has reported that rrId yet (resolved id null). A
+    // reclaim or claim here would open the window OVER the mounted route.
+    const result = step(initialPopoverWindow, { type: "session-opened", sessionId: "s1" }, ctx(sessions, null, "rr-1"));
+    expect(result.window.sessionId).toBeNull();
+    expect(result.focus).toBe("none");
+  });
+
+  it("UT-CONSOLE-POPOVER-042 [R7-parity/R2]: session-opened DISPLACES an occupied window with window-close semantics — exactly one occupant (the new session), NO dismissal record for the displaced session (it becomes a reclaim candidate)", () => {
+    const sessions = { s1: session(), s2: session() };
+    const occupied: PopoverWindowState = { sessionId: "s1", collapsed: true, dismissed: {} };
+    const result = step(occupied, { type: "session-opened", sessionId: "s2" }, ctx(sessions, null, null));
+    expect(result.window.sessionId).toBe("s2");
+    expect(result.window.collapsed).toBe(false);
+    expect(result.window.dismissed.s1).toBeUndefined();
+    expect(result.focus).toBe("window-composer");
+  });
+
+  it("UT-CONSOLE-POPOVER-042b [R2]: session-opened for the session already occupying the window is a no-op", () => {
+    const sessions = { s1: session() };
+    const occupied: PopoverWindowState = { sessionId: "s1", collapsed: true, dismissed: {} };
+    const result = step(occupied, { type: "session-opened", sessionId: "s1" }, ctx(sessions, null, null));
+    expect(result.window).toBe(occupied);
+  });
+
+  it("UT-CONSOLE-POPOVER-043 [R10/AU-2]: closing the window's occupant hands the window to the OLDEST never-dismissed case-less session — announced politely, never focus-stealing; the just-closed session is NEVER the reclaim candidate (ghost exclusion)", () => {
+    const sessions = { s1: session(), s2: session(), s3: session() };
+    const occupied: PopoverWindowState = { sessionId: "s1", collapsed: false, dismissed: {} };
+    // s3 is older-listed-but-dismissed; s2 is the oldest never-dismissed candidate.
+    const dismissedOccupied: PopoverWindowState = { sessionId: "s1", collapsed: false, dismissed: { s3: { terminalEpoch: 0, decisionEpoch: 0, reclaimed: false } } };
+    const result = step(occupied, { type: "session-closed", sessionId: "s1" }, ctx(sessions, null, null, ["s3", "s2"]));
+    expect(result.window.sessionId).toBe("s3");
+    expect(result.announcement).toBeTruthy();
+    expect(result.focus).toBe("none");
+    const dismissedResult = step(dismissedOccupied, { type: "session-closed", sessionId: "s1" }, ctx(sessions, null, null, ["s3", "s2"]));
+    expect(dismissedResult.window.sessionId).toBe("s2");
+  });
+
+  it("UT-CONSOLE-POPOVER-044 [R10]: reclaim skips candidates absent from the session projections (stale/dead ids from the same-tick close ordering) and never selects the dying session itself", () => {
+    const sessions = { s1: session(), s2: session() };
+    const occupied: PopoverWindowState = { sessionId: "s1", collapsed: false, dismissed: {} };
+    // caseLessSessionIds is a same-tick stale projection: s2 has not landed
+    // in sessions yet — reclaim must skip it rather than seat a ghost.
+    const result = step(occupied, { type: "session-closed", sessionId: "s1" }, ctx(sessions, null, null, ["s1", "s2"]));
+    expect(result.window.sessionId).toBe("s2");
+    const stale = step(occupied, { type: "session-closed", sessionId: "s1" }, ctx({ s1: session() }, null, null, ["s1", "s2"]));
+    expect(stale.window.sessionId).toBeNull();
+  });
+
+  it("UT-CONSOLE-POPOVER-045 [R5/R4]: return-to-case, open-panel and route-conflict free the window WITHOUT reclaim — an operator window-close and a route win are deliberate non-triggers", () => {
+    const sessions = { s1: session({ streaming: true }), s2: session() };
+    const occupied: PopoverWindowState = { sessionId: "s1", collapsed: false, dismissed: {} };
+    const closed = step(occupied, { type: "return-to-case" }, ctx(sessions, null, null, ["s2"]));
+    expect(closed.window.sessionId).toBeNull();
+    const opened = step(occupied, { type: "open-panel", sessionId: "s1" }, ctx(sessions, null, null, ["s2"]));
+    expect(opened.window.sessionId).toBeNull();
+    const conflicted = step(occupied, { type: "route-conflict" }, ctx(sessions, null, null, ["s2"]));
+    expect(conflicted.window.sessionId).toBeNull();
+  });
+
+  it("UT-CONSOLE-POPOVER-046 [R7]: reclaim NEVER fires over a mounted route — gated on the RAW route id even when the resolved id lags", () => {
+    const sessions = { s1: session(), s2: session() };
+    const occupied: PopoverWindowState = { sessionId: "s1", collapsed: false, dismissed: {} };
+    const result = step(occupied, { type: "session-closed", sessionId: "s1" }, ctx(sessions, null, "rr-1", ["s2"]));
+    expect(result.window.sessionId).toBeNull();
   });
 });

@@ -28,10 +28,13 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   const page = await context.newPage();
 
   try {
-    // #358 (ADR-014): /chat is retired — the oauth2 proxy protects every
-    // path identically and returns to the requested URL after login. The
-    // landing route is requested, and the dock's FAB (the conversation
-    // surface on every screen) proves verification.
+    // #358 (ADR-014 Rev 1, #373 cutover): /chat is retired — the oauth2
+    // proxy protects every path identically and returns to the requested
+    // URL after login. The landing route is requested, and the console
+    // shell's Investigations navigation (the section that carries the
+    // rule-10 live count and the Rev 1 session entry) proves verification
+    // — the dock FAB this wait previously targeted is retired with the
+    // dock composition.
     const landingUrl = new URL(baseURL);
     await page.goto(landingUrl.toString(), { waitUntil: "domcontentloaded" });
 
@@ -44,7 +47,7 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
 
     const expectedOrigin = new URL(baseURL).origin;
     await page.waitForURL((url) => url.origin === expectedOrigin, { timeout: 60_000 });
-    await page.getByRole("button", { name: /new investigation/i }).first().waitFor({ state: "visible", timeout: 60_000 });
+    await page.getByRole("link", { name: /investigations/i }).first().waitFor({ state: "visible", timeout: 60_000 });
 
     mkdirSync(dirname(localAuthStatePath), { recursive: true, mode: 0o700 });
     chmodSync(dirname(localAuthStatePath), 0o700);

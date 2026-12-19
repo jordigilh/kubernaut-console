@@ -24,6 +24,8 @@ import {
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  useInvestigationChatHost,
+  useInvestigationRouteBridge,
   plainClick,
   ApprovalsPage,
   ApprovalReviewPage,
@@ -124,6 +126,27 @@ export function ConsoleApp({
   const previousPath = useRef<string | null>(null);
   const currentPath = `${location.pathname}${location.search}`;
 
+  // #373 cutover (plan v6): the investigation route bridge — the console
+  // reports the mounted workspace rrId (SYNCHRONOUSLY route-derived: the
+  // raw id is known at mount, never gated on the async workspace read) and
+  // registers the rrId→workspace navigator the chat-surface host calls for
+  // "Open panel →" (rule 5: the host never routes itself). Both no-op
+  // outside KubernautChat (the pre-verification render, #163).
+  const routeBridge = useInvestigationRouteBridge();
+  const workspaceRrIdForBridge = route !== null && route.screenId === "investigations.workspace" ? route.params.rrId ?? null : null;
+  useEffect(() => {
+    routeBridge?.reportMountedInvestigation(workspaceRrIdForBridge);
+  }, [routeBridge, workspaceRrIdForBridge]);
+  useEffect(() => {
+    if (!routeBridge) return;
+    routeBridge.registerNavigator((rrId) => navigate(formatConsoleRoute("investigations.workspace", { rrId })));
+  }, [routeBridge, navigate]);
+
+  // #373 cutover (ADR-014 Rev 1 rule 10): the nav live-count projection —
+  // "Investigations · N live" — from the chat-surface registry. Null host
+  // (pre-verification) renders no count.
+  const chatHost = useInvestigationChatHost();
+
   // Final-render focus: after a route change, move focus to the route
   // content so keyboard and screen-reader users land on the new screen
   // (design-and-navigation.md navigation contract). preventScroll is
@@ -220,6 +243,7 @@ export function ConsoleApp({
       theme={theme}
       productionLinks
       onNavigate={navigate}
+      navLiveCounts={chatHost && chatHost.liveCount > 0 ? { investigations: chatHost.liveCount } : undefined}
       headerActions={
         <>
           {/* #358 (ADR-014): the retired /chat header link went with the

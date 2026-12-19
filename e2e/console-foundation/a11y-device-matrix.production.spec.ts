@@ -2,26 +2,42 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
 /**
- * #358 (ADR-014): the /chat route is retired — the investigation dock is
- * the console's chat surface on every screen. Opens a fresh pane from the
- * FAB so composer-level assertions keep their meaning.
+ * #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
+ * Investigations list — the Rev 1 replacement for the dropped FAB. The
+ * live list read is stubbed at the network layer so the list screen (the
+ * entry's home) renders; the synthetic fixture-fallback path carries no
+ * live affordance.
  */
 async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.route(/\/api\/v1\/console\/remediation-cases(\?.*)?$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        state: "success",
+        source: "remediation-request",
+        observed_at: new Date().toISOString(),
+        completeness: "complete",
+        cases: [{ id: "rr-e2e-a", name: "rr-e2e-a", namespace: "kubernaut-system", phase: "Analyzing", target: "Deployment/api-server", alert: { signal_name: "HighErrorRate", severity: "warning" } }],
+        paging: { limit: 50, has_more: false },
+      }),
+    });
+  });
+  await page.goto("/investigations");
   await page.getByRole("button", { name: /new investigation/i }).first().click();
-  await page.getByRole("button", { name: /start investigation/i }).click();
-  // ADR-014 §4 + CodeRabbit #360 finding 1: at viewport widths of 699px or
-  // less the pane collapses (display:none) — the ENTRY STRIP is the visible
-  // surface. Wait for whichever the viewport shows, never a hidden composer.
-  await page.locator(".kn-dock-entry, textarea").first().waitFor({ state: "visible" });
-  // #358: the welcome state mounts with kn-fade-in (0.4s); axe sampling the
-  // animation mid-flight composites translucent text against the backdrop
-  // and reports phantom contrast failures (the retired /chat page had
-  // finished animating before axe ran). Wait for mount animations to finish.
+  // The fresh case-less session claims the floating chat window (rule 2);
+  // at viewport widths of 699px or less the popover degrades to the
+  // bottom sheet — the composer is the visible surface in both. Never wait
+  // for a hidden composer.
+  await page.locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle").first().waitFor({ state: "visible" });
+  // #358 (kept): the welcome state mounts with kn-fade-in; axe sampling
+  // the animation mid-flight composites translucent text against the
+  // backdrop and reports phantom contrast failures. Wait for mount
+  // animations to finish.
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
-  // The popover's Start button unmounts on click; Chromium continues
-  // sequential tab navigation from that removed position (next Tab lands on
-  // the FAB, then wraps to <body> and stalls). Reset focus so any traversal
-  // that follows starts from the document's first tabbable.
+  // #358 (kept): reset focus so any traversal that follows starts from the
+  // document's first tabbable (the click's button stays mounted, but the
+  // discipline is cheap and keeps parity with the retired flow).
   await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
 }
 // #175 first acceptance bullet — browser/device/accessibility qualification
@@ -196,11 +212,12 @@ const composer = page.getByRole("textbox", { name: /type your message/i });
     await page.goto("/");
     await page.waitForLoadState("networkidle");
     await openInvestigationPane(page);
-    // ADR-014 §4 (CodeRabbit #360 finding 1): at 390px the pane collapses —
-    // the ENTRY STRIP is the chat surface. The composer is deliberately
-    // hidden; the traversal must never reach into it.
-    await expect(page.locator(".kn-dock-entry").first()).toBeVisible();
-    await expect(page.locator(".kn-dock-pane")).toBeHidden();
+    // #373 cutover (ADR-014 Rev 1 rule 2): at 390px the popover is the
+    // full-width bottom sheet and the composer is the visible surface —
+    // the pre-dock "no composer ≤699px" stance is superseded. The
+    // traversal must reach only visible, indicated stops.
+    await expect(page.locator(".kn-chat-popover")).toBeVisible();
+    await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
     // Derive the bound from the actual in-page tabbable count so the sweep
     // provably covers the whole order (plus wrap-around slack). Assumptions:
     // offsetParent !== null also excludes position:fixed tabbables (none
@@ -226,8 +243,7 @@ const composer = page.getByRole("textbox", { name: /type your message/i });
         const style = getComputedStyle(indicator);
         const rect = el.getBoundingClientRect();
         return {
-          isDockSurface: el.closest(".kn-dock-overlay") !== null,
-          isHiddenPane: el.closest(".kn-dock-pane") !== null,
+          isChatSurface: el.closest(".kn-chat-popover, .kn-chat-panel-seat") !== null,
           outline: style.outlineStyle,
           outlineWidth: style.outlineWidth,
           visible: getComputedStyle(el).visibility === "visible" && rect.width > 0 && rect.height > 0,
@@ -238,9 +254,10 @@ const composer = page.getByRole("textbox", { name: /type your message/i });
       // Focus reaching the document body means the tab order wrapped past
       // the last in-page control: the traversal is complete.
       if (stop === null) { wrapped = true; break; }
-      if (stop.isDockSurface) sawDockSurface = true;
-      // The collapsed pane must never donate a tab stop.
-      expect(stop!.isHiddenPane, "tab stop " + i).toBe(false);
+      if (stop.isChatSurface) sawDockSurface = true;
+      // Every stop is visible with a focus indicator (the retired
+      // collapsed-pane check went with the dock composition; the sheet's
+      // stops are all real).
       expect(stop!.visible, "tab stop " + i).toBe(true);
       expect(stop!.top).toBeGreaterThanOrEqual(0);
       expect(stop!.bottom).toBeLessThanOrEqual(844.5);
@@ -346,13 +363,9 @@ test.describe("zoom and responsive widths", () => {
         await page.waitForLoadState("networkidle");
         await openInvestigationPane(page);
         if (theme === "dark") await page.getByRole("button", { name: "Switch to dark theme" }).click();
-        // ADR-014 §4: ≤699px the pane collapses to the entry strip.
-        if (width <= 699) {
-          await expect(page.locator(".kn-dock-entry").first()).toBeVisible();
-          await expect(page.locator(".kn-dock-pane")).toBeHidden();
-        } else {
-          await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
-        }
+        // #373 cutover (rule 2): every width shows the composer — the
+        // floating window ≥700px, the full-width bottom sheet ≤699px.
+        await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
         await noDocumentOverflow(page);
         // At phone widths the secondary nav sits behind More; the catalog is
         // reached the way a user reaches it, and the route still reflows.
@@ -380,22 +393,13 @@ test.describe("zoom and responsive widths", () => {
       await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
       await noDocumentOverflow(page);
       // The retired /chat header link went with the single-chat page
-      // (ADR-014); the dock FAB is the conversation entry on every route.
+      // (ADR-014); the popover is the conversation surface on every route
+      // (#373 cutover, rule 2).
       await openInvestigationPane(page);
       await noDocumentOverflow(page);
-      if (width <= 699) {
-        // Phone collapse: the entry strip is the reflowed chat surface.
-        await expect(page.locator(".kn-dock-entry").first()).toBeVisible();
-        await expect(page.locator(".kn-dock-pane")).toBeHidden();
-      } else {
-        const composer = page.getByRole("textbox", { name: /type your message/i });
-        await expect(composer).toBeVisible();
-        await expectInsideViewport(page, composer);
-        // Review round 2, finding 1: the pane's 260px short-viewport floor
-        // must not push the FAB above the fold — the FAB is the only
-        // new-pane affordance.
-        await expectInsideViewport(page, page.getByRole("button", { name: /new investigation/i }).first());
-      }
+      const composer = page.getByRole("textbox", { name: /type your message/i });
+      await expect(composer).toBeVisible();
+      await expectInsideViewport(page, composer);
     }
   });
 
@@ -443,15 +447,15 @@ test.describe("zoom and responsive widths", () => {
     expect(geometry!.top).toBeLessThan(844);
     // The heading (what the operator reads first) is fully on screen.
     await expectInsideViewport(page, page.getByRole("heading", { name: "Workflows", level: 1 }));
-    // Opening a pane from the dock FAB (the retired Chat link's successor)
-    // keeps the focused destination on screen too: at 390px the pane
-    // collapses, the console keeps focus, and nothing hides behind chrome.
+    // Opening a session from the Investigations list (the retired Chat
+    // link's successor, #373 cutover) keeps the focused destination on
+    // screen too: the popover claims focus into the window and nothing
+    // hides behind chrome.
     await openInvestigationPane(page);
-    await expect(page.locator(".kn-dock-entry").first()).toBeVisible();
-    await expect(page.locator(".kn-dock-pane")).toBeHidden();
-    const dockGeometry = await focusedGeometry();
-    expect(dockGeometry!.top).toBeGreaterThanOrEqual(0);
-    expect(dockGeometry!.top).toBeLessThan(844);
+    await expect(page.locator(".kn-chat-popover")).toBeVisible();
+    const windowGeometry = await focusedGeometry();
+    expect(windowGeometry!.top).toBeGreaterThanOrEqual(0);
+    expect(windowGeometry!.top).toBeLessThan(844);
   });
 
   for (const theme of ["light", "dark"] as const) {
@@ -496,20 +500,15 @@ test.describe("virtual keyboard at phone widths", () => {
     await page.goto("/");
     await page.waitForLoadState("networkidle");
     await openInvestigationPane(page);
-    // ADR-014 §4 v1: at 390x375 the pane is collapsed — the reachable
-    // phone surface is the dock entry strip and the FAB, both of which must
-    // stay fully visible with half the viewport covered. The composer-
-    // under-virtual-keyboard cell is deferred to the v2 phone pane work.
-    const entry = page.locator(".kn-dock-entry").first();
-    await expect(entry).toBeVisible();
-    await expect(page.locator(".kn-dock-pane")).toBeHidden();
-    const fab = page.getByRole("button", { name: /new investigation/i }).first();
-    await expectInsideViewport(page, entry);
-    await expectInsideViewport(page, fab);
-    // The reachable surface stays operable: the entry activates the pane
-    // (which stays hidden at this width) and focus never falls behind chrome.
-    await entry.click();
-    await expect(page.locator(".kn-dock-pane")).toBeHidden();
+    // #373 cutover (rule 2): at 390x375 the bottom sheet is the reachable
+    // phone surface — the sheet and its composer must stay fully visible
+    // with half the viewport covered (the composer-under-virtual-keyboard
+    // geometry contract, promoted from the dock-era deferral).
+    const sheet = page.locator(".kn-chat-popover");
+    await expect(sheet).toBeVisible();
+    await expectInsideViewport(page, sheet.getByRole("textbox", { name: /type your message/i }));
+    // The sheet stays operable and focus never falls behind chrome.
+    await expectInsideViewport(page, sheet.getByRole("button", { name: /return to case/i }));
   });
 
   test("E2E-CONSOLE-175-021: focusing a below-the-fold control scrolls it into view", async ({ page }) => {

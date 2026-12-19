@@ -229,12 +229,17 @@ export function ChatPopover({
         </button>
       </div>
       {/* Rule 6: decisions stay on the panel — the window shows the banner
-       * and the escape hatch, never decision controls. */}
+       * and the escape hatch, never decision controls. #373 cutover
+       * (T7/plan v6): the escape hatch renders only when the session HAS a
+       * case route to open — a case-less session has no route, and
+       * navigating to its pane id would hard-404. */}
       {pendingDecision && (
         <div className="kn-chat-needs-decision" role="status">
           <strong>Needs decision</strong>
           <span>Decisions are reviewed on the investigation panel.</span>
-          <button type="button" className="kn-chat-popover-btn kn-chat-popover-btn-primary" onClick={onOpenPanel}>Open panel →</button>
+          {session.rrId !== undefined && (
+            <button type="button" className="kn-chat-popover-btn kn-chat-popover-btn-primary" onClick={onOpenPanel}>Open panel →</button>
+          )}
         </div>
       )}
       {!collapsed && (
@@ -257,7 +262,12 @@ export function ChatPopover({
           </div>
           <div className="kn-chat-popover-actions">
             <button type="button" className="kn-chat-popover-btn" onClick={close}>Return to case</button>
-            <button type="button" className="kn-chat-popover-btn" onClick={onOpenPanel}>Open panel →</button>
+            {/* #373 cutover (T7/plan v6): a case-less session has no route
+             * to open — the control renders only once the session's rrId
+             * resolves (rule 1: every investigation has its route). */}
+            {session.rrId !== undefined && (
+              <button type="button" className="kn-chat-popover-btn" onClick={onOpenPanel}>Open panel →</button>
+            )}
           </div>
         </>
       )}

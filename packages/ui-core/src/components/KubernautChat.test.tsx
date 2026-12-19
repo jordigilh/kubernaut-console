@@ -9,12 +9,13 @@ import { useChatSurface } from "./chat-surface";
 
 // #358 (ADR-014): the dock replaced the single-chat page. This suite pins
 // KubernautChat's provider/lifecycle wiring, NOT the dock internals (those
-// have their own IT suites) — so InvestigationDock is a pass-through that
+// have their own IT suites) — so InvestigationChatHost is a pass-through that
 // renders a marker plus the console children under the same providers.
-vi.mock("./InvestigationDock", () => ({
-  InvestigationDockProvider: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement("div", { "data-testid": "dock-surface" }, children ?? null),
-  useInvestigationDock: () => null,
+vi.mock("./InvestigationChatHost", () => ({
+  InvestigationChatHostProvider: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement("div", { "data-testid": "chat-surface-host" }, children ?? null),
+  useInvestigationChatHost: () => null,
+    ChatSurfacePanelSeat: () => React.createElement("div", { "data-testid": "panel-seat" }),
 }));
 
 import { KubernautChat } from "./KubernautChat";
@@ -124,7 +125,7 @@ describe("KubernautChat", () => {
       </KubernautChat>,
     );
     await waitFor(() => {
-      expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+      expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
     });
   });
 
@@ -227,7 +228,7 @@ describe("KubernautChat", () => {
     render(<KubernautChat authProvider={provider} config={makeMockConfig()} >
         <ContextProbe />
       </KubernautChat>);
-    await screen.findByTestId("dock-surface");
+    await screen.findByTestId("chat-surface-host");
     expect(provider.getUser).toHaveBeenCalledOnce();
 
     (await activeAuthChannel()).emit({
@@ -240,7 +241,7 @@ describe("KubernautChat", () => {
     });
 
     await waitFor(() => expect(provider.getUser).toHaveBeenCalledTimes(2));
-    expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
   });
 
   it("IT-CONSOLE-170-012: a changed verified principal fences the old owner before reauthentication", async () => {
@@ -288,7 +289,7 @@ describe("KubernautChat", () => {
     render(<KubernautChat authProvider={provider} config={makeMockConfig()} >
         <ContextProbe />
       </KubernautChat>);
-    await screen.findByTestId("dock-surface");
+    await screen.findByTestId("chat-surface-host");
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed", sid: "untrusted" });
 
     await waitFor(() => expect(redirect).toHaveBeenCalledWith("/oauth2/sign_in"));
@@ -313,7 +314,7 @@ describe("KubernautChat", () => {
     const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} >
         <ContextProbe />
       </KubernautChat>);
-    await screen.findByTestId("dock-surface");
+    await screen.findByTestId("chat-surface-host");
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed" });
     await waitFor(() => expect(oldProvider.getUser).toHaveBeenCalledTimes(2));
 
@@ -343,7 +344,7 @@ describe("KubernautChat", () => {
     view.rerender(<KubernautChat authProvider={nextProvider} config={config} >
         <ContextProbe />
       </KubernautChat>);
-    await screen.findByTestId("dock-surface");
+    await screen.findByTestId("chat-surface-host");
     sessionStorage.setItem("kubernaut-console-messages", "successor messages");
     sessionStorage.setItem("kubernaut-console-context", "successor context");
 
@@ -351,7 +352,7 @@ describe("KubernautChat", () => {
 
     expect(sessionStorage.getItem("kubernaut-console-messages")).toBe("successor messages");
     expect(sessionStorage.getItem("kubernaut-console-context")).toBe("successor context");
-    expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
   });
 
   it("IT-CONSOLE-168-002: a replacement source cannot render the previous session while authentication is pending", async () => {
@@ -361,14 +362,14 @@ describe("KubernautChat", () => {
     const view = render(<KubernautChat authProvider={authProvider} config={oldConfig} >
         <ContextProbe />
       </KubernautChat>);
-    await screen.findByTestId("dock-surface");
+    await screen.findByTestId("chat-surface-host");
 
     vi.mocked(authProvider.getUser).mockReturnValue(new Promise<KubernautUser>(() => {}));
     view.rerender(<KubernautChat authProvider={authProvider} config={nextConfig} >
         <ContextProbe />
       </KubernautChat>);
 
-    expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toBeInTheDocument();
   });
 
@@ -380,7 +381,7 @@ describe("KubernautChat", () => {
     const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} >
         <ContextProbe />
       </KubernautChat>);
-    await screen.findByTestId("dock-surface");
+    await screen.findByTestId("chat-surface-host");
 
     // #294 (ADR-011): the successor's conversation state lives on its own
     // page-memory session — the residual legacy keys are never read (the
@@ -416,10 +417,10 @@ describe("KubernautChat", () => {
         <ContextProbe />
       </KubernautChat>,
     );
-    await screen.findByTestId("dock-surface");
+    await screen.findByTestId("chat-surface-host");
 
     fireEvent.click(screen.getByTestId("simulate-backend-change"));
-    await screen.findByTestId("dock-surface");
+    await screen.findByTestId("chat-surface-host");
 
     expect(redirect).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/.well-known/kubernaut-console-contract.json"))).toHaveLength(2);
@@ -436,7 +437,7 @@ describe("KubernautChat", () => {
     );
 
     await waitFor(() => expect(screen.getByText("Backend lifecycle check returned an invalid incarnation")).toBeInTheDocument());
-    expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
   });
 
   it("UT-CONSOLE-KC-005: auth context exposes the authProvider instance", async () => {
@@ -516,7 +517,7 @@ describe("KubernautChat", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+        expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
       });
     });
 
@@ -531,7 +532,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Access Denied")).toBeInTheDocument();
-      expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-011 [console#48]: fails closed -- a network error on the access check does not render ChatContainer", async () => {
@@ -545,7 +546,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Unable to Verify Access")).toBeInTheDocument();
-      expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-012 [console#48]: fails closed -- a 5xx from the access check does not render ChatContainer", async () => {
@@ -559,7 +560,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Unable to Verify Access")).toBeInTheDocument();
-      expect(screen.queryByTestId("dock-surface")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-013 [console#48]: does not call the access check until getUser() resolves", async () => {
@@ -630,7 +631,7 @@ describe("KubernautChat", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("dock-surface")).toBeInTheDocument();
+        expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
       });
       expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -674,7 +675,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
     const snapshotKey = await seedScopedSnapshot("s1");
     const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userWith("s1")) });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("dock-surface")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     vi.mocked(provider.getUser).mockRejectedValueOnce(new Error("HTTP 503"));
@@ -688,7 +689,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
     const snapshotKey = await seedScopedSnapshot("s1");
     const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userWith("s1")) });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("dock-surface")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     vi.mocked(provider.getUser).mockRejectedValueOnce(new AuthenticationRequiredError());
@@ -707,13 +708,13 @@ describe("KubernautChat #167 history lifecycle gating", () => {
       .mockResolvedValue(userWith("s2"));
     const provider = makeMockAuthProvider({ getUser });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("dock-surface")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     act(() => channel.emit({ type: "kubernaut-console-auth-changed" }));
     // The rotated session is re-verified and the scoped owner re-renders.
     await waitFor(() => expect(getUser).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(screen.getByTestId("dock-surface")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
     // auth-session-replaced does not sweep other principals (D9): only the
     // outgoing session's own snapshot is cleaned up (deleted + fenced), so
     // an unscoped successor leaves no orphan behind.

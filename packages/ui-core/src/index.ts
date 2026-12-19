@@ -29,7 +29,6 @@ export {
   ChatSurfaceContext,
   ChatOwnerBoundary,
   bindingQualifiesRoute,
-  matchesLiveConversation,
   useChatSurface,
 } from "./components/chat-surface";
 export type {
@@ -39,7 +38,28 @@ export type {
   QualifiedConversationBinding,
   WorkspaceConversationHost,
 } from "./components/chat-surface";
-export { InvestigationDockProvider, useInvestigationDock } from "./components/InvestigationDock";
+// #373 cutover (ADR-014 Rev 1): the host seam lands in the barrel — the
+// provider/seat/types the #382 wiring module deliberately withheld "until
+// #373 lands the provider/seat/types together". The retired
+// InvestigationDockProvider/useInvestigationDock exports and the legacy
+// presenter-swap predicates (matchesLiveConversation & co.) went with the
+// dock composition.
+export {
+  InvestigationChatHostProvider,
+  ChatSurfacePanelSeat,
+  useInvestigationChatHost,
+} from "./components/InvestigationChatHost";
+export type { InvestigationChatHostProps, InvestigationChatHostValue, SessionDescriptor } from "./components/InvestigationChatHost";
+export { chatContainerPresenter } from "./components/chat-surface-chat-container-wiring";
+export type { ChatSurfacePresenterComponents } from "./components/chat-surface-presenter-seam";
+// #373 cutover: the investigation route bridge — the upward seam between
+// the routed console (ConsoleApp) and the chat-surface host mount point.
+export {
+  InvestigationRouteBridgeProvider,
+  useInvestigationRouteBridge,
+  useInvestigationRouteBridgeState,
+} from "./components/chat-surface-route-bridge";
+export type { InvestigationRouteBridge } from "./components/chat-surface-route-bridge";
 export { ErrorBoundary } from "./components/ErrorBoundary";
 export { AgentBubble } from "./components/AgentBubble";
 export { UserBubble } from "./components/UserBubble";

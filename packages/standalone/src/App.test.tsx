@@ -53,6 +53,10 @@ vi.mock("@kubernaut/ui-core", async () => {
   return {
   AuthContext: createContext(null),
   KubernautChat: mockKubernautChat,
+  // #373 cutover: the route-bridge and host hooks ConsoleApp consumes.
+  // Both fail closed to null here (no chat host in these chat-gate tests).
+  useInvestigationRouteBridge: () => null,
+  useInvestigationChatHost: () => null,
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
   ApprovalsSessionManager: MockApprovalsSessionManager,
   createSingleFlightAuthProvider: (provider: unknown) => provider,
