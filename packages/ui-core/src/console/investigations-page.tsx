@@ -708,22 +708,30 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-      if (cancelled) return;
-      if (!scopeKeys) {
-        setState({ status: "unavailable" });
-        return;
+      // CC6.1 (post-impl review finding 5): the `localStorage` PROPERTY
+      // access itself can throw where storage is blocked — guard the whole
+      // lookup so the view shows the honest unavailable notice instead of
+      // sticking on "Loading chat history…" forever.
+      try {
+        const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+        if (cancelled) return;
+        if (!scopeKeys) {
+          setState({ status: "unavailable" });
+          return;
+        }
+        const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId);
+        if (cancelled) return;
+        if (found.outcome !== "drawer") {
+          setState({ status: found.outcome === "unavailable" ? "unavailable" : "none" });
+          return;
+        }
+        const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
+        if (cancelled) return;
+        if (result.outcome === "restored") setState({ status: "restored", messages: result.restored.messages });
+        else setState({ status: result.outcome === "unavailable" ? "unavailable" : "none" });
+      } catch {
+        if (!cancelled) setState({ status: "unavailable" });
       }
-      const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId);
-      if (cancelled) return;
-      if (found.outcome !== "drawer") {
-        setState({ status: found.outcome === "unavailable" ? "unavailable" : "none" });
-        return;
-      }
-      const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
-      if (cancelled) return;
-      if (result.outcome === "restored") setState({ status: "restored", messages: result.restored.messages });
-      else setState({ status: result.outcome === "unavailable" ? "unavailable" : "none" });
     })();
     return () => { cancelled = true; };
   }, [scope, caseId]);
