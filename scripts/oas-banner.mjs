@@ -17,14 +17,14 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * known type-safety over-statements of openapi-typescript 7.13 are documented
  * here so no consumer trusts the generated type where the schema is looser:
  *
- * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 2860-2861): the
+ * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 2871-2872): the
  *    schema's \`not: { required: [workspace] }\` forbids a workspace record on
  *    withheld (unverified/missing) outcomes; openapi-typescript does not
  *    support the JSON-Schema \`not\` keyword, so the generated type still
  *    permits the combination. Runtime enforcement lives in
  *    investigations-read.ts: a withheld outcome carrying workspace data
  *    fails closed as unavailable (AC-6).
- * 2. BackendIncarnationConditional429 (yaml lines 1766-1768): the schema
+ * 2. BackendIncarnationConditional429 (yaml lines 1777-1779): the schema
  *    marks X-Kubernaut-Backend-Incarnation \`required: false\` (a
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
@@ -41,6 +41,12 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * types, e.g. source: "workflow-execution-history" — additionalProperties:
  * false, format, pattern, length bounds). The two records above remain the
  * complete list; their yaml line citations were re-anchored to the new spec.
+ * Re-audit note (issue #386, pin 44c62c813, 2026-12-19): the delta vs the
+ * previous pin is DESCRIPTION-ONLY (77 lines inside description blocks —
+ * observed_at envelope wording and the #2842 row-qualified effectiveness
+ * semantics); no schema, example, or response-shape change, so the two
+ * records above remain the complete list; their line citations were
+ * re-anchored once more.
  * Reassessment of both records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift

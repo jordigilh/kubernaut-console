@@ -7,14 +7,14 @@
  * known type-safety over-statements of openapi-typescript 7.13 are documented
  * here so no consumer trusts the generated type where the schema is looser:
  *
- * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 2860-2861): the
+ * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 2871-2872): the
  *    schema's `not: { required: [workspace] }` forbids a workspace record on
  *    withheld (unverified/missing) outcomes; openapi-typescript does not
  *    support the JSON-Schema `not` keyword, so the generated type still
  *    permits the combination. Runtime enforcement lives in
  *    investigations-read.ts: a withheld outcome carrying workspace data
  *    fails closed as unavailable (AC-6).
- * 2. BackendIncarnationConditional429 (yaml lines 1766-1768): the schema
+ * 2. BackendIncarnationConditional429 (yaml lines 1777-1779): the schema
  *    marks X-Kubernaut-Backend-Incarnation `required: false` (a
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
@@ -31,6 +31,12 @@
  * types, e.g. source: "workflow-execution-history" — additionalProperties:
  * false, format, pattern, length bounds). The two records above remain the
  * complete list; their yaml line citations were re-anchored to the new spec.
+ * Re-audit note (issue #386, pin 44c62c813, 2026-12-19): the delta vs the
+ * previous pin is DESCRIPTION-ONLY (77 lines inside description blocks —
+ * observed_at envelope wording and the #2842 row-qualified effectiveness
+ * semantics); no schema, example, or response-shape change, so the two
+ * records above remain the complete list; their line citations were
+ * re-anchored once more.
  * Reassessment of both records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift
@@ -761,10 +767,12 @@ export interface paths {
          *     in-window population. Paging is the opaque DS continuation
          *     cursor.
          *
-         *     **Per-row honesty**: every row carries `observed_at`
-         *     (time-of-reconstruction provenance, CC7.2), a completeness enum,
-         *     and a `missing_fields` array listing each dimension that could not
-         *     be reconstructed ("dimension: reason" markers). Absent-by-design
+         *     **Per-row honesty**: every row carries a completeness enum and a
+         *     `missing_fields` array listing each dimension that could not
+         *     be reconstructed ("dimension: reason" markers); observed-at
+         *     provenance rides on the envelope (`observed_at` is the
+         *     time-of-reconstruction, CC7.2 — rows carry no `observed_at`
+         *     member). Absent-by-design
          *     dimensions are marked, never fabricated: `current_spec_hash`
          *     always reports "requires live assessment", and
          *     `workflow.action_type` carries its verbatim recorded value
@@ -772,8 +780,12 @@ export interface paths {
          *     contributing event recorded one. Rows without a reconstructable
          *     execution name cannot be identified by the Console and are skipped
          *     with the page degrading to completeness partial. The DS
-         *     per-correlation effectiveness score is not part of the list
-         *     projection (it is the exact history read's enrichment).
+         *     per-correlation effectiveness score query is never consulted on
+         *     the history lane (#2842): a row-qualified score, when the DS
+         *     reconstruction row carries one, rides the row's verification
+         *     block (cluster-qualified by construction); a withheld or absent
+         *     score carries an explicit `effectiveness` missing_fields marker
+         *     with the per-case reason instead.
          *
          *     **Fail-closed**: a contradictory event chain is carried as an
          *     explicit per-row `error` (the derived dimensions are withheld,
@@ -833,15 +845,19 @@ export interface paths {
          *     (correlationId AND clusterId AND namespace) pins the row identity
          *     and needs no disclosure.
          *
-         *     **Effectiveness dimension**: NEVER attached on a reconstruction
-         *     (#2837 remediation lanes F3/F4): the DS score query is
-         *     cluster-unqualified while this row scan is windowed, so no
-         *     reconstructed row can be proven safe from cross-cluster score
-         *     pollution. Every reconstructed row carries an explicit
-         *     `effectiveness` missing_fields marker ("cluster-unqualified
-         *     effectiveness seam — see DS follow-up") until the cluster-qualified
-         *     DS score query ships; the LIVE verification read keeps its
-         *     effectiveness dimension. Never a fabricated score.
+         *     **Effectiveness dimension**: rides the DS reconstruction row
+         *     (#2842): a row-qualified score, derived from exactly the row's
+         *     provenance-qualified component evidence, is attached verbatim —
+         *     cluster-qualified by construction, so the #2837 lanes F3/F4
+         *     cross-cluster/window pollution concern is structurally resolved.
+         *     The per-correlation DS score query is NEVER consulted on the
+         *     history lane, so no score-seam failure can degrade this read. A
+         *     withheld or absent score carries an explicit `effectiveness`
+         *     missing_fields marker with the per-case reason (mirrored on the
+         *     detail envelope; an AF defense-in-depth fallback marker fires
+         *     only against a DS deployment that neither attaches nor marks the
+         *     dimension); the LIVE verification read keeps its own
+         *     effectiveness seam. Never a fabricated score.
          *
          *     **Per-row honesty**: observed_at is the time-of-reconstruction
          *     (CC7.2 provenance); every unreconstructed dimension is carried as
@@ -1521,10 +1537,13 @@ export interface components {
             components: components["schemas"]["ConsoleExecutionAssessmentComponents"];
         };
         /**
-         * @description Separately qualified DataStorage per-correlation effectiveness state
-         *     (DD-017 v2.1). Present only when the DS seam produced a projection;
-         *     a nil-DS deployment surfaces the absence through missing_fields
-         *     instead (nullable DS effectiveness).
+         * @description Separately qualified DataStorage effectiveness state (DD-017
+         *     v2.1). On the live verification read this is the per-correlation
+         *     DS projection (present only when the DS seam produced one; a
+         *     nil-DS deployment surfaces the absence through missing_fields —
+         *     nullable DS effectiveness); on a history reconstruction it is the
+         *     row-qualified score riding the DS reconstruction row (#2842),
+         *     present only when the row carried one.
          */
         ConsoleExecutionEffectiveness: {
             /**
@@ -1775,12 +1794,12 @@ export interface components {
          * @description Separately qualified reconstructed verification dimensions. Every
          *     dimension is independently sourced and optional: an absent
          *     dimension is carried on the row's missing_fields, never coerced or
-         *     fabricated. The effectiveness dimension is schema-declared but
-         *     NEVER populated on a reconstruction (#2837 remediation lanes F3/F4,
-         *     cluster-unqualified seam): every reconstructed row surfaces it as
-         *     an explicit effectiveness missing_fields marker until the
-         *     cluster-qualified DS score query ships; the live verification
-         *     record keeps its own effectiveness surface.
+         *     fabricated. The effectiveness dimension carries the DS
+         *     reconstruction row's row-qualified score (#2842, cluster-qualified
+         *     by construction) when present; a withheld or absent score surfaces
+         *     as an explicit effectiveness missing_fields marker with the
+         *     per-case reason; the live verification record keeps its own
+         *     effectiveness surface.
          */
         ConsoleExecutionHistoryVerification: {
             lifecycle?: components["schemas"]["ConsoleExecutionHistoryLifecycle"];
@@ -1872,9 +1891,12 @@ export interface components {
          * @description The exact reconstructed history read envelope: detail and
          *     verification dimensions travel together on one reconstructed row.
          *     state is partial when the reconstruction carries missing
-         *     dimensions, a contradictory-chain row error, or a degraded DS
-         *     effectiveness enrichment (#2757 invariant: completeness partial
-         *     appears with state partial).
+         *     dimensions or a contradictory-chain row error (#2757 invariant:
+         *     completeness partial appears with state partial). The envelope
+         *     mirrors the row's effectiveness absence marker when no
+         *     row-qualified score was attached (#2842: the per-correlation
+         *     score query is never consulted on this lane, so no score-seam
+         *     failure can degrade the read).
          */
         ConsoleExecutionHistoryDetail: {
             state: components["schemas"]["ConsoleReadState"];
@@ -3687,8 +3709,9 @@ export interface operations {
             /**
              * @description Exact reconstructed execution record (state partial when the
              *     reconstruction carries missing dimensions or a contradictory-
-             *     chain row error; the effectiveness dimension is never attached —
-             *     every row carries the explicit seam marker instead).
+             *      chain row error; the row-qualified effectiveness score rides
+             *      the DS reconstruction row when present — otherwise the
+             *      explicit per-case marker is carried instead).
              */
             200: {
                 headers: {

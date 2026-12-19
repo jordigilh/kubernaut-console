@@ -331,7 +331,7 @@
       "routeKind": "offline hash study, not mandated production URL/API; the production route is execution-keyed and history-qualified (#381: /executions/{executionId}/history, matching GET /api/v1/console/execution-history/{executionID})",
       "headingHint": "Reconstructed execution",
       "purpose": "Audit-reconstructed execution record with reconstructed verification dimensions on one row; a separately qualified sibling of the live execution detail, never merged with it",
-      "sourceBoundary": "DataStorage audit-trail reconstruction only (kubernaut#2833): no live CR state; qualified row address resolves exactly the listed row; effectiveness never attached",
+      "sourceBoundary": "DataStorage audit-trail reconstruction only (kubernaut#2833): no live CR state; qualified row address resolves exactly the listed row; effectiveness carries the #2842 row-qualified score or its per-case marker",
       "actions": "read; qualified cross-links to the live dimensions; no Retry/Run, no score computation",
       "normativeSpec": "screen-contracts.md",
       "menuReference": "../../../mockups/console/navigation.html",

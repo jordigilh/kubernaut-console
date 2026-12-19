@@ -1,6 +1,6 @@
 // Business-level wiring tests for the #381 audit-reconstructed
 // execution-history dimension on the executions screens (kubernaut#2833 at
-// pin 008641737).
+// delivered at pin 008641737, now at pin 44c62c813).
 //
 // Control objectives: the two dimensions render separately qualified and
 // never merged (distinct headings, distinct evidence, distinct row action
@@ -80,7 +80,7 @@ const readyHistoryDetail = (overrides: Partial<ExecutionHistoryDetailRead> = {})
       recovery: { assessed: true, score: 1 },
     },
   },
-  missingFields: ["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"],
+  missingFields: ["effectiveness: DS reconstruction row carries no row-qualified effectiveness score"],
   provenance: { source: "workflow-execution-history", observedAt },
   ...overrides,
 });
@@ -246,9 +246,36 @@ describe("UT-CONSOLE-381-202: history detail screen wiring", () => {
     expect(liveLink.getAttribute("href")).toBe("/executions/we-abc-123");
     expect(screen.getByText(/Reconstructed at 2026-12-14T12:00:00Z \(time of reconstruction, not observation\)/)).toBeVisible();
     expect(screen.getByText("Reconstructed verification dimensions (not the live verification read)")).toBeVisible();
-    // The envelope marker renders verbatim; effectiveness never appears as data.
-    expect(screen.getByText(/effectiveness: cluster-unqualified effectiveness seam/)).toBeVisible();
-    expect(screen.getByText(/never attached on a reconstruction/)).toBeVisible();
+    // The envelope marker renders verbatim; with no attached score the
+    // absence note names the per-case marker (#2842 wire).
+    expect(screen.getByText(/effectiveness: DS reconstruction row carries no row-qualified effectiveness score/)).toBeVisible();
+    expect(screen.getByText(/Effectiveness: not attached on this reconstruction — the absence is carried as the per-case missing_fields marker/)).toBeVisible();
+  });
+
+  it("renders an ATTACHED row-qualified effectiveness score (#2842 wire) and never a total", async () => {
+    const withScore = readyHistoryDetail({
+      record: {
+        ...makeHistoryRow("we-abc-123"),
+        verification: {
+          lifecycle: { phase: "Completed", assessmentReason: "Full" },
+          application: { overallPhase: "Completed", outcome: "Remediated" },
+          assessment: { assessmentReason: "Full", components: { health: { assessed: true, score: 1 } } },
+          effectiveness: { score: 0.85, assessmentStatus: "scored", computedAt: observedAt },
+          signal: { name: "alert-1", alertResolved: true, activeCount: 0 },
+          recovery: { assessed: true, score: 1 },
+        },
+      },
+      // A DS row WITH a score carries no effectiveness absence marker.
+      missingFields: [],
+    });
+    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue(withScore) })} />);
+    expect(await screen.findByText("Reconstructed execution")).toBeVisible();
+    expect(screen.getByText(/Effectiveness \(row-qualified score riding the DS reconstruction row\): 0.85/)).toBeVisible();
+    expect(screen.getByText("Assessment status: scored")).toBeVisible();
+    expect(screen.getByText(`Computed: ${observedAt}`)).toBeVisible();
+    // The attached score never degrades into an absence note or a total.
+    expect(screen.queryByText(/not attached on this reconstruction/)).toBeNull();
+    expect(screen.getByText(/never aggregated into a total/)).toBeVisible();
   });
 
   it("forwards the qualified row address to the read exactly as parsed", async () => {
@@ -407,7 +434,7 @@ describe("UT-CONSOLE-381-205: kitchen-sink dimension coverage (every optional ar
   };
 
   it("renders a fully populated reconstruction with the partial qualification, every section and the error", async () => {
-    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue({ status: "partial", message: "degraded", record: fullRecord, missingFields: ["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"], provenance: { source: "workflow-execution-history", observedAt } }) })} />);
+    render(<ExecutionHistoryDetailPage route={historyDetailRoute} navigate={vi.fn()} readHistory={makeHistoryService({ readHistoryExecution: vi.fn().mockResolvedValue({ status: "partial", message: "degraded", record: fullRecord, missingFields: ["effectiveness: DS reconstruction row carries no row-qualified effectiveness score"], provenance: { source: "workflow-execution-history", observedAt } }) })} />);
     expect(await screen.findByText(/Reconstructed execution read: Partial/)).toBeVisible();
     expect(screen.getByText("degraded")).toBeVisible();
     // The empty-string cluster id reads as the local hub (the contract's meaning).

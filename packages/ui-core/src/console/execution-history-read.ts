@@ -1,5 +1,5 @@
 // Console-side adapter for the audit-reconstructed execution-HISTORY read
-// family (issue #381; upstream kubernaut #2833 / PR #2837 at pin 008641737).
+// family (issue #381; upstream kubernaut #2833 / PR #2837 delivered at pin 008641737, now at pin 44c62c813).
 //
 // Both reads go through the generated-client seam (DD-API-001, console#313)
 // over the pinned OAS contract:
@@ -62,7 +62,7 @@
 // - No retry, no cache, no fixture fallback inside this adapter.
 
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
-import { validExecutionReference } from "./executions-read";
+import { validExecutionReference, type ExecutionEffectiveness } from "./executions-read";
 import { AuthenticationUnavailableError } from "../providers/auth";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
@@ -355,13 +355,16 @@ export interface ExecutionHistorySignal {
 }
 
 /** Separately qualified reconstructed verification dimensions; the
- * effectiveness dimension is NEVER populated on a reconstruction and a
- * body claiming one fails closed (the live verification read keeps its
- * own effectiveness surface). */
+ * effectiveness dimension carries the #2842 ROW-QUALIFIED score riding
+ * the DS reconstruction row (cluster-qualified by construction) when the
+ * DS row carried one — a withheld or absent score surfaces via the
+ * per-case `effectiveness` missing_fields marker instead, never a
+ * fabricated score and never aggregated into a total. */
 export interface ExecutionHistoryVerification {
   lifecycle?: ExecutionHistoryLifecycle;
   application?: ExecutionHistoryApplication;
   assessment?: ExecutionHistoryAssessment;
+  effectiveness?: ExecutionEffectiveness;
   signal?: ExecutionHistorySignal;
   recovery?: ExecutionHistoryComponentScore;
 }
@@ -657,11 +660,29 @@ function wireVerification(value: unknown): ExecutionHistoryVerification | null {
     if (assessment === null) return null;
     verification.assessment = assessment;
   }
-  // The effectiveness dimension is NEVER populated on a reconstruction
-  // (#2837, cluster-unqualified seam): the row carries an explicit
-  // missing_fields marker instead. A body claiming one contradicts the
-  // ratified contract and fails closed — never rendered, never trusted.
-  if (value.effectiveness !== undefined) return null;
+  // The effectiveness dimension carries the #2842 ROW-QUALIFIED score
+  // riding the DS reconstruction row when the DS row carried one
+  // (cluster-qualified by construction); a withheld or absent score
+  // surfaces via the per-case `effectiveness` missing_fields marker
+  // instead. At the previous pin (008641737) this dimension was never
+  // populated and a body claiming one failed closed — #2842 makes it
+  // real wire data, so it validates like the live family's projection:
+  // score is number-or-explicit-null in 0..1 (a recorded 0 on SpecDrift
+  // is attribution-invalid drift data, never missing data), never
+  // clamped, never fabricated.
+  if (value.effectiveness !== undefined) {
+    if (!isRecord(value.effectiveness)) return null;
+    if (typeof value.effectiveness.score !== "number" && value.effectiveness.score !== null) return null;
+    if (typeof value.effectiveness.score === "number" && (!Number.isFinite(value.effectiveness.score) || value.effectiveness.score < 0 || value.effectiveness.score > 1)) return null;
+    const effectiveness: ExecutionEffectiveness = { score: value.effectiveness.score };
+    const assessmentStatus = strictOptionalString(value.effectiveness.assessment_status);
+    if (assessmentStatus === null) return null;
+    if (assessmentStatus !== undefined && assessmentStatus.length > 0) effectiveness.assessmentStatus = assessmentStatus;
+    if (!validOptionalDate(value.effectiveness.computed_at)) return null;
+    const computedAt = asDate(value.effectiveness.computed_at);
+    if (computedAt !== undefined) effectiveness.computedAt = computedAt;
+    verification.effectiveness = effectiveness;
+  }
   if (value.signal !== undefined) {
     const signal = wireSignal(value.signal);
     if (signal === null) return null;

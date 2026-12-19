@@ -1,6 +1,6 @@
 // Business-level tests for the #381 execution-history read adapter
 // (audit-reconstructed sibling of the #319 live executions family,
-// kubernaut #2833 / PR #2837 at pin 008641737).
+// kubernaut #2833 / PR #2837 delivered at pin 008641737, now at pin 44c62c813).
 //
 // Control objectives (presentation adjuncts; the backend enforces the real
 // boundary): fail-securely on every error and malformed body (OWASP ASVS
@@ -71,7 +71,9 @@ const verificationBlock = (overrides: Record<string, unknown> = {}) => ({
       hash: { pre_remediation_spec_hash: "aaa", post_remediation_spec_hash: "bbb", hash_match: true },
     },
   },
-  // effectiveness is schema-declared but NEVER populated on a reconstruction.
+  // effectiveness carries the #2842 ROW-QUALIFIED score when the DS
+  // reconstruction row has one; a withheld score rides the missing_fields
+  // marker instead (the old pin 008641737 never populated it).
   signal: { assessed: true, score: 0.8, name: "alert-1", alert_resolved: true, active_count: 0 },
   recovery: { assessed: true, score: 1 },
   ...overrides,
@@ -411,10 +413,10 @@ describe("UT-CONSOLE-381-104: detail wire mapping and exact-identity binding", (
   });
 
   it("carries the envelope-level missing_fields verbatim (explicit absence markers render, never hidden)", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ missing_fields: ["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"] })));
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ missing_fields: ["effectiveness: DS reconstruction row carries no row-qualified effectiveness score"] })));
     const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
     expect(result.status).toBe("ready");
-    expect(result.missingFields).toEqual(["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"]);
+    expect(result.missingFields).toEqual(["effectiveness: DS reconstruction row carries no row-qualified effectiveness score"]);
   });
 
   it("a padded or malformed reference is malformed AS DECODED — missing without issuing a read (#338-class gate)", async () => {
@@ -472,7 +474,6 @@ describe("UT-CONSOLE-381-104: detail wire mapping and exact-identity binding", (
     ["non-string echoed id", { execution_id: 7 }],
     ["state partial paired with complete completeness (#2757 invariant)", { state: "partial", completeness: "complete" }],
     ["completeness partial paired with state success (#2757 invariant)", { completeness: "partial" }],
-    ["a populated effectiveness on a reconstruction (never attached per the contract)", { execution: historyRow({ verification: verificationBlock({ effectiveness: { score: 0.9, assessment_status: "scored", computed_at: observedAt } }) }) }],
     ["non-enum lifecycle phase", { execution: historyRow({ verification: verificationBlock({ lifecycle: { phase: "Exploded" } }) }) }],
     ["assessment missing the required components block", { execution: historyRow({ verification: verificationBlock({ assessment: { assessment_reason: "Full" } }) }) }],
     ["a component pair carrying a score without assessed", { execution: historyRow({ verification: verificationBlock({ assessment: { assessment_reason: "Full", components: { health: { score: 1 } } } }) }) }],
@@ -507,6 +508,50 @@ describe("UT-CONSOLE-381-104: detail wire mapping and exact-identity binding", (
     expect(Object.keys(result.record?.verification?.assessment?.components ?? {})).toEqual(["metrics"]);
     // A signal dimension without an alert pair carries no assessed field.
     expect(result.record?.verification?.signal).toEqual({ name: "alert-1", alertResolved: false });
+  });
+
+  it("maps an ATTACHED row-qualified effectiveness score verbatim (#2842 wire; withheld scores still ride the marker)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({ verification: verificationBlock({ effectiveness: { score: 0.9, assessment_status: "scored", computed_at: observedAt } }) }),
+      // A DS row WITH a score carries no effectiveness absence marker.
+      missing_fields: [],
+    })));
+    const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
+    expect(result.status).toBe("ready");
+    expect(result.record?.verification?.effectiveness).toEqual({ score: 0.9, assessmentStatus: "scored", computedAt: observedAt });
+    // An explicit null score is recorded "no component scores", never
+    // fabricated into a number.
+    const nullScore = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      execution: historyRow({ verification: verificationBlock({ effectiveness: { score: null } }) }),
+      missing_fields: [],
+    })))).readHistoryExecution("we-abc-123");
+    expect(nullScore.status).toBe("ready");
+    expect(nullScore.record?.verification?.effectiveness).toEqual({ score: null });
+    // A withheld score keeps the per-case marker on the envelope.
+    const withheld = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+      missing_fields: ["effectiveness: DS reconstruction row carries no row-qualified effectiveness score"],
+    })))).readHistoryExecution("we-abc-123");
+    expect(withheld.status).toBe("ready");
+    expect(withheld.record?.verification?.effectiveness).toBeUndefined();
+    expect(withheld.missingFields).toEqual(["effectiveness: DS reconstruction row carries no row-qualified effectiveness score"]);
+  });
+
+  it("fails closed on malformed effectiveness payloads (never clamped, never fabricated)", async () => {
+    for (const effectiveness of [
+      42,
+      { score: "0.9" },
+      { score: 1.5 },
+      { score: -0.1 },
+      { score: 0.9, assessment_status: 7 },
+      { score: 0.9, computed_at: "yesterday" },
+      {},
+    ]) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({
+        execution: historyRow({ verification: verificationBlock({ effectiveness }) }),
+      })))).readHistoryExecution("we-abc-123");
+      expect(result.status).toBe("unavailable");
+      expect(result.record).toBeUndefined();
+    }
   });
 });
 
@@ -824,7 +869,7 @@ describe("UT-CONSOLE-381-111: empty-state and detail-envelope contradiction prob
   });
 
   it("accepts a partial envelope carrying a complete row (the envelope may have missing dimensions of its own)", async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ state: "partial", completeness: "partial", missing_fields: ["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"] })));
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, detailEnvelope({ state: "partial", completeness: "partial", missing_fields: ["effectiveness: DS reconstruction row carries no row-qualified effectiveness score"] })));
     const result = await makeRead(fetchImpl).readHistoryExecution("we-abc-123");
     expect(result.status).toBe("partial");
     expect(result.record?.completeness).toBe("complete");

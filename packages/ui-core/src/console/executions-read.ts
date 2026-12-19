@@ -38,7 +38,7 @@
 //   is a contract violation, never silently accepted).
 // - No retry, no cache, no fixture fallback inside this adapter.
 //
-// Delivered contract note (kubernaut#2833, pin 008641737): the audit-sourced
+// Delivered contract note (kubernaut#2833, delivered at pin 008641737, now at pin 44c62c813): the audit-sourced
 // execution-HISTORY family has now landed upstream and ships as its own
 // adapter (execution-history-read.ts, #381). Two contract deltas remain
 // load-bearing:
@@ -52,7 +52,10 @@
 // shared ConsoleReadState vocabulary) is current-observation staleness —
 // never the history family's time-of-reconstruction provenance. The
 // difference is a contract statement, not an incidental detail. The two
-// adapters share nothing beyond the projection field validators.
+// adapters share nothing at runtime beyond the projection field
+// validators; since #386 the history adapter also reuses this file's
+// ExecutionEffectiveness TYPE (the same wire shape validates both
+// families — see its docstring), which is type-only sharing.
 
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 import { AuthenticationUnavailableError } from "../providers/auth";
@@ -278,7 +281,11 @@ export interface ExecutionAssessment {
   };
 }
 
-/** Separately qualified DS per-correlation effectiveness state. */
+/** Separately qualified DS effectiveness state. On the LIVE verification
+ * read this is the per-correlation DS projection; on a HISTORY
+ * reconstruction (#2842 wire, adopted at pin 44c62c813) it is the
+ * row-qualified score riding the DS reconstruction row — the same wire
+ * shape validates both families (type-only sharing; no runtime sharing). */
 export interface ExecutionEffectiveness {
   /** Explicit null when DS has no component scores (a recorded 0 on SpecDrift). */
   score: number | null;
