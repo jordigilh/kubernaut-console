@@ -468,7 +468,10 @@ chat popover**, replacing the bottom-overlay dock composition:
 4. **Dismissing the window is sticky.** "Return to case" (the ✕-semantics
    close) closes the window and suppresses auto-pop-out until the session's
    liveness CHANGES (a new terminal segment or a new approval/decision
-   request) — after which it may reclaim the window once. Gmail never
+   request) — after which it may reclaim the window once (a **per
+   dismissal cycle** bound, maintainer-confirmed 2026-12-18 on #370: each
+   "Return to case" resets the bound; one liveness change reclaims at most
+   once before the next dismissal). Gmail never
    re-opens a chat the operator minimized; neither do we.
 5. **Window close ≠ session close.** "Return to case" closes the WINDOW; the
    session returns to its investigation route, still live. "Open panel →"

@@ -10,6 +10,7 @@ import { VerificationTimer } from "./VerificationTimer";
 import { MarkdownContent } from "./MarkdownContent";
 import { StreamingCursor } from "./StreamingCursor";
 import { TypingIndicator } from "./TypingIndicator";
+import { useChatSurfaceMode } from "./chat-surface-mode";
 
 interface Props {
   message: ChatMessage;
@@ -84,6 +85,11 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
   // owner-side action guard refuses it, so an earlier card can never borrow
   // a later turn's RR.
   const cardRrId = message.rrId;
+  // ADR-014 Rev 1 rule 6 (CodeRabbit #382): decision controls stay on the
+  // PANEL — the popover mount suppresses every decision surface below and
+  // shows the host's "Needs decision" banner + "Open panel →" instead. The
+  // transcript itself renders unchanged.
+  const suppressDecisionControls = useChatSurfaceMode() === "popover";
   const selectionPendingForThisCard = workflowSelectionPending != null && workflowSelectionPending === cardRrId;
 
   return (
@@ -138,7 +144,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           </div>
         )}
 
-        {hasWorkflows && (
+        {hasWorkflows && !suppressDecisionControls && (
           <WorkflowCards
             options={message.workflowOptions!}
             onExecute={(workflowId) => onExecuteWorkflow?.(workflowId, cardRrId)}
@@ -154,7 +160,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           />
         )}
 
-        {showEscapeHatches && (
+        {showEscapeHatches && !suppressDecisionControls && (
           <WorkflowCards
             options={[]}
             onDismiss={() => onDismiss?.(cardRrId)}
@@ -184,7 +190,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           />
         )}
 
-        {hasApproval && (
+        {hasApproval && !suppressDecisionControls && (
           <ApprovalCard
             request={message.approvalRequest!}
             resolution={message.approvalResolution}

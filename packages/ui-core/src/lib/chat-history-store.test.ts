@@ -2610,3 +2610,42 @@ describe("unreadable-fence degradation (CodeRabbit round 5)", () => {
     expect(onDegrade).toHaveBeenCalledTimes(1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// R18-5 (#370): the multi-target discard view the chat-surface host's
+// duplicate-owner restore check consumes. Control objectives: OWASP ASVS
+// V5.1 (a drawer is vouched for by exactly one owner — the restore must not
+// mount a second writer), FedRAMP AU-2/AU-3 (the drawer is the local audit
+// record of the investigation).
+// ---------------------------------------------------------------------------
+describe("listDiscardTargetKeys (R18-5 multi-target view)", () => {
+  it("UT-CONSOLE-CHS-150: returns the current key alone when nothing is retained — superset of peekDiscardTargetKey", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    storage.setItem(keys.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt: now, messages: [{ id: "m1", role: "user", text: "t", timestamp: 1 }], draft: "", phase: null, interruptedAtSave: false }));
+    expect(store.listDiscardTargetKeys()).toEqual([keys.snapshot]);
+    expect(store.peekDiscardTargetKey()).toBe(keys.snapshot);
+  });
+
+  it("UT-CONSOLE-CHS-151: the peek returns the FIRST retained key while the list returns EVERY retained key PLUS the current one — the rotated-pane shape R18-5 exists for", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const predecessor = "kubernaut-console-history-v2:p:s:deadbeef";
+    store.markRetainedSnapshot(predecessor);
+    // Round 16 R16-13: retainCurrentSnapshot ADDS the current key to the set
+    // without reading its raw (a denied read must not drop it).
+    store.retainCurrentSnapshot();
+    expect(store.peekDiscardTargetKey()).toBe(predecessor); // single-target: would MISS the current key
+    expect(store.listDiscardTargetKeys()).toEqual([predecessor, keys.snapshot]);
+  });
+
+  it("UT-CONSOLE-CHS-152: read-only and closed-state-consistent — no retained-set mutation, same answer before and after close(), no duplicates", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.markRetainedSnapshot(keys.snapshot); // duplicate of current key — deduped, not doubled
+    const before = store.listDiscardTargetKeys();
+    expect(before).toEqual([keys.snapshot]);
+    store.close();
+    expect(store.listDiscardTargetKeys()).toEqual(before);
+    // The retained set itself is untouched (a later explicit discard still
+    // sees the same targets).
+    expect(store.peekDiscardTargetKey()).toBe(keys.snapshot);
+  });
+});

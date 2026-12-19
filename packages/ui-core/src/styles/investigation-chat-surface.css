@@ -1,0 +1,325 @@
+/*
+ * #358 Rev 1 — the investigation chat surface styles (ADR-014 Rev 1
+ * amendment, fresh start per #370, 2026-12-18). Greenfield presentation:
+ * a new composition reusing the console foundation tokens.
+ *
+ * Stacking (amendment rule 12): page chrome < popover (z 70) < in-pane
+ * modals (z 100). Rule 14: the window inherits the app's themed token
+ * scope — every color below is a foundation token (--kn-surface, --kn-text,
+ * --kn-muted, --kn-edge, --kn-primary, --kn-tint, --kn-canvas) or one of
+ * the surface-scoped semantic tokens defined here WITH a dark override, so
+ * the window never renders a light strip inside a dark console. The
+ * pop-out movement honors prefers-reduced-motion.
+ */
+
+/* Surface-scoped semantic tokens (light defaults + dark overrides), used
+ * only by the chat surface so the foundation palette stays authoritative. */
+.kn-chat-popover,
+.kn-surface-notice {
+  --kn-cs-surface-2: var(--kn-canvas);
+  --kn-cs-warn-bg: #FFF0CB;
+  --kn-cs-warn-edge: #825000;
+  --kn-cs-warn-text: #6B4200;
+  --kn-cs-ok-bg: #E2F6EB;
+  --kn-cs-ok-text: #146D3E;
+  --kn-cs-bad-bg: #FDE8EA;
+  --kn-cs-bad-text: #B62231;
+  --kn-cs-info-bg: #EAF1FF;
+  --kn-cs-info-text: #245DD8;
+}
+
+.kn-foundation[data-theme="dark"] .kn-chat-popover,
+.kn-foundation[data-theme="dark"] .kn-surface-notice {
+  --kn-cs-surface-2: var(--kn-canvas, #0F1724);
+  --kn-cs-warn-bg: #3A2C10;
+  --kn-cs-warn-edge: #E2B45A;
+  --kn-cs-warn-text: #F5D9A0;
+  --kn-cs-ok-bg: #10321F;
+  --kn-cs-ok-text: #7BD8A4;
+  --kn-cs-bad-bg: #3A1218;
+  --kn-cs-bad-text: #F2A9B6;
+  --kn-cs-info-bg: #14213A;
+  --kn-cs-info-text: #9DC0FF;
+}
+
+.kn-surface-owners {
+  /* The always-mounted owner hosts render no visible box; CSS display:none
+   * must NEVER be used here (it would not unmount them, but keeping them
+   * out of layout preserves the console beneath). */
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.kn-surface-notice {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80; /* notices render at the top of the viewport so they never fight the window (rule 12) */
+  max-width: 560px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: var(--kn-surface, #FFFFFF);
+  border: 1px solid var(--kn-cs-warn-edge, #825000);
+  color: var(--kn-cs-warn-text, #6B4200);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  box-shadow: 0 8px 24px rgba(23, 43, 58, 0.18);
+}
+
+.kn-surface-btn {
+  border: 1px solid var(--kn-edge, #D9E2EE);
+  border-radius: 8px;
+  background: var(--kn-surface, #FFFFFF);
+  color: var(--kn-text, #172B3A);
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+/* ---- The single floating chat popover (rule 2/12) ---- */
+
+.kn-chat-popover {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 70; /* page chrome < popover < in-pane modals (z 100) */
+  width: 380px;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  background: var(--kn-surface, #FFFFFF);
+  color: var(--kn-text, #172B3A);
+  border: 1px solid var(--kn-edge, #D9E2EE);
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(23, 43, 58, 0.28);
+  /* F13: never flash the corner before the placement effect runs. */
+  visibility: hidden;
+}
+
+.kn-chat-popover[data-positioned="true"] {
+  visibility: visible;
+  /* Rule 14: the pop-out movement honors reduced motion. Position is
+   * left/top driven, so those are the transitioned properties. */
+  transition: left 160ms ease-out, top 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kn-chat-popover[data-positioned="true"] {
+    transition: none;
+  }
+}
+
+.kn-chat-popover-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--kn-edge, #D9E2EE);
+  background: var(--kn-cs-surface-2, #F4F7FB);
+  border-radius: 12px 12px 0 0;
+  cursor: grab;
+  min-width: 0;
+}
+
+.kn-chat-popover-titlebar:active {
+  cursor: grabbing;
+}
+
+.kn-chat-popover-titlebar:focus-visible {
+  outline: 3px solid var(--kn-focus, #245DD8);
+  outline-offset: -2px;
+}
+
+/* Rule 9: [phase pill] [RR id] [streaming dot] [title] [N more live] — the
+ * RR id never truncates before the title does. */
+.kn-chat-popover-rr {
+  font-family: var(--kn-font-mono, ui-monospace, monospace);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--kn-text, #172B3A);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.kn-chat-popover-title {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--kn-text, #172B3A);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.kn-chat-more-live {
+  font-size: 0.7rem;
+  color: var(--kn-muted, #526575);
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.kn-chat-streaming-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--kn-primary, #087F8C);
+  flex-shrink: 0;
+  animation: kn-chat-pulse 1.6s infinite;
+}
+
+@keyframes kn-chat-pulse {
+  50% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kn-chat-streaming-dot {
+    animation: none;
+  }
+}
+
+.kn-chat-phase-pill {
+  display: inline-block;
+  font-size: 0.66rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--kn-edge, #D9E2EE);
+  background: var(--kn-cs-surface-2, #F4F7FB);
+  color: var(--kn-text, #172B3A);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.kn-chat-phase-pill[data-phase="investigation"] { background: var(--kn-cs-info-bg, #EAF1FF); border-color: var(--kn-cs-info-text, #245DD8); color: var(--kn-cs-info-text, #245DD8); }
+.kn-chat-phase-pill[data-phase="decision"] { background: var(--kn-cs-warn-bg, #FFF0CB); border-color: var(--kn-cs-warn-edge, #825000); color: var(--kn-cs-warn-text, #6B4200); }
+.kn-chat-phase-pill[data-phase="remediation"],
+.kn-chat-phase-pill[data-phase="verifying"] { background: var(--kn-tint, #E4F7F7); border-color: var(--kn-primary, #087F8C); color: var(--kn-link, #06636D); }
+.kn-chat-phase-pill[data-phase="complete"] { background: var(--kn-cs-ok-bg, #E2F6EB); border-color: var(--kn-cs-ok-text, #146D3E); color: var(--kn-cs-ok-text, #146D3E); }
+.kn-chat-phase-pill[data-phase="failed"],
+.kn-chat-phase-pill[data-phase="timed_out"] { background: var(--kn-cs-bad-bg, #FDE8EA); border-color: var(--kn-cs-bad-text, #B62231); color: var(--kn-cs-bad-text, #B62231); }
+
+.kn-chat-popover-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 180px;
+  max-height: min(420px, 50vh);
+  overflow: hidden;
+}
+
+.kn-chat-popover[data-collapsed="true"] .kn-chat-popover-body,
+.kn-chat-popover[data-collapsed="true"] .kn-chat-popover-actions {
+  display: none;
+}
+
+/* Rule 9 / D10: cached (retained) content is labeled last-observed in text,
+ * never presented as a live stream. */
+.kn-chat-provenance-note {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 0.72rem;
+  font-style: italic;
+  color: var(--kn-muted, #526575);
+  border-bottom: 1px solid var(--kn-edge, #D9E2EE);
+}
+
+/* Rule 6: the Needs-decision banner — dominant, no decision controls. */
+.kn-chat-needs-decision {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  margin: 8px;
+  border: 1px solid var(--kn-cs-warn-edge, #825000);
+  background: var(--kn-cs-warn-bg, #FFF0CB);
+  color: var(--kn-cs-warn-text, #6B4200);
+  border-radius: 8px;
+  font-size: 0.8rem;
+}
+
+.kn-chat-needs-decision strong {
+  font-size: 0.85rem;
+}
+
+.kn-chat-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--kn-edge, #D9E2EE);
+}
+
+.kn-chat-popover-btn {
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--kn-edge, #D9E2EE);
+  background: var(--kn-surface, #FFFFFF);
+  color: var(--kn-text, #172B3A);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kn-chat-popover-btn:focus-visible {
+  outline: 3px solid var(--kn-focus, #245DD8);
+  outline-offset: 1px;
+}
+
+.kn-chat-popover-btn-primary {
+  background: var(--kn-primary, #087F8C);
+  border-color: var(--kn-primary, #087F8C);
+  color: #FFFFFF; /* >=4.5:1 on the light primary and on the dark-theme primary is verified by the theme cell */
+}
+
+.kn-foundation[data-theme="dark"] .kn-chat-popover-btn-primary {
+  color: #06231A; /* dark primary is a light teal — dark ink keeps AA contrast */
+}
+
+/* ---- Mobile bottom sheet (rule 2): full-width, Escape/swipe-down
+ * closes, free drag is desktop-only. ---- */
+
+.kn-chat-popover[data-mobile="true"] {
+  top: auto;
+  bottom: 0;
+  left: 0;
+  width: 100vw;
+  max-width: 100vw;
+  border-radius: 12px 12px 0 0;
+  transition: none;
+}
+
+.kn-chat-popover-sheet-handle {
+  width: 48px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--kn-edge, #D9E2EE);
+  margin: 6px auto 0;
+  cursor: grab;
+  touch-action: none;
+}
+
+/* ---- Panel attach seat (#373 cutover mount point) ---- */
+
+.kn-chat-panel-seat {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.kn-chat-panel-seat:empty::after {
+  content: "No conversation attached.";
+  display: block;
+  padding: 12px;
+  font-size: 0.8rem;
+  color: var(--kn-muted, #526575);
+}
