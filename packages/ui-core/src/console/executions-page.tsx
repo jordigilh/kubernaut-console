@@ -596,8 +596,9 @@ function Field({ label, value }: { label: string; value?: string }) {
 
 // ---------------------------------------------------------------------------
 // #381: the audit-reconstructed execution-history dimension (kubernaut#2833
-// at pin 008641737). A deliberately separate state machine from the live
-// reads above: its own request identity, epoch/generation, retry nonce and
+// delivered at pin 008641737, now at pin 44c62c813). A deliberately separate
+// state machine from the live reads above: its own request identity,
+// epoch/generation, retry nonce and
 // not-live-ready gate, while sharing the module-wide signout fence so a
 // cross-tab signout latches BOTH dimensions and a revalidate refetches both.
 // The history envelope carries no freshness block and observed_at IS the
@@ -1112,8 +1113,9 @@ export interface ExecutionHistoryDetailPageProps {
  * (detail dimensions plus the reconstructed verification dimensions that
  * travel on it) for the qualified row address in the URL — a separately
  * qualified sibling of the live execution detail, never merged with it and
- * never a substitution. Effectiveness is never attached on a reconstruction
- * and surfaces only as its explicit missing_fields marker; a contradictory
+ * never a substitution. Effectiveness carries the #2842 row-qualified
+ * score riding the DS reconstruction row when present and its per-case
+ * missing_fields marker when absent; a contradictory
  * chain is the verbatim row error with derived dimensions withheld.
  */
 export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: ExecutionHistoryDetailPageProps) {
@@ -1268,7 +1270,9 @@ function isComponentScore(component: ExecutionHistoryComponentScore | ExecutionH
 
 /** The reconstructed verification dimensions block (never the live
  * verification read); only recorded components appear, never fabricated
- * assessed:false pairs, and effectiveness appears only as its marker. */
+ * assessed:false pairs, and the effectiveness dimension renders the
+ * #2842 row-qualified score when the DS reconstruction row carried one
+ * (the per-case marker renders when it did not). */
 function HistoryVerificationView({ verification }: { verification: ExecutionHistoryVerification }) {
   const components = verification.assessment?.components;
   return (
@@ -1337,7 +1341,20 @@ function HistoryVerificationView({ verification }: { verification: ExecutionHist
       ) : (
         <p role="note">Signal and recovery: not reconstructed.</p>
       )}
-      <p>Effectiveness: never attached on a reconstruction — carried only as an explicit missing_fields marker (cluster-unqualified effectiveness seam); never a fabricated score.</p>
+      {/* The effectiveness dimension carries the #2842 ROW-QUALIFIED score
+       * riding the DS reconstruction row when present (cluster-qualified
+       * by construction); a withheld or absent score surfaces via the
+       * per-case missing_fields marker instead — never fabricated, never
+       * aggregated into a total. */}
+      {verification.effectiveness ? (
+        <>
+          <p>Effectiveness (row-qualified score riding the DS reconstruction row): {verification.effectiveness.score === null ? "no component scores recorded" : verification.effectiveness.score}</p>
+          {verification.effectiveness.assessmentStatus && <Field label="Assessment status" value={verification.effectiveness.assessmentStatus} />}
+          {verification.effectiveness.computedAt && <Field label="Computed" value={verification.effectiveness.computedAt} />}
+        </>
+      ) : (
+        <p>Effectiveness: not attached on this reconstruction — the absence is carried as the per-case missing_fields marker; never a fabricated score.</p>
+      )}
     </section>
   );
 }

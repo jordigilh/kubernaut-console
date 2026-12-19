@@ -1,7 +1,7 @@
 import { expect, test, type Route } from "@playwright/test";
 
 // Cross-stack validation for kubernaut-console #381 (kubernaut #2833 / PR
-// #2837, pin 008641737): the real standalone app (production entrypoint,
+// #2837, delivered at pin 008641737, now at pin 44c62c813): the real standalone app (production entrypoint,
 // real ConsoleApp routing, the ExecutionsPage live block AND the distinctly
 // qualified Reconstructed history section, the ExecutionHistoryDetailPage
 // route and the createExecutionHistoryRead wiring) against contract-shaped
@@ -86,7 +86,7 @@ const historyDetail = (overrides: Record<string, unknown> = {}): Record<string, 
       recovery: { assessed: true, score: 1 },
     },
   }),
-  missing_fields: ["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"],
+  missing_fields: ["effectiveness: DS reconstruction row carries no row-qualified effectiveness score"],
   ...overrides,
 });
 
@@ -134,8 +134,10 @@ test("links rows to the qualified detail address and drills in with browser hist
   // dimensions render under their own qualified heading.
   await expect(page.getByText(/Reconstructed at 2026-12-14T12:00:00Z \(time of reconstruction, not observation\)/)).toBeVisible();
   await expect(page.getByText("Reconstructed verification dimensions (not the live verification read)")).toBeVisible();
-  // Effectiveness never attaches: only its explicit marker renders.
-  await expect(page.getByText(/effectiveness: cluster-unqualified effectiveness seam/)).toBeVisible();
+  // A withheld score: the per-case marker renders and the absence note
+  // names it (#2842 wire — an attached score renders as data instead).
+  await expect(page.getByText(/effectiveness: DS reconstruction row carries no row-qualified effectiveness score/)).toBeVisible();
+  await expect(page.getByText(/Effectiveness: not attached on this reconstruction — the absence is carried as the per-case missing_fields marker/)).toBeVisible();
   // The qualified cross-link into the live dimension is labeled a name-only
   // lookup and is the only bridge between the two.
   await expect(page.getByRole("link", { name: /Name lookup in the live executions for we-hist-1/ })).toBeVisible();
