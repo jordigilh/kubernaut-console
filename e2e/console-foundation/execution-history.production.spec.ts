@@ -1,0 +1,216 @@
+import { expect, test, type Route } from "@playwright/test";
+
+// Cross-stack validation for kubernaut-console #381 (kubernaut #2833 / PR
+// #2837, pin 008641737): the real standalone app (production entrypoint,
+// real ConsoleApp routing, the ExecutionsPage live block AND the distinctly
+// qualified Reconstructed history section, the ExecutionHistoryDetailPage
+// route and the createExecutionHistoryRead wiring) against contract-shaped
+// API Frontend responses at the frozen-contract surface. The network is
+// fully mocked — no real AF in this lane; deployed-stack validation runs in
+// the live lane.
+//
+// This lane boots without VITE_LIVE_E2E_TOKEN (oauth2-proxy shape, no
+// Authorization header), exactly like workflows.production.spec.ts: the
+// live seam is proven by the request reaching the route mock at all.
+
+const LIVE_API = "/api/v1/console/executions";
+const HISTORY_API = "/api/v1/console/execution-history";
+
+const observedAt = "2026-12-14T12:00:00Z";
+
+const liveList = (): Record<string, unknown> => ({
+  state: "success",
+  source: "workflow-execution",
+  observed_at: observedAt,
+  freshness: { state: "fresh", as_of: observedAt },
+  completeness: "complete",
+  executions: [{
+    id: "we-live-1",
+    namespace: "kubernaut-system",
+    workflow: { workflow_id: "wf-hash-1", workflow_name: "crashloop-rollback-v1", action_type: "RollbackDeployment", version: "1.0.0" },
+    target: { resource: "Deployment/apps/api-server", cluster_id: "" },
+    phase: "Completed",
+  }],
+  paging: { limit: 100, has_more: false },
+});
+
+const historyRow = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: "we-hist-1",
+  namespace: "kubernaut-system",
+  cluster_id: "cluster-a",
+  correlation_id: "rr-1",
+  workflow: { workflow_id: "wf-hash-1", workflow_name: "crashloop-rollback-v1", action_type: "RollbackDeployment", version: "1.0.0" },
+  target: { resource: "Deployment/apps/api-server", cluster_id: "cluster-a" },
+  phase: "Completed",
+  phase_history: [{ phase: "Pending", timestamp: observedAt }, { phase: "Completed", previous_phase: "Pending", timestamp: observedAt }],
+  started_at: observedAt,
+  completed_at: observedAt,
+  duration: "5m0s",
+  missing_fields: ["current_spec_hash: requires live assessment"],
+  completeness: "complete",
+  ...overrides,
+});
+
+const historyList = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  state: "success",
+  source: "workflow-execution-history",
+  observed_at: observedAt,
+  completeness: "complete",
+  executions: [historyRow()],
+  window: {
+    tier1_window: "24h",
+    tier2_window: "2160h",
+    effective_window: "2160h",
+    applied: true,
+    events_truncated: false,
+    identity_loss: false,
+    since: "2026-11-15T12:00:00Z",
+    until: observedAt,
+  },
+  paging: { limit: 50, has_more: false },
+  ...overrides,
+});
+
+const historyDetail = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  state: "success",
+  source: "workflow-execution-history",
+  observed_at: observedAt,
+  completeness: "complete",
+  execution_id: "we-hist-1",
+  execution: historyRow({
+    verification: {
+      lifecycle: { phase: "Completed", assessment_reason: "Full", completed_at: observedAt },
+      application: { overall_phase: "Completed", outcome: "Remediated" },
+      assessment: { assessment_reason: "Full", components: { health: { assessed: true, score: 1 } } },
+      signal: { name: "alert-1", alert_resolved: true, active_count: 0 },
+      recovery: { assessed: true, score: 1 },
+    },
+  }),
+  missing_fields: ["effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"],
+  ...overrides,
+});
+
+const fulfill = (route: Route, status: number, body: unknown) =>
+  route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+
+test.beforeEach(async ({ page }) => {
+  // This lane must never reach a real service: every /api request is routed.
+  await page.route("**/api/**", (route) => fulfill(route, 503, { state: "unavailable", message: "unrouted" }));
+});
+
+test("renders the live and reconstructed dimensions separately qualified, never merged", async ({ page }) => {
+  await page.route(`**${LIVE_API}`, (route) => fulfill(route, 200, liveList()));
+  await page.route(`**${HISTORY_API}`, (route) => fulfill(route, 200, historyList()));
+  await page.goto("/executions");
+  await expect(page.getByRole("heading", { name: "Executions", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Live executions", level: 2 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Reconstructed history/, level: 2 })).toBeVisible();
+  // Each dimension renders its own rows with distinct action wording.
+  await expect(page.getByText("Loaded executions: 1")).toBeVisible();
+  await expect(page.getByText("Loaded reconstructed executions: 1")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Name lookup for live execution we-live-1/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open reconstruction we-hist-1" })).toBeVisible();
+  // The history dimension carries its own audit-sourced qualifier and the
+  // reconstruction-time provenance, never the live "Observed" label.
+  await expect(page.getByText(/Reconstructed from the DataStorage audit trail/)).toBeVisible();
+  await expect(page.getByText(/Reconstructed at 2026-12-14T12:00:00Z — the opening page of the loaded set \(time of reconstruction, not observation\)/)).toBeVisible();
+  await expect(page.getByText(/Source: workflow-execution-history/)).toHaveCount(0);
+  // The AU-11 window echo renders from the served fields.
+  await expect(page.getByText(/Effective window: tier1 24h · tier2 2160h · effective 2160h/)).toBeVisible();
+});
+
+test("links rows to the qualified detail address and drills in with browser history semantics", async ({ page }) => {
+  await page.route(`**${LIVE_API}`, (route) => fulfill(route, 200, liveList()));
+  await page.route(`**${HISTORY_API}`, (route) => fulfill(route, 200, historyList()));
+  await page.route(`**${HISTORY_API}/we-hist-1**`, (route) => fulfill(route, 200, historyDetail()));
+  await page.goto("/executions");
+  const rowLink = page.getByRole("link", { name: "Open reconstruction we-hist-1" });
+  await expect(rowLink).toHaveAttribute("href", "/executions/we-hist-1/history?correlationId=rr-1&clusterId=cluster-a&namespace=kubernaut-system");
+  await rowLink.click();
+  await expect(page.getByRole("heading", { name: "Reconstructed execution", level: 1 })).toBeVisible();
+  await expect(page.getByText("Execution ID: we-hist-1")).toBeVisible();
+  // The qualified row address reached the wire (the namesake hazard gate).
+  // The reconstruction-time provenance and the reconstructed verification
+  // dimensions render under their own qualified heading.
+  await expect(page.getByText(/Reconstructed at 2026-12-14T12:00:00Z \(time of reconstruction, not observation\)/)).toBeVisible();
+  await expect(page.getByText("Reconstructed verification dimensions (not the live verification read)")).toBeVisible();
+  // Effectiveness never attaches: only its explicit marker renders.
+  await expect(page.getByText(/effectiveness: cluster-unqualified effectiveness seam/)).toBeVisible();
+  // The qualified cross-link into the live dimension is labeled a name-only
+  // lookup and is the only bridge between the two.
+  await expect(page.getByRole("link", { name: /Name lookup in the live executions for we-hist-1/ })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Executions", level: 1 })).toBeVisible();
+});
+
+test("renders the retrieval-cap and identity-loss warnings and never a total", async ({ page }) => {
+  await page.route(`**${LIVE_API}`, (route) => fulfill(route, 200, liveList()));
+  await page.route(`**${HISTORY_API}`, (route) => fulfill(route, 200, historyList({
+    window: {
+      tier1_window: "24h",
+      tier2_window: "2160h",
+      effective_window: "2160h",
+      applied: true,
+      events_truncated: true,
+      identity_loss: true,
+      since: "2026-11-15T12:00:00Z",
+      until: observedAt,
+    },
+  })));
+  await page.goto("/executions");
+  await expect(page.getByText("Warning: retrieval cap reached.")).toBeVisible();
+  await expect(page.getByText(/not the complete in-window population/)).toBeVisible();
+  await expect(page.getByText("Warning: identity evidence loss.")).toBeVisible();
+  await expect(page.getByText(/no total is implied and none is shown/)).toBeVisible();
+});
+
+test("a denied history read fails closed inside its dimension while the live block renders", async ({ page }) => {
+  await page.route(`**${LIVE_API}`, (route) => fulfill(route, 200, liveList()));
+  await page.route(`**${HISTORY_API}`, (route) => fulfill(route, 403, { state: "forbidden", message: "History-list capability denied." }));
+  await page.goto("/executions");
+  await expect(page.getByText("Reconstructed history read: Access denied")).toBeVisible();
+  await expect(page.getByText("History-list capability denied.")).toBeVisible();
+  await expect(page.getByText("Loaded reconstructed executions:")).toHaveCount(0);
+  // The live dimension is unaffected (independent gates, independent
+  // capabilities — a live grant never opens the history route).
+  await expect(page.getByText("Loaded executions: 1")).toBeVisible();
+});
+
+test("the correlation filter rides the address (Back and reload keep the scope)", async ({ page }) => {
+  await page.route(`**${LIVE_API}`, (route) => fulfill(route, 200, liveList()));
+  await page.route(`**${HISTORY_API}**`, (route) => {
+    const url = new URL(route.request().url());
+    // Contract-shaped per mode: the unfiltered first load is windowed
+    // (applied), the correlation-scoped read applies no window.
+    const correlationMode = url.searchParams.get("correlationId") === "rr-1";
+    return fulfill(route, 200, historyList({
+      window: {
+        tier1_window: "24h",
+        tier2_window: "2160h",
+        effective_window: "2160h",
+        applied: !correlationMode,
+        events_truncated: false,
+        identity_loss: false,
+        ...(correlationMode ? {} : { since: "2026-11-15T12:00:00Z", until: observedAt }),
+      },
+    }));
+  });
+  await page.goto("/executions");
+  const historySection = page.locator(".kn-history-section");
+  await historySection.getByLabel("Filter by remediation correlation id (exact; DNS-1123)").fill("rr-1");
+  await historySection.getByRole("button", { name: "Apply filter" }).click();
+  await expect(page).toHaveURL(/\/executions\?historyCorrelationId=rr-1/);
+  await expect(page.getByText("Scoped to correlation id rr-1 (exact; no broadening).")).toBeVisible();
+  await expect(page.getByText(/no window applied \(correlation mode\)/)).toBeVisible();
+  // Reload keeps the scope (the filter rides the address, not local state).
+  await page.reload();
+  await expect(page.getByText("Scoped to correlation id rr-1 (exact; no broadening).")).toBeVisible();
+  // Browser Back restores the previous (unfiltered) query — the filter
+  // navigation is a normal history entry, and the scroll-into-view fix
+  // never touched the history semantics.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/executions$/);
+  await expect(page.getByText("Scoped to correlation id")).toHaveCount(0);
+  await page.goForward();
+  await expect(page.getByText("Scoped to correlation id rr-1 (exact; no broadening).")).toBeVisible();
+});

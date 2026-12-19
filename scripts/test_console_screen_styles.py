@@ -34,7 +34,7 @@ GREEN_CSS = """.kn-console-screen{padding:1rem}
 FULL_CSS = GREEN_CSS + "".join(
     ".%s{display:block}\n" % h
     for hs in ["kn-approval-console", "kn-investigations-live", "kn-inv-case", "kn-inv-workspace-view",
-               "kn-executions-live", "kn-exec-verification", "kn-console-resources", "kn-scope-visual",
+               "kn-executions-live", "kn-exec-verification", "kn-history-detail", "kn-console-resources", "kn-scope-visual",
                "kn-console-policies-hub", "kn-console-policy-context", "kn-console-policy-scope",
                "kn-audit-query", "kn-console-administration", "kn-console-settings"]
     for h in [hs]
@@ -42,7 +42,7 @@ FULL_CSS = GREEN_CSS + "".join(
 
 REGISTRY_IDS = ["overview", "approvals.inbox", "approvals.review", "investigations.list",
                 "investigations.case", "investigations.workspace", "workflows.catalog", "workflows.detail",
-                "workflows.executions", "executions.detail", "outcomes.verification", "resources.list",
+                "workflows.executions", "executions.detail", "outcomes.verification", "executions.history", "resources.list",
                 "resources.detail", "clusters.list", "clusters.detail", "governance.policies",
                 "policies.context", "policies.scope", "governance.audit", "audit.event", "administration",
                 "settings.console", "settings.access"]
@@ -53,7 +53,7 @@ SOURCES = {
     "ApprovalConsole.tsx": '<div className="kn-approval-console" data-fixture="true">',
     "investigations-page.tsx": '<section className="kn-console-screen kn-investigations-live" data-live="true"><div className="kn-inv-case"></div><div className="kn-inv-workspace-view"></div>',
     "workflows-page.tsx": '<section className="kn-console-screen kn-workflows-page">',
-    "executions-page.tsx": '<section className="kn-console-screen kn-executions-live" data-live="true"><div className="kn-exec-verification"></div>',
+    "executions-page.tsx": '<section className="kn-console-screen kn-executions-live" data-live="true"><div className="kn-exec-verification"></div><section className="kn-console-screen kn-history-detail" data-live="true"></section>',
     "resources-page.tsx": '<div className="kn-console-resources">',
     "fixture-scope.tsx": '<div className="kn-scope-visual">',
     "policies-hub.tsx": '<div className="kn-console-policies-hub">',

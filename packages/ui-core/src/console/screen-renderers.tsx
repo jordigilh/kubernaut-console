@@ -21,7 +21,8 @@ import { WorkflowsPage } from "./workflows-page";
 import { ClustersPage } from "./clusters-page";
 import { InvestigationsPage } from "./investigations-page";
 import type { InvestigationsReadService } from "./investigations-page";
-import { ExecutionsPage, VerificationPage } from "./executions-page";
+import { ExecutionsPage, ExecutionHistoryDetailPage, VerificationPage } from "./executions-page";
+import type { ExecutionHistoryReadService } from "./execution-history-read";
 import type { ExecutionsReadService } from "./executions-page";
 import type { WorkspaceConversationHost } from "../components/chat-surface";
 import type { ClustersReadOutcome, FleetClustersRequest } from "./clusters-read";
@@ -108,9 +109,17 @@ export interface ConsoleScreenContext {
     /** #238: host-owned qualified per-case conversation binding contract; absent ⇒ the honest note. */
     conversation?: WorkspaceConversationHost;
   };
-  /** #319 executions live reads; absent ⇒ the honest not-live-ready state. */
+  /** #319 executions live reads; absent ⇒ the honest not-live-ready state.
+   * #381: the optional history read gates independently — the live block
+   * renders normally when it is absent, and the history section names its
+   * own not-live-ready gap. */
   executions?: {
-    read: ExecutionsReadService;
+    /** #319 live executions reads; absent ⇒ the LIVE block's honest
+     * not-live-ready note (the list still mounts for the history
+     * dimension; the live detail/verification routes stay gated on it). */
+    read?: ExecutionsReadService;
+    /** #381 audit-reconstructed execution-history reads (optional, independently gated). */
+    readHistory?: ExecutionHistoryReadService;
     /** Host SPA navigation (useConsoleRoute.navigate). */
     onNavigate?: (path: string) => void;
   };
@@ -164,14 +173,24 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // settings.platform: retired by the #323 contract audit; no renderer and
   // no route (the effective-config read is CLOSED NOT_PLANNED, kubernaut#2767).
   "settings.access": (route, context) => context?.administration && <SettingsAccessScreen route={route} access={context.administration.access} navigate={context.administration.navigate} readAccessContext={context.administration.readAccessContext} />,
-  // #319: executions history + detail reading the kubernaut executions REST
-  // contract; every read fails closed to its honest state. Without a
-  // host-injected read the honest not-live-ready fallback renders.
-  "workflows.executions": (route, context) => context?.executions?.read
-    ? <ExecutionsPage route={route} navigate={context.executions.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readExecutions={context.executions.read} />
+  // #319: executions reading the kubernaut executions REST contract; every
+  // read fails closed to its honest state. #381: the executions list screen
+  // mounts when EITHER reader is supplied — the two dimensions gate
+  // independently and each names its own not-live-ready gap. The live
+  // detail and verification routes stay gated on the live reader (their
+  // honest not-live-ready fallback renders without it).
+  "workflows.executions": (route, context) => (context?.executions?.read || context?.executions?.readHistory)
+    ? <ExecutionsPage route={route} navigate={context.executions.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readExecutions={context.executions.read} readHistory={context.executions.readHistory} />
     : undefined,
   "executions.detail": (route, context) => context?.executions?.read
     ? <ExecutionsPage route={route} navigate={context.executions.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readExecutions={context.executions.read} />
+    : undefined,
+  // #381: the audit-reconstructed history detail — its own qualified route,
+  // gated on the history read alone (the live executions read neither opens
+  // nor blocks it). Without a host-injected history read the honest
+  // not-live-ready fallback renders.
+  "executions.history": (route, context) => context?.executions?.readHistory
+    ? <ExecutionHistoryDetailPage route={route} navigate={context.executions.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readHistory={context.executions.readHistory} />
     : undefined,
   // #322: the execution-keyed verification screen reads the delivered
   // kubernaut verification contract; every read fails closed to its honest

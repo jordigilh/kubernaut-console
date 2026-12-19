@@ -63,10 +63,11 @@ def check():
             target = local(p.parent, value)
             if target is not None: assert target.is_file(), value
     screens = json.loads((DOC / 'screen-inventory.json').read_text())['screens']
-    # 23 screen purposes since the #323 contract audit retired settings.platform
-    # (kubernaut#2767 CLOSED NOT_PLANNED — the effective-config read is declined
-    # upstream; no screen purpose or route may reappear without a served surface).
-    assert len(screens) == len({v['screenId'] for v in screens}) == 23
+    # 24 screen purposes since #381 added the executions.history purpose
+    # (the #323 contract audit retired settings.platform — kubernaut#2767
+    # CLOSED NOT_PLANNED, the effective-config read is declined upstream;
+    # no screen purpose or route may reappear without a served surface).
+    assert len(screens) == len({v['screenId'] for v in screens}) == 24
     assert len({v['menu'] for v in screens}) == 8
     for v in screens:
         assert v['screenId'] in (DOC / 'screen-contracts.md').read_text()

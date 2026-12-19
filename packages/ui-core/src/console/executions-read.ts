@@ -38,22 +38,21 @@
 //   is a contract violation, never silently accepted).
 // - No retry, no cache, no fixture fallback inside this adapter.
 //
-// Pending upstream contract note (kubernaut#2833): an audit-sourced
-// execution-HISTORY family is tracked upstream and is NOT part of this
-// pinned contract. Two contract deltas are deliberate and load-bearing:
+// Delivered contract note (kubernaut#2833, pin 008641737): the audit-sourced
+// execution-HISTORY family has now landed upstream and ships as its own
+// adapter (execution-history-read.ts, #381). Two contract deltas remain
+// load-bearing:
 // (1) this adapter's envelope validation hard-rejects any source other
-// than "workflow-execution", so a future history family (source
+// than "workflow-execution", so a history page (source
 // "workflow-execution-history") can never validate against this reader,
 // and this adapter's rows can never render as history — the two row
-// families stay separately qualified by construction; (2) this family's
-// provenance is observed-now: observed_at is the K8s observation time,
-// and even a stale READ state (kept for qualified backends per the
+// families stay separately qualified by construction;
+// (2) this family's provenance is observed-now: observed_at is the K8s
+// observation time, and even a stale READ state (kept for qualified backends per the
 // shared ConsoleReadState vocabulary) is current-observation staleness —
 // never the history family's time-of-reconstruction provenance. The
-// difference is a contract statement, not an incidental detail. When the
-// history contract ratifies upstream and re-pins here, it gets its own
-// adapter; nothing in this file should be shared beyond the projection
-// field validators.
+// difference is a contract statement, not an incidental detail. The two
+// adapters share nothing beyond the projection field validators.
 
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 import { AuthenticationUnavailableError } from "../providers/auth";

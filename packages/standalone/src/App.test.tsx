@@ -39,7 +39,7 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
   return {
     mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
     MockApprovalsSessionManager,
-    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, policyContext: undefined as unknown, investigations: undefined as unknown, executions: undefined as unknown },
+    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, policyContext: undefined as unknown, investigations: undefined as unknown, executions: undefined as unknown, executionHistory: undefined as unknown },
   };
 });
 
@@ -116,6 +116,15 @@ vi.mock("@kubernaut/ui-core", async () => {
       readList: async () => ({ status: "unavailable" as const }),
       readExecution: async () => ({ status: "unavailable" as const }),
       readVerification: async () => ({ status: "unavailable" as const }),
+    };
+  },
+  // #381: the execution-history read service is the same pass-through no-op
+  // mock (reads fail closed; no live data is expected here).
+  createExecutionHistoryReadService: (options: unknown) => {
+    wiringOptions.executionHistory = options;
+    return {
+      readHistory: async () => ({ status: "unavailable" as const }),
+      readHistoryExecution: async () => ({ status: "unavailable" as const }),
     };
   },
   // Console #169: minimal production-router mocks so these chat-gate tests

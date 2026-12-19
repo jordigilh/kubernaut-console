@@ -242,7 +242,7 @@
       "menu": "Workflows",
       "prototypeRouteTemplate": "#executions?workflow={workflowId}",
       "routeKind": "offline hash study, not mandated production URL/API",
-      "headingHint": "Execution history",
+      "headingHint": "Executions",
       "purpose": "Recorded history separate from current recommendation",
       "sourceBoundary": "WE scoped list and exact relationships",
       "actions": "loaded search/filter/detail only",
@@ -316,6 +316,34 @@
         "loading",
         "ready",
         "successful-empty",
+        "partial",
+        "stale",
+        "unavailable",
+        "permission-denied",
+        "missing-or-out-of-scope"
+      ],
+      "acceptance": "Navigation accepted; per-screen runtime/AT/backend acceptance not implied"
+    },
+    {
+      "screenId": "executions.history",
+      "menu": "Workflows",
+      "prototypeRouteTemplate": "#execution-history/{executionId}",
+      "routeKind": "offline hash study, not mandated production URL/API; the production route is execution-keyed and history-qualified (#381: /executions/{executionId}/history, matching GET /api/v1/console/execution-history/{executionID})",
+      "headingHint": "Reconstructed execution",
+      "purpose": "Audit-reconstructed execution record with reconstructed verification dimensions on one row; a separately qualified sibling of the live execution detail, never merged with it",
+      "sourceBoundary": "DataStorage audit-trail reconstruction only (kubernaut#2833): no live CR state; qualified row address resolves exactly the listed row; effectiveness never attached",
+      "actions": "read; qualified cross-links to the live dimensions; no Retry/Run, no score computation",
+      "normativeSpec": "screen-contracts.md",
+      "menuReference": "../../../mockups/console/navigation.html",
+      "topologyVariants": [
+        "fleet",
+        "local",
+        "unknown"
+      ],
+      "access": "Per existing backend capability (kubernaut_get_workflow_execution_history); selector is fixture-only",
+      "readStates": [
+        "loading",
+        "ready",
         "partial",
         "stale",
         "unavailable",
