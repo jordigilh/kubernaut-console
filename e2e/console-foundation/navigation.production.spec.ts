@@ -337,11 +337,10 @@ test.describe("NAV-05: navigating and opening an existing record invokes no oper
     // #358 (ADR-014 Rev 1, #373 cutover): the retired hidden-slot chat took
     // its always-mounted composer with it. With no session opened, the
     // chat-surface host mounts NO presenter and NO transport (O01/O02: the
-    // host itself stays mounted — the Investigations-list entry and the
-    // rule-10 nav count are its projections); the journey must still issue
-    // only declared reads.
+    // host itself stays mounted — its only projections are the rule-10 nav
+    // count and the Investigations-list entry, both invisible at zero
+    // sessions); the journey must still issue only declared reads.
     await expect(page.locator(".kn-chat")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /new investigation/i }).first()).toBeAttached();
 
     expect(requests.length).toBeGreaterThan(0);
     for (const { path, pagePath, mcpFrame } of requests) {

@@ -592,13 +592,20 @@ test.describe("contrast and color-vision across paired themes", () => {
       const composer = page.getByRole("textbox", { name: /type your message/i });
       await composer.fill("why is the web frontend crashing?");
       await composer.press("Enter");
-      // The mock investigation streams 13 steps at 300-600ms each (~6s), so
-      // the default 5s expect timeout would race the final artifact. The
-      // seeded payload carries both an RCA and workflow options, so the
-      // conversation's terminal presentation is the recommended workflow
-      // card (a2a-mock.ts decisionPayload) — the CTA branch only renders for
-      // workflow-only artifacts (AgentBubble.tsx).
-      await expect(page.getByTestId("workflow-card-git-revert-v2")).toBeVisible({ timeout: 20000 });
+      // #373 cutover (ADR-014 Rev 1 rule 6): decisions stay on the panel —
+      // the popover NEVER hosts decision controls, so the seeded payload's
+      // workflow card is structurally absent here (AgentBubble suppresses
+      // decision controls in popover mode). The card's contrast cannot be
+      // e2e-scanned in these mock lanes at all: the panel mount requires a
+      // qualified per-case binding, which the mock identity (no authSession,
+      // #238) can never produce by design. Receipt: the card tokens stay
+      // pinned at unit tier (theme-contrast.css.test.ts) and the rule-6
+      // popover suppression is pinned by the absence assertions below.
+      await expect(page.getByTestId("workflow-card-git-revert-v2")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i })).toHaveCount(0);
+      // The RCA content and the terminal presentation ARE popover surfaces
+      // — wait for the streamed content to land.
+      await expect(page.getByText(/Root Cause Analysis/i).first()).toBeVisible({ timeout: 20000 });
       // The seeded messages carry their own .kn-fade-in entrance; settle
       // again before measuring the resting conversation.
       await expect
@@ -610,24 +617,11 @@ test.describe("contrast and color-vision across paired themes", () => {
           { timeout: 3000 },
         )
         .toBe(0);
-      // #271 review: the seeded payload also renders the ruled-out card
-      // (a2a-mock.ts decisionPayload options[1]) — open its confirm panel
-      // before measuring so the ruled-out chrome, warning alert and
-      // proceed/cancel buttons are contrast-measured too, and run a full
-      // serious/critical axe pass (not just color-contrast) over the
-      // expanded card, since the new kn- markup has no PF a11y engine
-      // behind it anymore.
-      await page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }).click();
-      await expect(page.getByRole("button", { name: /proceed anyway/i })).toBeVisible();
+      // Full serious/critical axe pass over the resting popover
+      // conversation (bubbles, thinking panel, phase indicator, RCA) —
+      // the surfaces an operator actually reads detached.
       const chatResults = await new AxeBuilder({ page }).analyze();
       expect(chatResults.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
-      // Collapse the panel again so the resting recommendation state (what
-      // an operator leaves behind) is also measured.
-      await page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }).click();
-      const chatResultsCollapsed = await new AxeBuilder({ page })
-        .withRules(["color-contrast"])
-        .analyze();
-      expect(chatResultsCollapsed.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
     });
   }
 

@@ -78,9 +78,11 @@ test("the retired /chat route hard-404s — the conversation surface is the dock
 test("the retired /overview path hard-404s with no silent redirect (N05, #233 precedent)", async ({ page }) => {
   await page.goto("/overview");
   await expect(page.getByRole("heading", { name: /not found/i })).toBeVisible();
-  // The conversation surface stays mounted (O02) even on the unknown route:
-  // the dock — not a hidden chat slot — is the chat surface on every route.
-  await expect(page.getByRole("button", { name: /new investigation/i }).first()).toBeAttached();
+  // #373 cutover (rule 1): the chat-surface host stays mounted on the
+  // unknown route (O02) but renders nothing — session entries live on the
+  // Investigations list, and no session is open. The retired dock-era FAB
+  // assertion went with the dock composition.
+  await expect(page.locator(".kn-chat")).toHaveCount(0);
 });
 
 test("an unreachable backend fails closed to the honest unavailable state with retry", async ({ page }) => {
