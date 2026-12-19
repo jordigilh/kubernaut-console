@@ -160,7 +160,8 @@ function NewInvestigationAffordance() {
   );
 }
 
-export function InvestigationsPage({ route, navigate, readInvestigations, conversation }: InvestigationsPageProps) {  const isCase = route.screenId === "investigations.case";
+export function InvestigationsPage({ route, navigate, readInvestigations, conversation }: InvestigationsPageProps) {
+  const isCase = route.screenId === "investigations.case";
   const caseId = isCase ? route.params.caseId : undefined;
   const isWorkspace = route.screenId === "investigations.workspace";
   const rrId = isWorkspace ? route.params.rrId : undefined;

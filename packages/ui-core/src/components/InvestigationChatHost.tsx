@@ -838,6 +838,17 @@ export function InvestigationChatHostProvider({
         // keeping it would strand it invisible while rule 10 counts it
         // live).
         const prev = pendingRouteAttachRef.current;
+        // D4b last-wins: a repeat open at the same route replaces the
+        // record. The superseded session CLOSES when it is PROVABLY an
+        // empty duplicate — no rrId, no phase, not streaming, no agent
+        // text, never restored (round-6 MAJOR: the three-field guard let
+        // a replied-but-phaseless session through). Closing is the honest
+        // dedup: an empty fresh conversation for the same case has no
+        // transcript to lose and no live RR to abandon; keeping it would
+        // strand it invisible while rule 10 counts it live (no Rev 1
+        // recovery path). Residual (owner-ratified D4b, plan §9): a
+        // typed-unsent DRAFT in the superseded composer is not visible to
+        // the host and is discarded with the session.
         if (
           prev !== null
           && prev.routeId === record.rawAtOpen
@@ -845,6 +856,8 @@ export function InvestigationChatHostProvider({
           && handlesRef.current[prev.paneId]?.rrId === undefined
           && handlesRef.current[prev.paneId]?.phase === undefined
           && handlesRef.current[prev.paneId]?.streaming !== true
+          && !handlesRef.current[prev.paneId]?.lastAgentText
+          && handlesRef.current[prev.paneId]?.restored !== true
         ) {
           closeSessionRef.current(prev.paneId);
         }
