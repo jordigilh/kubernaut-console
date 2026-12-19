@@ -619,7 +619,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   // (mountedRouteSessionId for rules 3/7, onNavigateToInvestigation for
   // rule 5's "Open panel →"). The bridge state lives HERE (above the
   // keyed host) so a provider remount never loses the mounted route.
-  const { bridge, mountedRoute, navigateToInvestigation } = useInvestigationRouteBridgeState();
+  const { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen } = useInvestigationRouteBridgeState();
 
   // #238 children-composition mode: children render in EVERY phase and
   // consume the surface context in the host slot; non-ready phases keep
@@ -657,6 +657,8 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
                     presenter={chatContainerPresenter}
                     mountedRouteSessionId={mountedRoute}
                     onNavigateToInvestigation={navigateToInvestigation}
+                    pendingWorkspaceOpen={pendingWorkspaceOpen}
+                    onConsumeWorkspaceOpen={consumeWorkspaceOpen}
                   >
                     {children}
                   </InvestigationChatHostProvider>
@@ -711,6 +713,8 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
               presenter={chatContainerPresenter}
               mountedRouteSessionId={mountedRoute}
               onNavigateToInvestigation={navigateToInvestigation}
+              pendingWorkspaceOpen={pendingWorkspaceOpen}
+              onConsumeWorkspaceOpen={consumeWorkspaceOpen}
             />
           </ChatSurfaceContext.Provider>
         </ChatOwnerBoundary>

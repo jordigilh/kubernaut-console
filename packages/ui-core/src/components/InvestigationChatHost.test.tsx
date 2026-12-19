@@ -188,6 +188,8 @@ function hostTree(props?: {
   maxSessions?: number;
   mountedRouteSessionId?: string | null;
   withSeat?: boolean;
+  pendingWorkspaceOpen?: { rrId: string; token: number; status: "requested" | "armed"; armedAt?: number } | null;
+  onConsumeWorkspaceOpen?: (token: number) => void;
 }) {
   return (
     <InvestigationChatHostProvider
@@ -195,6 +197,8 @@ function hostTree(props?: {
       maxSessions={props?.maxSessions ?? null}
       mountedRouteSessionId={props?.mountedRouteSessionId ?? null}
       presenter={presenter}
+      pendingWorkspaceOpen={props?.pendingWorkspaceOpen ?? null}
+      onConsumeWorkspaceOpen={props?.onConsumeWorkspaceOpen}
     >
       <main>console screen beneath the surface</main>
       {props?.withSeat ? <ChatSurfacePanelSeat /> : null}
@@ -208,6 +212,8 @@ function renderHost(props?: {
   maxSessions?: number;
   mountedRouteSessionId?: string | null;
   withSeat?: boolean;
+  pendingWorkspaceOpen?: { rrId: string; token: number; status: "requested" | "armed"; armedAt?: number } | null;
+  onConsumeWorkspaceOpen?: (token: number) => void;
 }) {
   return render(
     <InvestigationChatHostProvider
@@ -215,6 +221,8 @@ function renderHost(props?: {
       maxSessions={props?.maxSessions ?? null}
       mountedRouteSessionId={props?.mountedRouteSessionId ?? null}
       presenter={presenter}
+      pendingWorkspaceOpen={props?.pendingWorkspaceOpen ?? null}
+      onConsumeWorkspaceOpen={props?.onConsumeWorkspaceOpen}
     >
       <main>console screen beneath the surface</main>
       {props?.withSeat ? <ChatSurfacePanelSeat /> : null}
@@ -1961,4 +1969,140 @@ it("IT-CONSOLE-POPOVER-059 [AU-2/AU-3]: an Open panel selection stamped after an
     openGate.hold = undefined;
     openGate.release = undefined;
   }
+});
+
+// ---------------------------------------------------------------------------
+// #389 strand 1: the pending workspace-open intent's provider-side
+// consumption (plan §3.3 DROP/DEFER/HOLD/PROCEED). Control objectives:
+// AC-12 (auto-open only on an available, authorized session), AU-2/AU-3
+// (the opened conversation follows the operator's navigation).
+// ---------------------------------------------------------------------------
+
+it("IT-CONSOLE-POPOVER-060 [AC-12/AU-2/AU-3]: an armed intent at its own route opens exactly one session at the panel seat", async () => {
+  const consumed: number[] = [];
+  const { rerender } = renderHost({
+    withSeat: true,
+    mountedRouteSessionId: "rr-intent",
+    pendingWorkspaceOpen: { rrId: "rr-intent", token: 1, status: "armed", armedAt: Date.now() },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  });
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  // The opened session attaches at the seat (the committed-open machinery).
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(0)));
+  expect(consumed).toEqual([1]);
+  // Exactly one open — the consumption ran once.
+  expect(probeRef.api?.sessions.length).toBe(1);
+  rerender(hostTree({ withSeat: true, mountedRouteSessionId: "rr-intent" }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+});
+
+it("IT-CONSOLE-POPOVER-061 [AC-12]: an armed intent DROPS when a session already owns the case — never a double-open", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-owned" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  // An existing session for this case: opened at the route, then resolved.
+  await openSession("Investigate case rr-owned");
+  const existing = sessionIdOf(0);
+  act(() => bump(existing, { rrId: "rr-owned" }));
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(existing));
+  // A later armed intent for the SAME case must DROP — the existing session
+  // presents at the seat, never a double-open.
+  const consumed: number[] = [];
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-owned",
+    pendingWorkspaceOpen: { rrId: "rr-owned", token: 2, status: "armed", armedAt: Date.now() },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  }));
+  await waitFor(() => expect(consumed).toEqual([2]));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(existing);
+});
+
+it("IT-CONSOLE-POPOVER-062 [AC-12]: an armed intent DROPS when the route carries a LIVE unresolved attach", async () => {
+  const consumed: number[] = [];
+  const consume = (token: number) => { consumed.push(token); };
+  const intent = (token: number) => ({ rrId: "rr-attach", token, status: "armed" as const, armedAt: Date.now() });
+  const { rerender } = renderHost({
+    withSeat: true,
+    mountedRouteSessionId: "rr-attach",
+    pendingWorkspaceOpen: intent(3),
+    onConsumeWorkspaceOpen: consume,
+  });
+  // The first intent PROCEEDS — one session, attaching at the seat, still
+  // rrId-unresolved (nothing has reported a handle rrId).
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  const attached = sessionIdOf(0);
+  expect(consumed).toEqual([3]);
+  // A second armed intent against the now-attached route must DROP — the
+  // existing session presents at the seat, never a double-open.
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-attach",
+    pendingWorkspaceOpen: intent(4),
+    onConsumeWorkspaceOpen: consume,
+  }));
+  await waitFor(() => expect(consumed).toEqual([3, 4]));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(attached);
+});
+
+it("IT-CONSOLE-POPOVER-063 [AC-12]: an armed intent DEFERS on an unresolved session elsewhere, then PROCEEDS at the patience bound", async () => {
+  // Phase 1: a case-less session opened route-less claims the window — its
+  // handle stays rrId-unresolved forever (the case-less Q&A shape).
+  const { rerender } = renderHost({ mountedRouteSessionId: null });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("just asking a question");
+  const unresolved = sessionIdOf(0);
+  expect(fakeState.handles[unresolved]?.rrId ?? undefined).toBeUndefined();
+  // Phase 2: arm an intent for another case whose route now mounts. The
+  // unresolved handle forces DEFER; armedAt far in the past makes the
+  // one-shot patience timer fire ~immediately → PROCEED opens at the seat.
+  const consumed: number[] = [];
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-other",
+    pendingWorkspaceOpen: { rrId: "rr-other", token: 6, status: "armed", armedAt: Date.now() - 60_000 },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  }));
+  await waitFor(() => expect(consumed).toEqual([6]));
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(1));
+});
+
+it("IT-CONSOLE-POPOVER-064 [AC-12]: an armed intent whose route is NOT mounted HOLDS — nothing opens until arrival", async () => {
+  const consumed: number[] = [];
+  renderHost({
+    mountedRouteSessionId: null,
+    pendingWorkspaceOpen: { rrId: "rr-held", token: 7, status: "armed", armedAt: Date.now() },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(consumed).toEqual([]);
+  expect(probeRef.api?.sessions.length).toBe(0);
+});
+
+it("IT-CONSOLE-POPOVER-065 [AU-2/AU-3]: StrictMode double-invocation opens exactly once (the token ref-claim)", async () => {
+  const consumed: number[] = [];
+  render(
+    <React.StrictMode>
+      <InvestigationChatHostProvider
+        scope={SCOPE}
+        mountedRouteSessionId="rr-strict"
+        presenter={presenter}
+        pendingWorkspaceOpen={{ rrId: "rr-strict", token: 8, status: "armed", armedAt: Date.now() }}
+        onConsumeWorkspaceOpen={(token) => { consumed.push(token); }}
+      >
+        <main>console screen beneath the surface</main>
+        <ChatSurfacePanelSeat />
+        <Probe />
+      </InvestigationChatHostProvider>
+    </React.StrictMode>,
+  );
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+  expect(consumed).toEqual([8]);
 });

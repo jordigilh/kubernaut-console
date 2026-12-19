@@ -10,7 +10,7 @@
 // workspace outcomes withhold all session data.
 
 import { describe, expect, it, vi } from "vitest";
-import { createInvestigationsRead, INVESTIGATIONS_CASES_PATH } from "./investigations-read";
+import { createInvestigationsRead, INVESTIGATIONS_CASES_PATH, isTerminalRemediationPhase } from "./investigations-read";
 
 function jsonResponse(status: number, body: unknown) {
   return { status, ok: status >= 200 && status < 300, json: async () => body };

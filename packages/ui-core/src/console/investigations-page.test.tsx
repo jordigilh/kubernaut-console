@@ -9,9 +9,9 @@
 // relationship; the fallback is synthetic-labeled and never presented as
 // live.
 
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useEffect } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { InvestigationsPage } from "./investigations-page";
 import type { InvestigationsReadService } from "./investigations-page";
@@ -21,6 +21,8 @@ import type { ConsoleRoute } from "./routes";
 import { ChatSurface, ChatSurfaceContext } from "../components/chat-surface";
 import { InvestigationChatHostProvider, useInvestigationChatHost } from "../components/InvestigationChatHost";
 import { chatContainerPresenter } from "../components/chat-surface-chat-container-wiring";
+import { InvestigationRouteBridgeProvider, useInvestigationRouteBridgeState, type InvestigationRouteBridge, type PendingWorkspaceOpen } from "../components/chat-surface-route-bridge";
+import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import type { ChatConversationIdentity, ChatSurfacePhase, ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "../components/chat-surface";
 
 const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
@@ -1149,5 +1151,231 @@ describe("UT-CONSOLE-238-180: the panel's session-close control (rule 5)", () =>
     );
     await screen.findByText("Workspace session: is-rr-1");
     expect(screen.queryByRole("button", { name: /close investigation/i })).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #389 strand 1: the per-case Chat action, the workspace-read settle table,
+// and the read-only terminal chat history view. Control objectives: AC-12
+// (auto-open only on an available, authorized, verified relationship),
+// AU-2/AU-3 (transcript attribution), AC-6 / ASVS V4 (cross-case gates),
+// CC6.1 (fail-closed honesty), WCAG 4.1.2/1.3.1 (naming / structure).
+// ---------------------------------------------------------------------------
+
+// A bridge harness: the REAL bridge state hook, so the settle/consume
+// transitions under test are the production ones.
+type BridgeHandle = InvestigationRouteBridge & { pending: () => PendingWorkspaceOpen | null };
+function BridgeHarness({ onBridge, children }: { onBridge: (b: BridgeHandle) => void; children: ReactNode }) {
+  const state = useInvestigationRouteBridgeState();
+  const handleRef = useRef<BridgeHandle | null>(null);
+  const pendingRef = useRef<PendingWorkspaceOpen | null>(null);
+  pendingRef.current = state.pendingWorkspaceOpen;
+  handleRef.current = { ...state.bridge, pending: () => pendingRef.current };
+  useEffect(() => { onBridge(handleRef.current!); });
+  return <InvestigationRouteBridgeProvider bridge={state.bridge}>{children}</InvestigationRouteBridgeProvider>;
+}
+
+const terminalWorkspace = (phase: string): InvestigationWorkspaceRead => ({
+  status: "ready",
+  outcome: "verified",
+  method: "owner-reference-gvk-name-uid",
+  workspace: { sessionName: "is-rr-1", phase, createdAt: observedAt },
+  provenance: { source: "remediation-request", observedAt },
+});
+
+describe("UT-CONSOLE-389-01: the list's per-case Chat action (plan §3.3)", () => {
+  it("navigates to the case workspace and requests an open for a qualified, non-terminal row", async () => {
+    const navigate = vi.fn();
+    let bridge: BridgeHandle | null = null;
+    render(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={listRoute} navigate={navigate} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    const buttons = await screen.findAllByRole("button", { name: "Chat" });
+    act(() => { fireEvent.click(buttons.find((b) => b.closest("tr")?.textContent?.includes("rr-1"))!); });
+    expect(navigate).toHaveBeenCalledWith("/investigations/workspace/rr-1");
+    expect(bridge!.pending()?.rrId).toBe("rr-1");
+  });
+
+  it("a terminal row navigates WITHOUT an open request; an unqualified row likewise (AC-12 fail closed)", async () => {
+    const navigate = vi.fn();
+    let bridge: BridgeHandle | null = null;
+    const terminalRow: InvestigationListRead = {
+      status: "ready",
+      rows: [
+        { id: "rr-done", name: "rr-done", phase: "Completed", alert: { signalName: "X" }, target: "T" },
+        { id: "rr-1", name: "rr-1", phase: "Analyzing", alert: { signalName: "Y" }, target: "T" },
+      ],
+      provenance: { source: "remediation-request", observedAt },
+    };
+    render(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={listRoute} navigate={navigate} readInvestigations={service({ list: Promise.resolve(terminalRow) })} conversation={conversationHost({ "rr-done": qualifiedBinding("rr-done") })} />
+      </BridgeHarness>,
+    );
+    // Terminal row (qualified or not — the phase gate alone): navigate only.
+    const buttons = await screen.findAllByRole("button", { name: "Chat" });
+    expect(buttons.length).toBe(2);
+    act(() => { fireEvent.click(buttons.find((b) => b.closest("tr")?.textContent?.includes("rr-done"))!); });
+    expect(navigate).toHaveBeenCalledWith("/investigations/workspace/rr-done");
+    expect(bridge!.pending()).toBeNull();
+    // Non-terminal row WITHOUT a qualified binding: navigate only.
+    act(() => { fireEvent.click(buttons.find((b) => b.closest("tr")?.textContent?.includes("rr-1"))!); });
+    expect(navigate).toHaveBeenCalledWith("/investigations/workspace/rr-1");
+    expect(bridge!.pending()).toBeNull();
+  });
+});
+
+describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan §3.3 extensional table)", () => {
+  const renderSettle = (workspaceRead: Promise<InvestigationWorkspaceRead>, conversation: WorkspaceConversationHost | undefined, onBridge: (b: BridgeHandle) => void) => render(
+    <BridgeHarness onBridge={onBridge}>
+      <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => workspaceRead })} conversation={conversation} />
+    </BridgeHarness>,
+  );
+
+  it("a verified, non-terminal, qualified read ARMS the intent", async () => {
+    let bridge: BridgeHandle | null = null;
+    renderSettle(Promise.resolve(verifiedWorkspace), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
+    await screen.findByText("Workspace session: is-rr-1");
+    expect(bridge!.pending()).toBeNull();
+    // The list-side request (simulated): the settle must arm it.
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("armed"));
+  });
+
+  it("a TERMINAL verified read DROPS the intent — and a later verified arrival does not auto-open", async () => {
+    let bridge: BridgeHandle | null = null;
+    renderSettle(Promise.resolve(terminalWorkspace("Completed")), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
+    await screen.findByText("Workspace session: is-rr-1");
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    // The workspace read already settled terminal → the settle drops it.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(bridge!.pending()).toBeNull();
+  });
+
+  it("an UNVERIFIED outcome and an UNAVAILABLE status both DROP the intent (fail closed)", async () => {
+    let bridge: BridgeHandle | null = null;
+    const { rerender } = renderSettle(
+      Promise.resolve({ ...verifiedWorkspace, outcome: "unverified" as const }),
+      conversationHost({ "rr-1": qualifiedBinding("rr-1") }),
+      (b) => { bridge = b; },
+    );
+    await screen.findByText(/No verified existing-workspace relationship/);
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(bridge!.pending()).toBeNull();
+    // A denied/unavailable read: same drop.
+    rerender(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve({ status: "unavailable", message: "down" }) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    await screen.findByText(/down/);
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(bridge!.pending()).toBeNull();
+  });
+});
+
+describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.4)", () => {
+  const HISTORY_SCOPE: ChatHistoryScope = { source: "https://af", principal: "issuer|subject", session: "session-1" };
+
+  const seedHistoryDrawer = async (rrIds: string[]) => {
+    const conversationId = "99999999-9999-4999-8999-999999999999";
+    const derived = await deriveChatHistoryKeys(HISTORY_SCOPE, conversationId);
+    localStorage.setItem(derived!.snapshot, JSON.stringify({
+      version: 1,
+      conversationId,
+      savedAt: Date.now() - 1000,
+      messages: [
+        { id: "m1", role: "user", text: "investigate the crashloop", timestamp: 1 },
+        ...rrIds.map((rrId, i) => ({ id: `m-${i}`, role: "agent" as const, text: `summary for ${rrId}`, timestamp: 2 + i, rrId })),
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    Element.prototype.scrollTo = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it("a terminal case with saved history renders the read-only transcript + disabled composer — never the panel seat (AC-6/AU-2/AU-3/WCAG 4.1.2)", async () => {
+    await seedHistoryDrawer(["rr-1"]);
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    // Override the workspace read to terminal: renderWorkspaceWithHost uses
+    // service() default (Active). Rerender is not exposed; instead assert
+    // through a fresh render with a terminal service.
+    cleanup();
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/This remediation is closed/)).toBeVisible();
+    // The saved transcript (the most recent saved conversation referencing the case).
+    expect(await screen.findByText(/investigate the crashloop/)).toBeVisible();
+    expect(screen.getByText(/summary for rr-1/)).toBeVisible();
+    // The read-only composer: DISABLED, DISTINCTLY labeled (never colliding
+    // with the live composer's "Type your message").
+    const composer = screen.getByLabelText("Conversation history — read-only");
+    expect(composer).toBeDisabled();
+    expect(screen.queryByLabelText("Type your message")).toBeNull();
+    // No panel seat and no open affordance for a closed case.
+    expect(document.querySelector(".kn-chat-panel-seat")).toBeNull();
+    expect(screen.queryByRole("button", { name: /open investigation in panel/i })).toBeNull();
+    // The transcript region is NOT a second role="log" (rule 7).
+    expect(document.querySelectorAll('[role="log"]').length).toBe(0);
+  });
+
+  it("a terminal case with NO saved history renders the honest no-history note (CC6.1)", async () => {
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Failed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/This remediation is closed/)).toBeVisible();
+    expect(await screen.findByText(/No recorded chat history for this case in this browser session/)).toBeVisible();
+    expect(screen.queryByText(/Loading chat history/)).toBeNull();
+  });
+
+  it("a NON-TERMINAL case keeps the panel-seat branch (rule 11 untouched; the open affordance remains)", async () => {
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByRole("button", { name: /open investigation in panel/i })).toBeVisible();
+    expect(screen.queryByText(/This remediation is closed/)).toBeNull();
+    expect(document.querySelector(".kn-chat-panel-seat")).not.toBeNull();
+  });
+
+  it("a live session attached at the route keeps the panel seat + ENABLED composer — even after the read re-settles terminal (rule 11; the unresolved-attach disjunct)", async () => {
+    const { rerender } = render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    const open = await screen.findByRole("button", { name: /open investigation in panel/i });
+    act(() => { fireEvent.click(open); });
+    expect(await screen.findByLabelText("Type your message")).toBeEnabled();
+    // The read re-settles TERMINAL while the session is attached but
+    // rrId-unresolved: the panel seat + composer must survive (rule 11).
+    rerender(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    await screen.findByText(/Session phase: Completed/);
+    await waitFor(() => expect(screen.queryByText(/This remediation is closed/)).toBeNull());
+    expect(screen.getByLabelText("Type your message")).toBeEnabled();
+    expect(document.querySelector(".kn-chat-panel-seat")).not.toBeNull();
+    expect(screen.queryByLabelText("Conversation history — read-only")).toBeNull();
   });
 });
