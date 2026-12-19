@@ -30,6 +30,7 @@ import {
 } from "../lib/investigation-pane-registry";
 import { ChatPopover } from "./ChatPopover";
 import { ChatSurfaceModeContext } from "./chat-surface-mode";
+import type { PendingWorkspaceOpen } from "./chat-surface-route-bridge";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   isDecisionPhase,
@@ -117,6 +118,16 @@ export interface InvestigationChatHostProps {
    */
   onNavigateToInvestigation?: (sessionId: string) => void;
   /**
+   * #389 strand 1: the armed per-case workspace-open intent (the
+   * investigations list's "Chat" action, settled by the workspace read).
+   * The provider-side consumption effect below consumes it — an armed
+   * intent at its own route opens a session (attaching at the panel seat)
+   * unless an existing session already presents there.
+   */
+  pendingWorkspaceOpen?: PendingWorkspaceOpen | null;
+  /** #389 strand 1: consumption callback (token-guarded clear). */
+  onConsumeWorkspaceOpen?: (token: number) => void;
+  /**
    * PRESENTER SEAM (#377): the presenter components. Absent until the
    * ChatContainer wiring lands — a session without a presenter seam
    * presents its disabled notice (dead-but-tested).
@@ -134,6 +145,8 @@ export function InvestigationChatHostProvider({
   maxSessions = null,
   mountedRouteSessionId = null,
   onNavigateToInvestigation,
+  pendingWorkspaceOpen = null,
+  onConsumeWorkspaceOpen,
   presenter,
   children,
 }: InvestigationChatHostProps) {
@@ -976,6 +989,79 @@ export function InvestigationChatHostProvider({
     if (attachChanged) applyFocus("panel-composer", openTriggerRef.current);
   }, [descriptors, applyTransition, applyFocus]);
 
+  // ---- #389 strand 1: the pending workspace-open intent's PROVIDER-side
+  // consumption (plan §3.3). Declared after the ref-sync effect and the
+  // cleanup effect (rawMountedRouteRef fresh; the attach-entry re-verify
+  // below — not declaration order — is the stale-entry mechanism).
+  // DROP/DEFER/HOLD/PROCEED per the ratified table:
+  //  DROP — a handle resolved to the intent's rrId, or the route carries a
+  //    LIVE unresolved attach: the EXISTING session presents at the seat
+  //    (never a double-open; AU-2/AU-3 attribution follows the operator's
+  //    navigation).
+  //  DEFER — any live descriptor's handle is still rrId-unresolved
+  //    (route-match required): a bounded window ending at the first rrId
+  //    report. The one-shot patience timer (armedAt + 15s) re-evaluates for
+  //    the genuinely case-less session that never reports; it reads the REF
+  //    MIRRORS (never a stale closure) and may only DROP or PROCEED — a
+  //    HOLD landing leaves the intent armed.
+  //  HOLD — the route left: keep armed, schedule nothing (the
+  //    mountedRouteSessionId dep flip re-evaluates on the next arrival).
+  //  PROCEED — openSession(`Investigate case ${rrId}`); the committed-open
+  //    machinery attaches at the panel seat. Exactly-once through the
+  //    token-keyed ref claim (StrictMode double-invocation safe).
+  const consumedIntentTokenRef = useRef<number | null>(null);
+  const unresolvedPaneIds = useMemo(
+    () => descriptors.filter((d) => handles[d.paneId]?.rrId === undefined).map((d) => d.paneId).join("\0"),
+    [descriptors, handles],
+  );
+  useEffect(() => {
+    if (pendingWorkspaceOpen === null || pendingWorkspaceOpen.status !== "armed") return;
+    const intent = pendingWorkspaceOpen;
+    // The token ref-claim guards EVERY path (not just PROCEED): with a
+    // cleared bridge the prop flips to null and the re-run is a no-op, but
+    // a re-run against a still-armed prop (deps flipping after the
+    // consumption's own openSession admitted a descriptor) must never
+    // consume twice.
+    if (consumedIntentTokenRef.current === intent.token) return;
+    const consume = () => onConsumeWorkspaceOpen?.(intent.token);
+    const attachIsLive = (attachedPaneId: string | undefined) => attachedPaneId !== undefined
+      && surfaceStateRef.current.descriptors.some((d) => d.paneId === attachedPaneId)
+      && handlesRef.current[attachedPaneId]?.rrId === undefined;
+    if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD
+    if (surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === intent.rrId)) {
+      consumedIntentTokenRef.current = intent.token;
+      consume(); // DROP: an existing session already owns this case
+      return;
+    }
+    if (attachIsLive(pendingRouteAttachRef.current[intent.rrId])) {
+      consumedIntentTokenRef.current = intent.token;
+      consume(); // DROP: the route's own unresolved attach presents at the seat
+      return;
+    }
+    if (surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === undefined)) {
+      // DEFER: one-shot patience timer; the callback reads the ref mirrors.
+      const timer = window.setTimeout(() => {
+        if (consumedIntentTokenRef.current === intent.token) return;
+        if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD landing: leave armed
+        const resolvedNow = surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === intent.rrId);
+        const attachLiveNow = attachIsLive(pendingRouteAttachRef.current[intent.rrId]);
+        consumedIntentTokenRef.current = intent.token;
+        consume();
+        if (resolvedNow || attachLiveNow) return; // DROP at fire
+        void openSession(`Investigate case ${intent.rrId}`); // PROCEED at fire
+      }, Math.max(0, (intent.armedAt ?? Date.now()) + 15_000 - Date.now()));
+      return () => window.clearTimeout(timer);
+    }
+    // PROCEED — the entry ref-claim already returned on a consumed token;
+    // consumed here BEFORE the side effect (StrictMode re-runs setup before
+    // the state update flushes; the idempotent transition alone cannot
+    // dedupe the effect body).
+    consumedIntentTokenRef.current = intent.token;
+    consume();
+    void openSession(`Investigate case ${intent.rrId}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the table's inputs: the intent prop, the committed route, and the unresolved-set identity (flips on rrId reports); refs cover the rest
+  }, [pendingWorkspaceOpen, mountedRouteSessionId, unresolvedPaneIds, openSession, onConsumeWorkspaceOpen]);
+
   // Per-session projections (parity: isolation): projected from each
   // session's OWN handle only.
   const snippets = useMemo<PaneSnippet[]>(() => descriptors.map((descriptor) => {
@@ -998,6 +1084,25 @@ export function InvestigationChatHostProvider({
     () => projectLiveCounts(sessionInputs, popoverWindow.sessionId),
     [sessionInputs, popoverWindow.sessionId],
   );
+
+  // #389 strand 1: the mounted route whose UNRESOLVED attach currently
+  // presents at the seat — the live-at-route gate's second disjunct (plan
+  // §3.4b). A session attached at the route presents at the seat precisely
+  // while its rrId is unresolved; without this field a terminal workspace
+  // would replace a LIVE session's seat with the read-only history view
+  // during the lag window (rule 11 violation). Deliberately CONSERVATIVE
+  // vs the plan's `presentedPaneId === pendingRouteAttach[route]` wording:
+  // keyed on the attach entry being live-and-unresolved for the MOUNTED
+  // route (suppression of the terminal branch in more shapes, never
+  // fewer — a dead-pane entry cannot hold the panel branch open).
+  const unresolvedSeatAttachRoute = useMemo(() => {
+    if (mountedRouteSessionId === null) return null;
+    const attached = pendingRouteAttach[mountedRouteSessionId];
+    if (attached === undefined) return null;
+    if (!descriptors.some((d) => d.paneId === attached)) return null;
+    if (handles[attached]?.rrId !== undefined) return null;
+    return mountedRouteSessionId;
+  }, [mountedRouteSessionId, pendingRouteAttach, descriptors, handles]);
 
   // Rule 13 (F13): sign-out closes the window together with its session —
   // no orphan input, no orphan window. The page-wide auth lifecycle
@@ -1073,7 +1178,9 @@ export function InvestigationChatHostProvider({
     liveCount: liveCounts.liveCount,
     sessions: snippets,
     presentedPaneId: surfaceFenced ? null : presentedPaneId,
-  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId]);
+    /** #389: the route whose unresolved attach presents at the seat (or null). */
+    unresolvedSeatAttachRoute,
+  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute]);
 
   const popoverSession = popoverWindow.sessionId !== null
     ? snippets.find((s) => s.paneId === popoverWindow.sessionId) ?? null
@@ -1200,6 +1307,12 @@ export interface InvestigationChatHostValue {
    * presents). The panel's rule-5 close control keys on it.
    */
   presentedPaneId: string | null;
+  /**
+   * #389 strand 1: the mounted route whose UNRESOLVED workspace-open
+   * attach currently presents at the seat (null when none) — the
+   * live-at-route gate's second disjunct (plan §3.4b).
+   */
+  unresolvedSeatAttachRoute: string | null;
 }
 const InvestigationChatHostContext = React.createContext<InvestigationChatHostValue | null>(null);
 // eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with ChatContainer (same reason as useChatConversationSnapshot)

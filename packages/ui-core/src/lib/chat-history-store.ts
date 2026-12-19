@@ -1421,6 +1421,12 @@ export function readChatHistoryDrawer(
     return { outcome: "no-match" };
   }
   if (provisionalFenceActive(storage, keys.snapshot, now)) return { outcome: "no-match" };
+  // Session sentinel (round-15/post-impl review finding 4): load() gates on
+  // BOTH the per-drawer tombstone and the session-wide sentinel
+  // (fenceBlocksAndNotifies); a sign-out sweep landing between discovery
+  // and this read must not present a swept session's transcript. Unfenced
+  // only — fenced/unreadable ⇒ unavailable, never a guess.
+  if (readSessionFenceState(storage, keys.drawerPrefix, now) !== "unfenced") return { outcome: "unavailable" };
   // Per-drawer tombstone: a REAL fence is an intentional discard (absence);
   // an unreadable fence list is unavailability — never a guess.
   const fenceState = readFenceState(storage, keys.snapshot);

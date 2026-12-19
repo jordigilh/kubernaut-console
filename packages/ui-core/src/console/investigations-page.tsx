@@ -41,8 +41,17 @@ import {
   type WorkspaceConversationHost,
 } from "../components/chat-surface";
 import { ChatSurfacePanelSeat, useInvestigationChatHost } from "../components/InvestigationChatHost";
+import { useInvestigationRouteBridge } from "../components/chat-surface-route-bridge";
+import {
+  deriveChatHistoryScopeKeys,
+  discoverDrawerByRrId,
+  readChatHistoryDrawer,
+  type ChatHistoryScope,
+  type HistorySnapshotMessage,
+} from "../lib/chat-history-store";
 import {
   INVESTIGATIONS_UPSTREAM_ISSUE,
+  isTerminalRemediationPhase,
   validCaseReference,
   type InvestigationCaseRead,
   type InvestigationCaseRow,
@@ -169,6 +178,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
   // Explicit retry for the unavailable state: a nonce refetch, never an
   // automatic replay.
   const [retryNonce, setRetryNonce] = useState(0);
+  const routeBridge = useInvestigationRouteBridge();
 
   // Cross-tab sign-out fence and principal-change refetch (see the
   // subscription effect below).
@@ -297,6 +307,38 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
       setRetryNonce((nonce) => nonce + 1);
     });
   }, [readInvestigations, isCase, caseId, isWorkspace, rrId]);
+
+  // #389 strand 1 (plan §3.3): the pending workspace-open intent's
+  // AUTHORITATIVE settle — extensional table, evaluated on EVERY read
+  // settlement while the intent is UNCONSUMED (requested OR armed; the
+  // armed → dropped edge covers a revalidate re-settle flipping a verified
+  // non-terminal read to terminal/unverified before consumption). ARM only
+  // on outcome "verified" AND non-terminal AND a qualified binding; every
+  // other settled read DROPS (fail closed — a lingering intent must never
+  // auto-open an investigation the operator no longer wants). Status-level
+  // forbidden/unavailable/missing reads are observable HERE (no
+  // workspace-branch component renders for them). AC-12: the auto-open
+  // fires only on an available, authorized, verified relationship.
+  useEffect(() => {
+    if (!isWorkspace || routeBridge === null || readInvestigations === undefined) return;
+    const intent = routeBridge.pendingWorkspaceOpen;
+    if (intent === null || intent.rrId !== (rrId ?? "")) return; // route-match guard
+    if (!isWorkspaceState(live) || live.request.rrId !== (rrId ?? "")) return;
+    const read = live.read;
+    if (read === null) return; // loading — nothing settled yet
+    const statusSettled = read.status === "ready" || read.status === "partial" || read.status === "stale";
+    if (
+      !statusSettled
+      || read.outcome !== "verified"
+      || !read.workspace
+      || isTerminalRemediationPhase(read.workspace.phase)
+      || !bindingQualifiesRoute(conversation?.resolveBinding(intent.rrId), intent.rrId)
+    ) {
+      routeBridge.settleWorkspaceOpen(intent.rrId, "drop");
+      return;
+    }
+    routeBridge.settleWorkspaceOpen(intent.rrId, "arm");
+  }, [isWorkspace, rrId, live, routeBridge, conversation, readInvestigations]);
 
   if (!readInvestigations) {
     // #236: the #171 fixture-fallback amendment (rev 2) covers the list and
@@ -491,6 +533,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
                         <td>
                           <div className="kn-inv-actions">
                             <CaseOpenButton row={row} navigate={navigate} />
+                            <CaseChatButton row={row} navigate={navigate} conversation={conversation} bridge={routeBridge} />
                           </div>
                         </td>
                       </tr>
@@ -582,6 +625,34 @@ function CaseOpenButton({ row, navigate }: { row: InvestigationCaseRow; navigate
   return <button type="button" onClick={() => navigate(caseRoute(caseId))}>Open case {caseId}</button>;
 }
 
+/**
+ * #389 strand 1: the per-case "Chat" action (owner spec 2026-12-19) —
+ * navigate to the case's workspace; the workspace read settles a pending
+ * open intent that opens the session at the panel seat. The list-time gates
+ * are a UX filter only (fail closed: unqualified or terminal navigates
+ * WITHOUT a request); the workspace read settles authoritatively
+ * (plan §3.3). AC-12: an open intent exists only for a qualified,
+ * non-terminal row.
+ */
+function CaseChatButton({ row, navigate, conversation, bridge }: {
+  row: InvestigationCaseRow;
+  navigate: (path: string) => void;
+  conversation?: WorkspaceConversationHost;
+  bridge: ReturnType<typeof useInvestigationRouteBridge>;
+}) {
+  const caseId = row.id.trim();
+  if (!validCaseReference(caseId)) return null;
+  const onClick = () => {
+    const qualified = bindingQualifiesRoute(conversation?.resolveBinding(caseId), caseId);
+    const terminal = isTerminalRemediationPhase(row.phase);
+    // Fail closed: only a qualified, non-terminal row records the intent;
+    // navigation itself is always offered (the case record is viewable).
+    if (qualified && !terminal) bridge?.requestWorkspaceOpen(caseId);
+    navigate(workspaceRoute(caseId));
+  };
+  return <button type="button" className="kn-inv-chat-action" onClick={onClick}>Chat</button>;
+}
+
 function WorkspaceRelationship({ caseId, workspace, caseStatus, navigate }: {
   caseId: string;
   workspace: InvestigationWorkspaceRead | null;
@@ -617,6 +688,87 @@ function WithheldWorkspaceOutcome({ outcome }: { outcome?: "verified" | "unverif
 }
 
 /**
+ * #389 strand 1: the read-only terminal chat history view (plan §3.4).
+ * Renders the saved transcript for a case from the CURRENT verified
+ * session's drawers — never a session (no owner, no MCP session, no
+ * sends; follow-ups are AF-managed behind kubernaut#2884). Three-way
+ * honest lookup: a matching drawer ⇒ the transcript; no match ⇒ the
+ * no-history note; a denied/unavailable storage read ⇒ the degraded
+ * notice (never the no-history note). The async lookup applies its result
+ * only when it still mounts (the live seat wins races — the parent stops
+ * rendering this view the moment a session presents at the route).
+ */
+function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: ChatHistoryScope }) {
+  const [state, setState] = useState<
+    | { status: "loading" }
+    | { status: "none" }
+    | { status: "unavailable" }
+    | { status: "restored"; messages: HistorySnapshotMessage[] }
+  >({ status: "loading" });
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      // CC6.1 (post-impl review finding 5): the `localStorage` PROPERTY
+      // access itself can throw where storage is blocked — guard the whole
+      // lookup so the view shows the honest unavailable notice instead of
+      // sticking on "Loading chat history…" forever.
+      try {
+        const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+        if (cancelled) return;
+        if (!scopeKeys) {
+          setState({ status: "unavailable" });
+          return;
+        }
+        const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId);
+        if (cancelled) return;
+        if (found.outcome !== "drawer") {
+          setState({ status: found.outcome === "unavailable" ? "unavailable" : "none" });
+          return;
+        }
+        const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
+        if (cancelled) return;
+        if (result.outcome === "restored") setState({ status: "restored", messages: result.restored.messages });
+        else setState({ status: result.outcome === "unavailable" ? "unavailable" : "none" });
+      } catch {
+        if (!cancelled) setState({ status: "unavailable" });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [scope, caseId]);
+  return (
+    <div className="kn-inv-terminal-history" data-terminal-history={caseId}>
+      <p className="kn-inv-history-note" role="note">
+        This remediation is closed. Chat history is read-only — the most recent saved conversation that referenced this case.
+      </p>
+      {state.status === "loading" && <p className="kn-inv-history-note">Loading chat history…</p>}
+      {state.status === "none" && <p className="kn-inv-history-note">No recorded chat history for this case in this browser session.</p>}
+      {state.status === "unavailable" && (
+        <p className="kn-inv-history-note" role="status">Browser storage is unavailable: the saved chat history for this case cannot be read right now.</p>
+      )}
+      {state.status === "restored" && (
+        <div className="kn-inv-history-transcript" role="region" aria-label="Chat history — read-only">
+          <ol>
+            {state.messages.map((message) => (
+              <li key={message.id} data-role={message.role}>
+                <span className="kn-inv-history-role">{message.role === "user" ? "Operator" : "Agent"}</span>
+                <p>{message.text}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      <textarea
+        aria-label="Conversation history — read-only"
+        disabled
+        rows={1}
+        className="kn-inv-history-composer"
+        placeholder="Follow-ups are not available for a closed remediation."
+      />
+    </div>
+  );
+}
+
+/**
  * #238: the gated conversation region inside the verified workspace view.
  * The presenter mounts ONLY when the shared chat surface is ready (D9),
  * the host supplied a qualified binding for this exact case (G5 — never
@@ -624,11 +776,19 @@ function WithheldWorkspaceOutcome({ outcome }: { outcome?: "verified" | "unverif
  * (or is empty), and the server verified this exact rrId's workspace
  * relationship (AC-6). Every other combination fails closed to an
  * honest line — a binding can never present another case's transcript.
+ *
+ * #389 strand 1: a TERMINAL case with NO live session at the route renders
+ * the read-only history view INSTEAD of the panel seat (rule 11 keeps the
+ * composer for LIVE/just-completed sessions; the historical shape is
+ * read-only). The live-at-route gate is `seatPresented.rrId === caseId` OR
+ * `host.unresolvedSeatAttachRoute === caseId` (the attach presents at the
+ * seat while its rrId is unresolved — plan §3.4b).
  */
-function WorkspaceConversationArea({ caseId, verified, conversation }: {
+function WorkspaceConversationArea({ caseId, verified, conversation, phase }: {
   caseId: string;
   verified: boolean;
   conversation?: WorkspaceConversationHost;
+  phase?: string;
 }) {
   const host = useInvestigationChatHost();
   const binding: QualifiedConversationBinding | undefined = conversation?.resolveBinding(caseId);
@@ -641,17 +801,27 @@ function WorkspaceConversationArea({ caseId, verified, conversation }: {
   // binding gate still applies: no fabricated relationship, no cross-case
   // session.
   const canOpenPanel = verified && bindingQualifiesRoute(binding, caseId);
+  // #389: live-at-route — the presented session is this case's, OR the
+  // route's unresolved attach presents at the seat.
+  const seatPresented = host !== null && host.presentedPaneId !== null
+    ? host.sessions.find((session) => session.paneId === host.presentedPaneId)
+    : undefined;
+  const liveAtRoute = seatPresented !== undefined
+    && (seatPresented.rrId === caseId || host!.unresolvedSeatAttachRoute === caseId);
+  const terminal = isTerminalRemediationPhase(phase);
   // CodeRabbit round-11 (rule 5): the panel is where session close lives —
   // "Return to case" only dismisses the WINDOW; the word-labelled close here
   // is the REAL discard (abandonment + drawer clear + registry removal
   // through host.closeSession; the ✕ glyph stays reserved for it per the
   // amendment's one-glyph-one-meaning rule).
-  const presentedSession = host !== null && host.presentedPaneId !== null
-    ? host.sessions.find((session) => session.paneId === host.presentedPaneId)
-    : undefined;
+  const presentedSession = seatPresented;
   return (
     <>
-      {canOpenPanel && host ? (
+      {canOpenPanel && host && terminal && !liveAtRoute ? (
+        <div className="kn-inv-workspace-conversation kn-inv-workspace-conversation-terminal">
+          <TerminalChatHistoryView caseId={caseId} scope={{ source: binding!.scope.source, principal: binding!.scope.principal, session: binding!.scope.session }} />
+        </div>
+      ) : canOpenPanel && host ? (
         <div className="kn-inv-workspace-conversation">
           {/* #373 cutover: the panel seat — the host portals the presented
            * session's presenter here while this workspace route is mounted
@@ -720,7 +890,7 @@ function WorkspaceView({ read, caseId, conversation }: { read: InvestigationWork
       <p>Verification method: {read.method}</p>
       <section className="kn-inv-scope" aria-label="Conversation status">
         <h3>Conversation</h3>
-        <WorkspaceConversationArea caseId={caseId} verified={read.outcome === "verified"} conversation={conversation} />
+        <WorkspaceConversationArea caseId={caseId} verified={read.outcome === "verified"} conversation={conversation} phase={workspace.phase} />
       </section>
     </div>
   );

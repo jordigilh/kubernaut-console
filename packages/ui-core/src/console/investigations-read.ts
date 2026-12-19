@@ -57,6 +57,31 @@ export function validCaseReference(id: string): boolean {
 /** Canonical remediation phases (OpenAPI enum on both the summary and the lifecycle). */
 const PHASES: readonly string[] = ["Pending", "Processing", "Analyzing", "AwaitingApproval", "Executing", "Verifying", "Blocked", "Cancelling", "Completed", "Failed", "TimedOut", "Skipped", "Cancelled"];
 
+/**
+ * #389 strand 1: the SERVER-vocabulary terminal predicate. `isTerminalPhase`
+ * (lib/chat-surface-state.ts) matches the lowercase CHAT-session vocabulary
+ * (`complete`/`completed`/`failed`/`timed_out`/...) — `"TimedOut"` lowercased
+ * is `timedout`, not `timed_out`, and `Skipped` matches nothing there. This
+ * predicate interprets the investigations read's OWN enum (and the
+ * workspace read's unvalidated free-text phase, which is TRIMMED here):
+ * the remediation has finished, successfully or not. Everything else —
+ * including absent (`undefined`) — is NOT terminal (the phase-unknown rule,
+ * plan §3.3): the backend answers an open attempt honestly.
+ */
+export function isTerminalRemediationPhase(phase: string | undefined | null): boolean {
+  if (typeof phase !== "string") return false;
+  switch (phase.trim()) {
+    case "Completed":
+    case "Failed":
+    case "TimedOut":
+    case "Skipped":
+    case "Cancelled":
+      return true;
+    default:
+      return false;
+  }
+}
+
 export interface InvestigationAlertSummary {
   signalName: string;
   severity?: string;

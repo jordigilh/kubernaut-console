@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import React, { useContext } from "react";
+import React, { useContext, useEffect } from "react";
 import { AuthContext, AuthenticationRequiredError } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
 import { useChatSurface } from "./chat-surface";
+import { useInvestigationRouteBridge } from "./chat-surface-route-bridge";
 
 // #358 (ADR-014): the dock replaced the single-chat page. This suite pins
 // KubernautChat's provider/lifecycle wiring, NOT the dock internals (those
@@ -738,3 +739,57 @@ async function seedScopedSnapshotFor(scope: { source: string; principal: string;
 function KubernaitChatHarness({ provider }: { provider: KubernautAuthProvider }) {
   return <KubernautChat authProvider={provider} config={makeMockConfig()}><ContextProbe /></KubernautChat>;
 }
+
+// ---------------------------------------------------------------------------
+// #389 strand 1: the pending workspace-open intent's lifecycle at the
+// KubernautChat seam — a later request REPLACES an earlier one, and the
+// sign-out fence CLEARS it through the existing subscription (one channel,
+// one recipient — the bridge hook itself creates no BroadcastChannel).
+// Control objectives: AC-12 (an intent never survives the fence),
+// AU-2/AU-3 (attribution follows the operator's latest request).
+// ---------------------------------------------------------------------------
+const bridgeProbe: { bridge: ReturnType<typeof useInvestigationRouteBridge> } = { bridge: null };
+
+function BridgeProbe() {
+  const bridge = useInvestigationRouteBridge();
+  useEffect(() => { bridgeProbe.bridge = bridge; });
+  return <div data-testid="bridge-probe">{bridge ? "bridge" : "none"}</div>;
+}
+
+describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
+  const originalFetch = globalThis.fetch;
+  beforeEach(() => {
+    localStorage.clear();
+    vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  });
+  afterEach(() => {
+    localStorage.clear();
+    globalThis.fetch = originalFetch;
+    TestBroadcastChannel.instances = [];
+    vi.unstubAllGlobals();
+    bridgeProbe.bridge = null;
+  });
+
+  it("IT-CONSOLE-389-020 [AU-2/AU-3]: a later request REPLACES an earlier intent; sign-out CLEARS it (AC-12)", async () => {
+    const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue({ name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", authSession: "s1" }) });
+    render(
+      <KubernautChat authProvider={provider} config={makeMockConfig()}>
+        <BridgeProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    expect(bridgeProbe.bridge).not.toBeNull();
+    // Replace semantics: the single slot holds the LATEST request.
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-a"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-a"));
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-b"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-b"));
+    expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.status).toBe("requested");
+    // The sign-out fence clears the intent through the EXISTING
+    // subscription (KubernautChat's own channel — the bridge creates none).
+    const channel = await activeAuthChannel();
+    act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: "signout-started" }); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
+  });
+});
