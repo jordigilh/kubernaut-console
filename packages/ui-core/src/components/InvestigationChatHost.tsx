@@ -186,6 +186,12 @@ export function InvestigationChatHostProvider({
   // in KubernautChat) is the clearer of last resort; paneIds are monotonic,
   // so a stale record can never alias a newer session.
   const [pendingRouteAttach, setPendingRouteAttach] = useState<Record<string, string>>({});
+  // CodeRabbit round-11 (Minor, verified): an EXPLICIT "Open panel →"
+  // selection, keyed by rrId — rule 5 re-attaches THE session the operator
+  // chose, even when a newer session shares its rrId (the default
+  // newest-match resolution stays the rule for ordinary workspace opens).
+  // Entries clear when the session closes or its rrId stops matching.
+  const [routeSelection, setRouteSelection] = useState<Record<string, string>>({});
   const popoverWindowRef = useRef(popoverWindow);
   useEffect(() => { popoverWindowRef.current = popoverWindow; }, [popoverWindow]);
   const [announcement, setAnnouncement] = useState<string | null>(null);
@@ -225,6 +231,17 @@ export function InvestigationChatHostProvider({
     ) {
       return attachedPaneId;
     }
+    // CodeRabbit round-11: an explicit "Open panel →" selection wins next —
+    // guarded on the session being live AND its rrId matching this route
+    // (cross-case safe; the entry clears on close or rrId drift).
+    const explicit = routeSelection[mountedRouteSessionId];
+    if (
+      explicit !== undefined
+      && descriptors.some((d) => d.paneId === explicit)
+      && handles[explicit]?.rrId === mountedRouteSessionId
+    ) {
+      return explicit;
+    }
     // By-rrId resolution takes the NEWEST matching session — D4b
     // last-wins post-resolution too; find-first would re-present an
     // older conversation for the same case. (Manual reverse scan: the
@@ -239,7 +256,7 @@ export function InvestigationChatHostProvider({
     if (byHandle) return byHandle.paneId;
     const byId = descriptors.find((d) => d.paneId === mountedRouteSessionId);
     return byId ? byId.paneId : null;
-  }, [descriptors, handles, mountedRouteSessionId, pendingRouteAttach]);
+  }, [descriptors, handles, mountedRouteSessionId, pendingRouteAttach, routeSelection]);
   const mountedPaneIdRef = useRef(mountedPaneId);
   useEffect(() => { mountedPaneIdRef.current = mountedPaneId; }, [mountedPaneId]);
   // F2 (round 2): the RAW route id, for gates that must not wait for the
@@ -440,6 +457,22 @@ export function InvestigationChatHostProvider({
           continue;
         }
         next[routeId] = paneId;
+      }
+      return changed ? next : prev;
+    });
+    // CodeRabbit round-11: explicit selections clear the same way — the
+    // session closing or its rrId drifting off the key it was recorded
+    // under (identity-stable: the previous object returns when nothing
+    // changed).
+    setRouteSelection((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [rrId, paneId] of Object.entries(prev)) {
+        if (!descriptors.some((d) => d.paneId === paneId) || handles[paneId]?.rrId !== rrId) {
+          changed = true;
+          continue;
+        }
+        next[rrId] = paneId;
       }
       return changed ? next : prev;
     });
@@ -902,7 +935,12 @@ export function InvestigationChatHostProvider({
         setPendingRouteAttach((prevMap) => ({ ...prevMap, [routeId]: record.paneId }));
         justAttached[routeId] = record.paneId;
         attachChanged = true;
-      } else if (rawMountedRouteRef.current === null) {
+      } else if (record.rawAtOpen === null && rawMountedRouteRef.current === null) {
+        // CodeRabbit round-11 (Minor, verified): ONLY a LIST open (captured
+        // route-less at entry) may claim the window. A WORKSPACE open whose
+        // route changed before commit stays backgrounded — no seat, no
+        // popover claim over an unrelated screen — with the rule-3/10
+        // recovery paths, exactly as the effect's header comment promises.
         applyTransition({ type: "session-opened", sessionId: record.paneId });
       }
     }
@@ -974,6 +1012,22 @@ export function InvestigationChatHostProvider({
   const openPanel = useCallback((paneId: string) => {
     applyTransition({ type: "open-panel", sessionId: paneId });
     const rrId = handlesRef.current[paneId]?.rrId;
+    // CodeRabbit round-11: an explicit panel re-attach must present THE
+    // session the operator chose — recorded against its rrId so the route
+    // resolution prefers it over a newer session sharing the rrId (rule 5).
+    // The same rrId's pending workspace-open attach is SUPERSEDED: the
+    // openPanel is the operator's LATEST intent for that route.
+    if (rrId !== undefined) {
+      setRouteSelection((prev) => ({ ...prev, [rrId]: paneId }));
+      setPendingRouteAttach((prev) => {
+        if (rrId in prev) {
+          const next = { ...prev };
+          delete next[rrId];
+          return next;
+        }
+        return prev;
+      });
+    }
     onNavigateToInvestigation?.(rrId ?? paneId);
   }, [applyTransition, onNavigateToInvestigation]);
   const popOut = useCallback((paneId: string) => applyTransition({ type: "manual-pop-out", sessionId: paneId }), [applyTransition]);
@@ -990,7 +1044,8 @@ export function InvestigationChatHostProvider({
     setBlockedMessage,
     liveCount: liveCounts.liveCount,
     sessions: snippets,
-  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets]);
+    presentedPaneId: surfaceFenced ? null : presentedPaneId,
+  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId]);
 
   const popoverSession = popoverWindow.sessionId !== null
     ? snippets.find((s) => s.paneId === popoverWindow.sessionId) ?? null
@@ -1111,6 +1166,12 @@ export interface InvestigationChatHostValue {
   liveCount: number;
   /** Per-session snippet projections (title, rrId, phase, provenance). */
   sessions: PaneSnippet[];
+  /**
+   * CodeRabbit round-11: the session currently presenting (the panel seat
+   * when a route is mounted, else the popover occupant; null when nothing
+   * presents). The panel's rule-5 close control keys on it.
+   */
+  presentedPaneId: string | null;
 }
 const InvestigationChatHostContext = React.createContext<InvestigationChatHostValue | null>(null);
 // eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with ChatContainer (same reason as useChatConversationSnapshot)

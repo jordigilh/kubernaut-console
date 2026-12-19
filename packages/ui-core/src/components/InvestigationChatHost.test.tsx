@@ -1798,3 +1798,71 @@ it("IT-CONSOLE-POPOVER-055 [AU-2/AU-3]: a same-tick double open supersedes each 
     openGate.release = undefined;
   }
 });
+
+// CodeRabbit round-11 (Minor, verified): an explicit "Open panel →" for an
+// OLDER session re-attaches THAT session even when a newer session shares
+// its rrId (rule 5: the window's control presents the session the operator
+// chose; newest-match stays the default for ordinary opens).
+it("IT-CONSOLE-POPOVER-056 [R5]: Open panel preserves the operator's explicit session across a shared rrId", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-shared" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("older session");
+  const older = sessionIdOf(0);
+  act(() => bump(older, { rrId: "rr-shared" }));
+  await openSession("newer session");
+  const newer = sessionIdOf(1);
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  // Leave the route (nothing presents — both fail liveForPopOut), then
+  // re-attach the OLDER session through the window's seam.
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId={null} presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  act(() => probeRef.api!.popOut(older));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  act(() => probeRef.api!.openPanel(older));
+  // The route mounts: the EXPLICIT selection presents the older session,
+  // not the newer newest-match.
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-shared" presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(older));
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).not.toBe(newer);
+});
+
+// CodeRabbit round-11 (Minor, verified): a WORKSPACE open whose route left
+// for a NON-INVESTIGATION screen before commit claims nothing — no seat, no
+// popover (only LIST opens may claim the window).
+it("IT-CONSOLE-POPOVER-057 [R7]: a mid-open navigation to a non-investigation screen claims no window", async () => {
+  openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+  try {
+    const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-gamma" });
+    await waitFor(() => expect(probeRef.api).not.toBeNull());
+    await act(async () => {
+      void probeRef.api!.openSession("Investigate case rr-gamma");
+    });
+    // Navigate to a NON-INVESTIGATION screen while the derivation is held.
+    rerender(
+      <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId={null} presenter={presenter}>
+        <main>console screen beneath the surface</main>
+        <Probe />
+      </InvestigationChatHostProvider>,
+    );
+    act(() => openGate.release!());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    // No popover over the unrelated screen; the session stays backgrounded.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.querySelector('textarea[aria-label="Type your message"]')).toBeNull();
+  } finally {
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});

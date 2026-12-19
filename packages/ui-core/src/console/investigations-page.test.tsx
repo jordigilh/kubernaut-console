@@ -19,7 +19,7 @@ import { INVESTIGATIONS_UPSTREAM_ISSUE, createInvestigationsReadService } from "
 import type { InvestigationCaseRead, InvestigationCaseRecord, InvestigationListRead, InvestigationWorkspaceRead } from "./investigations-read";
 import type { ConsoleRoute } from "./routes";
 import { ChatSurface, ChatSurfaceContext } from "../components/chat-surface";
-import { InvestigationChatHostProvider } from "../components/InvestigationChatHost";
+import { InvestigationChatHostProvider, useInvestigationChatHost } from "../components/InvestigationChatHost";
 import { chatContainerPresenter } from "../components/chat-surface-chat-container-wiring";
 import type { ChatConversationIdentity, ChatSurfacePhase, ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "../components/chat-surface";
 
@@ -1097,5 +1097,62 @@ describe("UT-CONSOLE-238-170: Investigations-list session entry (Rev 1 rule 1)",
     // Exactly one presenter (rule 7).
     expect(screen.getAllByLabelText(/type your message/i)).toHaveLength(1);
     expect(presenterMounts).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CodeRabbit round-11 (rule 5): the panel is where session close lives —
+// the word-labelled control routes through host.closeSession (abandonment +
+// drawer clear + registry removal); "Return to case" only dismisses the
+// window. Control objectives: AC-12 (session termination semantics),
+// AU-2/AU-3 (the discard evidence path is the host's own).
+// ---------------------------------------------------------------------------
+describe("UT-CONSOLE-238-180: the panel's session-close control (rule 5)", () => {
+  beforeEach(() => {
+    presenterMounts = 0;
+    Element.prototype.scrollTo = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  const wsRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
+
+  it("UT-CONSOLE-238-181: a presented session offers the word-labelled close; it closes the SESSION (not just the window)", async () => {
+    let hostApi: ReturnType<typeof useInvestigationChatHost> = null;
+    const Capture = () => { hostApi = useInvestigationChatHost(); return null; };
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <Capture />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    // Open a session from the panel affordance; it presents at the seat.
+    fireEvent.click(await screen.findByRole("button", { name: /open investigation in panel/i }));
+    await waitFor(() => expect(hostApi?.sessions.length).toBe(1));
+    await waitFor(() => {
+      const seat = document.querySelector(".kn-chat-panel-seat");
+      expect(seat?.querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
+    });
+    // The word-labelled close renders with the presented session...
+    const close = await screen.findByRole("button", { name: /close investigation/i });
+    // ...and routes through the host's real close: the session, its registry
+    // entry and its drawer go; the popover's "Return to case" is untouched.
+    fireEvent.click(close);
+    await waitFor(() => expect(hostApi?.sessions.length).toBe(0));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: /type your message/i })).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /close investigation/i })).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-182: no close control renders without a presented session (gate closed)", async () => {
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    await screen.findByText("Workspace session: is-rr-1");
+    expect(screen.queryByRole("button", { name: /close investigation/i })).not.toBeInTheDocument();
   });
 });

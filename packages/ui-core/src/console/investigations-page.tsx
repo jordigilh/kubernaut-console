@@ -641,6 +641,14 @@ function WorkspaceConversationArea({ caseId, verified, conversation }: {
   // binding gate still applies: no fabricated relationship, no cross-case
   // session.
   const canOpenPanel = verified && bindingQualifiesRoute(binding, caseId);
+  // CodeRabbit round-11 (rule 5): the panel is where session close lives —
+  // "Return to case" only dismisses the WINDOW; the word-labelled close here
+  // is the REAL discard (abandonment + drawer clear + registry removal
+  // through host.closeSession; the ✕ glyph stays reserved for it per the
+  // amendment's one-glyph-one-meaning rule).
+  const presentedSession = host !== null && host.presentedPaneId !== null
+    ? host.sessions.find((session) => session.paneId === host.presentedPaneId)
+    : undefined;
   return (
     <>
       {canOpenPanel && host ? (
@@ -650,6 +658,15 @@ function WorkspaceConversationArea({ caseId, verified, conversation }: {
            * (pendingRouteAttach presents it immediately, before the owner
            * resolves the case rrId). */}
           <ChatSurfacePanelSeat />
+          {presentedSession && (
+            <button
+              type="button"
+              className="kn-inv-close-session"
+              onClick={() => host.closeSession(presentedSession.paneId)}
+            >
+              Close investigation
+            </button>
+          )}
           <p className="kn-inv-not-supplied">
             The workspace conversation opens as a new investigation session for this case.
           </p>
