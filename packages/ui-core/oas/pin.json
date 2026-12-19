@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "0086417375052d098cbadc967bf7924bb30adaeb",
-  "branch": "main (merge of PR #2837 — WFE status reconstruction from the ADR-034 stream + audit-sourced execution-history read, kubernaut #2833 — on top of the #2826/#2829 pin)",
-  "upstream": "kubernaut PR #2837 merged 2026-12-14; additive-only delta vs the previous pin (773b4c9): two new sibling routes — GET /api/v1/console/execution-history (listConsoleWorkflowExecutionHistory) and GET /api/v1/console/execution-history/{executionID} (getConsoleWorkflowExecutionHistory) — plus 16 ConsoleExecutionHistory* schemas (3354 -> 4135 lines). History envelopes use source const workflow-execution-history and carry no freshness block; authorized by the distinct kubernaut_list/get_workflow_execution_history capability SARs.",
-  "fetched": "2026-12-17",
-  "spec_sha256": "5a20f6e0f65c3d53e1655972eacb289163152d08fa56e482b10a949953118f57",
+  "commit": "44c62c8133cda105f92f476aa8fc0e8eb91a6df7",
+  "branch": "main (merge of PR #2879 — docs(oas): execution-history wording, Fixes kubernaut#2874 — on top of #2842's executionId-keyed query + row-qualified effectiveness scores, which landed after the #2837 pin)",
+  "upstream": "kubernaut PR #2879 merged 2026-12-18; description-only delta vs the previous pin (008641737): 77 lines inside description blocks — the execution-history list/detail route descriptions, the detail 200 response, ConsoleExecutionHistoryVerification, ConsoleExecutionHistoryDetail and the shared ConsoleExecutionEffectiveness now state that observed_at rides the envelope and that the effectiveness dimension carries the #2842 row-qualified score riding the DS reconstruction row (per-case missing_fields marker when absent); no schema, example, or response-shape changes (4135 -> 4152 lines).",
+  "fetched": "2026-12-19",
+  "spec_sha256": "1010643ef01139c8af043b231484e08b6510c4b5f33c232985302e4e00afb4a5",
   "openapi-typescript": "7.13.0"
 }

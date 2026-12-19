@@ -25,11 +25,14 @@ import { tmpdir } from "node:os";
 const here = dirname(fileURLToPath(import.meta.url)); // .../packages/ui-core/src/console/rest-client
 const repoRoot = join(here, "../../../../../");
 
+// The REAL current pin (kept in sync with packages/ui-core/oas/pin.json —
+// the fixture's role is a well-formed pin shape, but it also vouches for
+// provenance, so it must not lag the actual pin).
 const CURRENT_PIN = {
   repo: "jordigilh/kubernaut",
   path: "api/apifrontend/openapi/apifrontend-v1.yaml",
-  commit: "773b4c9579d29c33e03fa3576bce09447732951f",
-  spec_sha256: "e304150181b07d13aebe110b25d3498fcba3d1fc737f5dfe8cc777cdca5e5252",
+  commit: "44c62c8133cda105f92f476aa8fc0e8eb91a6df7",
+  spec_sha256: "1010643ef01139c8af043b231484e08b6510c4b5f33c232985302e4e00afb4a5",
   "openapi-typescript": "7.13.0",
 };
 
