@@ -112,10 +112,15 @@
 
 > Round-1 adversarial review (2026-12-19): findings 1-12 addressed inline
 > below. Round-2 review: 1 BLOCKER + 2 MAJOR + 5 MINOR/NIT addressed
-> (existing-session consumption guard, stale contradictory §3.3 paragraph
-> deleted, workspace-read-authoritative gating, phase trim, distinct
-> history-composer label, race pin, three-way honest lookup notes,
-> seat-replacement statement); receipts in the §9 execution record.
+> (existing-session consumption guard, workspace-read-authoritative gating,
+> phase trim, distinct history-composer label, race pin, three-way honest
+> lookup notes, seat-replacement statement). Round-3 review: 1 BLOCKER + 2
+> MAJOR + 3 MINOR/NIT addressed (the stale contradictory §3.3 paragraph
+> actually deleted this time, StrictMode ref-claim guard on the
+> `openSession` effect body, verified-but-unqualified ⇒ drop, dependency
+> contracts for both effects, bridge-cell control objectives, routeSelection
+> adaptation sites + same-millisecond tie rule); receipts in the §9
+> execution record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -124,7 +129,9 @@ In the committed-open effect, when a workspace open attaches at `routeId`
 also delete `routeSelection[routeId]` when present — with a TIMESTAMP guard
 (round-1 finding 8): `routeSelection` entries become `{paneId, recordedAt}`,
 stamped by `openPanel`; the committed-open clear applies only when the
-selection's stamp is OLDER than the open record's `recordedAt`. An
+selection's stamp is OLDER than the open record's `recordedAt` — strictly
+older; a same-millisecond TIE KEEPS the selection (the operator-latest-intent
+reading; pinned in the interleaving cell). An
 `openPanel` clicked while an earlier workspace open is still uncommitted is
 the operator's LATEST intent and must not be clobbered by the older open's
 late commit. Rationale: the later workspace open is the operator's latest
@@ -140,8 +147,11 @@ a newer session now exists for that route.
 Not cleared when the open's route changed before commit (attaches nothing;
 the explicit selection stands). Not cleared for list opens (rawAtOpen null;
 §3.3 residual). Cell IT-CONSOLE-POPOVER-056 keeps passing (its scenario has
-no later workspace open for the route; the `{paneId, recordedAt}` shape
-change is internal).
+no later workspace open for the route). The `{paneId, recordedAt}` shape
+change adapts exactly two sites beyond the setter: the `routeSelection`
+type/state and the shared cleanup effect's guard (`:467-478` — destructure
+`paneId`; `recordedAt` plays no role there); no test asserts the shape
+(round-3 finding 6).
 
 
 ### 3.2 PR B — rr_id lookup of saved conversations (enumeration, not re-keying)
@@ -185,13 +195,17 @@ subscribes `signout-started` — the intent must NOT survive the fence; the
 bridge state lives in KubernautChat ABOVE the keyed provider, so the
 provider remount alone cannot clear it).
 
-**Authoritative gating at the workspace (round-2 finding 3):**
-`WorkspaceConversationArea`'s effect settles the intent once its workspace
-read settles: terminal phase (`isTerminalRemediationPhase`, 3.4a) or a
-denied/unavailable read ⇒ `drop` (fail closed — terminality unknown means no
-auto-open; the honest note is already visible); non-terminal and
-`bindingQualifiesRoute` (re-checked FRESH here) ⇒ `arm`. Arming has no
-route-timing hazard — it does not call `openSession`.
+**Authoritative gating at the workspace (round-2 finding 3; round-3
+finding 3):** `WorkspaceConversationArea`'s settle effect (deps
+`[read-state, intent]`) settles the intent once its workspace read
+settles: terminal phase (`isTerminalRemediationPhase`, 3.4a), a
+denied/unavailable read, OR a verified-but-UNQUALIFIED binding ⇒ `drop`
+(fail closed — terminality unknown or unqualified means no auto-open; the
+honest note is already visible; a lingering intent must never arm on a
+late-arriving binding and auto-open an investigation the operator no
+longer wants); non-terminal and `bindingQualifiesRoute` (re-checked FRESH
+here) ⇒ `arm`. Arming has no route-timing hazard — it does not call
+`openSession`.
 
 **Consumption is PROVIDER-side (round-1 finding 2):** a consumer-side
 effect calling `openSession` would run BEFORE the provider's
@@ -207,8 +221,18 @@ investigation already runs must NOT double-open — the by-rrId resolution
 presents the existing session at the seat; the supersede-close only
 closes provably-empty predecessors). Then
 `openSession(`Investigate case ${rrId}`)`; the committed-open machinery
-attaches at the panel seat. Consumption transitions the slot to `consumed`
-exactly once (state-machine transitions are idempotent under StrictMode).
+attaches at the panel seat. Consumption is guarded by BOTH an idempotent
+slot transition AND a ref claim keyed on the intent's token
+(`consumedRef.current === intent.token`, round-3 finding 2 — idempotent
+transitions alone do not dedupe the effect body: StrictMode double-invokes
+the setup before the state update flushes, firing `openSession` twice, and
+the existing-session guard cannot catch it — no descriptor is admitted
+yet). Cell asserts exactly one `openSession` under StrictMode
+double-invocation. **Dependency contracts (round-3 finding 4):** the
+consumption effect's deps are `[intent, mountedRouteSessionId]` (arming is
+a prop change after the route commit — the provider is keyed by
+`principal\0authSession`, NOT by route, so navigation does not remount it);
+the workspace settle effect's deps are `[read-state, intent]`.
 
 **Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
 NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
@@ -220,18 +244,6 @@ rrId does not clear a prior explicit selection for that route (no
 committed-open attach at the route; the PR#376 receipt covers workspace
 opens only). Consistent with cell 056's carve-out; documented, not fixed.
 
-
-
-Each row gains a "Chat" action (same `validCaseReference` gate as
-`CaseOpenButton`): navigate to `workspaceRoute(caseId)` and record a
-pending-open intent on the route bridge (`requestWorkspaceOpen(rrId)` +
-state; consumed once). `WorkspaceConversationArea` consumes the intent in an
-effect AFTER the route commits (so `openSession` captures
-`rawAtOpen === caseId` and attaches at the panel seat), only when
-`canOpenPanel` and the case is NOT terminal, and only when no session for
-that rrId already presents at the route. Consumption clears the intent
-exactly once (StrictMode-safe via a ref claim). Terminal cases: the intent is
-dropped without opening — the read-only history view (3.4) is the destination.
 The workspace's existing "Open investigation in panel" button stays for
 direct (non-intent) arrivals.
 
@@ -381,10 +393,13 @@ descriptive placeholders.
   one "Type your message" textarea; lookup-vs-attach race → live seat
   wins; unqualified binding → honest note. (AC-6, ASVS V4, CC6.1,
   AU-2/AU-3, WCAG 4.1.2/1.3.1 for the a11y-shaped cells.)
-- **Route-bridge cells**: pending-open intent requested→armed/dropped→
-  consumed transitions run exactly once (StrictMode-safe); consumption
-  provider-side after the route commits (rawAtOpen === rrId); dropped for
-  terminal/denied workspace reads; cleared on sign-out; a later request
+- **Route-bridge cells** (AC-12 — auto-open only on an available,
+  authorized session; AU-2/AU-3 — intent attribution): pending-open intent
+  requested→armed/dropped→consumed transitions run exactly once
+  (StrictMode-safe: idempotent transitions + ref claim; one `openSession`
+  under double-invocation); consumption provider-side after the route
+  commits (rawAtOpen === rrId); dropped for terminal/denied reads and
+  verified-but-unqualified bindings; cleared on sign-out; a later request
   replaces it.
 
 ## 6. Run sequence
@@ -418,6 +433,8 @@ challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
 reader, timestamped clear, race resolution, honest three-way lookup notes)
 is now named and cell-pinned. Residual execution risk concentrates in the
-bridge state machine's plumbing through KubernautChat's keyed provider
-remount and the breadth of the investigations-page cells — both sized, both
-gated by the test plan before integration.
+bridge state machine's ROUTE-CHANGE re-run contracts (the consumption and
+settle effects' dependency arrays — pinned above; the provider is keyed by
+`principal\0authSession`, not by route, so navigation must flow through
+props/state, never a remount) and the breadth of the investigations-page
+cells — both sized, both gated by the test plan before integration.
