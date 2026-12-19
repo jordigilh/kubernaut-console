@@ -45,3 +45,4 @@ coverage*/
 __pycache__/
 .openchamber/
 .zvec-grep/
+tsconfig.tsbuildinfo
