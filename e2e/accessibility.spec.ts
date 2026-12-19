@@ -206,14 +206,15 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
       });
     // #373 cutover (ADR-014 Rev 1 rule 8): the walk moves through the
     // popover's own controls — the window's tab order is self-contained
-    // (titlebar collapse, Return to case). Every stop stays inside the
-    // window while its controls last; the dock-resize/FAB stops retired
-    // with the dock composition.
+    // (titlebar collapse, Return to case) while its controls last; when
+    // they are exhausted, focus LEAVES the window (the popover is the
+    // last DOM node — the portal mounts it at the body's end — so the
+    // wrap lands on the document, never a stall inside the window).
     const inPopover = async () => page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.closest(".kn-chat-popover") !== null);
     await page.keyboard.press("Tab");
     expect(await inPopover(), `after Tab 1 activeElement=${await active()}`).toBe(true);
     await page.keyboard.press("Tab");
-    expect(await inPopover(), `after Tab 2 activeElement=${await active()}`).toBe(true);
+    expect(await inPopover(), `after Tab 2 activeElement=${await active()}`).toBe(false);
   });
 
   // #113: the routed Workflows catalog reads the #2751 contract through the

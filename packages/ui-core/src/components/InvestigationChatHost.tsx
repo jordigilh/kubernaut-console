@@ -257,7 +257,8 @@ export function InvestigationChatHostProvider({
         current.rrId === handle.rrId &&
         current.streaming === handle.streaming &&
         current.lastAgentText === handle.lastAgentText &&
-        current.restored === handle.restored
+        current.restored === handle.restored &&
+        current.hasUserContent === handle.hasUserContent
       ) return prev;
       return { ...prev, [paneId]: { ...handle, abandon: current?.abandon ?? handle.abandon } };
     });
@@ -858,6 +859,7 @@ export function InvestigationChatHostProvider({
           && handlesRef.current[prev.paneId]?.streaming !== true
           && !handlesRef.current[prev.paneId]?.lastAgentText
           && handlesRef.current[prev.paneId]?.restored !== true
+          && handlesRef.current[prev.paneId]?.hasUserContent !== true
         ) {
           closeSessionRef.current(prev.paneId);
         }

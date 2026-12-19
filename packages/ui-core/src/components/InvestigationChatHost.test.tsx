@@ -127,6 +127,7 @@ const FakeOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ paneId, hi
       streaming: handleSnapshot?.streaming ?? false,
       lastAgentText: handleSnapshot?.lastAgentText,
       restored: handleSnapshot?.restored ?? false,
+      hasUserContent: (fakeState.handles[paneId] as { hasUserContent?: boolean } | undefined)?.hasUserContent ?? false,
       abandon: () => { bump(paneId, { abandonCalls: ((fakeState.handles[paneId] as { abandonCalls?: number } | undefined)?.abandonCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); },
     });
   }, [paneId, onHandle, active, handleSnapshot]);
@@ -1609,30 +1610,36 @@ it("IT-CONSOLE-POPOVER-049 [WCAG 4.1.3/R10]: closing the occupant reclaims the w
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
-// Round-6 MAJOR: the D4b supersede-close must fire ONLY for a PROVABLY
+// Round-6/7 MAJOR: the D4b supersede-close must fire ONLY for a PROVABLY
 // empty duplicate. A session whose agent replied without a phase pill
-// (lastAgentText set, phase undefined) has content — a repeat open
-// replaces the SEAT but KEEPS the older session (its rule-10 count and
-// its rrId-resolution recovery path stay intact).
+// (lastAgentText) OR whose operator SENT a message with no answer yet
+// (hasUserContent — the round-7 gap) has content — a repeat open replaces
+// the SEAT but KEEPS the older session.
 // Control objectives: AU-2/AU-3 (the transcript drawer is the local audit
 // record — no silent discard of a conversation with content).
-it("IT-CONSOLE-POPOVER-050 [AU-2/AU-3]: a superseded session WITH agent content survives — only an empty duplicate closes", async () => {
+it("IT-CONSOLE-POPOVER-050 [AU-2/AU-3]: a superseded session WITH content survives — only an empty duplicate closes; the seat presents the NEWEST session (last-wins)", async () => {
   renderHost({ withSeat: true, mountedRouteSessionId: "rr-work-3" });
   await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
   await openSession("first open");
   const first = sessionIdOf(0);
+  // Agent replied without a phase pill (round-6 shape).
   act(() => bump(first, { lastAgentText: "Investigation summary already arrived" }));
   await openSession("second open");
   await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
-  // The empty-duplicate path did NOT close the replied session; the seat
-  // presents the newest session (last-wins).
   const second = sessionIdOf(1);
   expect(second).not.toBe(first);
   expect(probeRef.api?.sessions.some((s) => s.paneId === first)).toBe(true);
-  await waitFor(() => {
-    const seat = document.querySelector(".kn-chat-panel-seat");
-    expect(seat?.querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
-  });
+  // Last-wins: the seat presents the NEWEST session (round-7 NIT pin).
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(second));
+  // Round-7 MAJOR shape: the operator SENT a message with no answer yet
+  // (hasUserContent, no agent text, no phase) — superseded, still kept.
+  act(() => bump(second, { lastAgentText: undefined, hasUserContent: true }));
+  await openSession("third open");
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(3));
+  expect(probeRef.api?.sessions.some((s) => s.paneId === second)).toBe(true);
+  // And the truly-empty duplicate still closes (the original D4b path).
+  await openSession("fourth open");
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(3));
 });
 
 // NIT (round 6): during a sign-out fence the per-descriptor session-closed
