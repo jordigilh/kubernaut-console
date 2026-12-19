@@ -639,3 +639,63 @@ round — with the commits that addressed them (32ed873 → 5cafb4a and the
 ratification commit). Execution + review
 records for the three PRs are appended here as they happen, following the
 docs/tests/373/IMPLEMENTATION_PLAN.md §9/§10 convention.
+
+### 9.1 Execution record — PR A (routeSelection fix, #391)
+
+Executed per §3.1 in TDD order: cell IT-CONSOLE-POPOVER-058 written first
+and confirmed RED on pre-fix code (presented pane-1 vs expected pane-2 at
+the exact predicted assertion), then the fix ({paneId, recordedAt} entries,
+entry-time recordedAtOpen, strictly-older committed-open clear with the
+same-millisecond tie keeping the selection), then the interleaving-guard
+cell 059. Cell 056 preserved; 65/65 green at the fix commit. Post-impl
+review round 1: CLEAN (two comment fixes folded in). CodeRabbit #391
+finding (the cell's same-millisecond tie flake) verified against the code,
+fixed with a scoped Date.now spy pinning the selection stamp (e2a38f3),
+receipted on the PR thread; thread left open for owner disposition.
+Gates at the fix head: coverage 93.42%/90.45%/96.45%, eslint 0 errors,
+tsc -b zero new-error files (pre-existing test-file debt only).
+
+### 9.2 Execution record — PR B (strand-1 vertical, #392)
+
+Executed per §6 step 4 (store lookup → bridge intent → list action →
+terminal view). Deviations and discoveries, each receipted in the commit
+messages:
+- The bridge hook's own subscribeAuthLifecycleNotifications created a
+  SECOND BroadcastChannel, breaking single-channel harnesses; the intent
+  now clears through KubernautChat's EXISTING sign-out branch
+  (clearWorkspaceOpen; hoisted hook destructure) — one channel, one
+  recipient (837a2a1).
+- Post-impl round 1: PR B must-change — the tsc gate violation in the
+  reader cell, the vocabulary cells (lost to a bisection mishap mid-run),
+  five pinned cells, the reader's session-sentinel gap, and the unguarded
+  localStorage access — all addressed (4c01d61), plus new cells: 389-020
+  (replace + sign-out clear at the KubernautChat seam), armed→dropped,
+  later-verified-arrival, popover-over-terminal, POPOVER-066 (mid-defer
+  close).
+- The popover-over-terminal carve-out is STRUCTURALLY UNREACHABLE at a
+  workspace route (route-conflict closes the window when a session-less
+  workspace mounts); §3.4(b) amended and the cell pins the unconditional
+  zero-log/zero-dialog guarantee instead.
+- Post-impl round 2: code deltas verified clean; the remainder was
+  runbook-only (see 9.3).
+Gates at the final head: 2848 tests green; coverage 93.38%/90.36%/96.48%;
+tsc -b zero errors in touched files (250 total vs 251 main baseline);
+eslint 0 errors.
+
+### 9.3 Execution record — PR C (runbook requalification, #393)
+
+Executed per §3.5; docs-only, no environment stood up. Post-impl rounds
+2-4 hardened the committed template: real latency-settle waits
+(waitForResponse on each deliberate /a2a/invoke before zero-invoke
+accounting), per-stop case-isolation assertions (the seat transcript
+carries THAT case's prompt), the cancel counter's predicate fixed to the
+console REST route (abandonment-cancel.ts — /api/v1/console/investigations/
+{rr_id}/cancel, never /a2a/), the pagehide zero-cancel shape annotated
+honestly (the #340 terminal no-op), 180s race timeouts, annotated skips.
+Round 4 verdict: LOOP CLOSED — selector-accurate, wire-accurate,
+counter-bounded, evidence-honest.
+
+### 9.4 Delivery state (2026-12-19)
+
+#391 (PR A) ← #392 (PR B, stacked) ← #393 (PR C, stacked); all linked to
+issue #389; pipelines green at the time of hand-off; the owner merges.
