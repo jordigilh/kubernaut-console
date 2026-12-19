@@ -128,8 +128,13 @@
 > NIT addressed (the presentation-based deferral was provably vacuous —
 > replaced by the resolution-based DROP/DEFER/PROCEED table with a 15s
 > patience bound; the discriminated `{drawer|no-match|unavailable}` result
-> contract for both new store functions; route-bridge cell wording);
-> receipts in the §9 execution record.
+> contract for both new store functions; route-bridge cell wording).
+> Round-7 review: 1 BLOCKER + 3 MINOR + 1 NIT addressed (the patience
+> bound's timer mechanism — setTimeout at armedAt+15s with cleanup + claim,
+> since no dep flips in the case-less shape; unresolved-set IDENTITY as the
+> dep; the slow-resolving same-case patience residual named; the settle
+> effect's route-match guard + armedAt stamping); receipts in the §9
+> execution record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -212,16 +217,21 @@ bridge state lives in KubernautChat ABOVE the keyed provider, so the
 provider remount alone cannot clear it).
 
 **Authoritative gating at the workspace (round-2 finding 3; round-3
-finding 3):** `WorkspaceConversationArea`'s settle effect (deps
-`[read-state, intent]`) settles the intent once its workspace read
+finding 3; round-7 finding 4):** `WorkspaceConversationArea`'s settle
+effect (deps `[read-state, intent]`) evaluates ONLY when the mounted route
+equals `intent.rrId` (a read settling at ANOTHER case's workspace never
+touches the intent) and settles the intent once its workspace read
 settles: terminal phase (`isTerminalRemediationPhase`, 3.4a), a
 denied/unavailable read, OR a verified-but-UNQUALIFIED binding ⇒ `drop`
 (fail closed — terminality unknown or unqualified means no auto-open; the
 honest note is already visible; a lingering intent must never arm on a
 late-arriving binding and auto-open an investigation the operator no
 longer wants); non-terminal and `bindingQualifiesRoute` (re-checked FRESH
-here) ⇒ `arm`. Arming has no route-timing hazard — it does not call
-`openSession`.
+here) ⇒ `arm` (stamping `armedAt`). A route change away before settling
+KEEPS the intent requested (the stay-at-route class, matching
+pendingRouteAttach's survive-route-away semantics) — it settles on the
+next arrival at the case's workspace. Arming has no route-timing hazard —
+it does not call `openSession`.
 
 **Consumption is PROVIDER-side (round-1 finding 2):** a consumer-side
 effect calling `openSession` would run BEFORE the provider's
@@ -246,10 +256,12 @@ the existing-session guard cannot catch it — no descriptor is admitted
 yet). Cell asserts exactly one `openSession` under StrictMode
 double-invocation. **Dependency contracts (round-3 finding 4):** the
 consumption effect's deps are `[intent, mountedRouteSessionId,
-unresolvedHandles]` (arming is a prop change after the route commit;
-deferral re-runs on the unresolved-handle count flipping — the provider is
-keyed by `principal\0authSession`, NOT by route, so navigation does not
-remount it); the workspace settle effect's deps are `[read-state, intent]`.
+unresolvedPaneIds]` (arming is a prop change after the route commit;
+deferral re-runs on the unresolved-set identity flipping, plus the
+patience timer's callback — the provider is keyed by
+`principal\0authSession`, NOT by route, so navigation does not remount
+it); the workspace settle effect's deps are `[read-state, intent]` with
+the route-match guard above.
 **Unresolved-window guard (round-4/5/6 findings):** the existing-session
 guard must cover ALL unresolved windows — a session opened moments earlier
 for the same case may still have `handles[paneId].rrId === undefined`, and
@@ -265,23 +277,37 @@ therefore RESOLUTION-based with a DROP/DEFER/PROCEED table:
   (`pendingRouteAttach[rrId]` defined — its session presents at the seat,
   resolved or not).
 - **DEFER** (leave the intent armed, consume nothing): ANY live
-  descriptor's handle still has `rrId === undefined` — a bounded window
-  ending at the first rrId report, covering attach-lag, dismissed,
-  backgrounded, and cross-route shapes uniformly. The deferral is
-  TIME-BOUNDED: consumption proceeds when the deferral window empties OR
-  `now - intent.armedAt > 15s` (a genuinely case-less Q&A session never
-  reports an rrId and must not block Chat on unrelated cases forever;
-  on the timeout the resolved-rrId DROP rule has already had its chance).
+  descriptor's handle still has `handles[paneId]?.rrId === undefined`
+  (never-reported handles included) — a bounded window ending at the first
+  rrId report, covering attach-lag, dismissed, backgrounded, and
+  cross-route shapes uniformly. The deferral is TIME-BOUNDED: the DEFER
+  branch schedules a `setTimeout` at `armedAt + 15s` whose callback
+  re-evaluates this table (guarded by the same ref claim + idempotent slot
+  transition; the effect's cleanup clears the timer — round-7 finding 1: a
+  genuinely case-less Q&A session never reports an rrId, so no dep ever
+  flips and a deps-only effect would never re-run; the timer IS the
+  re-run mechanism, StrictMode-safe through cleanup + claim). `armedAt`
+  is stamped at the requested→armed transition (round-7 finding 5 —
+  navigation + read latency must not silently eat the window). On the
+  timeout the resolved-rrId DROP rule has already had its chance.
 - **PROCEED** (`openSession(`Investigate case ${rrId}`)`): route matches,
-  no DROP condition, no unresolved handle (or the patience bound elapsed).
+  no DROP condition, no unresolved handle (or the patience timer fired).
 
 Deferral re-runs the effect through its dependency array — the consumption
-effect's deps are `[intent, mountedRouteSessionId, unresolvedHandles]`
-where `unresolvedHandles` is a compact derived count of live descriptors
-with unresolved handles (flips when the owner's rrId reports land). Cells:
-Chat on a case whose session is open-but-rrId-unresolved — via workspace
-attach OR a list/window open — presents the EXISTING session, never a
-double-open; the case-less-session patience bound proceeds after 15s.
+effect's deps are `[intent, mountedRouteSessionId, unresolvedPaneIds]`
+where `unresolvedPaneIds` is the IDENTITY of the unresolved pane-id set
+(`unresolvedPaneIds.join("\0")` — round-7 finding 2: a COUNT can stay
+invariant through a same-commit resolve+open collision, delaying a DROP;
+identity re-runs on any membership change). **Accepted residual
+(round-7 finding 3):** a patience-bound PROCEED on a session whose rrId
+report lands after the bound creates a background duplicate the
+supersede-close cannot fold (not provably empty); by-rrId newest-match
+still presents correctly and the older session stays rule-10-counted with
+the standard recovery paths — the same residual class §3.3 already accepts
+for list opens. Cells: Chat on a case whose session is
+open-but-rrId-unresolved — via workspace attach OR a list/window open —
+presents the EXISTING session, never a double-open; the case-less-session
+patience bound proceeds after 15s.
 
 **Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
 NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
@@ -499,11 +525,10 @@ descriptive placeholders.
 
 ## 8. Confidence score
 
-**0.92**, carried through the round-3..6 loops (the round-6
-resolution-based DROP/DEFER/PROCEED table closes the double-open hazard
-across all unresolved windows with an explicit patience bound, and the
-discriminated lookup contract carries the three-way honesty end-to-end):
-every mechanism the two rounds
+**0.92**, carried through the round-3..7 loops (the round-7 amendment
+gives the patience bound a real timer mechanism with cleanup + claim, keys
+deferral on the unresolved-set identity, and route-guards the settle
+effect): every mechanism the two rounds
 challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
 reader, timestamped clear, race resolution, honest three-way lookup notes)
