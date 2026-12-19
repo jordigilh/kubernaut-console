@@ -373,10 +373,16 @@ export function InvestigationChatHostProvider({
     let cancelled = false;
     // The fence token at restore START; any later value means the surface
     // was fenced (or otherwise invalidated) while derivation was pending.
+    // CodeRabbit #382 (follow-up): the fence is PROVIDER-LIFETIME — a NEW
+    // restore (a scope change after sign-out) captures the ALREADY-bumped
+    // token, so token equality alone would pass. The active-fence ref gates
+    // that path too; only a provider remount (the #373 lifecycle binding)
+    // starts a clean surface.
     const restoreFenceToken = fenceTokenRef.current;
+    const fencedMidFlight = () => surfaceFencedRef.current || fenceTokenRef.current !== restoreFenceToken;
     void (async () => {
       const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-      if (fenceTokenRef.current !== restoreFenceToken) {
+      if (fencedMidFlight()) {
         // Fenced mid-derivation: no restore, but the host must not strand
         // unprepared (the flag only gates presenter visibility).
         setInitialPrepared(true);
@@ -403,7 +409,7 @@ export function InvestigationChatHostProvider({
         const keys = discovered
           ? { ...scopeKeys, snapshot: discovered.key }
           : await deriveChatHistoryKeys(scope, conversationId);
-        if (fenceTokenRef.current !== restoreFenceToken) {
+        if (fencedMidFlight()) {
           setInitialPrepared(true);
           return;
         }
@@ -510,7 +516,7 @@ export function InvestigationChatHostProvider({
               }
               if (
                 !admitted
-                || fenceTokenRef.current !== restoreFenceToken
+                || fencedMidFlight()
                 || rawMountedRouteRef.current !== null
               ) return;
               const opened = applyTransition({ type: "restore-landed", sessionId: paneId });

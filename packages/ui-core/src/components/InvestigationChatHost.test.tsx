@@ -41,6 +41,10 @@ import type { PaneSnippet } from "../lib/investigation-pane-registry";
 // registers BEFORE the restore commits.
 // ---------------------------------------------------------------------------
 const restoreGate: { hold?: Promise<void>; release?: () => void } = {};
+// CodeRabbit #382 follow-up: gates deriveChatHistoryKeys so an IN-FLIGHT
+// openSession can provably straddle a sign-out before its post-derivation
+// fence recheck. Ungated when disarmed.
+const openGate: { hold?: Promise<void>; release?: () => void } = {};
 const storeCloseSpy = { count: 0 };
 vi.mock("../lib/chat-history-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/chat-history-store")>();
@@ -50,6 +54,10 @@ vi.mock("../lib/chat-history-store", async (importOriginal) => {
       restoreGate.hold
         ? restoreGate.hold.then(() => actual.deriveChatHistoryScopeKeys(scope))
         : actual.deriveChatHistoryScopeKeys(scope),
+    deriveChatHistoryKeys: (...args: Parameters<typeof actual.deriveChatHistoryKeys>) =>
+      openGate.hold
+        ? openGate.hold.then(() => actual.deriveChatHistoryKeys(...args))
+        : actual.deriveChatHistoryKeys(...args),
     // F3 (round 2): the unused restored store's close() is observable —
     // the skip path must actually close it, not merely intend to.
     createChatHistoryStore: (options: Parameters<typeof actual.createChatHistoryStore>[0]) => {
@@ -262,6 +270,8 @@ beforeEach(() => {
 afterEach(() => {
   restoreGate.hold = undefined;
   restoreGate.release = undefined;
+  openGate.hold = undefined;
+  openGate.release = undefined;
 });
 
 // ---------------------------------------------------------------------------
@@ -1392,6 +1402,74 @@ it("IT-CONSOLE-POPOVER-042: a sign-out during a gated restore admits no owner, w
     restoreGate.release = undefined;
   }
 }, 20_000);
+
+// CodeRabbit #382 follow-up (r4985316068): the fence is PROVIDER-LIFETIME.
+// A scope CHANGE after sign-out starts a NEW restore whose captured token
+// is the already-bumped one — token equality alone would pass and admit an
+// owner on the fenced surface. The active-fence ref must gate it, and a
+// decision-phase drawer under the new scope must produce NO landing or
+// announcement.
+const SCOPE_B: ChatHistoryScope = { source: "https://af-surface.example", principal: "issuer\u0000jane", session: "sess-surface-b" };
+
+it("IT-CONSOLE-POPOVER-044: a NEW scope after sign-out admits no owner, window, or landing", async () => {
+  const view = renderHost({ scope: SCOPE });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(0));
+
+  // Sign out, then seed a decision-phase drawer under the NEW scope and
+  // SWAP the scope identity while the provider stays mounted. (Seeding
+  // before the first mount would be swept by scope A's legitimate
+  // stale-partition sweep — same principal, other session.)
+  act(() => notifyAuthLifecycleChanged("signout-started"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  const derivedB = await deriveChatHistoryKeys(SCOPE_B, CONVERSATION);
+  if (!derivedB) throw new Error("key derivation unavailable");
+  localStorage.setItem(derivedB.snapshot, JSON.stringify({
+    version: 1,
+    conversationId: CONVERSATION,
+    savedAt: Date.now() - 1000,
+    messages: [{ id: "m1", role: "user", text: "Investigate under scope B", timestamp: 1 }],
+    draft: "",
+    phase: "decision",
+    interruptedAtSave: false,
+  }));
+  view.rerender(hostTree({ scope: SCOPE_B }));
+  await waitFor(() => expect(probeRef.api).not.toBeNull());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+
+  // The fenced surface admits NOTHING from the new scope: no owner, no
+  // window, no landing announcement, and the host does not strand
+  // unprepared.
+  expect(probeRef.api?.sessions.length).toBe(0);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(document.querySelector('.kn-sr-only[role="status"]')?.textContent ?? "").not.toMatch(/restored investigation/i);
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true");
+  // The drawer itself stays at rest (the fence never deleted it — the
+  // provider-lifetime fence suppresses admission, not data).
+  expect(localStorage.getItem(derivedB.snapshot)).not.toBeNull();
+});
+
+// CodeRabbit #382 follow-up: an IN-FLIGHT openSession whose derivation
+// straddles the sign-out must refuse admission at its post-derivation
+// recheck (the token, not the lagging state ref).
+it("IT-CONSOLE-POPOVER-045: an in-flight open straddling sign-out resolves refused", async () => {
+  renderHost();
+  await waitFor(() => expect(probeRef.api?.openSession).toBeDefined());
+
+  // The open's derivation is held pending; sign-out lands mid-flight.
+  openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+  let openPromise: Promise<boolean> | undefined;
+  act(() => {
+    openPromise = probeRef.api!.openSession("in flight");
+  });
+  act(() => notifyAuthLifecycleChanged("signout-started"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  act(() => openGate.release!());
+  let opened = true;
+  await act(async () => { opened = await openPromise!; });
+  expect(opened).toBe(false);
+  expect(probeRef.api?.sessions.length).toBe(0);
+});
 
 // Carried parity note: the popover is a single window — a second live
 // session never opens a second one (R2 + R10).
