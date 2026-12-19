@@ -627,9 +627,11 @@ cells — both sized, both gated by the test plan before integration.
 
 ## 9. Execution record (appended during execution)
 
-The pre-implementation adversarial review loop ran rounds 1-14 (2026-12-19,
-subagent reviews grounded in engram against this worktree); every round's
-findings are receipted in the §3 header note with the commits that
-addressed them (32ed873 → 297e3ae and this amendment). Execution + review
+The pre-implementation adversarial review loop ran to closure (16 rounds,
+2026-12-19, subagent reviews grounded in engram against this worktree);
+every round's findings are receipted in the §3 header note — the running
+per-round receipts there are the count; this section is not renumbered per
+round — with the commits that addressed them (32ed873 → 5cafb4a and the
+ratification commit). Execution + review
 records for the three PRs are appended here as they happen, following the
 docs/tests/373/IMPLEMENTATION_PLAN.md §9/§10 convention.
