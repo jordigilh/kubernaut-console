@@ -33,10 +33,19 @@ export interface ConsoleShellProps {
   onNavigate?: (href: string) => void;
   /** Optional host-supplied controls rendered in the shell header. */
   headerActions?: ReactNode;
+  /**
+   * #373 cutover (ADR-014 Rev 1 rule 10): per-section live-session counts
+   * projected from the chat-surface registry ("Investigations · 2 live").
+   * Rendered ONLY on link items and ONLY when positive — zero-count and
+   * deferred items keep their exact existing shape, so every visual
+   * baseline and the fixture screens are unchanged until a session is
+   * actually live.
+   */
+  navLiveCounts?: Partial<Record<NavigationId, number>>;
   children: ReactNode;
 }
 
-export function ConsoleShell({ access, topology, current, hrefs, theme = "light", fixtureNavigation = false, productionLinks = false, onNavigate, headerActions, children }: ConsoleShellProps) {
+export function ConsoleShell({ access, topology, current, hrefs, theme = "light", fixtureNavigation = false, productionLinks = false, onNavigate, headerActions, navLiveCounts, children }: ConsoleShellProps) {
   const [open, setOpen] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
   const moreWasFocused = useRef(false);
@@ -87,6 +96,11 @@ export function ConsoleShell({ access, topology, current, hrefs, theme = "light"
   const currentSecondary = secondary.find((item) => item.id === current);
   function renderItem(item: NavigationItem) {
     const href = item.availability === "available" || (fixtureNavigation && item.availability === "deferred") ? hrefs[item.id] : undefined;
+    // #373 cutover (rule 10): a live-session count renders only on LINK
+    // items and only when positive — the projection is a signal, not a
+    // second window.
+    const liveCount = navLiveCounts?.[item.id] ?? 0;
+    const liveSuffix = liveCount > 0 ? ` · ${liveCount} live` : "";
     return href ? <a key={item.id} href={href} aria-current={current === item.id ? "page" : undefined} onClick={(event) => {
       if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
         const anchor = event.currentTarget;
@@ -104,7 +118,7 @@ export function ConsoleShell({ access, topology, current, hrefs, theme = "light"
           });
         }
       }
-    }}>{item.label}</a> : <span key={item.id} className="kn-foundation-deferred">{item.label}<small>{item.availability === "topology-unknown" ? "Topology unavailable" : "Deferred"}</small></span>;
+    }}>{item.label}{liveSuffix ? <span className="kn-nav-live-count">{"\u00a0"}· {liveCount} live</span> : null}</a> : <span key={item.id} className="kn-foundation-deferred">{item.label}<small>{item.availability === "topology-unknown" ? "Topology unavailable" : "Deferred"}</small></span>;
   }
   return <div className="kn-foundation" data-theme={theme}>
     <header className="kn-foundation-header"><img src={consoleLogo} alt="Kubernaut" /><strong>Kubernaut</strong>{headerActions && <div className="kn-foundation-header-actions">{headerActions}</div>}</header>

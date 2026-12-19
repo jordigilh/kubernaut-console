@@ -1,62 +1,68 @@
 /**
- * #238 — KubernautChat children-composition tests.
+ * #238 / #358 — KubernautChat children-composition tests.
  *
  * Component level: proves the children composition renders the console
  * in EVERY phase (so the console never unmounts on auth errors), keeps
  * the D9 phase surfaces in the slot through the surface context, and —
- * only in the ready phase — exposes the presenter plus the live
- * conversation identity through ChatOwnerSurfaceBridge.
+ * per ADR-014 — exposes NO presenter on the surface (the dock owns the
+ * single presenter; console children never mount one). Conversation
+ * identity no longer flows to console children: the bridge was retired
+ * with the single-chat page, and the surface must never fabricate one.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useContext } from "react";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
 
-const { ownerIdentity } = vi.hoisted(() => ({
-  ownerIdentity: { current: undefined as undefined | { rrId: string | undefined; empty: boolean; rrIds: string[] } },
-}));
-
 vi.mock("./ChatContainer", async () => {
   const React = await import("react");
   function MockChatPresenter() {
     return React.createElement("div", { "data-testid": "chat-container" }, "presenter");
   }
-  function MockOwnerProvider({ children }: { children: React.ReactNode }) {
-    return React.createElement(React.Fragment, null, children);
-  }
   return {
     ChatContainer: MockChatPresenter,
     ChatPresenter: MockChatPresenter,
-    PageLifetimeChatOwnerProvider: MockOwnerProvider,
-    ScopedChatOwnerProvider: MockOwnerProvider,
-    useChatConversationSnapshot: () => ownerIdentity.current,
+    // The retired providers stay as inert stubs for any transitive import.
+    PageLifetimeChatOwnerProvider: ({ children }: { children: React.ReactNode }) => React.createElement(React.Fragment, null, children),
+    ScopedChatOwnerProvider: ({ children }: { children: React.ReactNode }) => React.createElement(React.Fragment, null, children),
+    PaneChatOwnerHost: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children ?? null),
+    useChatConversationSnapshot: () => undefined,
+  };
+});
+
+// #358 (ADR-014): the dock is the chat surface. This suite pins the host
+// wiring, not dock internals — pass-through with a marker element.
+vi.mock("./InvestigationChatHost", async () => {
+  const React = await import("react");
+  return {
+    InvestigationChatHostProvider: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement("div", { "data-testid": "chat-surface-host" }, children ?? null),
+    useInvestigationChatHost: () => null,
+    ChatSurfacePanelSeat: () => React.createElement("div", { "data-testid": "panel-seat" }),
   };
 });
 
 import { KubernautChat } from "./KubernautChat";
 import { ChatSurfaceContext } from "./chat-surface";
 
-// A consumer that reproduces the host slot contract: it renders the
-// surface's presenter when the fake route is "chat", the D9 phase
-// surface otherwise, and never both.
+// A consumer that reproduces the host slot contract: the D9 phase surface
+// for every non-ready phase, the console content in ready (the dock
+// overlays it in production). It must NEVER mount a presenter — the
+// surface exposes none.
 function SlotHarness() {
   const surface = useContext(ChatSurfaceContext);
   const phase = surface?.phase ?? "none";
   if (!surface) return <p data-testid="slot">no-surface</p>;
-  if (phase === "ready" && surface.Presenter) {
-    const Presenter = surface.Presenter;
-    return (
-      <div data-testid="slot" data-phase={phase}>
-        <Presenter />
-      </div>
-    );
-  }
   return (
     <div data-testid="slot" data-phase={phase}>
-      <surface.Surface phase={surface.phase} error={surface.error} onRetry={surface.retry} />
+      {phase === "ready" ? (
+        <span>console content under the dock</span>
+      ) : (
+        <surface.Surface phase={surface.phase} error={surface.error} onRetry={surface.retry} />
+      )}
     </div>
   );
 }
@@ -70,8 +76,10 @@ function ConsoleChildren() {
     <div data-testid="console-children">
       <span data-testid="child-user">{auth?.user?.name ?? "none"}</span>
       <span data-testid="child-backend">{config?.backendUrl ?? "none"}</span>
+      {/* #373 cutover: the conversation identity field is RETIRED from
+          ChatSurfaceValue (rule 7); the probe pins the retirement. */}
       <span data-testid="child-conversation">
-        {surface?.conversation ? `${surface.conversation.rrId ?? "none"}:${String(surface.conversation.empty)}` : "none"}
+        {`conversation-field:${"conversation" in (surface ?? {}) ? "present" : "retired"}`}
       </span>
       <SlotHarness />
     </div>
@@ -102,7 +110,6 @@ describe("KubernautChat #238 children composition", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
-    ownerIdentity.current = undefined;
     globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
   });
 
@@ -110,8 +117,7 @@ describe("KubernautChat #238 children composition", () => {
     globalThis.fetch = originalFetch;
   });
 
-  it("UT-CONSOLE-238-K01: ready phase renders the children inside the providers and exposes presenter + conversation identity", async () => {
-    ownerIdentity.current = { rrId: "rr-1", empty: false, rrIds: ["rr-1"] };
+  it("UT-CONSOLE-238-K01: ready phase renders the children inside the providers with the dock, exposing NO presenter (ADR-014)", async () => {
     render(
       <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()}>
         <ConsoleChildren />
@@ -122,10 +128,12 @@ describe("KubernautChat #238 children composition", () => {
     // Children sit inside the Config/Auth providers (real values, not none).
     await waitFor(() => expect(screen.getByTestId("child-user")).toHaveTextContent("Jane Doe"));
     expect(screen.getByTestId("child-backend")).toHaveTextContent("https://kubernaut.test");
-    // The bridge exposed the live conversation identity through the surface.
-    expect(screen.getByTestId("child-conversation")).toHaveTextContent("rr-1:false");
-    // The slot consumed the presenter: exactly one mounted presenter.
-    expect(screen.getAllByTestId("chat-container").length).toBe(1);
+    // The dock is the chat surface (exactly one), and the surface exposes
+    // no presenter for console children to mount — and no fabricated
+    // conversation identity (the retired bridge's fail-closed rule holds).
+    expect(screen.getAllByTestId("chat-surface-host").length).toBe(1);
+    expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+    expect(screen.getByTestId("child-conversation")).toHaveTextContent("conversation-field:retired");
   });
 
   it("UT-CONSOLE-238-K02: non-ready phases keep the children mounted and the D9 phase surface in the slot (never a blank, never a vanished console)", async () => {
@@ -171,37 +179,36 @@ describe("KubernautChat #238 children composition", () => {
     expect(container.querySelector('[data-testid="slot"]')).toBeNull();
   });
 
-  it("UT-CONSOLE-238-K05: the exposed identity follows the owner snapshot; an absent identity stays absent (fail-closed)", async () => {
-    ownerIdentity.current = { rrId: "rr-1", empty: true, rrIds: [] };
+  it("UT-CONSOLE-238-K05: the surface NEVER fabricates a conversation identity for console children (fail-closed, ADR-014)", async () => {
+    // The bridge that projected the live owner's identity into the surface
+    // was retired with the single-chat page: the panel seat + popover own
+    // identity, and console children see no conversation field at all — the
+    // field is RETIRED from ChatSurfaceValue (rule 7), fail-closed on every
+    // mount.
     const { unmount } = render(
       <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()}>
         <ConsoleChildren />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("child-conversation")).toHaveTextContent("rr-1:true"));
+    await waitFor(() => expect(screen.getByTestId("child-conversation")).toHaveTextContent("conversation-field:retired"));
     unmount();
     cleanup();
 
-    // A different live owner state exposes a different identity — the
-    // value derives from the owner's snapshot at mount, never a capture.
-    ownerIdentity.current = { rrId: "rr-2", empty: false, rrIds: ["rr-2"] };
     render(
       <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()}>
         <ConsoleChildren />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("child-conversation")).toHaveTextContent("rr-2:false"));
+    await waitFor(() => expect(screen.getByTestId("child-conversation")).toHaveTextContent("conversation-field:retired"));
     unmount();
     cleanup();
 
-    // No live owner: the identity is absent — never fabricated.
-    ownerIdentity.current = undefined;
     render(
       <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()}>
         <ConsoleChildren />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("child-conversation")).toHaveTextContent("none:false"));
+    await waitFor(() => expect(screen.getByTestId("child-conversation")).toHaveTextContent("conversation-field:retired"));
   });
 });
 
@@ -209,7 +216,6 @@ describe("KubernautChat #238 children composition — remaining phases and crash
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
-    ownerIdentity.current = undefined;
     globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
   });
 
@@ -251,8 +257,8 @@ describe("KubernautChat #238 children composition — remaining phases and crash
         <ConsoleChildren />
       </KubernautChat>,
     );
-    // Ready: presenter exposed.
-    await waitFor(() => expect(screen.getAllByTestId("chat-container").length).toBe(1));
+    // Ready: the dock (not a slot presenter) is the chat surface.
+    await waitFor(() => expect(screen.getAllByTestId("chat-surface-host").length).toBe(1));
 
     // A library host swaps the provider while phase is transiently "ready":
     // the surface must not offer a Presenter against a not-yet-bound owner
@@ -268,8 +274,7 @@ describe("KubernautChat #238 children composition — remaining phases and crash
     expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-238-E02 (ErrB1 wiring): a console-side crash caught by the children's own boundary does not dispose the owner-provided presenter", async () => {
-    ownerIdentity.current = { rrId: undefined, empty: true, rrIds: [] };
+  it("UT-CONSOLE-238-E02 (ErrB1 wiring): a console-side crash caught by the children's own boundary does not dispose the dock surface", async () => {
     function Crash(): never {
       throw new Error("console screen exploded");
     }
@@ -282,10 +287,12 @@ describe("KubernautChat #238 children composition — remaining phases and crash
         </ErrorBoundary>
       </KubernautChat>,
     );
-    // The boundary caught the console crash; the presenter (owner surface)
-    // keeps rendering — the shared owner was never disposed.
-    await waitFor(() => expect(screen.getByText("Something went wrong")).toBeInTheDocument());
+    // The boundary caught the console crash; the dock surface keeps
+    // rendering — the chat surface was never disposed.
+    await waitFor(() => expect(screen.getByText("Something went wrong")).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByTestId("console-children")).toBeInTheDocument();
-    expect(screen.getAllByTestId("chat-container").length).toBe(1);
-  });
+    expect(screen.getAllByTestId("chat-surface-host").length).toBe(1);
+    // CodeRabbit #360 round 5 (r4938944043): the 5s waitFor needs an
+    // enclosing test timeout strictly larger than the default 5s.
+  }, 15000);
 });

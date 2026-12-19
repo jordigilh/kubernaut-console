@@ -1868,6 +1868,14 @@ export interface PaneOwnerHandle {
   lastAgentText: string | undefined;
   /** Reload-restored panes project cached provenance (D10). */
   restored: boolean;
+  /**
+   * #373 cutover (round-7 MAJOR): the operator has SENT at least one
+   * message in THIS pane's transcript (a seeded-but-unsent draft is input,
+   * not a message). The chat-surface host's D4b supersede-close consumes
+   * this: a session with user content is never an "empty duplicate" and is
+   * never discarded by a repeat workspace open.
+   */
+  hasUserContent: boolean;
   /** #358 §3: pane-close abandonment (same gate as the pagehide path). */
   abandon: () => void;
 }
@@ -1948,6 +1956,9 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
   }, [store]);
   const lastAgentText = owner.messages.findLast((m) => m.role === "agent")?.text;
   const restored = owner.restoredReadOnly;
+  // #373 cutover (round-7 MAJOR): user-content projection — a sent message
+  // makes a session NON-discardable for the host's D4b supersede-close.
+  const hasUserContent = owner.messages.some((m) => m.role === "user");
   useEffect(() => {
     onHandle(paneId, {
       phase: owner.bannerPhase,
@@ -1955,9 +1966,10 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
       streaming: owner.isStreaming,
       lastAgentText,
       restored,
+      hasUserContent,
       abandon: owner.abandonActiveInvestigation,
     });
-  }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, owner.abandonActiveInvestigation, onHandle]);
+  }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, hasUserContent, owner.abandonActiveInvestigation, onHandle]);
   // Round 16 R16-10 (CodeRabbit re-review): the boundary stays MOUNTED with
   // the owner across pane switches — rendering neither the presenter nor
   // the fallback while inactive — so a failed presenter keeps its fallback

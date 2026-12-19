@@ -110,20 +110,22 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("renders the chat at its own /chat destination and the Overview landing at / (N05)", () => {
+  // #358 (ADR-014): /chat is RETIRED with the single-chat page — it
+  // hard-404s like #233's retired routes. A host's chat node is the
+  // conversation surface on EVERY route (the dock's posture), never hidden.
+  it("hard-404s the retired /chat route; the landing shows the Overview with the chat node visible (ADR-014)", () => {
     window.history.replaceState(null, "", "/chat");
     renderApp();
-    expect(screen.getByTestId(CHAT_LABEL)).toBeVisible();
-    expect(screen.getByLabelText("Console chat")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Console route not found/i);
 
-    // The landing route renders the Overview with the chat mounted but
-    // hidden: a view change is not cancellation (O02).
+    // The landing route renders the Overview with the chat node mounted
+    // and visible: a view change is not cancellation (O02).
     cleanup();
     window.history.replaceState(null, "", "/");
     renderApp();
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
     expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
-    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).not.toHaveAttribute("hidden");
   });
 
   it("navigates to a section screen with heading and focus on the new route", async () => {
@@ -137,28 +139,21 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     expect(focused).toHaveAccessibleName("Approvals");
   });
 
-  it("moves route focus without scrolling on routed screens; the chat route keeps its native reveal", async () => {
+  it("moves route focus without scrolling on routed screens (ADR-014 retired the /chat exception)", async () => {
     // #169 AC "scroll": the route container receives focus with
     // preventScroll on routed screens — Chromium's reveal-on-focus would
     // otherwise scroll back toward the document-top container on Back to a
     // tall screen and fight the browser's own scroll restoration, which alone
     // owns the return position. The push-direction reveal is owned by
     // navigate() scrolling to top, asserted in use-console-route.test.tsx.
-    // The chat route keeps the native reveal — proven, not assumed: the
-    // composer-revealed arrival geometry under 200%-zoom emulation
-    // (E2E-CONSOLE-175-011) fails with preventScroll: true on that route.
+    // #358: the retired /chat route's native-reveal exception went with the
+    // route — every routed screen uses preventScroll: true.
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     try {
       renderApp();
       await clickNav("Workflows");
       expect(focus).toHaveBeenCalledWith({ preventScroll: true });
       expect(screen.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
-      focus.mockClear();
-      await act(async () => {
-        screen.getByRole("link", { name: "Chat" }).click();
-      });
-      await waitFor(() => expect(screen.getByTestId(CHAT_LABEL)).toBeVisible());
-      expect(focus).toHaveBeenCalledWith({ preventScroll: false });
     } finally {
       focus.mockRestore();
     }
@@ -190,29 +185,28 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
-  it("keeps a visible return path to the chat from console screens", async () => {
+  it("carries the conversation surface on every console route — no header return path (ADR-014)", async () => {
     chatMounts = 0;
     renderApp();
     await clickNav("Workflows");
-    const chatLink = screen.getByRole("link", { name: "Chat" });
-    expect(chatLink).toHaveAttribute("href", "/chat");
-    await act(async () => {
-      chatLink.click();
-    });
-    await waitFor(() => expect(screen.getByTestId(CHAT_LABEL)).toBeVisible());
+    // The retired /chat header link went with the route: the conversation
+    // surface (a host's chat node, the dock in production) is present on
+    // every route without a return path.
+    expect(screen.queryByRole("link", { name: "Chat" })).not.toBeInTheDocument();
+    expect(screen.getByTestId(CHAT_LABEL)).toBeVisible();
     expect(chatMounts).toBe(1);
   });
 
-  it("keeps the chat mounted but hidden on other routes (view change is not cancellation)", async () => {
+  it("keeps the chat mounted and visible on every route (view change is not cancellation; ADR-014)", async () => {
     renderApp();
     await clickNav("Approvals");
     expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
-    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).not.toHaveAttribute("hidden");
   });
 
   it("does not remount the chat when navigating away and back (O01)", async () => {
     chatMounts = 0;
-    window.history.replaceState(null, "", "/chat");
+    window.history.replaceState(null, "", "/");
     renderApp();
     expect(chatMounts).toBe(1);
     await clickNav("Investigations");
@@ -224,7 +218,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
   });
 
   it("restores the chat on browser Back", async () => {
-    window.history.replaceState(null, "", "/chat");
+    window.history.replaceState(null, "", "/");
     renderApp();
     await clickNav("Investigations");
     // #171: without a wired live read the route mounts the synthetic-labeled
@@ -291,8 +285,15 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
     await act(async () => {
       screen.getByRole("button", { name: "Read lifecycle" }).click();
     });
-    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible());
-  });
+    // CI-load flake cell (seen on the e3a78a8 push): the adapter resolves
+    // immediately but the read→render settle can exceed waitFor's 1s
+    // default under a loaded parallel suite — the same generous timeout
+    // the dock's loaded-suite cells use.
+    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible(), { timeout: 8000 });
+    // CodeRabbit #360 round 5 (r4938944043): the enclosing test timeout must
+    // exceed the 8s wait — 15s leaves room for setup and the remaining
+    // assertions under a loaded parallel suite.
+  }, 15000);
 
   it("direct detail links show only the requested reference, never another record", () => {
     window.history.replaceState(null, "", "/approvals/review/rar-9");
@@ -383,11 +384,11 @@ describe("UT-CONSOLE-112-064: Clusters page behind the real app wiring", () => {
     expect(screen.getByText(/Requested reference — filter cluster: cluster-fixture-a/)).toBeVisible();
   });
 
-  it("keeps the chat mounted while showing the Clusters page (O01/O02)", () => {
+  it("keeps the chat mounted and visible while showing the Clusters page (O01/O02; ADR-014)", () => {
     window.history.replaceState(null, "", "/clusters");
     renderApp({ topology: "fleet" });
     expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
-    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).not.toHaveAttribute("hidden");
   });
 
   it("drives the Clusters page from a host-supplied live registry read", async () => {
@@ -595,8 +596,20 @@ describe("UT-CONSOLE-163-003: signed-out visitors on the landing and chat routes
     expect(screen.queryByRole("heading", { name: "Overview" })).not.toBeInTheDocument();
   });
 
-  it("renders the same fence on the chat's own /chat destination", async () => {
+  it("hard-404s the retired /chat route even while fenced — the fence renders on the landing (ADR-014)", async () => {
     window.history.replaceState(null, "", "/chat");
+    renderApp({
+      chat: null,
+      approvals: {
+        snapshot: { phase: "fenced", causes: new Set(["auth"] as const), message: "Sign-in is required to review approvals." },
+        retry: () => {},
+        retryFence: () => {},
+      },
+    });
+    // The retired route 404s; no silent redirect anywhere.
+    expect(screen.getByRole("alert")).toHaveTextContent(/Console route not found/i);
+    cleanup();
+    window.history.replaceState(null, "", "/");
     renderApp({
       chat: null,
       approvals: {
@@ -644,29 +657,26 @@ describe("UT-CONSOLE-N05-LANDING: /overview is the post-login landing route", ()
     window.history.replaceState(null, "", "/");
   });
 
-  it("lands a verified session on the Overview with the chat mounted and hidden", () => {
+  it("lands a verified session on the Overview with the chat mounted and visible", () => {
     window.history.replaceState(null, "", "/");
     renderApp();
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
-    // O01/O02: the chat is mounted (not disposed) and hidden — a view change
-    // is not cancellation; no second transport or iframe exists.
+    // O01/O02: the chat is mounted (not disposed) and visible on every
+    // route — a view change is not cancellation; no second transport or
+    // iframe exists.
     expect(screen.getByTestId(CHAT_LABEL)).toBeInTheDocument();
-    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).toHaveAttribute("hidden");
+    expect(screen.getByTestId(CHAT_LABEL).closest(".kn-console-chat")).not.toHaveAttribute("hidden");
   });
 
-  it("reaches the conversation from the landing in one interaction without remounting the chat", async () => {
+  it("carries the conversation on the landing with zero interactions — no remount (ADR-014)", () => {
     chatMounts = 0;
     window.history.replaceState(null, "", "/");
     renderApp();
+    // The conversation surface is present on the landing itself: the
+    // retired /chat header link went with the route; nothing to reach for.
     expect(chatMounts).toBe(1);
-    const chatLink = screen.getByRole("link", { name: "Chat" });
-    expect(chatLink).toHaveAttribute("href", "/chat");
-    await act(async () => {
-      chatLink.click();
-    });
-    await waitFor(() => expect(screen.getByTestId(CHAT_LABEL)).toBeVisible());
-    expect(window.location.pathname).toBe("/chat");
-    expect(chatMounts).toBe(1);
+    expect(screen.getByTestId(CHAT_LABEL)).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Chat" })).not.toBeInTheDocument();
   });
 
   it("hard-404s the retired /overview path (no silent redirect, #233 precedent)", () => {
@@ -971,7 +981,8 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     await act(async () => {
       screen.getByRole("button", { name: "Read lifecycle" }).click();
     });
-    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible());
+    // Same CI-load flake cell as the renderer-context test above.
+    await waitFor(() => expect(screen.getByText("Actor: live-operator")).toBeVisible(), { timeout: 8000 });
     expect(auditAdapter.read).toHaveBeenCalledTimes(1);
 
     // Auth fence: the adapter is withdrawn — the honest not-live-ready
@@ -982,7 +993,7 @@ describe("UT-CONSOLE-249-010: uniform session fence across host-injected readers
     expect(screen.queryByLabelText("Query by correlation ID")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Read lifecycle" })).not.toBeInTheDocument();
     expect(auditAdapter.read).toHaveBeenCalledTimes(1);
-  });
+  }, 15000);
 
   it("issues and renders no workflows read while fenced for auth; recovery re-reads (#252)", async () => {
     const read = {
@@ -1240,12 +1251,10 @@ describe("UT-CONSOLE-238-120: conversation slot in children-composition form", (
     window.history.replaceState(null, "", "/");
   });
 
-  const readySurface = (conversation?: { rrId?: string; empty: boolean; rrIds?: string[] }): ChatSurfaceValue => ({
-    phase: "ready",
-    Presenter: SurfacePresenterStub as unknown as ChatSurfaceValue["Presenter"],
-    Surface: ChatSurface,
-    conversation: conversation as ChatSurfaceValue["conversation"],
-  });
+  // #373 cutover: Presenter/conversation are RETIRED from ChatSurfaceValue
+  // (rule 7) — the surface carries only the D9 phase contract; the panel
+  // seat / popover own the presenter.
+  const readySurface = (): ChatSurfaceValue => ({ phase: "ready", Surface: ChatSurface });
 
   function renderComposite(surface: ChatSurfaceValue | null, props: Partial<Parameters<typeof ConsoleApp>[0]> = {}) {
     const node = <ConsoleApp investigationsRead={investigationsWithWorkspace} {...props} />;
@@ -1253,20 +1262,22 @@ describe("UT-CONSOLE-238-120: conversation slot in children-composition form", (
     return render(<ChatSurfaceContext.Provider value={surface}>{node}</ChatSurfaceContext.Provider>);
   }
 
-  it("renders the presenter at /chat and keeps it hidden on the landing route (N05)", () => {
+  // ADR-014: the ready phase mounts NO inline presenter anywhere — the dock
+  // owns the single presenter; /chat is retired.
+  it("mounts no presenter in the ready phase — /chat 404s and the landing renders the Overview alone", () => {
     window.history.replaceState(null, "", "/chat");
     renderComposite(readySurface());
-    expect(screen.getByTestId("surface-presenter")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Console route not found/i);
+    expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
     cleanup();
     window.history.replaceState(null, "", "/");
     renderComposite(readySurface());
-    // Verified landing: the Overview renders with the presenter hidden.
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
-    expect(screen.getByTestId("surface-presenter").closest(".kn-console-chat")).toHaveAttribute("hidden");
+    expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
   });
 
-  it("renders the chat's own surface alone on /chat in a non-ready phase — no competing session-state sibling (D14)", () => {
-    window.history.replaceState(null, "", "/chat");
+  it("renders the chat's D9 surface alone in a non-ready phase — no competing session-state sibling (D14, ADR-014)", () => {
+    window.history.replaceState(null, "", "/");
     renderComposite({
       phase: "auth-error",
       Surface: ChatSurface,
@@ -1300,6 +1311,8 @@ describe("UT-CONSOLE-238-120: conversation slot in children-composition form", (
     expect(screen.queryByRole("heading", { name: "Overview", level: 1 })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /sign in/i })).toBeInTheDocument();
     cleanup();
+    // The retired /chat route 404s for everyone — no session surface, no
+    // Overview, never a silent redirect (ADR-014).
     window.history.replaceState(null, "", "/chat");
     renderComposite(null, {
       approvals: {
@@ -1308,25 +1321,21 @@ describe("UT-CONSOLE-238-120: conversation slot in children-composition form", (
         retryFence: () => {},
       },
     });
-    expect(screen.getByText(/Sign in to continue/)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Console route not found/i);
+    expect(screen.queryByText(/Sign in to continue/)).not.toBeInTheDocument();
     expect(screen.queryByText("Authentication Error")).not.toBeInTheDocument();
   });
 
-  it("presents the conversation in the workspace region and suppresses the slot presenter — exactly one presenter (superset predicate)", async () => {
+  // ADR-014 §5: the workspace region never mounts a presenter — a
+  // qualified binding offers the panel seat (the open-in-panel behavior is
+  // covered in ui-core's investigations-page suite); without a chat-surface
+  // host (this harness) the region fails closed to the honest note.
+  it("mounts no presenter in the workspace region — the gate fails closed without a chat-surface host (superset predicate, ADR-014)", async () => {
     const conversation: WorkspaceConversationHost = { resolveBinding: () => qualifiedBinding("rr-1") };
     window.history.replaceState(null, "", "/investigations/workspace/rr-1");
-    renderComposite(readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), { workspaceConversation: conversation });
-    // The workspace region presents the conversation…
+    renderComposite(readySurface(), { workspaceConversation: conversation });
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
-    const presenter = await waitFor(() => {
-      const node = screen.getByTestId("surface-presenter");
-      expect(node.closest(".kn-inv-workspace-conversation")).not.toBeNull();
-      return node;
-    });
-    expect(presenter).toBeVisible();
-    // …and the slot does not ALSO mount the presenter (one presenter only).
-    expect(document.querySelectorAll('[data-testid="surface-presenter"]').length).toBe(1);
-    expect(document.querySelectorAll(".kn-inv-workspace-conversation").length).toBe(1);
+    expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
   });
 });
 
@@ -1349,42 +1358,41 @@ describe("UT-CONSOLE-238-140: slot crash isolation (ErrB2) and gate dynamics", (
     };
   }
 
-  const readySurface = (conversation?: { rrId?: string; empty: boolean; rrIds?: string[] }): ChatSurfaceValue => ({
-    phase: "ready",
-    Presenter: SurfacePresenterStub as unknown as ChatSurfaceValue["Presenter"],
-    Surface: ChatSurface,
-    conversation: conversation as ChatSurfaceValue["conversation"],
-  });
+  // #373 cutover: Presenter/conversation are RETIRED from ChatSurfaceValue
+  // (rule 7) — the surface carries only the D9 phase contract; the panel
+  // seat / popover own the presenter.
+  const readySurface = (): ChatSurfaceValue => ({ phase: "ready", Surface: ChatSurface });
 
-  it("UT-CONSOLE-238-141 (ErrB2): a presenter crash is caught by the slot boundary and never unmounts the console children", () => {
+  // ADR-014: the slot mounts nothing in ready — a throwing Presenter is
+  // never consumed, so the ErrB2 crash class is structurally gone. The
+  // console shell keeps rendering untouched.
+  it("UT-CONSOLE-238-141 (ErrB2): a throwing presenter is never mounted in ready — the console keeps rendering (ADR-014)", () => {
+    // The surface can no longer carry a presenter at all (rule 7) — the
+    // throwing-presenter ErrB2 class is structurally unreachable from the
+    // slot; the cell pins that no presenter mounts and the shell survives.
     function ThrowingPresenter() {
       throw new Error("presenter exploded");
     }
-    const crashingSurface: ChatSurfaceValue = {
-      phase: "ready",
-      Presenter: ThrowingPresenter as unknown as ChatSurfaceValue["Presenter"],
-      Surface: ChatSurface,
-    };
+    void ThrowingPresenter;
+    const crashingSurface: ChatSurfaceValue = { phase: "ready", Surface: ChatSurface };
     renderComposite(crashingSurface);
-    // The console shell keeps rendering: the crash was contained to the slot
-    // (slot content boundary), exactly as App's old chat-only boundary did.
     expect(screen.getByRole("navigation", { name: "Console navigation" })).toBeVisible();
-    expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
   });
 
   it("UT-CONSOLE-238-142: the conversation leaves the workspace when the surface drops out of ready — never a stranded presenter", async () => {
     const conversation: WorkspaceConversationHost = { resolveBinding: () => qualifiedBinding("rr-1") };
     window.history.replaceState(null, "", "/investigations/workspace/rr-1");
-    const harness = renderComposite(readySurface({ rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), { workspaceConversation: conversation });
+    const harness = renderComposite(readySurface(), { workspaceConversation: conversation });
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
-    await waitFor(() => expect(screen.getByTestId("surface-presenter")).toBeVisible());
+    // ADR-014: no presenter mounts in ready — there is nothing to strand.
+    expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
 
     // A chat invalidation drops the surface out of ready (any non-ready
-    // phase): the gate closes — the region unmounts the presenter to the
-    // honest note. On the workspace route the slot's D9 phase surface is
-    // present but hidden (the slot only shows at /chat), so the observable
-    // contract is: no presenter anywhere, honest note visible in the
-    // workspace region, slot phase surface hidden in the DOM.
+    // phase): the slot renders the D9 auth surface (visible on every route
+    // now — the retired /chat route took the hidden-slot behavior) and the
+    // workspace keeps its honest note.
     harness.rerenderWith({
       phase: "auth-error",
       Surface: ChatSurface,
@@ -1394,7 +1402,7 @@ describe("UT-CONSOLE-238-140: slot crash isolation (ErrB2) and gate dynamics", (
     expect(screen.queryByTestId("surface-presenter")).not.toBeInTheDocument();
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     const slotSurface = screen.getByText("Authentication Error");
-    expect(slotSurface.closest(".kn-console-chat")).toHaveAttribute("hidden");
+    expect(slotSurface.closest(".kn-console-chat")).not.toHaveAttribute("hidden");
   });
 });
 

@@ -108,12 +108,29 @@ export type SurfaceEvent =
   /** An investigation route mounted with no registered chat session (R7). */
   | { type: "route-conflict" }
   /** A session was closed (discard + abandonment) or signed out. */
-  | { type: "session-closed"; sessionId: string };
+  | { type: "session-closed"; sessionId: string }
+  /** #373 cutover (plan v6): an operator-opened session claims the window. */
+  | { type: "session-opened"; sessionId: string };
 
 /** Context the machine needs to decide transitions. */
 export interface SurfaceContext {
   /** The session whose investigation route is currently mounted (R7). */
   mountedRouteSessionId: string | null;
+  /**
+   * #373 cutover: the RAW mounted-route id (the workspace rrId), BEFORE the
+   * owner's async rrId report resolves it to a pane id. Every window CLAIM
+   * gates on this id (restore-landing discipline): the resolved pane id is
+   * null during the route-mount vs rrId-report lag, and gating on it would
+   * let a claim open the window over a mounted route.
+   */
+  rawMountedRouteSessionId: string | null;
+  /**
+   * #373 cutover (P2 reclaim): sessions whose handle has reported no rrId,
+   * oldest-first. A case-less session has no route to return to, so when the
+   * window frees (occupant closed) the oldest never-dismissed candidate
+   * reclaims it — announced politely, never focus-stealing.
+   */
+  caseLessSessionIds: readonly string[];
   /** Per-session liveness projections. */
   sessions: Record<string, SessionLivenessInput>;
 }
@@ -345,7 +362,55 @@ export function surfaceTransition(
       const dismissed = { ...window.dismissed };
       delete dismissed[event.sessionId];
       if (window.sessionId !== event.sessionId) return { ...NO_CHANGE, window: { ...window, dismissed } };
+      // P2 (#373 cutover, plan v6): the window freed because its occupant
+      // was CLOSED (an operator discard from the panel, a sign-out, or a
+      // superseded workspace open) — not because the operator closed the
+      // window (return-to-case never reclaims; an operator window-close
+      // dismisses the WINDOW, not just the occupant). The oldest
+      // never-dismissed case-less session reclaims it: a fresh session has
+      // no route to return to, so without this path it would be stranded
+      // invisible while rule 10 still counts it live. Announced politely,
+      // never focus-stealing (R3 parity). The dying session itself is
+      // NEVER the candidate (its record was just deleted above — only the
+      // explicit exclusion keeps it out of a stale same-tick projection),
+      // and candidates absent from the session projections are skipped
+      // (same-tick staleness — never seat a ghost occupant). Gated on the
+      // RAW route id: the window never claims over a mounted route (R7),
+      // including the rrId-report lag.
+      const candidate = ctx.caseLessSessionIds.find((id) =>
+        id !== event.sessionId && dismissed[id] === undefined && ctx.sessions[id] !== undefined);
+      if (candidate !== undefined && ctx.rawMountedRouteSessionId === null) {
+        return {
+          window: { sessionId: candidate, collapsed: false, dismissed },
+          announcement: "A conversation moved to the chat window.",
+          focus: "none",
+        };
+      }
       return { window: { sessionId: null, collapsed: false, dismissed }, announcement: null, focus: "none" };
+    }
+
+    // R1 (#373 cutover, plan v6): an operator-opened session (Investigations
+    // list affordance) claims the window — the entry point Rev 1 replaces
+    // with the dropped FAB. The claim gates on the RAW mounted-route id: a
+    // workspace-opened session attaches at the panel seat through the
+    // host's pendingRouteAttach and must never open a window over the
+    // mounted route (R7), including the route-mount vs rrId-report lag.
+    case "session-opened": {
+      if (ctx.rawMountedRouteSessionId !== null) return { ...NO_CHANGE, window };
+      if (window.sessionId === event.sessionId) return { ...NO_CHANGE, window };
+      // R7-parity displacement: an occupied window is freed with
+      // window-close semantics (ADR-014 Rev 1 rule 7's route-conflict
+      // wording applied to the operator's own open action — the displaced
+      // session returns to its route, still live). No dismissal record:
+      // displacement is not operator dismissal, so a displaced case-less
+      // session remains a reclaim candidate. Exactly one occupant results
+      // (the new session) — reclaim never runs inside this branch.
+      return {
+        window: { sessionId: event.sessionId, collapsed: false, dismissed: window.dismissed },
+        announcement: null,
+        // R8: an operator open focuses the window composer (manual pop-out parity).
+        focus: "window-composer",
+      };
     }
   }
 }

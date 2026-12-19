@@ -104,7 +104,11 @@ export function RCACard({ rca }: Props) {
         {chainSteps.length > 0 && (
           <>
             <small>Causal chain:</small>
-            <ol className="kn-scrollable-list" data-testid="causal-chain" style={{ maxHeight: "180px", overflowY: "auto" }}>
+            {/* #373 cutover (axe scrollable-region-focusable, serious): the
+             * chain scrolls at its 180px cap in the narrower popover body
+             * (the dock pane never overflowed it) — a scrollable region
+             * needs keyboard access (WCAG 2.1.1): tabindex 0 + a name. */}
+            <ol className="kn-scrollable-list" data-testid="causal-chain" tabIndex={0} aria-label="Causal chain" style={{ maxHeight: "180px", overflowY: "auto" }}>
               {chainSteps.map((entry, idx) => {
                 const { label, text } = parseCausalEntry(entry);
                 return (

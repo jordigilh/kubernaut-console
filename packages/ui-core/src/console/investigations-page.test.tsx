@@ -19,6 +19,8 @@ import { INVESTIGATIONS_UPSTREAM_ISSUE, createInvestigationsReadService } from "
 import type { InvestigationCaseRead, InvestigationCaseRecord, InvestigationListRead, InvestigationWorkspaceRead } from "./investigations-read";
 import type { ConsoleRoute } from "./routes";
 import { ChatSurface, ChatSurfaceContext } from "../components/chat-surface";
+import { InvestigationChatHostProvider, useInvestigationChatHost } from "../components/InvestigationChatHost";
+import { chatContainerPresenter } from "../components/chat-surface-chat-container-wiring";
 import type { ChatConversationIdentity, ChatSurfacePhase, ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "../components/chat-surface";
 
 const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
@@ -850,21 +852,13 @@ describe("UT-CONSOLE-236-110: workspace screen presentation", () => {
 // proves the one-presenter invariant at the screen level.
 // ---------------------------------------------------------------------------
 
-let presenterMounts = 0;
-function PresenterStub() {
-  useEffect(() => { presenterMounts += 1; }, []);
-  return <div data-testid="conversation-stub">Conversation</div>;
-}
-
 const wsRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
 
-function surfaceValue(phase: ChatSurfacePhase, conversation?: ChatConversationIdentity, Presenter?: () => null): ChatSurfaceValue {
-  return {
-    phase,
-    Presenter: (Presenter ?? (PresenterStub as unknown as () => null)),
-    Surface: ChatSurface,
-    conversation,
-  };
+function surfaceValue(phase: ChatSurfacePhase): ChatSurfaceValue {
+  // #373 cutover: the Presenter/conversation identity fields are RETIRED
+  // from ChatSurfaceValue (ADR-014 Rev 1 rule 7) — the surface carries
+  // only the D9 phase contract; the panel seat / popover own the presenter.
+  return { phase, Surface: ChatSurface };
 }
 
 const qualifiedBinding = (rrId: string): QualifiedConversationBinding => ({
@@ -876,6 +870,20 @@ const conversationHost = (map: Record<string, QualifiedConversationBinding | und
   resolveBinding: (rrId) => map[rrId],
 });
 
+function renderWorkspaceWithHost(surface: ChatSurfaceValue, conversation?: WorkspaceConversationHost, rrId = "rr-1") {
+  // #373 cutover: the real chat-surface host with the presenter wiring —
+  // the open-in-panel affordance needs the host seam; the session it opens
+  // is page-memory (no scope) and attaches at the seat through
+  // pendingRouteAttach.
+  return render(
+    <ChatSurfaceContext.Provider value={surface}>
+      <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId={rrId}>
+        <InvestigationsPage route={wsRoute(rrId)} navigate={() => undefined} readInvestigations={service()} conversation={conversation} />
+      </InvestigationChatHostProvider>
+    </ChatSurfaceContext.Provider>,
+  );
+}
+
 function renderWorkspace(surface: ChatSurfaceValue | null, conversation?: WorkspaceConversationHost, rrId = "rr-1") {
   const page = <InvestigationsPage route={wsRoute(rrId)} navigate={() => undefined} readInvestigations={service()} conversation={conversation} />;
   if (surface === null) return render(page);
@@ -883,86 +891,98 @@ function renderWorkspace(surface: ChatSurfaceValue | null, conversation?: Worksp
 }
 
 describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation)", () => {
-  beforeEach(() => { presenterMounts = 0; });
+  beforeEach(() => {
+    // The dock panes mount the REAL presenter; jsdom lacks its scroll APIs.
+    Element.prototype.scrollTo = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
 
   it("UT-CONSOLE-238-111: a verified workspace without a host binding contract keeps the #236 honest note and mounts nothing", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), undefined);
+    renderWorkspace(surfaceValue("ready"), undefined);
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     // The #236 note, verbatim — the gate is closed by honest absence.
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     expect(screen.getByText(/G1–G5/)).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
-    expect(presenterMounts).toBe(0);
   });
 
   it("UT-CONSOLE-238-112: a binding for a different case never qualifies this route (AC-6: never a cross-case binding)", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-2", empty: false, rrIds: ["rr-2"] }), conversationHost({ "rr-2": qualifiedBinding("rr-2") }), "rr-1");
+    renderWorkspace(surfaceValue("ready"), conversationHost({ "rr-2": qualifiedBinding("rr-2") }), "rr-1");
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-238-113: a qualified binding whose live conversation belongs to another case renders the distinct honest line, never the transcript (AC-6 / ASVS V4)", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-2", empty: false, rrIds: ["rr-2"] }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+  // ADR-014 §5 supersedes the cross-case leak line: the workspace never
+  // presents a transcript — it can only OPEN a fresh pane — so another
+  // case's live conversation cannot leak under this workspace's chrome
+  // (AC-6 / ASVS V4, structural rather than gated).
+  it("UT-CONSOLE-238-113: a qualified binding whose live conversation belongs to another case offers only a FRESH pane — never the transcript (AC-6 / ASVS V4)", async () => {
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
-    expect(screen.getByText(/bound to a different case than this workspace/)).toBeVisible();
-    expect(screen.getByText(/open the Chat destination/)).toBeVisible();
-    expect(screen.queryByText(/not live-ready/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /open investigation in panel/i })).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+    expect(screen.queryByText(/no actions render/)).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-238-114: a verified read, qualified binding, matching live conversation and ready surface present the presenter exactly once", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
-    expect(await screen.findByTestId("conversation-stub")).toBeVisible();
-    const region = screen.getByTestId("conversation-stub").closest(".kn-inv-workspace-conversation");
-    expect(region).not.toBeNull();
-    expect(region).toHaveAttribute("data-conversation-live", "true");
+  it("UT-CONSOLE-238-114: a verified read with a qualified binding opens the presenter in the DOCK, exactly once — never in the workspace region", async () => {
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByRole("button", { name: /open investigation in panel/i })).toBeVisible();
     // The honest closed-gate copy is gone.
     expect(screen.queryByText(/not live-ready/)).not.toBeInTheDocument();
     expect(screen.queryByText(/no actions render/)).not.toBeInTheDocument();
-    // One presenter instance — the workspace owns the single mount. The
-    // DOM count is synchronous; the mount-effect counter must be awaited
-    // (passive effects can lag the commit on slow runners — CI flake at
-    // the docs commit, root-caused to this line).
-    expect(document.querySelectorAll('[data-testid="conversation-stub"]').length).toBe(1);
-    await waitFor(() => expect(presenterMounts).toBe(1));
-  });
-
-  it("UT-CONSOLE-238-115: an empty live conversation may start under a qualified binding (fresh conversation)", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: undefined, empty: true, rrIds: [] }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
-    expect(await screen.findByTestId("conversation-stub")).toBeVisible();
-  });
-
-  it("UT-CONSOLE-238-115b: a MIXED-case transcript (A then B without a reset) never presents under this case's workspace (CodeRabbit major; AC-6 lineage check)", async () => {
-    // The live conversation investigated this case AND retained an earlier
-    // case's messages: the workspace shows the distinct honest line, and
-    // the canonical chat history itself is never cleared.
-    const rrIds = ["rr-0", "rr-1"];
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false, rrIds }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
-    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
-    expect(screen.getByText(/bound to a different case than this workspace/)).toBeVisible();
+    // Opening the session mounts the SINGLE presenter — inside the panel
+    // seat within the workspace conversation region (rule 7: the seat is
+    // the presenter's mount point; the workspace region never mounts a
+    // second one). The retired surface-Presenter stub never mounts.
+    fireEvent.click(screen.getByRole("button", { name: /open investigation in panel/i }));
+    const composer = await screen.findByLabelText(/type your message/i);
+    expect(composer.closest(".kn-chat-panel-seat")).not.toBeNull();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-238-115c: a first send under the binding (non-empty, rrId not yet observed) keeps the presenter — no vanish mid-send (CodeRabbit minor)", async () => {
-    renderWorkspace(surfaceValue("ready", { rrId: undefined, empty: false, rrIds: [] }), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
-    expect(await screen.findByTestId("conversation-stub")).toBeVisible();
+  it("UT-CONSOLE-238-115: an empty live conversation still opens as a fresh pane under a qualified binding", async () => {
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByRole("button", { name: /open investigation in panel/i })).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+
+  // ADR-014 §5: a mixed-case transcript cannot present under this case's
+  // workspace — the workspace can only open a FRESH pane (empty lineage);
+  // no transcript is ever adopted (CodeRabbit major; AC-6 lineage check,
+  // now structural).
+  it("UT-CONSOLE-238-115b: a MIXED-case transcript never presents under this case's workspace — the pane opens fresh (AC-6 lineage check)", async () => {
+    // #373 cutover: the leak class is structural (the region never adopts a
+    // transcript; opening always creates a fresh session).
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
+    expect(screen.getByRole("button", { name: /open investigation in panel/i })).toBeVisible();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-115c: a mid-send conversation (rrId not yet observed) still opens as a fresh pane — no vanish mid-send (CodeRabbit minor)", async () => {
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    expect(await screen.findByRole("button", { name: /open investigation in panel/i })).toBeVisible();
     expect(screen.queryByText(/bound to a different case/)).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-238-115d: a RESTORED case-2 transcript never presents under a case-1 binding (CodeRabbit second major; restored lineage counts for presentation)", async () => {
-    // Reload-restored history: rrIds carries the retained case association
-    // even though nothing about rr-2 is live-observed. The empty-lineage
-    // rule must not classify this as "no case-scoped content".
-    const restored: Parameters<typeof surfaceValue>[1] = { rrId: undefined, empty: false, rrIds: ["rr-2"] };
-    renderWorkspace(surfaceValue("ready", restored), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+  // ADR-014 §5: a restored case-2 transcript cannot present under a
+  // case-1 binding — the workspace opens a FRESH pane only; restored
+  // lineage counts for nothing here because nothing is ever adopted
+  // (CodeRabbit second major, now structural).
+  it("UT-CONSOLE-238-115d: a RESTORED case-2 transcript never presents under a case-1 binding — the pane opens fresh", async () => {
+    // #373 cutover: the conversation identity field is RETIRED from
+    // ChatSurfaceValue (rule 7) — the restored-lineage leak class is
+    // structural: the region never adopts a transcript; opening always
+    // creates a FRESH session whose own lineage starts empty.
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
-    expect(screen.getByText(/bound to a different case than this workspace/)).toBeVisible();
+    expect(screen.getByRole("button", { name: /open investigation in panel/i })).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
   });
 
   it("UT-CONSOLE-238-116: a non-ready chat surface never presents, whatever the binding (D9 verified-chat gate)", async () => {
-    renderWorkspace(surfaceValue("auth-error", undefined), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    renderWorkspace(surfaceValue("auth-error"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
@@ -970,7 +990,7 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
 
   it("UT-CONSOLE-238-117: a binding with an unpopulated scope field fails closed (fail-closed validation, never fabricated qualification)", async () => {
     const malformed: QualifiedConversationBinding = { ...qualifiedBinding("rr-1"), scope: { source: "", principal: "p", session: "s", driver: "d" } };
-    renderWorkspace(surfaceValue("ready", { rrId: "rr-1", empty: false, rrIds: ["rr-1"] }), conversationHost({ "rr-1": malformed }));
+    renderWorkspace(surfaceValue("ready"), conversationHost({ "rr-1": malformed }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
@@ -988,30 +1008,146 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
 describe("UT-CONSOLE-238-150: workspace conversation crash isolation (ErrB2, region side)", () => {
   const wsRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
 
-  it("UT-CONSOLE-238-151: a presenter crash in the region takes down the panel, never the workspace screen or the console (region ErrB2)", async () => {
+  // ADR-014 Rev 1: the surface carries no presenter (rule 7) — the ErrB2
+  // presenter-crash class is structurally gone. The region renders the
+  // seat; the host owns the (real) presenter; nothing crashes.
+  it("UT-CONSOLE-238-151: a throwing presenter on the surface never mounts in the region — the workspace survives structurally (region ErrB2)", async () => {
     function ThrowingPresenter() {
       throw new Error("presenter exploded in the region");
     }
     const conversation: WorkspaceConversationHost = {
       resolveBinding: () => ({ rrId: "rr-1", scope: { source: "https://af", principal: "p", session: "s", driver: "d" } }),
     };
-    const surface: ChatSurfaceValue = {
-      phase: "ready",
-      Presenter: ThrowingPresenter as unknown as ChatSurfaceValue["Presenter"],
-      Surface: ChatSurface,
-      conversation: { rrId: "rr-1", empty: false, rrIds: ["rr-1"] },
-    };
+    // #373 cutover: the surface carries NO presenter at all (rule 7) — the
+    // throwing-presenter class is structurally unreachable from the region;
+    // the cell pins that the retired field cannot smuggle one back in.
+    const surface: ChatSurfaceValue = { phase: "ready", Surface: ChatSurface };
+    void ThrowingPresenter;
     render(
       <ChatSurfaceContext.Provider value={surface}>
-        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversation} />
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversation} />
+        </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
-    // The workspace session context keeps rendering (the screen survived);
-    // the boundary replaced only the crashed conversation panel.
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
-    expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
-    // The honest fallback note is NOT rendered in place of the crashed
-    // panel — the boundary's fallback is (the gate was open).
-    expect(screen.queryByText(/The interactive conversation surface is not live-ready/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /open investigation in panel/i })).toBeVisible();
+    expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #373 cutover (plan v6): the Investigations-list session entry (ADR-014
+// Rev 1 rule 1) and the panel-seat presentation gate. Control objectives:
+// AC-6 (the entry never fabricates a binding), WCAG 4.1.2 (the affordance
+// is a labelled button that exists only when a host does).
+// ---------------------------------------------------------------------------
+
+describe("UT-CONSOLE-238-170: Investigations-list session entry (Rev 1 rule 1)", () => {
+  const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
+
+  beforeEach(() => {
+    Element.prototype.scrollTo = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it("UT-CONSOLE-238-171: the list offers the New investigation entry when a chat-surface host exists", async () => {
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter}>
+          <InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service()} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByRole("button", { name: /new investigation/i })).toBeVisible();
+    expect(screen.queryByText(/interactive conversation surface is not live-ready/)).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-172: without a host (the pre-verification console) the list renders no entry", async () => {
+    render(<InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service()} />);
+    await screen.findByText(/Investigation/);
+    expect(screen.queryByRole("button", { name: /new investigation/i })).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-173: opening from the list claims the floating chat window — the single detached surface (rule 2/7)", async () => {
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter}>
+          <InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service()} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    const entry = await screen.findByRole("button", { name: /new investigation/i });
+    fireEvent.click(entry);
+    const composer = await screen.findByLabelText(/type your message/i);
+    // The composer lives in the popover body — the single detached surface.
+    expect(composer.closest(".kn-chat-popover")).not.toBeNull();
+    expect(composer.closest(".kn-chat-panel-seat")).toBeNull();
+    // Exactly one presenter (rule 7).
+    expect(screen.getAllByLabelText(/type your message/i)).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CodeRabbit round-11 (rule 5): the panel is where session close lives —
+// the word-labelled control routes through host.closeSession (abandonment +
+// drawer clear + registry removal); "Return to case" only dismisses the
+// window. Control objectives: AC-12 (session termination semantics),
+// AU-2/AU-3 (the discard evidence path is the host's own).
+// ---------------------------------------------------------------------------
+describe("UT-CONSOLE-238-180: the panel's session-close control (rule 5)", () => {
+  beforeEach(() => {
+    Element.prototype.scrollTo = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  const wsRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
+
+  it("UT-CONSOLE-238-181: a presented session offers the word-labelled close; it closes the SESSION (not just the window)", async () => {
+    const hostApiRef: { current: ReturnType<typeof useInvestigationChatHost> } = { current: null };
+    // Capture AFTER commit (never during render — the hooks purity rule):
+    // the probe hands the host seam to the test through a ref.
+    const Capture = () => {
+      const host = useInvestigationChatHost();
+      useEffect(() => { hostApiRef.current = host; });
+      return null;
+    };
+    const hostApi = () => hostApiRef.current;
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <Capture />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    // Open a session from the panel affordance; it presents at the seat.
+    fireEvent.click(await screen.findByRole("button", { name: /open investigation in panel/i }));
+    await waitFor(() => expect(hostApi()?.sessions.length).toBe(1));
+    await waitFor(() => {
+      const seat = document.querySelector(".kn-chat-panel-seat");
+      expect(seat?.querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
+    });
+    // The word-labelled close renders with the presented session...
+    const close = await screen.findByRole("button", { name: /close investigation/i });
+    // ...and routes through the host's real close: the session, its registry
+    // entry and its drawer go; the popover's "Return to case" is untouched.
+    fireEvent.click(close);
+    await waitFor(() => expect(hostApi()?.sessions.length).toBe(0));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: /type your message/i })).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /close investigation/i })).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-238-182: no close control renders without a presented session (gate closed)", async () => {
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    await screen.findByText("Workspace session: is-rr-1");
+    expect(screen.queryByRole("button", { name: /close investigation/i })).not.toBeInTheDocument();
   });
 });

@@ -165,18 +165,22 @@ test("renders the workspace route's verified context with an honest conversation
   await expect(page.getByText("Verification method: owner-reference-gvk-name-uid")).toBeVisible();
   await expect(page.getByText(/Source: remediation-request · Observed: 2026-12-04T12:00:00Z/)).toBeVisible();
   // The conversation surface is honestly not-live-ready; no second chat mounts.
-  // #238 (standalone host wiring landed; see App.tsx and
-  // console/workspace-conversation.ts): this VITE_MOCK_A2A=true lane's mock
-  // user carries no server session id, so the host's fail-closed
-  // qualification yields no binding here — the runtime assertion below IS
-  // the honest gate-closed state. The canonical chat stays mounted (hidden
-  // slot, O02) — exactly ONE composer document-wide, and NONE inside the
-  // workspace screen: the conversation did not move.
+  // #238/#358 (ADR-014 §5): this VITE_MOCK_A2A=true lane's mock user carries
+  // no server session id, so the host's fail-closed qualification yields no
+  // binding here — the runtime assertion below IS the honest gate-closed
+  // state: the workspace offers no open affordance, and with no pane opened
+  // there is NO composer document-wide (the dock is the single conversation
+  // surface; its FAB is the only entry). The conversation did not move.
   await expect(page.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
   const workspaceScreen = page.locator('.kn-investigations-live[data-screen="investigations.workspace"]');
   await expect(workspaceScreen.getByLabel("Type your message")).toHaveCount(0);
   await expect(workspaceScreen.getByRole("log", { name: "Conversation" })).toHaveCount(0);
-  await expect(page.getByLabel("Type your message")).toHaveCount(1);
+  await expect(page.getByLabel("Type your message")).toHaveCount(0);
+  // #373 cutover (rule 1): the session entry lives on the Investigations
+  // LIST only — a case-less open on the workspace route would strand (no
+  // qualified binding ⇒ no seat; the raw gate blocks the window). The
+  // dock-era FAB assertion went with the dock composition.
+  await expect(page.getByRole("button", { name: /new investigation/i })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Back to case rr-e2e-a" })).toHaveAttribute("href", "/investigations/case/rr-e2e-a");
 });
 

@@ -412,3 +412,26 @@ it("IT-CONSOLE-POPOVER-016: the window inherits the themed root and carries the 
   // class carries the surface; the z-index lives in the stylesheet.
   expect(dialog.getAttribute("data-collapsed")).toBeNull();
 });
+
+// #373 cutover (T7/plan v6): a case-less session has no route to open —
+// the "Open panel →" escape hatch (actions row AND needs-decision banner)
+// renders only once the session's rrId resolves (rule 1: every
+// investigation has its route; a pane-id navigation would hard-404).
+// Control objectives: WCAG 4.1.2 (no control whose action cannot succeed).
+it("IT-CONSOLE-POPOVER-024: a case-less session never offers Open panel — the control appears when the rrId resolves", () => {
+  const onOpenPanel = vi.fn();
+  const { rerender } = renderPopover({ onOpenPanel, session: session({ rrId: undefined, streaming: false, phase: undefined }) });
+  expect(screen.queryByRole("button", { name: /open panel/i })).not.toBeInTheDocument();
+  rerender(<ChatPopover
+    windowState={openWindow}
+    session={session({ rrId: "rr-resolved", phase: "decision" })}
+    moreLive={0}
+    pendingDecision={true}
+    presenterWired={true}
+    bodyRef={() => undefined}
+    onReturnToCase={() => undefined}
+    onOpenPanel={onOpenPanel}
+    onToggleCollapse={() => undefined}
+  />);
+  expect(screen.getAllByRole("button", { name: /open panel/i }).length).toBeGreaterThanOrEqual(1);
+});

@@ -5,9 +5,12 @@ import { ConfigContext, type KubernautConfig } from "../providers/config";
 import { checkConsoleAccess } from "../lib/access-check";
 import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import { BackendContractUnavailableError, readBackendIncarnation } from "../lib/backend-contract";
-import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider, type ChatOwnerScopeProp } from "./ChatContainer";
-import { ChatOwnerBoundary, ChatOwnerSurfaceBridge, ChatSurface, ChatSurfaceContext, type ChatSurfacePhase, type ChatSurfaceValue } from "./chat-surface";
-import { addChatHistoryFence, deriveChatHistoryKeys, derivePrincipalHash, isIdentityLossSweepReason, sweepScopedChatHistory, type ChatHistoryKeys } from "../lib/chat-history-store";
+import { type ChatOwnerScopeProp } from "./ChatContainer";
+import { InvestigationChatHostProvider } from "./InvestigationChatHost";
+import { chatContainerPresenter } from "./chat-surface-chat-container-wiring";
+import { InvestigationRouteBridgeProvider, useInvestigationRouteBridgeState } from "./chat-surface-route-bridge";
+import { ChatOwnerBoundary, ChatSurface, ChatSurfaceContext, type ChatSurfacePhase, type ChatSurfaceValue } from "./chat-surface";
+import { deriveChatHistoryScopeKeys, derivePrincipalHash, fenceSessionDrawers, isIdentityLossSweepReason, removeSessionDrawers, sweepScopedChatHistory, writeSessionFenceThenSweep, type ChatHistoryScopeKeys } from "../lib/chat-history-store";
 
 export interface KubernautChatProps {
   authProvider: KubernautAuthProvider;
@@ -37,8 +40,6 @@ export interface KubernautChatProps {
 // shared KubernautChat component (not packages/standalone/App.tsx) so it
 // covers every consumer -- standalone, plugin-backstage, plugin-ocm -- for
 // free, since they all mount through this single integration point.
-type Phase = ChatSurfacePhase; // #238: the phase type lives in chat-surface (the extracted D9 surfaces)
-
 // console#48: in mock-A2A mode (standalone/accessibility E2E, local `pnpm dev`)
 // there is no real AF backend to answer GET /a2a/access, so the fail-closed
 // check would otherwise always resolve to "access-error" and block every
@@ -68,16 +69,17 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   const backendIncarnationRef = useRef<string | undefined>(undefined);
   // #167: outgoing-scope capture for the D9 sweep, stashed before the refs
   // are cleared/overwritten; consumed by the source-change cleanup branch.
-  const pendingSweepRef = useRef<{ source: string; principal: string; keys: ChatHistoryKeys | undefined } | undefined>(undefined);
-  const activeHistoryKeysRef = useRef<ChatHistoryKeys | undefined>(undefined);
+  const pendingSweepRef = useRef<{ source: string; principal: string; keys: ChatHistoryScopeKeys | undefined } | undefined>(undefined);
+  const activeHistoryKeysRef = useRef<ChatHistoryScopeKeys | undefined>(undefined);
   // #167 (D11 race): the pre-derivation promise for the outgoing scope. A
-  // same-principal session rotation can arrive before deriveChatHistoryKeys
-  // settles; the auth-session-replaced cleanup then rides this promise so
-  // the outgoing session's own snapshot is still removed.
-  const historyKeysDerivationRef = useRef<Promise<ChatHistoryKeys | null> | null>(null);
+  // same-principal session rotation can arrive before
+  // deriveChatHistoryScopeKeys settles; the auth-session-replaced cleanup
+  // then rides this promise so the outgoing session's own drawers are
+  // still removed.
+  const historyKeysDerivationRef = useRef<Promise<ChatHistoryScopeKeys | null> | null>(null);
   // #167 (D9 retry): a failed identity-loss sweep is retried from the
   // cleanup branch after the auth-error retry gate succeeds.
-  const pendingHistorySweepRetryRef = useRef<{ mode: "all" | "restricted"; principalHash?: string; ownSnapshotKey?: string } | undefined>(undefined);
+  const pendingHistorySweepRetryRef = useRef<{ mode: "all" | "restricted"; principalHash?: string; ownDrawerPrefix?: string } | undefined>(undefined);
   const isGenerationCurrent = useCallback((generation: number) => (
     lifecycleActiveRef.current &&
     generationRef.current === generation &&
@@ -98,35 +100,38 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     // #167 (D9): register the pending history sweep BEFORE attempting the
     // storage operations — if a sweep throws, the retry gate must still
     // repeat it once storage recovers.
-    const ownSnapshotKey = activeHistoryKeysRef.current?.snapshot;
+    const ownScopeKeys = activeHistoryKeysRef.current;
     // Capture the outgoing scope's pending derivation before any ref clear:
     // the deferred removal below may need it after this lifecycle ends.
     const pendingDerivation = historyKeysDerivationRef.current;
     if (isIdentityLossSweepReason(reason)) {
       pendingHistorySweepRetryRef.current = reason === "principal-replaced"
-        ? { mode: "restricted", principalHash: activeHistoryKeysRef.current?.tombstone }
-        : { mode: "all", ownSnapshotKey };
+        ? { mode: "restricted", principalHash: ownScopeKeys?.tombstone }
+        : { mode: "all", ownDrawerPrefix: ownScopeKeys?.drawerPrefix };
     } else if (reason === "auth-session-replaced") {
       // A verified session becoming unscoped (successor has no authSession,
       // so no mount-time stale-partition sweep will run) still cleans up the
-      // outgoing session's own snapshot: delete and fence it (best-effort;
-      // the TTL sweep remains the backstop).
-      const removeOwnSnapshot = (snapshotKey: string) => {
+      // outgoing session's own drawers (ADR-014 §2: N drawers per session):
+      // fence then delete each (best-effort; the TTL sweep remains the
+      // backstop).
+      const removeOwnDrawers = (keys: ChatHistoryScopeKeys) => {
+        // CodeRabbit #360 round 3: accessing window.localStorage ITSELF can
+        // throw in sandboxed contexts (before removeSessionDrawers' internal
+        // guards ever run). Best-effort by design: the lifecycle transition
+        // must complete either way; the TTL sweep covers the leftovers.
         try {
-          localStorage.removeItem(snapshotKey);
-          addChatHistoryFence(localStorage, snapshotKey, Date.now());
+          removeSessionDrawers(localStorage, keys.drawerPrefix, Date.now());
         } catch { /* best-effort; TTL sweep covers */ }
       };
-      if (ownSnapshotKey) {
-        removeOwnSnapshot(ownSnapshotKey);
+      if (ownScopeKeys) {
+        removeOwnDrawers(ownScopeKeys);
       } else if (pendingDerivation) {
         // #167 (D11 race): the rotation arrived before the pre-derivation
         // settled. Ride the pending derivation for the OUTGOING scope — it
         // can only ever resolve to that scope's keys, so a successor's
         // partition is never touched.
         void pendingDerivation.then((keys) => {
-          const snapshotKey = keys?.snapshot;
-          if (snapshotKey) removeOwnSnapshot(snapshotKey);
+          if (keys) removeOwnDrawers(keys);
         });
       }
     }
@@ -168,12 +173,25 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
               return;
             }
           } else {
-            sweepScopedChatHistory(localStorage, { mode: "all" });
+            // Round 15 M7 + Round 16 R16-4 (CodeRabbit re-review): the
+            // session-wide fence FIRST, then the sweep — with QUOTA
+            // recovery: when a full origin rejects the fence write, the
+            // sweep runs first (its own recovery reclaims the condemned
+            // drawers' space, as the merge base did) and the fence write
+            // retries; any failure throws BEFORE cleanup reports success
+            // (the pending retry ref stays set — it is cleared only on
+            // success below). Non-quota denials never sweep.
+            if (ownScopeKeys) {
+              writeSessionFenceThenSweep(localStorage, ownScopeKeys.drawerPrefix, Date.now(), () => sweepScopedChatHistory(localStorage, { mode: "all" }));
+            } else {
+              sweepScopedChatHistory(localStorage, { mode: "all" });
+            }
           }
           // Own-scope fence via the strict merge helper: the capped
           // writeChatHistoryTombstone would rewrite the list at 16 entries
           // and discard fences the sweep just wrote for >16 keys.
-          if (ownSnapshotKey) addChatHistoryFence(localStorage, ownSnapshotKey, Date.now());
+          // ADR-014 §2: fence every drawer of the outgoing session.
+          if (ownScopeKeys) fenceSessionDrawers(localStorage, ownScopeKeys.drawerPrefix, Date.now());
         };
         const deferred = reason === "principal-replaced" && outgoingPrincipal && !activeHistoryKeysRef.current?.tombstone;
         // A throw propagates to the outer catch's retry gate; the pending
@@ -319,12 +337,30 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
         pendingHistorySweepRetryRef.current = undefined;
         if (retrySweep) {
           try {
-            if (retrySweep.mode === "restricted" && retrySweep.principalHash) {
-              sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: retrySweep.principalHash });
-            } else if (retrySweep.mode === "all") {
-              sweepScopedChatHistory(localStorage, { mode: "all" });
+            // Round 15 M7 + Round 16 R16-4: the session-wide fence first,
+            // inside THIS try so a fence-write failure (or a quota-recovery
+            // sweep failure) re-registers the pending sweep (the retry ref
+            // was cleared above; only this catch restores it) — cleanup
+            // fails BEFORE any fence claim of success. Non-quota denials
+            // never sweep; quota errors reclaim via the sweep then retry
+            // the fence.
+            const sweepForRetry = () => {
+              if (retrySweep.mode === "restricted" && retrySweep.principalHash) {
+                sweepScopedChatHistory(localStorage, { mode: "restricted", principalHash: retrySweep.principalHash });
+              } else if (retrySweep.mode === "all") {
+                sweepScopedChatHistory(localStorage, { mode: "all" });
+              }
+            };
+            if (retrySweep.ownDrawerPrefix) {
+              writeSessionFenceThenSweep(localStorage, retrySweep.ownDrawerPrefix, Date.now(), sweepForRetry);
+            } else {
+              sweepForRetry();
             }
-            if (retrySweep.ownSnapshotKey) addChatHistoryFence(localStorage, retrySweep.ownSnapshotKey, Date.now());
+            // ADR-014 §2: fence every drawer of the outgoing session (the
+            // single own-snapshot fence generalized to N drawers).
+            if (retrySweep.ownDrawerPrefix) {
+              fenceSessionDrawers(localStorage, retrySweep.ownDrawerPrefix, Date.now());
+            }
           } catch {
             pendingHistorySweepRetryRef.current = retrySweep; // keep pending for the next retry
             throw new Error("chat history sweep failed");
@@ -406,7 +442,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       // promise is kept so a rotation racing the derivation can still
       // remove the outgoing session's own snapshot (D11).
       if (resolvedUser.authSession) {
-        const derivation = deriveChatHistoryKeys({ source: config.backendUrl, principal: resolvedUser.principalKey, session: resolvedUser.authSession });
+        const derivation = deriveChatHistoryScopeKeys({ source: config.backendUrl, principal: resolvedUser.principalKey, session: resolvedUser.authSession });
         historyKeysDerivationRef.current = derivation;
         void derivation.then((keys) => { if (isCurrent()) activeHistoryKeysRef.current = keys ?? undefined; });
       }
@@ -550,15 +586,14 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   // #238: the chat's own retry (unchanged behavior; stable so the surface
   // value does not churn) and the base ChatSurfaceContext value —
   // memoized so KubernautChat re-renders never re-render surface
-  // consumers. The Presenter is exposed ONLY while the owner is really
-  // bound to THIS source (phase ready AND a current lifecycle AND the
-  // verified source matches this provider/backend): a provider or
-  // backendUrl swap mid-session leaves `phase === "ready"` transiently,
-  // and exposing the Presenter there would let a slot present against a
-  // not-yet-bound owner ("ChatPresenter requires a chat owner provider"
-  // against the slot boundary). In that transient the surface reports the
-  // loading phase — the same honest surface the children-less path shows
-  // (CodeRabbit review, minor).
+  // consumers. #358 (ADR-014 Rev 1): no Presenter is exposed on the
+  // surface — the investigation panel + single popover (the
+  // InvestigationChatHostProvider below) own the single presenter; the
+  // workspace opens sessions through useInvestigationChatHost. The ready
+  // phase still requires the owner to be really bound to THIS source
+  // (phase ready AND a current lifecycle AND the verified source matches
+  // this provider/backend); in a provider/backendUrl swap transient the
+  // surface reports loading — the honest phase (CodeRabbit review, minor).
   const retryAuth = useCallback(() => {
     setAuthError(null);
     setPhase("loading");
@@ -568,10 +603,9 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     && lifecycle !== null
     && verifiedSource?.provider === authProvider
     && verifiedSource.backendUrl === config.backendUrl;
-  const baseSurface = useMemo<ChatSurfaceValue>(
+  const hostSurface = useMemo<ChatSurfaceValue>(
     () => ({
       phase: ownerReady ? "ready" : (phase === "ready" ? "loading" : phase),
-      Presenter: ownerReady ? ChatPresenter : undefined,
       Surface: ChatSurface,
       error: phase === "auth-error" ? authError : null,
       retry: retryAuth,
@@ -579,15 +613,22 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     [ownerReady, phase, authError, retryAuth],
   );
 
+  // #373 cutover (plan v6): the investigation route bridge — the routed
+  // console reports the mounted workspace rrId and registers its
+  // rrId→workspace navigator; both feed InvestigationChatHostProvider
+  // (mountedRouteSessionId for rules 3/7, onNavigateToInvestigation for
+  // rule 5's "Open panel →"). The bridge state lives HERE (above the
+  // keyed host) so a provider remount never loses the mounted route.
+  const { bridge, mountedRoute, navigateToInvestigation } = useInvestigationRouteBridgeState();
+
   // #238 children-composition mode: children render in EVERY phase and
   // consume the surface context in the host slot; non-ready phases keep
   // their D9 surfaces (rendered by the slot via the context — never a
   // blank space, never a competing session surface).
   if (children !== undefined) {
     if (ownerReady) {
-      // The owner/provider layer sits above the children so the slot
-      // presenter consumes the owner context; the custom boundary
-      // re-renders the children (with a degraded surface) if the
+      // The host/provider layer sits above the children; the custom
+      // boundary re-renders the children (with a degraded surface) if the
       // provider layer ever crashes — loop-safe because that crash
       // originates above the children's own inner boundary.
       // NOTE: a mid-session phase transition (ready → auth-error → …)
@@ -596,29 +637,38 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       // chat invalidation is a session-level transition and the screens
       // fail closed and re-read through their own fences, matching the
       // existing session-key remount discipline.
+      //
+      // #373 cutover (ADR-014 Rev 1): ONE InvestigationChatHostProvider at
+      // the app root — the panel seat mounts inside the investigation
+      // workspace (via ChatSurfacePanelSeat) and the single popover is
+      // provider-internal, persisting over every console screen. The key
+      // is the #373 lifecycle binding the host's fence names: a
+      // principal/session change remounts the provider, starting a clean
+      // surface after a sign-out.
       return (
         <ConfigContext.Provider value={config}>
           <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
             <ChatOwnerBoundary resetKey={lifecycleResetKey} fallbackChildren={children}>
-              {historyScope ? (
-                <ScopedChatOwnerProvider
-                  key={`${user!.principalKey}\u0000${user!.authSession}`}
-                  scope={historyScope}
-                >
-                  <ChatOwnerSurfaceBridge base={baseSurface}>{children}</ChatOwnerSurfaceBridge>
-                </ScopedChatOwnerProvider>
-              ) : (
-                <PageLifetimeChatOwnerProvider key={user!.principalKey}>
-                  <ChatOwnerSurfaceBridge base={baseSurface}>{children}</ChatOwnerSurfaceBridge>
-                </PageLifetimeChatOwnerProvider>
-              )}
+              <ChatSurfaceContext.Provider value={hostSurface}>
+                <InvestigationRouteBridgeProvider bridge={bridge}>
+                  <InvestigationChatHostProvider
+                    key={`${user!.principalKey}\u0000${user!.authSession}`}
+                    scope={historyScope}
+                    presenter={chatContainerPresenter}
+                    mountedRouteSessionId={mountedRoute}
+                    onNavigateToInvestigation={navigateToInvestigation}
+                  >
+                    {children}
+                  </InvestigationChatHostProvider>
+                </InvestigationRouteBridgeProvider>
+              </ChatSurfaceContext.Provider>
             </ChatOwnerBoundary>
           </AuthContext.Provider>
         </ConfigContext.Provider>
       );
     }
     return (
-      <ChatSurfaceContext.Provider value={baseSurface}>
+      <ChatSurfaceContext.Provider value={hostSurface}>
         {children}
       </ChatSurfaceContext.Provider>
     );
@@ -644,22 +694,25 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     return <ChatSurface phase="access-error" />;
   }
 
+  // Children-less composition: the standalone single-investigation page is
+  // RETIRED (ADR-014 Rev 1: the investigation panel + popover are the
+  // console's chat surface in the same unreleased product — one surface,
+  // no dual mode, no flag). The host provider renders with no console
+  // children beneath it — the popover is the only visible surface; the
+  // phase surfaces above are unchanged.
   return (
     <ConfigContext.Provider value={config}>
       <AuthContext.Provider value={{ provider: authProvider, user, isLoading: false, error: null, lifecycle: lifecycle ?? undefined }}>
         <ChatOwnerBoundary resetKey={lifecycleResetKey}>
-          {historyScope ? (
-            <ScopedChatOwnerProvider
+          <ChatSurfaceContext.Provider value={hostSurface}>
+            <InvestigationChatHostProvider
               key={`${user!.principalKey}\u0000${user!.authSession}`}
               scope={historyScope}
-            >
-              <ChatPresenter />
-            </ScopedChatOwnerProvider>
-          ) : (
-            <PageLifetimeChatOwnerProvider key={user!.principalKey}>
-              <ChatPresenter />
-            </PageLifetimeChatOwnerProvider>
-          )}
+              presenter={chatContainerPresenter}
+              mountedRouteSessionId={mountedRoute}
+              onNavigateToInvestigation={navigateToInvestigation}
+            />
+          </ChatSurfaceContext.Provider>
         </ChatOwnerBoundary>
       </AuthContext.Provider>
     </ConfigContext.Provider>

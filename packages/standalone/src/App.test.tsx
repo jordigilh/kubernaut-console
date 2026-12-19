@@ -53,6 +53,10 @@ vi.mock("@kubernaut/ui-core", async () => {
   return {
   AuthContext: createContext(null),
   KubernautChat: mockKubernautChat,
+  // #373 cutover: the route-bridge and host hooks ConsoleApp consumes.
+  // Both fail closed to null here (no chat host in these chat-gate tests).
+  useInvestigationRouteBridge: () => null,
+  useInvestigationChatHost: () => null,
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
   ApprovalsSessionManager: MockApprovalsSessionManager,
   createSingleFlightAuthProvider: (provider: unknown) => provider,
@@ -130,13 +134,15 @@ vi.mock("@kubernaut/ui-core", async () => {
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},
+  // #358: ConsoleApp resolves route labels through screenHeadings; the
+  // retired /chat short-circuit went with the route (ADR-014).
+  screenHeadings: {},
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConsoleRouteNotFound: () => null,
   NotLiveReadyScreen: () => null,
   // #238: the conversation-surface seam the ConsoleApp slot consumes;
   // pass-through stand-ins keep these chat-gate tests focused on App.
   useChatSurface: () => null,
-  slotSuppressesPresenter: () => false,
   // #113: the Workflows catalog renderer must exist for ConsoleApp's import.
   WorkflowsPage: () => null,
   formatConsoleRoute: () => "/chat",

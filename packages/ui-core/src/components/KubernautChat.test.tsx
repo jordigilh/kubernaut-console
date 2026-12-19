@@ -5,39 +5,53 @@ import { AuthContext, AuthenticationRequiredError } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
+import { useChatSurface } from "./chat-surface";
 
-vi.mock("./ChatContainer", () => {
-  function MockChatPresenter() {
-    const auth = useContext(AuthContext);
-    const config = useContext(ConfigContext);
-    return React.createElement("div", { "data-testid": "chat-container" },
-      React.createElement("span", { "data-testid": "ctx-user" }, auth?.user?.name ?? "none"),
-      React.createElement("span", { "data-testid": "ctx-loading" }, String(auth?.isLoading ?? "null")),
-      React.createElement("span", { "data-testid": "ctx-error" }, auth?.error ?? "no-error"),
-      React.createElement("span", { "data-testid": "ctx-has-provider" }, auth?.provider ? "yes" : "no"),
-      React.createElement("span", { "data-testid": "ctx-backend-url" }, config?.backendUrl ?? "none"),
-      React.createElement("span", { "data-testid": "ctx-has-fetch" }, config?.fetchFn ? "yes" : "no"),
-      React.createElement("button", { "data-testid": "simulate-backend-change", onClick: () => auth?.lifecycle?.observeBackendIncarnation?.("replacement-incarnation") }, "simulate backend change"),
-    );
-  }
-
-  function MockPageLifetimeChatOwnerProvider({ children }: { children: React.ReactNode }) {
-    return React.createElement(React.Fragment, null, children);
-  }
-
-  function MockScopedChatOwnerProvider({ children }: { children: React.ReactNode }) {
-    return React.createElement(React.Fragment, null, children);
-  }
-
-  return {
-    ChatContainer: MockChatPresenter,
-    ChatPresenter: MockChatPresenter,
-    PageLifetimeChatOwnerProvider: MockPageLifetimeChatOwnerProvider,
-    ScopedChatOwnerProvider: MockScopedChatOwnerProvider,
-  };
-});
+// #358 (ADR-014): the dock replaced the single-chat page. This suite pins
+// KubernautChat's provider/lifecycle wiring, NOT the dock internals (those
+// have their own IT suites) — so InvestigationChatHost is a pass-through that
+// renders a marker plus the console children under the same providers.
+vi.mock("./InvestigationChatHost", () => ({
+  InvestigationChatHostProvider: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement("div", { "data-testid": "chat-surface-host" }, children ?? null),
+  useInvestigationChatHost: () => null,
+    ChatSurfacePanelSeat: () => React.createElement("div", { "data-testid": "panel-seat" }),
+}));
 
 import { KubernautChat } from "./KubernautChat";
+
+/**
+ * The console-children probe: consumes the contexts the host provides and
+ * renders the same testids the old in-slot presenter mock exposed, so the
+ * context-propagation and lifecycle assertions carry over unchanged.
+ */
+function ContextProbe() {
+  const auth = useContext(AuthContext);
+  const config = useContext(ConfigContext);
+  // A faithful console-children slot: renders the host surface for every
+  // non-ready phase (the D9 discipline — never a blank space).
+  const surface = useChatSurface();
+  return (
+    <div data-testid="console-children">
+      {surface && surface.phase !== "ready" ? (
+        <surface.Surface phase={surface.phase} error={surface.error} onRetry={surface.retry} />
+      ) : null}
+      <span data-testid="ctx-user">{auth?.user?.name ?? "none"}</span>
+      <span data-testid="ctx-loading">{String(auth?.isLoading ?? "null")}</span>
+      <span data-testid="ctx-error">{auth?.error ?? "no-error"}</span>
+      <span data-testid="ctx-has-provider">{auth?.provider ? "yes" : "no"}</span>
+      <span data-testid="ctx-backend-url">{config?.backendUrl ?? "none"}</span>
+      <span data-testid="ctx-has-fetch">{config?.fetchFn ? "yes" : "no"}</span>
+      <button
+        type="button"
+        data-testid="simulate-backend-change"
+        onClick={() => auth?.lifecycle?.observeBackendIncarnation?.("replacement-incarnation")}
+      >
+        simulate backend change
+      </button>
+    </div>
+  );
+}
 
 function makeMockAuthProvider(overrides?: Partial<KubernautAuthProvider>): KubernautAuthProvider {
   return {
@@ -106,10 +120,12 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig()}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
     await waitFor(() => {
-      expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+      expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
     });
   });
 
@@ -118,7 +134,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig({ backendUrl: "https://my-backend.test/api" })}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
     await waitFor(() => {
       expect(screen.getByTestId("ctx-backend-url")).toHaveTextContent("https://my-backend.test/api");
@@ -130,7 +148,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig()}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
 
     await waitFor(() => {
@@ -173,6 +193,9 @@ describe("KubernautChat", () => {
     // pre-navigation fence now clears the #167 scoped conversation
     // history (identity-loss sweep), while the retired keys are untouched.
     sessionStorage.setItem("kubernaut-console-messages", "residual legacy data");
+    // Round 15 A1: the v1 literal is a LEGACY namespace entry
+    // (pre-upgrade leftover) — the sweep still enumerates the legacy
+    // prefix per ADR-014's migration boundary.
     localStorage.setItem("kubernaut-console-history-v1:fixture/scope", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ id: "m", role: "user", text: "private", timestamp: 1 }], phase: "complete", draft: "" }));
     const redirect = vi.fn();
     const realWindow = window;
@@ -202,8 +225,10 @@ describe("KubernautChat", () => {
     vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
     const provider = makeMockAuthProvider();
 
-    render(<KubernautChat authProvider={provider} config={makeMockConfig()} />);
-    await screen.findByTestId("chat-container");
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
     expect(provider.getUser).toHaveBeenCalledOnce();
 
     (await activeAuthChannel()).emit({
@@ -216,7 +241,7 @@ describe("KubernautChat", () => {
     });
 
     await waitFor(() => expect(provider.getUser).toHaveBeenCalledTimes(2));
-    expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
   });
 
   it("IT-CONSOLE-170-012: a changed verified principal fences the old owner before reauthentication", async () => {
@@ -228,7 +253,9 @@ describe("KubernautChat", () => {
         .mockResolvedValue({ name: "New", email: "new@example.com", initials: "NE", principalKey: "test:new" }),
     });
 
-    render(<KubernautChat authProvider={provider} config={makeMockConfig()} />);
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
     await waitFor(() => expect(screen.getByTestId("ctx-user")).toHaveTextContent("Old"));
 
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed" });
@@ -241,6 +268,7 @@ describe("KubernautChat", () => {
   it("IT-CONSOLE-168-035: changed host identity from a cross-tab notification fences, clears, and redirects", async () => {
     vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
     sessionStorage.setItem("kubernaut-console-messages", "residual successor data");
+    // Round 15 A1: v1 literal = LEGACY namespace entry (pre-upgrade leftover).
     localStorage.setItem("kubernaut-console-history-v1:fixture/scope", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ id: "m", role: "user", text: "private", timestamp: 1 }], phase: "complete", draft: "" }));
     const redirect = vi.fn();
     const realWindow = window;
@@ -258,8 +286,10 @@ describe("KubernautChat", () => {
         .mockRejectedValueOnce(new AuthenticationRequiredError()),
     });
 
-    render(<KubernautChat authProvider={provider} config={makeMockConfig()} />);
-    await screen.findByTestId("chat-container");
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed", sid: "untrusted" });
 
     await waitFor(() => expect(redirect).toHaveBeenCalledWith("/oauth2/sign_in"));
@@ -281,12 +311,16 @@ describe("KubernautChat", () => {
     const nextProvider = makeMockAuthProvider({
       getUser: vi.fn().mockResolvedValue({ name: "New", email: "new@example.com", initials: "NE", principalKey: "test:new" }),
     });
-    const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} />);
-    await screen.findByTestId("chat-container");
+    const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed" });
     await waitFor(() => expect(oldProvider.getUser).toHaveBeenCalledTimes(2));
 
-    view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} />);
+    view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
     await waitFor(() => expect(screen.getByTestId("ctx-user")).toHaveTextContent("New"));
     sessionStorage.setItem("kubernaut-console-messages", "successor messages");
     resolveRevalidation({ name: "Old", email: "old@example.com", initials: "OL", principalKey: "test:old" });
@@ -303,10 +337,14 @@ describe("KubernautChat", () => {
     });
     const nextProvider = makeMockAuthProvider();
     const config = makeMockConfig();
-    const view = render(<KubernautChat authProvider={oldProvider} config={config} />);
+    const view = render(<KubernautChat authProvider={oldProvider} config={config} >
+        <ContextProbe />
+      </KubernautChat>);
 
-    view.rerender(<KubernautChat authProvider={nextProvider} config={config} />);
-    await screen.findByTestId("chat-container");
+    view.rerender(<KubernautChat authProvider={nextProvider} config={config} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
     sessionStorage.setItem("kubernaut-console-messages", "successor messages");
     sessionStorage.setItem("kubernaut-console-context", "successor context");
 
@@ -314,20 +352,24 @@ describe("KubernautChat", () => {
 
     expect(sessionStorage.getItem("kubernaut-console-messages")).toBe("successor messages");
     expect(sessionStorage.getItem("kubernaut-console-context")).toBe("successor context");
-    expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
   });
 
   it("IT-CONSOLE-168-002: a replacement source cannot render the previous session while authentication is pending", async () => {
     const authProvider = makeMockAuthProvider();
     const oldConfig = makeMockConfig({ backendUrl: "https://old-source.test" });
     const nextConfig = makeMockConfig({ backendUrl: "https://new-source.test" });
-    const view = render(<KubernautChat authProvider={authProvider} config={oldConfig} />);
-    await screen.findByTestId("chat-container");
+    const view = render(<KubernautChat authProvider={authProvider} config={oldConfig} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
 
     vi.mocked(authProvider.getUser).mockReturnValue(new Promise<KubernautUser>(() => {}));
-    view.rerender(<KubernautChat authProvider={authProvider} config={nextConfig} />);
+    view.rerender(<KubernautChat authProvider={authProvider} config={nextConfig} >
+        <ContextProbe />
+      </KubernautChat>);
 
-    expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toBeInTheDocument();
   });
 
@@ -336,15 +378,19 @@ describe("KubernautChat", () => {
     const nextProvider = makeMockAuthProvider({
       getUser: vi.fn().mockResolvedValue({ name: "Successor", email: "successor@example.com", initials: "SU", principalKey: "test:successor" }),
     });
-    const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} />);
-    await screen.findByTestId("chat-container");
+    const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
 
     // #294 (ADR-011): the successor's conversation state lives on its own
     // page-memory session — the residual legacy keys are never read (the
     // old owner's legacy sweep retired with the legacy path).
     sessionStorage.setItem("kubernaut-console-messages", "old source messages");
     sessionStorage.setItem("kubernaut-console-context", "old source context");
-    view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} />);
+    view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
 
     await waitFor(() => expect(screen.getByTestId("ctx-user")).toHaveTextContent("Successor"));
     expect(screen.queryByText("old source messages")).not.toBeInTheDocument();
@@ -367,12 +413,14 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig({ requireBackendIncarnation: true })}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
-    await screen.findByTestId("chat-container");
+    await screen.findByTestId("chat-surface-host");
 
     fireEvent.click(screen.getByTestId("simulate-backend-change"));
-    await screen.findByTestId("chat-container");
+    await screen.findByTestId("chat-surface-host");
 
     expect(redirect).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/.well-known/kubernaut-console-contract.json"))).toHaveLength(2);
@@ -389,7 +437,7 @@ describe("KubernautChat", () => {
     );
 
     await waitFor(() => expect(screen.getByText("Backend lifecycle check returned an invalid incarnation")).toBeInTheDocument());
-    expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
   });
 
   it("UT-CONSOLE-KC-005: auth context exposes the authProvider instance", async () => {
@@ -397,7 +445,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig()}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
     await waitFor(() => {
       expect(screen.getByTestId("ctx-has-provider")).toHaveTextContent("yes");
@@ -427,7 +477,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig({ fetchFn: customFetch })}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
 
     await waitFor(() => {
@@ -440,7 +492,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig()}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
 
     await waitFor(() => {
@@ -457,11 +511,13 @@ describe("KubernautChat", () => {
       globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
 
       render(
-        <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()} />,
+        <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>,
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+        expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
       });
     });
 
@@ -476,7 +532,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Access Denied")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-011 [console#48]: fails closed -- a network error on the access check does not render ChatContainer", async () => {
@@ -490,7 +546,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Unable to Verify Access")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-012 [console#48]: fails closed -- a 5xx from the access check does not render ChatContainer", async () => {
@@ -504,7 +560,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Unable to Verify Access")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-013 [console#48]: does not call the access check until getUser() resolves", async () => {
@@ -569,11 +625,13 @@ describe("KubernautChat", () => {
       const { KubernautChat: MockModeKubernautChat } = await import("./KubernautChat");
 
       render(
-        <MockModeKubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()} />,
+        <MockModeKubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()} >
+        <ContextProbe />
+      </MockModeKubernautChat>,
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+        expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
       });
       expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -586,7 +644,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
 
   async function seedScopedSnapshot(session: string): Promise<string> {
     const { deriveChatHistoryKeys } = await import("../lib/chat-history-store");
-    const keys = await deriveChatHistoryKeys({ ...SCOPE, session });
+    const keys = await deriveChatHistoryKeys({ ...SCOPE, session }, CONVERSATION);
     if (!keys) throw new Error("derivation unavailable");
     localStorage.setItem(keys.snapshot, JSON.stringify({
       version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
@@ -617,7 +675,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
     const snapshotKey = await seedScopedSnapshot("s1");
     const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userWith("s1")) });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     vi.mocked(provider.getUser).mockRejectedValueOnce(new Error("HTTP 503"));
@@ -631,7 +689,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
     const snapshotKey = await seedScopedSnapshot("s1");
     const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userWith("s1")) });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     vi.mocked(provider.getUser).mockRejectedValueOnce(new AuthenticationRequiredError());
@@ -650,13 +708,13 @@ describe("KubernautChat #167 history lifecycle gating", () => {
       .mockResolvedValue(userWith("s2"));
     const provider = makeMockAuthProvider({ getUser });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     act(() => channel.emit({ type: "kubernaut-console-auth-changed" }));
     // The rotated session is re-verified and the scoped owner re-renders.
     await waitFor(() => expect(getUser).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
     // auth-session-replaced does not sweep other principals (D9): only the
     // outgoing session's own snapshot is cleaned up (deleted + fenced), so
     // an unscoped successor leaves no orphan behind.
@@ -667,7 +725,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
 
 async function seedScopedSnapshotFor(scope: { source: string; principal: string; session: string }): Promise<string> {
   const { deriveChatHistoryKeys } = await import("../lib/chat-history-store");
-  const keys = await deriveChatHistoryKeys(scope);
+  const keys = await deriveChatHistoryKeys(scope, "55555555-5555-4555-8555-555555555555");
   if (!keys) throw new Error("derivation unavailable");
   localStorage.setItem(keys.snapshot, JSON.stringify({
     version: 1, conversationId: "55555555-5555-4555-8555-555555555555", savedAt: Date.now(),
@@ -678,5 +736,5 @@ async function seedScopedSnapshotFor(scope: { source: string; principal: string;
 }
 
 function KubernaitChatHarness({ provider }: { provider: KubernautAuthProvider }) {
-  return <KubernautChat authProvider={provider} config={makeMockConfig()} />;
+  return <KubernautChat authProvider={provider} config={makeMockConfig()}><ContextProbe /></KubernautChat>;
 }

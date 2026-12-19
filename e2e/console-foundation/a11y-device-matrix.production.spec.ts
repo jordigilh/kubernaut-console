@@ -1,6 +1,45 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+/**
+ * #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
+ * Investigations list — the Rev 1 replacement for the dropped FAB. The
+ * live list read is stubbed at the network layer so the list screen (the
+ * entry's home) renders; the synthetic fixture-fallback path carries no
+ * live affordance.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.route(/\/api\/v1\/console\/remediation-cases(\?.*)?$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        state: "success",
+        source: "remediation-request",
+        observed_at: new Date().toISOString(),
+        completeness: "complete",
+        cases: [{ id: "rr-e2e-a", name: "rr-e2e-a", namespace: "kubernaut-system", phase: "Analyzing", target: "Deployment/api-server", alert: { signal_name: "HighErrorRate", severity: "warning" } }],
+        paging: { limit: 50, has_more: false },
+      }),
+    });
+  });
+  await page.goto("/investigations");
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  // The fresh case-less session claims the floating chat window (rule 2);
+  // at viewport widths of 699px or less the popover degrades to the
+  // bottom sheet — the composer is the visible surface in both. Never wait
+  // for a hidden composer.
+  await page.locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle").first().waitFor({ state: "visible" });
+  // #358 (kept): the welcome state mounts with kn-fade-in; axe sampling
+  // the animation mid-flight composites translucent text against the
+  // backdrop and reports phantom contrast failures. Wait for mount
+  // animations to finish.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+  // #358 (kept): reset focus so any traversal that follows starts from the
+  // document's first tabbable (the click's button stays mounted, but the
+  // discipline is cheap and keeps parity with the retired flow).
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+}
 // #175 first acceptance bullet — browser/device/accessibility qualification
 // evidence against the mocked production lane: the real standalone app
 // (production entrypoint, real ConsoleApp routing and ConsoleShell) with the
@@ -93,20 +132,30 @@ test.beforeEach(async ({ page }) => {
 test.describe("keyboard navigation and focus behavior", () => {
   test("E2E-CONSOLE-175-001: tab traversal reaches shell, chat and composer with visible focus indicators", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.goto("/chat");
-    const composer = page.getByRole("textbox", { name: /type your message/i });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
 
     // Keyboard focus (Tab, not programmatic) so :focus-visible applies. The
-    // first stop is the chat's skip link (`.kn-sr-only` skip to composer) or
-    // the header return-to-chat link depending on DOM order — both are real
-    // first stops for a keyboard operator; the traversal must then reach the
-    // composer without ever focusing an off-screen or invisible control.
+    // popover teardown in openInvestigationPane leaves Chromium's sequential
+    // navigation position at the END of the tab order (next Tab would land
+    // on the FAB, then wrap to <body> before restarting). Start the
+    // traversal deterministically at the first visible tabbable; the walk
+    // must then reach the composer without ever focusing an off-screen or
+    // invisible control.
+    const firstFound = await page.evaluate(() => {
+      const first = [...document.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
+        .find((el) => el.offsetParent !== null);
+      first?.focus();
+      return first !== undefined;
+    });
+    expect(firstFound).toBe(true);
     await page.keyboard.press("Tab");
     const firstStop = page.locator(":focus");
     await expect(firstStop).toBeVisible();
-    await expect(firstStop).toHaveRole("link");
-    for (let i = 0; i < 30 && !(await composer.evaluate((el) => el === document.activeElement)); i += 1) {
+    for (let i = 0; i < 80 && !(await composer.evaluate((el) => el === document.activeElement)); i += 1) {
       await page.keyboard.press("Tab");
       const focused = page.locator(":focus");
       // Every intermediate stop is visible: no focus lands in hidden content.
@@ -140,24 +189,18 @@ test.describe("keyboard navigation and focus behavior", () => {
     await stubWorkflows(page, [contractRecord()]);
     await page.goto("/workflows");
     await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
-    // The chat stays mounted (O02) but hidden: none of its controls may hold
-    // tab focus, or a keyboard operator lands in invisible content.
-    const hiddenChat = page.locator(".kn-console-chat[hidden]");
-    await expect(hiddenChat).toBeAttached();
-    // display:none removes the controls from the tab order; a raw DOM count
-    // would flag elements the browser never offers to keyboard users.
-    const tabbableInHiddenChat = await hiddenChat.evaluate((el) =>
-      [...el.querySelectorAll("a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex='-1'])")]
-        .filter((node) => (node as HTMLElement).offsetParent !== null).length,
-    );
-    expect(tabbableInHiddenChat).toBe(0);
-    // Bounded traversal from the top never focuses the hidden composer: every
-    // stop stays outside the hidden chat (the only textarea on this route is
-    // inside it, so a fixed 30-stop sweep is the honest bound).
+    // #358 (ADR-014): the retired hidden-slot chat took its always-mounted
+    // composer with it — with no pane opened there is NO chat DOM at all
+    // (the dock is the conversation surface; its FAB is the only chat
+    // control). The keyboard contract that remains: nothing invisible is
+    // reachable, and no chat content holds focus on a routed screen.
+    await expect(page.locator(".kn-chat")).toHaveCount(0);
+    // Bounded traversal from the top never focuses chat content: every stop
+    // stays outside a presenter (none exists) and inside visible content.
     for (let i = 0; i < 30; i += 1) {
       await page.keyboard.press("Tab");
       const inChat = await page.evaluate(() =>
-        document.activeElement !== null && document.activeElement.closest(".kn-console-chat[hidden]") !== null,
+        document.activeElement !== null && document.activeElement.closest(".kn-chat") !== null,
       );
       expect(inChat).toBe(false);
     }
@@ -166,7 +209,14 @@ test.describe("keyboard navigation and focus behavior", () => {
   test("E2E-CONSOLE-175-006: phone-width tab traversal shows a focus indicator on every stop", async ({ page }) => {
     await stubWorkflows(page, [contractRecord()]);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/chat");
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+    // #373 cutover (ADR-014 Rev 1 rule 2): at 390px the popover is the
+    // full-width bottom sheet and the composer is the visible surface —
+    // the pre-dock "no composer ≤699px" stance is superseded. The
+    // traversal must reach only visible, indicated stops.
+    await expect(page.locator(".kn-chat-popover")).toBeVisible();
     await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
     // Derive the bound from the actual in-page tabbable count so the sweep
     // provably covers the whole order (plus wrap-around slack). Assumptions:
@@ -180,7 +230,7 @@ test.describe("keyboard navigation and focus behavior", () => {
         .filter((el) => el.offsetParent !== null).length,
     );
     expect(tabbableCount).toBeGreaterThan(0);
-    let sawComposer = false;
+    let sawDockSurface = false;
     let wrapped = false;
     for (let i = 0; i < tabbableCount + 5 && !wrapped; i += 1) {
       await page.keyboard.press("Tab");
@@ -193,7 +243,7 @@ test.describe("keyboard navigation and focus behavior", () => {
         const style = getComputedStyle(indicator);
         const rect = el.getBoundingClientRect();
         return {
-          isComposer: el.tagName === "TEXTAREA",
+          isChatSurface: el.closest(".kn-chat-popover, .kn-chat-panel-seat") !== null,
           outline: style.outlineStyle,
           outlineWidth: style.outlineWidth,
           visible: getComputedStyle(el).visibility === "visible" && rect.width > 0 && rect.height > 0,
@@ -202,19 +252,22 @@ test.describe("keyboard navigation and focus behavior", () => {
         };
       });
       // Focus reaching the document body means the tab order wrapped past
-      // the last in-page control (the composer): the traversal is complete.
+      // the last in-page control: the traversal is complete.
       if (stop === null) { wrapped = true; break; }
-      if (stop.isComposer) sawComposer = true;
+      if (stop.isChatSurface) sawDockSurface = true;
+      // Every stop is visible with a focus indicator (the retired
+      // collapsed-pane check went with the dock composition; the sheet's
+      // stops are all real).
       expect(stop!.visible, "tab stop " + i).toBe(true);
       expect(stop!.top).toBeGreaterThanOrEqual(0);
       expect(stop!.bottom).toBeLessThanOrEqual(844.5);
       expect(["solid", "auto"]).toContain(stop!.outline);
       expect(parseFloat(stop!.outlineWidth)).toBeGreaterThan(0);
     }
-    // The full order was walked (wrapped past the last control) and the
-    // composer — the chat's principal control — was reachable by keyboard.
+    // The full order was walked and the dock surface (entry strip / FAB) —
+    // the chat's principal phone control — was reachable by keyboard.
     expect(wrapped).toBe(true);
-    expect(sawComposer).toBe(true);
+    expect(sawDockSurface).toBe(true);
   });
 
   test("E2E-CONSOLE-175-007: phone-width traversal across a routed screen keeps focus visible and outside hidden chat", async ({ page }) => {
@@ -306,8 +359,12 @@ test.describe("zoom and responsive widths", () => {
       test(`E2E-CONSOLE-175-010: ${theme} ${width}px chat and catalog reflow without document overflow`, async ({ page }) => {
         await stubWorkflows(page, [contractRecord()]);
         await page.setViewportSize({ width, height: 844 });
-        await page.goto("/chat");
+        await page.goto("/");
+        await page.waitForLoadState("networkidle");
+        await openInvestigationPane(page);
         if (theme === "dark") await page.getByRole("button", { name: "Switch to dark theme" }).click();
+        // #373 cutover (rule 2): every width shows the composer — the
+        // floating window ≥700px, the full-width bottom sheet ≤699px.
         await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
         await noDocumentOverflow(page);
         // At phone widths the secondary nav sits behind More; the catalog is
@@ -335,10 +392,14 @@ test.describe("zoom and responsive widths", () => {
       await page.goto("/workflows");
       await expect(page.getByRole("heading", { name: "Workflows", level: 1 })).toBeVisible();
       await noDocumentOverflow(page);
-      await page.getByRole("link", { name: "Chat", exact: true }).click();
-      await expect(page.getByRole("textbox", { name: /type your message/i })).toBeVisible();
+      // The retired /chat header link went with the single-chat page
+      // (ADR-014); the popover is the conversation surface on every route
+      // (#373 cutover, rule 2).
+      await openInvestigationPane(page);
       await noDocumentOverflow(page);
-      await expectInsideViewport(page, page.getByRole("textbox", { name: /type your message/i }));
+      const composer = page.getByRole("textbox", { name: /type your message/i });
+      await expect(composer).toBeVisible();
+      await expectInsideViewport(page, composer);
     }
   });
 
@@ -386,12 +447,15 @@ test.describe("zoom and responsive widths", () => {
     expect(geometry!.top).toBeLessThan(844);
     // The heading (what the operator reads first) is fully on screen.
     await expectInsideViewport(page, page.getByRole("heading", { name: "Workflows", level: 1 }));
-    // Returning to the chat keeps the focused destination on screen too.
-    await page.getByRole("link", { name: "Chat", exact: true }).click();
-    await expect(route).toBeFocused();
-    const chatGeometry = await focusedGeometry();
-    expect(chatGeometry!.top).toBeGreaterThanOrEqual(0);
-    expect(chatGeometry!.top).toBeLessThan(844);
+    // Opening a session from the Investigations list (the retired Chat
+    // link's successor, #373 cutover) keeps the focused destination on
+    // screen too: the popover claims focus into the window and nothing
+    // hides behind chrome.
+    await openInvestigationPane(page);
+    await expect(page.locator(".kn-chat-popover")).toBeVisible();
+    const windowGeometry = await focusedGeometry();
+    expect(windowGeometry!.top).toBeGreaterThanOrEqual(0);
+    expect(windowGeometry!.top).toBeLessThan(844);
   });
 
   for (const theme of ["light", "dark"] as const) {
@@ -429,19 +493,22 @@ test.describe("zoom and responsive widths", () => {
 });
 
 test.describe("virtual keyboard at phone widths", () => {
-  test("E2E-CONSOLE-175-020: the composer stays fully visible with half the viewport covered", async ({ page }) => {
+  test("E2E-CONSOLE-175-020: the reachable phone surface (entry strip + FAB) stays fully visible with half the viewport covered", async ({ page }) => {
     // A soft keyboard covers roughly half a phone viewport; the geometry the
     // app must keep is the composer inside the remaining visual space.
     await page.setViewportSize({ width: 390, height: 375 });
-    await page.goto("/chat");
-    const composer = page.getByRole("textbox", { name: /type your message/i });
-    await expect(composer).toBeVisible();
-    await composer.click();
-    await expect(composer).toBeFocused();
-    await expectInsideViewport(page, composer);
-    // Typing still works: the focused composer accepts input.
-    await composer.fill("qualification prompt");
-    await expect(composer).toHaveValue("qualification prompt");
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+    // #373 cutover (rule 2): at 390x375 the bottom sheet is the reachable
+    // phone surface — the sheet and its composer must stay fully visible
+    // with half the viewport covered (the composer-under-virtual-keyboard
+    // geometry contract, promoted from the dock-era deferral).
+    const sheet = page.locator(".kn-chat-popover");
+    await expect(sheet).toBeVisible();
+    await expectInsideViewport(page, sheet.getByRole("textbox", { name: /type your message/i }));
+    // The sheet stays operable and focus never falls behind chrome.
+    await expectInsideViewport(page, sheet.getByRole("button", { name: /return to case/i }));
   });
 
   test("E2E-CONSOLE-175-021: focusing a below-the-fold control scrolls it into view", async ({ page }) => {
@@ -486,7 +553,7 @@ test.describe("contrast and color-vision across paired themes", () => {
         .analyze();
       const serious = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
       expect(serious).toEqual([]);
-      await page.getByRole("link", { name: "Chat", exact: true }).click();
+      await openInvestigationPane(page);
       // Measure the welcome state itself before the seeded conversation
       // replaces it, so both operator-facing presentations are gated. The
       // heading check makes the pass meaningful: without it an empty chat
@@ -525,13 +592,20 @@ test.describe("contrast and color-vision across paired themes", () => {
       const composer = page.getByRole("textbox", { name: /type your message/i });
       await composer.fill("why is the web frontend crashing?");
       await composer.press("Enter");
-      // The mock investigation streams 13 steps at 300-600ms each (~6s), so
-      // the default 5s expect timeout would race the final artifact. The
-      // seeded payload carries both an RCA and workflow options, so the
-      // conversation's terminal presentation is the recommended workflow
-      // card (a2a-mock.ts decisionPayload) — the CTA branch only renders for
-      // workflow-only artifacts (AgentBubble.tsx).
-      await expect(page.getByTestId("workflow-card-git-revert-v2")).toBeVisible({ timeout: 20000 });
+      // #373 cutover (ADR-014 Rev 1 rule 6): decisions stay on the panel —
+      // the popover NEVER hosts decision controls, so the seeded payload's
+      // workflow card is structurally absent here (AgentBubble suppresses
+      // decision controls in popover mode). The card's contrast cannot be
+      // e2e-scanned in these mock lanes at all: the panel mount requires a
+      // qualified per-case binding, which the mock identity (no authSession,
+      // #238) can never produce by design. Receipt: the card tokens stay
+      // pinned at unit tier (theme-contrast.css.test.ts) and the rule-6
+      // popover suppression is pinned by the absence assertions below.
+      await expect(page.getByTestId("workflow-card-git-revert-v2")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i })).toHaveCount(0);
+      // The RCA content and the terminal presentation ARE popover surfaces
+      // — wait for the streamed content to land.
+      await expect(page.getByText(/Root Cause Analysis/i).first()).toBeVisible({ timeout: 20000 });
       // The seeded messages carry their own .kn-fade-in entrance; settle
       // again before measuring the resting conversation.
       await expect
@@ -543,24 +617,11 @@ test.describe("contrast and color-vision across paired themes", () => {
           { timeout: 3000 },
         )
         .toBe(0);
-      // #271 review: the seeded payload also renders the ruled-out card
-      // (a2a-mock.ts decisionPayload options[1]) — open its confirm panel
-      // before measuring so the ruled-out chrome, warning alert and
-      // proceed/cancel buttons are contrast-measured too, and run a full
-      // serious/critical axe pass (not just color-contrast) over the
-      // expanded card, since the new kn- markup has no PF a11y engine
-      // behind it anymore.
-      await page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }).click();
-      await expect(page.getByRole("button", { name: /proceed anyway/i })).toBeVisible();
+      // Full serious/critical axe pass over the resting popover
+      // conversation (bubbles, thinking panel, phase indicator, RCA) —
+      // the surfaces an operator actually reads detached.
       const chatResults = await new AxeBuilder({ page }).analyze();
       expect(chatResults.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
-      // Collapse the panel again so the resting recommendation state (what
-      // an operator leaves behind) is also measured.
-      await page.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }).click();
-      const chatResultsCollapsed = await new AxeBuilder({ page })
-        .withRules(["color-contrast"])
-        .analyze();
-      expect(chatResultsCollapsed.violations.filter((v) => v.impact === "serious" || v.impact === "critical")).toEqual([]);
     });
   }
 
