@@ -133,8 +133,12 @@
 > bound's timer mechanism — setTimeout at armedAt+15s with cleanup + claim,
 > since no dep flips in the case-less shape; unresolved-set IDENTITY as the
 > dep; the slow-resolving same-case patience residual named; the settle
-> effect's route-match guard + armedAt stamping); receipts in the §9
-> execution record.
+> effect's route-match guard + armedAt stamping). Round-8 review: 1 MAJOR +
+> 1 MINOR addressed (the settle effect relocated to the workspace branch
+> level so denied/unavailable/missing outcomes actually drop the intent —
+> `WorkspaceConversationArea` mounts only in the verified branch; the
+> patience-timer callback reads the ref mirrors, never a stale closure);
+> receipts in the §9 execution record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -217,21 +221,25 @@ bridge state lives in KubernautChat ABOVE the keyed provider, so the
 provider remount alone cannot clear it).
 
 **Authoritative gating at the workspace (round-2 finding 3; round-3
-finding 3; round-7 finding 4):** `WorkspaceConversationArea`'s settle
-effect (deps `[read-state, intent]`) evaluates ONLY when the mounted route
-equals `intent.rrId` (a read settling at ANOTHER case's workspace never
-touches the intent) and settles the intent once its workspace read
-settles: terminal phase (`isTerminalRemediationPhase`, 3.4a), a
-denied/unavailable read, OR a verified-but-UNQUALIFIED binding ⇒ `drop`
-(fail closed — terminality unknown or unqualified means no auto-open; the
-honest note is already visible; a lingering intent must never arm on a
-late-arriving binding and auto-open an investigation the operator no
-longer wants); non-terminal and `bindingQualifiesRoute` (re-checked FRESH
-here) ⇒ `arm` (stamping `armedAt`). A route change away before settling
-KEEPS the intent requested (the stay-at-route class, matching
-pendingRouteAttach's survive-route-away semantics) — it settles on the
-next arrival at the case's workspace. Arming has no route-timing hazard —
-it does not call `openSession`.
+finding 3; round-7 finding 4; round-8 finding 1):** the settle effect
+lives at the WORKSPACE branch level of `InvestigationsPage` (rendered for
+every read outcome — `WorkspaceConversationArea` itself mounts only inside
+the VERIFIED branch (`investigations-page.tsx:704-711/:723`), so a
+denied/unavailable/missing read would strand the intent there — round-8
+MAJOR). With deps `[read-state, intent]`, it evaluates ONLY when the
+mounted route equals `intent.rrId` (a read settling at ANOTHER case's
+workspace never touches the intent) and settles the intent once the
+workspace read settles: terminal phase (`isTerminalRemediationPhase`,
+3.4a), a denied/unavailable/missing read, OR a verified-but-UNQUALIFIED
+binding ⇒ `drop` (fail closed — terminality unknown or unqualified means
+no auto-open; the honest note is already visible; a lingering intent must
+never arm on a late-arriving binding and auto-open an investigation the
+operator no longer wants); non-terminal and `bindingQualifiesRoute`
+(re-checked FRESH here) ⇒ `arm` (stamping `armedAt`). A route change away
+before settling KEEPS the intent requested (the stay-at-route class,
+matching pendingRouteAttach's survive-route-away semantics) — it settles
+on the next arrival at the case's workspace. Arming has no route-timing
+hazard — it does not call `openSession`.
 
 **Consumption is PROVIDER-side (round-1 finding 2):** a consumer-side
 effect calling `openSession` would run BEFORE the provider's
@@ -286,7 +294,13 @@ therefore RESOLUTION-based with a DROP/DEFER/PROCEED table:
   transition; the effect's cleanup clears the timer — round-7 finding 1: a
   genuinely case-less Q&A session never reports an rrId, so no dep ever
   flips and a deps-only effect would never re-run; the timer IS the
-  re-run mechanism, StrictMode-safe through cleanup + claim). `armedAt`
+  re-run mechanism, StrictMode-safe through cleanup + claim). **The
+  callback reads CURRENT state through the host's existing ref-mirror
+  pattern (`pendingRouteAttachRef`, `handlesRef`, `surfaceStateRef`) —
+  never the effect closure's render snapshot** (round-8 finding 2: a
+  resolved handle's rrId VALUE can drift onto `intent.rrId` between
+  scheduling and fire without a dep flip; a stale closure would PROCEED
+  where a fresh evaluation DROPs). `armedAt`
   is stamped at the requested→armed transition (round-7 finding 5 —
   navigation + read latency must not silently eat the window). On the
   timeout the resolved-rrId DROP rule has already had its chance.
@@ -307,7 +321,9 @@ the standard recovery paths — the same residual class §3.3 already accepts
 for list opens. Cells: Chat on a case whose session is
 open-but-rrId-unresolved — via workspace attach OR a list/window open —
 presents the EXISTING session, never a double-open; the case-less-session
-patience bound proceeds after 15s.
+patience bound proceeds after 15s; Chat → denied/unavailable/missing
+workspace read ⇒ intent dropped, and a later verified arrival does NOT
+auto-open.
 
 **Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
 NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
@@ -525,10 +541,10 @@ descriptive placeholders.
 
 ## 8. Confidence score
 
-**0.92**, carried through the round-3..7 loops (the round-7 amendment
-gives the patience bound a real timer mechanism with cleanup + claim, keys
-deferral on the unresolved-set identity, and route-guards the settle
-effect): every mechanism the two rounds
+**0.92**, carried through the round-3..8 loops (the round-8 amendments
+make the denied-read drop reachable — the settle effect lives where every
+read outcome is observable — and pin the timer callback to the ref
+mirrors): every mechanism the two rounds
 challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
 reader, timestamped clear, race resolution, honest three-way lookup notes)
