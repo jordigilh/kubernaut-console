@@ -142,8 +142,13 @@
 > `InvestigationsPage` itself — no workspace-branch component observes
 > status-level forbidden/unavailable/missing reads; the attach-entry DROP
 > re-verifies the session is still unresolved, and the consumption effect
-> is declared after the `:450-479` cleanup); receipts in the §9 execution
-> record.
+> is declared after the `:450-479` cleanup). Round-10 review: 2 MAJOR + 1
+> MINOR addressed (the settle table is extensional — ARM requires
+> `outcome === "verified"` AND non-terminal AND qualified, everything else
+> drops, closing the unverified-outcome auto-open; the attach-entry DROP
+> re-verify gains the liveness conjunct against the dead-pane vacuous
+> optional chain, and the declaration-order rationale is corrected; §8
+> vintage refreshed); receipts in the §9 execution record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -226,30 +231,36 @@ bridge state lives in KubernautChat ABOVE the keyed provider, so the
 provider remount alone cannot clear it).
 
 **Authoritative gating at the workspace (round-2 finding 3; round-3
-finding 3; round-7 finding 4; round-8 finding 1; round-9 finding 1):**
-the settle effect lives in `InvestigationsPage` ITSELF, guarded by
-`route.params.rrId === intent.rrId` — NO component in the workspace branch
-is rendered for every read outcome (`WorkspaceView` mounts only for
-status `ready|partial|stale` at investigations-page.tsx:460-467;
+finding 3; round-7 finding 4; round-8 finding 1; round-9 finding 1;
+round-10 finding 1):** the settle effect lives in `InvestigationsPage`
+ITSELF, guarded by `route.params.rrId === intent.rrId` — NO component in
+the workspace branch is rendered for every read outcome (`WorkspaceView`
+mounts only for status `ready|partial|stale` at investigations-page.tsx:460-467;
 `WorkspaceConversationArea` only inside the verified *outcome* branch).
 The effect must observe STATUS-level `forbidden`/`unavailable`/`missing`
 reads (investigations-read.ts:623-644 — the reads that never mount
 `WorkspaceView`), not just outcome-level withheld values. With deps
 `[read-state, intent]`, it evaluates ONLY when the mounted route equals
-`intent.rrId` (a read settling at ANOTHER case's workspace never touches
-the intent) and settles the intent once the workspace read settles:
-terminal phase (`isTerminalRemediationPhase`, 3.4a), a
-denied/unavailable/missing read, OR a verified-but-UNQUALIFIED binding ⇒
-`drop` (fail closed — terminality unknown or unqualified means no
-auto-open; the honest note is already visible; a lingering intent must
-never arm on a late-arriving binding and auto-open an investigation the
-operator no longer wants); non-terminal and `bindingQualifiesRoute`
-(re-checked FRESH here) ⇒ `arm` (stamping `armedAt`). A route change away
-before settling KEEPS the intent requested (the stay-at-route class,
-matching pendingRouteAttach's survive-route-away semantics) — it settles
-on the next arrival at the case's workspace (every arrival resets the
-read to null, flipping the read-state dep). Arming has no route-timing
-hazard — it does not call `openSession`.
+`intent.rrId` and settles the intent once the workspace read settles.
+The table is EXTENSIONAL (round-10 finding 1 — an arm against an
+unverified relationship is the auto-open equivalent of the fabrication
+`WorkspaceConversationArea` refuses at investigations-page.tsx:643):
+**ARM requires `read.outcome === "verified"` AND non-terminal phase
+(`isTerminalRemediationPhase`, 3.4a) AND `bindingQualifiesRoute`
+(re-checked FRESH — `resolveBinding` is outcome-independent, so the
+outcome gate is the settle's own responsibility); EVERY other settled
+read — any status-level `forbidden`/`unavailable`/`missing`, any
+outcome-level `unverified`/`missing`, terminal, or unqualified binding —
+DROPS** (fail closed; the honest withheld note is already visible; a
+linging intent must never arm on a late-arriving verified read and
+auto-open an investigation the operator no longer wants). Arming stamps
+`armedAt`. A route change away before settling KEEPS the intent requested
+(the stay-at-route class, matching pendingRouteAttach's
+survive-route-away semantics) — it settles on the next arrival at the
+case's workspace (every arrival resets the read to null, flipping the
+read-state dep). Arming has no route-timing hazard — it does not call
+`openSession`. (The phase-unknown rule below applies WITHIN a verified,
+non-terminal, qualified read.)
 
 **Consumption is PROVIDER-side (round-1 finding 2):** a consumer-side
 effect calling `openSession` would run BEFORE the provider's
@@ -258,9 +269,9 @@ same commit — descendant effects precede ancestor effects — capturing the
 OLD route (the list ⇒ `null` ⇒ list-open/window semantics). Instead the
 bridge's intent state is passed into `InvestigationChatHostProvider` as a
 prop, and a provider-side effect (declared after the :265 ref-sync effect,
-so the effect's ref is fresh; the effect is declared AFTER the `:450-479`
-cleanup effect so a stale attach entry from a same-commit cross-case
-resolution is already dropped) consumes an ARMED intent when
+so the effect's ref is fresh; the attach-entry re-verify above — not
+declaration order — is the stale-entry mechanism) consumes an ARMED intent
+when
 `rawMountedRouteRef.current === rrId` AND **no descriptor's handle has
 resolved `rrId === intent.rrId`** (round-2 BLOCKER finding 1: a case whose
 investigation already runs must NOT double-open — the by-rrId resolution
@@ -294,12 +305,16 @@ therefore RESOLUTION-based with a DROP/DEFER/PROCEED table:
 
 - **DROP** (present the existing session, consume the intent): a handle has
   resolved `rrId === intent.rrId`, OR the route has an attach entry
-  (`pendingRouteAttach[rrId]` defined) whose session is STILL unresolved
-  (`handlesRef.current[paneId]?.rrId === undefined` — round-9 finding 2:
-  the cleanup effect at `InvestigationChatHost.tsx:450-479` drops an
-  attach entry in the same commit its session resolves a DIFFERENT rrId;
-  a stale entry must not consume the intent against a seat presenting
-  nothing for this route).
+  (`pendingRouteAttach[rrId]` defined) whose pane is LIVE and STILL
+  UNRESOLVED
+  (`surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId)
+  && handlesRef.current[paneId]?.rrId === undefined` — round-9 finding 2 +
+  round-10 finding 2: the optional chain alone is VACUOUSLY TRUE for a
+  CLOSED pane (closeSession deletes the handle at
+  `InvestigationChatHost.tsx:840-845`), the exact dead-pane trap the
+  host's own supersede guard needed a liveness conjunct for at
+  `:922-925`; the re-verify is the mechanism — declaration order alone
+  cannot drop a stale entry from the ref mirror in the same commit).
 - **DEFER** (leave the intent armed, consume nothing): ANY live
   descriptor's handle still has `handles[paneId]?.rrId === undefined`
   (never-reported handles included) — a bounded window ending at the first
@@ -338,8 +353,10 @@ for list opens. Cells: Chat on a case whose session is
 open-but-rrId-unresolved — via workspace attach OR a list/window open —
 presents the EXISTING session, never a double-open; the case-less-session
 patience bound proceeds after 15s; Chat → denied/unavailable/missing
-workspace read ⇒ intent dropped, and a later verified arrival does NOT
-auto-open.
+workspace read OR a ready read with `outcome: "unverified"`/`"missing"` ⇒
+intent dropped, and a later verified arrival does NOT auto-open; a
+deferred intent whose attached session closes mid-defer re-evaluates the
+table, never silently consumed.
 
 **Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
 NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
@@ -557,10 +574,10 @@ descriptive placeholders.
 
 ## 8. Confidence score
 
-**0.92**, carried through the round-3..8 loops (the round-8 amendments
-make the denied-read drop reachable — the settle effect lives where every
-read outcome is observable — and pin the timer callback to the ref
-mirrors): every mechanism the two rounds
+**0.92**, carried through the round-3..10 loops (the round-10 amendments
+make the settle table extensional — arm only on a verified, non-terminal,
+qualified read; everything else drops — and close the dead-pane vacuity in
+the attach-entry re-verify): every mechanism the two rounds
 challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
 reader, timestamped clear, race resolution, honest three-way lookup notes)
