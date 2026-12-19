@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "./ConsoleApp";
-import { notifyAuthLifecycleChanged } from "@kubernaut/ui-core";
+import { notifyAuthLifecycleChanged, subscribeAuthLifecycleNotifications } from "@kubernaut/ui-core";
 
 const CHAT_LABEL = "chat-stub";
 
@@ -304,7 +304,7 @@ describe("UT-CONSOLE-169-051: production routing behavior", () => {
   it("renders exact query filters without widening", () => {
     window.history.replaceState(null, "", "/executions?workflow=wf-demo-01");
     renderApp();
-    expect(screen.getByRole("heading", { name: "Execution history" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Executions" })).toBeVisible();
     expect(screen.getByText(/workflow: wf-demo-01/)).toBeVisible();
   });
 });
@@ -1395,5 +1395,71 @@ describe("UT-CONSOLE-238-140: slot crash isolation (ErrB2) and gate dynamics", (
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     const slotSurface = screen.getByText("Authentication Error");
     expect(slotSurface.closest(".kn-console-chat")).toHaveAttribute("hidden");
+  });
+});
+
+describe("UT-CONSOLE-381-090: independent history-reader gating (#381 CodeRabbit round)", () => {
+  const active = () => ({ phase: "active", generation: "gen-1" }) as never;
+  const approvalsProps = (snapshot: never) => ({ snapshot, retry: () => {}, retryFence: () => {} });
+  const unlatchFence = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const delivered = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (observed: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        unsubscribe();
+        resolve(observed);
+      };
+      const timeout = setTimeout(() => finish(false), 250);
+      const unsubscribe = subscribeAuthLifecycleNotifications((notification) => {
+        if (notification === undefined || notification.action === "signout-started") return;
+        finish(true);
+      });
+      notifyAuthLifecycleChanged();
+    });
+    expect(delivered, "signout-fence unlatch was not observed within 250ms").toBe(true);
+  };
+  // Earlier suites in this file fire signout notifications whose latch is
+  // module-scoped and survives their cleanup — unlatch both before and
+  // after each test here (the executions-page.test.tsx discipline).
+  beforeEach(async () => {
+    await unlatchFence();
+  });
+  afterEach(async () => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+    await unlatchFence();
+  });
+
+  const historyOnly = () => ({
+    readHistory: async () => ({ status: "ready" as const, rows: [], provenance: { source: "workflow-execution-history", observedAt: "2026-12-14T12:00:00Z" }, window: { tier1Window: "24h", tier2Window: "2160h", effectiveWindow: "2160h", applied: true, eventsTruncated: false, identityLoss: false }, limit: 50, hasMore: false }),
+    readHistoryExecution: async () => ({ status: "ready" as const, record: { id: "we-hist-1", completeness: "complete" as const }, provenance: { source: "workflow-execution-history", observedAt: "2026-12-14T12:00:00Z" } }),
+  });
+
+  it("the executions list mounts with ONLY the history reader — live block names its gap, history renders", async () => {
+    window.history.replaceState(null, "", "/executions");
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} executionHistoryRead={historyOnly() as never} />);
+    expect(await screen.findByText(/Live executions: not live-ready in this deployment/)).toBeInTheDocument();
+    expect(screen.getByText("Reconstructed history")).toBeInTheDocument();
+    expect(await screen.findByText("No reconstructed executions are in the loaded page.")).toBeInTheDocument();
+  });
+
+  it("the history detail route renders with ONLY the history reader", async () => {
+    window.history.replaceState(null, "", "/executions/we-hist-1/history");
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} executionHistoryRead={historyOnly() as never} />);
+    expect(await screen.findByText("Execution ID: we-hist-1")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Reconstructed execution" })).toBeInTheDocument();
+  });
+
+  it("the live detail and verification routes stay gated on the live reader when only the history reader exists", () => {
+    window.history.replaceState(null, "", "/executions/we-live-1");
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} executionHistoryRead={historyOnly() as never} />);
+    expect(document.querySelector('[data-not-live="true"]')).not.toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", "/executions/we-live-1/verification");
+    render(<ConsoleApp chat={<ChatStub />} approvals={approvalsProps(active())} executionHistoryRead={historyOnly() as never} />);
+    expect(document.querySelector('[data-not-live="true"]')).not.toBeNull();
   });
 });

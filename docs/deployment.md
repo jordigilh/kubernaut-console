@@ -76,11 +76,30 @@ pnpm install --frozen-lockfile && pnpm build
 # 2. Apply Kind manifests
 kubectl apply -f deploy/kind/oauth2-proxy.yaml
 
-# 3. Copy static files into the running nginx container
-CONSOLE_POD=$(kubectl get pod -n kubernaut-system -l app.kubernetes.io/name=kubernaut-console -o jsonpath='{.items[0].metadata.name}')
-kubectl cp packages/standalone/dist/. kubernaut-system/$CONSOLE_POD:/opt/app-root/src/ -c nginx
+# 3. Wait for the rollout the apply may have triggered: the pod template
+#    carries a content-derived config-revision annotation, so a config
+#    change rolls the deployment. The html volume is an emptyDir — the SPA
+#    copy below MUST target the READY pod, never a terminating one.
+kubectl -n kubernaut-system rollout status deployment/kubernaut-console
 
-# 4. Access the console
+# 4. Copy static files into the running nginx container. The Kind nginx
+#    SERVES from /usr/share/nginx/html, but that mount is read-only; the
+#    same console-html emptyDir is also mounted WRITABLE at
+#    /console-html-inbox for population (a copy into the inbox is served
+#    immediately). The dist/. trailing form copies the directory CONTENTS
+#    (kubectl cp nests the source basename otherwise), and pnpm build
+#    emits packages/standalone/dist — demo-setup.sh and the Makefile use
+#    this same command.
+CONSOLE_POD=$(kubectl get pod -n kubernaut-system -l app.kubernetes.io/name=kubernaut-console --field-selector=status.phase=Running --sort-by=.status.startTime -o jsonpath='{.items[*].metadata.name}' | awk '{print $NF}')
+# (Newest Running pod: the sort is ascending by start time, so the LAST name
+# is the replacement — never the outgoing pod.)
+kubectl cp packages/standalone/dist/. kubernaut-system/$CONSOLE_POD:/console-html-inbox/ -c nginx
+
+#    NOTE: any later config-revision bump, drain or image change replaces
+#    the pod and EMPTIES the console-html emptyDir — re-run this step (the
+#    rollout wait above, then the copy) after every such change.
+
+# 5. Access the console
 open http://localhost:30418
 # Login: e2e-user@kubernaut.ai / password
 ```

@@ -49,6 +49,13 @@ const patterns: readonly RoutePattern[] = [
   P("workflows.detail", "/workflows/:workflowId"),
   P("workflows.executions", "/executions"),
   P("executions.detail", "/executions/:executionId"),
+  // #381: the audit-reconstructed execution-history detail — a qualified
+  // sibling of the live detail route, never merged with it (the same screen
+  // family, distinct path and distinct evidence). The query keys carry the
+  // row's qualified address (correlationId/clusterId/namespace) so the
+  // bounded DS scan resolves exactly the listed row, never a cross-
+  // namespace namesake.
+  P("executions.history", "/executions/:executionId/history"),
   // #322: the verification surface is execution-keyed, mirroring the served
   // read (GET /api/v1/console/executions/{executionID}/verification — the
   // delivered kubernaut#2766 contract resolves the chain execution →
@@ -232,6 +239,7 @@ export function sectionForScreen(screenId: ConsoleScreenId): NavigationId | unde
     case "workflows.executions":
     case "executions.detail":
     case "outcomes.verification":
+    case "executions.history":
       return "workflows";
     case "resources.detail":
       return "resources";

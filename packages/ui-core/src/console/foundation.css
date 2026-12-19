@@ -13,11 +13,16 @@
 .kn-foundation {
   --kn-canvas: #F4F7FB; --kn-surface: #FFFFFF; --kn-text: #172B3A; --kn-muted: #526575;
   --kn-edge: #D9E2EE; --kn-primary: #087F8C; --kn-link: #06636D; --kn-tint: #E4F7F7; --kn-focus: #245DD8;
+  /* #381: paired warning/danger surfaces for the history honesty markers
+   * (amber retrieval-cap / identity-loss notes; red row errors), carrying
+   * their own edge colors so both themes keep non-text contrast. */
+  --kn-warn-bg: #FFF6E5; --kn-warn-edge: #8A6414; --kn-err-bg: #FDECEC; --kn-err-edge: #A83226;
   color: var(--kn-text); background: var(--kn-canvas); font-family: "Red Hat Text", system-ui, sans-serif; min-height: 100%;
 }
 .kn-foundation[data-theme="dark"] {
   --kn-canvas: #0F1724; --kn-surface: #182334; --kn-text: #E8F0F9; --kn-muted: #A5B5CA;
   --kn-edge: #2D4057; --kn-primary: #4DD0CD; --kn-link: #79E1DB; --kn-tint: #153C43; --kn-focus: #86B5FF;
+  --kn-warn-bg: #3A2E12; --kn-warn-edge: #E0B954; --kn-err-bg: #3A1D1B; --kn-err-edge: #E58878;
   color-scheme: dark;
 }
 .kn-foundation *, .kn-foundation *::before, .kn-foundation *::after { box-sizing: border-box; }
@@ -72,3 +77,14 @@
   .kn-foundation-main { padding: 1rem; }
 }
 @media (max-width: 359px) { .kn-foundation-secondary { grid-template-columns: 1fr; } }
+
+/* #381: the executions screen's two qualified dimensions and the history
+ * honesty markers. The wide tables scroll horizontally at every width
+ * (the live list and the history table share the wrapper). */
+.kn-exec-table-scroll { overflow-x: auto; }
+.kn-history-divider { border: 0; border-top: 2px dashed var(--kn-primary); margin: 1.6rem 0 .4rem; }
+.kn-history-section h2, .kn-executions-live-block h2 { font-size: 1.05rem; margin: .4rem 0; }
+.kn-history-tag { display: inline-block; font-size: .72rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; padding: .1rem .45rem; border-radius: 4px; background: var(--kn-tint); color: var(--kn-link); border: 1px solid var(--kn-primary); margin-left: .4rem; vertical-align: middle; }
+.kn-history-qualifier { background: var(--kn-tint); border-left: 4px solid var(--kn-primary); padding: .5rem .75rem; margin: .2rem 0 .6rem; border-radius: 0 6px 6px 0; }
+.kn-history-warning { background: var(--kn-warn-bg); border: 1px solid var(--kn-warn-edge); border-radius: 6px; padding: .45rem .7rem; margin: .4rem 0; }
+.kn-history-error { background: var(--kn-err-bg); border: 1px solid var(--kn-err-edge); border-radius: 6px; padding: .45rem .7rem; margin: .4rem 0; }
