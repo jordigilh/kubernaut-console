@@ -1,0 +1,172 @@
+# Implementation Plan: #373 — e2e + a11y + /chat cutover (layer F of the #358 split)
+
+> Re-scope plan **v3** (2026-12-18) for PR #376, drafted against merged main
+> `b83f27e` after #382 (panel + popover host) closed #370. This file is the
+> working plan of record, versioned in git with the code it governs; the
+> ratification record is the issue #373 comment (7859451734). **Status:
+> frozen — awaiting maintainer approval of v3. No implementation until
+> approved.** Draft head `5db0b44` (verbatim extraction from
+> `origin/feat-358-multi-pane-chat@9783392`) is a spec for what retires, not
+> a code carry. Supersedes plan copies 7828361855 (v1), 7859324003 (v2),
+> 7859382726 (v3 PR-comment copy).
+
+## 0. Bounding (owner directives, standing)
+
+- Merge-LAST, dead-but-tested contract: nothing but #373 retires `/chat`;
+  the 404-on-`/chat` state never lands in an intermediate PR. No rollback,
+  no dual mode, no feature flag (owner reassessment 2026-12-17).
+- All extraction is verbatim from `9783392` where carried; the panel +
+  popover runtime is merged main's (#382), never reimplemented here.
+- coderabbit-review-loop discipline: findings are spec, verify against
+  current code, empirical probes, receipts quoting pushed hashes, never
+  resolve threads without owner authorization, never force-push, never
+  merge — the owner merges.
+- Owner-dispositioned, never re-flagged in reviews: the breaking
+  `retargetKeys` contract from #379 (conversation id REQUIRED on key
+  change); the unfenced-deletion residual is owner-accepted wontfix
+  (#380, receipt jordigilh/kubernaut-console#379 issuecomment 7824553218).
+
+## 1. What survives from the original cutover scope (carried near-verbatim, reword only)
+
+1. **`routes.ts` /chat retirement + hard-404 test cells.** `"chat"` stays
+   out of the `ConsoleScreenId` union; hard-404 per the #233 precedent (no
+   alias, no silent redirect). Only rationale comments change: "the dock is
+   the chat surface on every screen" → "the investigation panel + single
+   popover are the console's chat surface" (ADR-014 Rev 1 impact wording).
+2. **`ConsoleApp.tsx` /chat removals.** Header Chat link removal,
+   `'Console chat'` routeLabel removal, the `/chat` preventScroll
+   focus-exception simplification, the landing session-surface logic (slot
+   semantics per §3.4).
+3. **e2e cells whose only change is /chat-page removal:** `chat-history`,
+   `chat-memory`, `logout`, `standalone` intent cells — carried after the
+   §3.5 helper retarget.
+
+## 2. Verified preflight (against main `b83f27e`, 2026-12-18)
+
+- **#382 seam:** `InvestigationChatHostProvider`
+  (`InvestigationChatHost.tsx:131`) renders `ChatPopover` **internally**
+  (`:870`); exports `useInvestigationChatHost()` (`:917`),
+  `ChatSurfacePanelSeat` (`:929`), programmatic
+  `openSession`/`popOut`/`openPanel`/`liveCounts` (`:542`, `:779`).
+- **Presenter wiring:** `chat-surface-chat-container-wiring.ts` supplies
+  `chatContainerPresenter` (`ChatPresenter` + `PaneChatOwnerHost`, typed
+  assignment) and states the barrel has no consumer "until #373 lands the
+  provider/seat/types together."
+- **Legacy seam still on main (to be deleted, not rebased):**
+  `workspacePresentsConversation` / `slotSuppressesPresenter` /
+  `ChatOwnerSurfaceBridge` (`chat-surface.tsx:251/:274/:369`), barrel
+  exports (`index.ts:25-42`), consumed by `KubernautChat.tsx:9/:608/:612`
+  and `WorkspaceConversationArea` (`investigations-page.tsx:607`).
+- **Selectors shipped by main:** `.kn-chat-popover-body`/`-titlebar`/`-rr`/
+  `-phase-pill`/`-sheet-handle` (`ChatPopover.test.tsx`), plus
+  `.kn-chat-panel-seat`, `.kn-chat-more-live`, `data-testid=popover-rr`.
+- **CSS already shipped:** `investigation-chat-surface.css` through
+  `package.json:24` and `standalone/src/index.css:11`.
+- **screen-contracts already Rev 1:** main's `shell.investigation-dock`
+  section is the panel+popover text (landed via #379); mockups
+  `navigation-investigation.html` + `investigation-panel-popover-rev1.html`
+  merged in #384.
+- **mcp-client:** the draft's only delta (eager `DELETE /mcp` in
+  `McpClient.dispose()`, ADR-014 §7 finding 6) is **already on main**
+  (landed with #377, `3e39001`; `mcp-client.ts:369-394`) — corrects the
+  fact-check review's "main does NOT have." Main's file has since diverged
+  (#385's 4981715904/4982606535/4982606538 envelope validation).
+- **e2e/live/local-auth.setup.ts:47** waits on the dropped dock FAB
+  ("New investigation" button); comment `:31-34` cites the dock FAB.
+
+## 3. Rebuild + dispositions against the Rev 1 seam
+
+1. **Host wiring — ONE provider mount + ONE seat.** The cutover wiring is
+   one `InvestigationChatHostProvider` at the app root (popover included,
+   persisting over every screen) plus one `ChatSurfacePanelSeat` in the
+   investigation workspace — NOT "panel mount + popover host" as two mount
+   sites. The draft's two `InvestigationDockProvider` sites
+   (`KubernautChat.tsx:637`, `:686`) are rewritten to this shape.
+2. **Legacy-seam removals (die under Rev 1 rule 7).** Delete, don't
+   rebase: `ChatOwnerSurfaceBridge`, `slotSuppressesPresenter`,
+   `workspacePresentsConversation` — exports, `KubernautChat` usage, the
+   workspace presenter routing, and the dependent test files
+   (`KubernautChat.composition.integration.test.tsx:87/:113`) rewritten
+   with them. Nothing new may consume the seam after the cutover.
+3. **Barrel.** Drop the draft's dead `InvestigationDockProvider` /
+   `useInvestigationDock` export hunk (broken by construction). ADD the
+   exports main deliberately withheld: host provider, seat,
+   `useInvestigationChatHost` types, `chatContainerPresenter` wiring.
+4. **Ready-phase presenter slot.** ConsoleApp's D9 slot keeps only
+   non-ready phase surfaces; in ready the tri-state presenter is consumed
+   via `chatContainerPresenter` — never re-derived.
+5. **e2e selector retarget (ADR-014 Rev 1 amendment's 14 rules).** Target
+   main's `.kn-chat-*` family. Rewrite the shared `openInvestigationPane`
+   helper (7 files) panel-first (open the investigation route, assert the
+   panel composer; no `.kn-dock-entry` wait; ≤699px branch becomes the
+   mobile bottom sheet, superseding "no composer ≤699px"); the
+   `accessibility.spec.ts` focus walk (`kn-dock-resize`/`kn-dock-fab` →
+   titlebar/collapse-to-titlebar controls, rule 8 targets); the
+   `a11y-device-matrix` geometry walk (`kn-dock-overlay`/`-pane` →
+   popover stacking z 70 under in-pane modals z 100, rule 12). Only
+   self-owned name: the `kn-inv-open-in-dock` successor — proposed
+   `kn-inv-open-panel`, decided at implementation.
+6. **`e2e/live/local-auth.setup.ts` — rewrite, not carry.** Retarget the
+   verification wait and comment to the Rev 1 surface (panel seat /
+   popover affordance on the landing route).
+7. **`screen-contracts.md` — draft hunk dropped.** Main already has the
+   Rev 1 shell section. Remaining: point `investigations.workspace`'s
+   visual authority at the #384 mockups; retire the row's "not-live-ready
+   note until the scoped chat-owner contract exists" clause.
+8. **`mcp-client.ts` — drop-at-rebase, receipted.** Main's file taken
+   wholesale; the draft's +136 test cells are re-run against it, not
+   carried blind.
+9. **Dock-css hunks — dropped.** Main already ships
+   `investigation-chat-surface.css` through exactly those files.
+
+## 4. Boundary (all three v1 questions resolved by main)
+
+Popover mount ownership = provider-internal (settled by #382);
+`investigations-page.tsx` = solely #373 (#370 closed, nothing pending);
+selector names = main's, except the open-in-panel affordance.
+
+## 5. Standing contract facts carried into execution
+
+- #358 item-4 amendment visibility before merge — Rev 1 **rule 7** wording:
+  panel XOR popover, exactly one chat surface and one `role="log"`, the log
+  moves with the presenter, the mounted route owns it.
+- #379-receipted consumer findings: `=== false` `clearConversationSnapshot`
+  comparison + stream-arms mock returning `false`; sign-out enforces the
+  outgoing-session fence and closes the popover with its session
+  (Rev 1 rule 13); ChatContainer 2-arg derivation + drawer binding.
+- Gates: ui-core coverage ≥90% changed lines and ≥90% branches (target
+  ≥90.06% local), UT-/IT-CONSOLE- prefixes, control objectives pinned
+  (FedRAMP AU-2/AU-3, AC-12, OWASP ASVS V4/V5.1, WCAG), no synthetic
+  coverage tests, eslint clean, design check n/a (no mockup changes).
+- Kept e2e pitfalls: animation-settle before axe; `blur()` reset after
+  popover teardown; page-memory mock-user reload restores NO pane (open a
+  fresh pane before composer assertions); one `pagehide` → one keepalive
+  POST per armed RR.
+- Rev 2 non-goals excluded: multiple windows, decision controls inside the
+  detached window, bell/switcher beyond the rule-10 count, window position
+  persistence, window resizing.
+
+## 6. Run sequence (post-approval)
+
+1. Rebase `feat-358-f-cutover` onto `b83f27e`.
+2. Execute §1 carries + §3 rebuilds/dispositions.
+3. Re-verify gates (coverage, eslint, CI, design check n/a).
+4. Undraft; the owner merges.
+
+## 7. Open owner decisions
+
+1. **Approval of plan v3** (this document; content identical to issue #373
+   comment 7859451734 — only the canonical home moved to this file).
+2. The `kn-inv-open-in-dock` successor name (`kn-inv-open-panel`
+   proposed) — decided at implementation unless the owner pre-empts.
+
+## 8. Confidence score
+
+**0.86** — high. Grounded: every carry/rebuild claim above was verified
+against `b83f27e` (file:line receipts in §2), including the two
+review-refining facts (main already carries the mcp-client dispose delta;
+main already carries the Rev 1 screen-contracts section). Held below 0.9
+because the e2e retarget's breadth (7 helper files + 2 a11y suites) and
+the legacy-seam deletion's blast radius across main's own test files are
+sized but not yet executed; the popover's a11y cells (dialog semantics,
+rule-8 focus targets) are new authoring, not carries.
