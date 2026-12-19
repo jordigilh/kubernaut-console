@@ -119,8 +119,9 @@
 > actually deleted this time, StrictMode ref-claim guard on the
 > `openSession` effect body, verified-but-unqualified ⇒ drop, dependency
 > contracts for both effects, bridge-cell control objectives, routeSelection
-> adaptation sites + same-millisecond tie rule); receipts in the §9
-> execution record.
+> adaptation sites + same-millisecond tie rule). Round-4 review: 1 MAJOR + 2
+> MINOR addressed (unresolved-window consumption guard, three adaptation
+> sites, §8 score vintage); receipts in the §9 execution record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -148,10 +149,12 @@ Not cleared when the open's route changed before commit (attaches nothing;
 the explicit selection stands). Not cleared for list opens (rawAtOpen null;
 §3.3 residual). Cell IT-CONSOLE-POPOVER-056 keeps passing (its scenario has
 no later workspace open for the route). The `{paneId, recordedAt}` shape
-change adapts exactly two sites beyond the setter: the `routeSelection`
-type/state and the shared cleanup effect's guard (`:467-478` — destructure
-`paneId`; `recordedAt` plays no role there); no test asserts the shape
-(round-3 finding 6).
+change adapts exactly THREE sites beyond the setter: the `routeSelection`
+type/state, the `:237-244` resolution guard (destructure `paneId`; the
+value feeds `handles[explicit]`, the descriptor match, and the return), and
+the shared cleanup effect's guard (`:467-478` — destructure `paneId`;
+`recordedAt` plays no role there); no test asserts the shape
+(round-3/4 findings).
 
 
 ### 3.2 PR B — rr_id lookup of saved conversations (enumeration, not re-keying)
@@ -233,6 +236,16 @@ consumption effect's deps are `[intent, mountedRouteSessionId]` (arming is
 a prop change after the route commit — the provider is keyed by
 `principal\0authSession`, NOT by route, so navigation does not remount it);
 the workspace settle effect's deps are `[read-state, intent]`.
+**Unresolved-window guard (round-4 finding 1):** the existing-session
+guard must ALSO cover the rrId-unresolved window — a session opened moments
+earlier for the same case presents at the seat while its handle's rrId is
+still unresolved (the attach branch exists precisely because rrId-report
+lags). Consumption therefore skips `openSession` — dropping the intent —
+when EITHER a handle has resolved `rrId === intent.rrId` OR the route
+already has an unresolved attach (`pendingRouteAttach[rrId]` defined; its
+session presents at the seat). The by-rrId/attach resolution presents the
+existing session. Cell: Chat on a case whose session is
+open-but-rrId-unresolved presents the existing session, never a double-open.
 
 **Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
 NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
@@ -398,9 +411,11 @@ descriptive placeholders.
   requested→armed/dropped→consumed transitions run exactly once
   (StrictMode-safe: idempotent transitions + ref claim; one `openSession`
   under double-invocation); consumption provider-side after the route
-  commits (rawAtOpen === rrId); dropped for terminal/denied reads and
-  verified-but-unqualified bindings; cleared on sign-out; a later request
-  replaces it.
+  commits (rawAtOpen === rrId); Chat on a case whose session is
+  open-but-rrId-unresolved (attach present) OR handle-resolved presents the
+  EXISTING session, never a double-open; dropped for terminal/denied reads
+  and verified-but-unqualified bindings; cleared on sign-out; a later
+  request replaces it.
 
 ## 6. Run sequence
 
@@ -428,7 +443,8 @@ descriptive placeholders.
 
 ## 8. Confidence score
 
-**0.92** after the round-2 adversarial loop: every mechanism the two rounds
+**0.92**, carried through the round-3 and round-4 loops (round-4's
+unresolved-window guard closes the last double-open hazard): every mechanism the two rounds
 challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
 reader, timestamped clear, race resolution, honest three-way lookup notes)
