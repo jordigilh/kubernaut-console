@@ -1762,29 +1762,39 @@ it("IT-CONSOLE-POPOVER-054 [D4b]: per-route attach records — a second route's 
   await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(first));
 });
 
-// Round-9 NIT: a same-tick DOUBLE open at one route — both records are
-// processed in a single committed-open effect run, and the ref mirror
-// lags the loop's own setPendingRouteAttach calls. The supersede check
-// must see the first record's attach via the loop-local justAttached
-// map: at least one empty predecessor closes (without it, NO same-tick
-// supersede fires and all three sessions strand-linger), and the newest
-// session holds the seat (last-wins).
-it("IT-CONSOLE-POPOVER-055 [AU-2/AU-3]: a same-tick double open supersedes the empty predecessor — the newest session holds the seat", async () => {
+// Round-9/10 NIT: a same-tick DOUBLE open at one route — both records are
+// processed in a single committed-open effect run (the derivation gate
+// holds both opens until one release), and the ref mirror lags the
+// loop's own setPendingRouteAttach calls. The supersede check must see
+// the first record's attach via the loop-local justAttached map: BOTH
+// empty predecessors close in the chain, leaving exactly the newest.
+it("IT-CONSOLE-POPOVER-055 [AU-2/AU-3]: a same-tick double open supersedes each empty predecessor — exactly the newest session remains", async () => {
   renderHost({ withSeat: true, mountedRouteSessionId: "rr-same" });
   await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
   await openSession("first open");
   await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
-  // Two opens inside one commit window: both records process together.
-  await act(async () => {
-    void probeRef.api!.openSession("second open");
-    void probeRef.api!.openSession("third open");
-    await new Promise((resolve) => setTimeout(resolve, 30));
-  });
-  const sessions = probeRef.api!.sessions.map((s) => s.paneId);
-  // The same-tick supersede fired at least once (without the
-  // justAttached tracking, all three sessions would remain).
-  expect(sessions.length).toBeLessThan(3);
-  // Last-wins: the newest session holds the seat.
-  const newest = sessions[sessions.length - 1];
-  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(newest));
+  // Hold BOTH derivations, then release together: both records land in
+  // one commit window and one committed-open effect run.
+  openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+  try {
+    await act(async () => {
+      void probeRef.api!.openSession("second open");
+      void probeRef.api!.openSession("third open");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      openGate.release!();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const sessions = probeRef.api!.sessions.map((s) => s.paneId);
+    // The justAttached chain supersedes each empty predecessor in
+    // turn: exactly the newest session remains. Without the tracking,
+    // only the FIRST committed entry closes (2 sessions remain) —
+    // this assertion discriminates the fix.
+    expect(sessions.length).toBe(1);
+    // Last-wins: the newest session holds the seat.
+    const newest = sessions[0];
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(newest));
+  } finally {
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
 });

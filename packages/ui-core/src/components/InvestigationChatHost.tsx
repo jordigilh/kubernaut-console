@@ -848,10 +848,11 @@ export function InvestigationChatHostProvider({
     const now = Date.now();
     const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number }[] = [];
     let attachChanged = false;
-    // Round-9 NIT: same-tick double-open — the ref mirror lags this loop's
-    // own setPendingRouteAttach calls, so a second record's supersede check
-    // would miss the first record's attach. Track the just-attached
-    // route→pane mapping locally across the loop.
+    // Round-9/10 NIT: same-tick double-open — the ref mirror lags this loop's
+    // own setPendingRouteAttach calls, so a later record's supersede check
+    // must prefer the loop-local justAttached map (the FRESHEST attach)
+    // over the ref's stale entry; ref-first would make the map dead code
+    // and strand the middle empty duplicate.
     const justAttached: Record<string, string> = {};
     for (const record of pendingOpenRef.current) {
       const admitted = descriptors.some((d) => d.paneId === record.paneId);
@@ -879,10 +880,16 @@ export function InvestigationChatHostProvider({
         // recovery path). Residual (owner-ratified D4b, plan §9): a
         // typed-unsent DRAFT in the superseded composer is not visible to
         // the host and is discarded with the session.
-        const prev = pendingRouteAttachRef.current[record.rawAtOpen] ?? justAttached[record.rawAtOpen];
+        const prev = justAttached[record.rawAtOpen] ?? pendingRouteAttachRef.current[record.rawAtOpen];
         if (
           prev !== undefined
           && prev !== record.paneId
+          // Round-10: a STALE entry whose session is gone must fail the
+          // guard (the vacuous optional chains below all pass for a dead
+          // pane id, closing nothing while the real predecessor strands).
+          // A LIVE descriptor whose handle has not reported YET is
+          // provably empty (nothing has mounted) and remains closable.
+          && surfaceStateRef.current.descriptors.some((d) => d.paneId === prev)
           && handlesRef.current[prev]?.rrId === undefined
           && handlesRef.current[prev]?.phase === undefined
           && handlesRef.current[prev]?.streaming !== true
