@@ -852,12 +852,6 @@ describe("UT-CONSOLE-236-110: workspace screen presentation", () => {
 // proves the one-presenter invariant at the screen level.
 // ---------------------------------------------------------------------------
 
-let presenterMounts = 0;
-function PresenterStub() {
-  useEffect(() => { presenterMounts += 1; }, []);
-  return <div data-testid="conversation-stub">Conversation</div>;
-}
-
 const wsRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
 
 function surfaceValue(phase: ChatSurfacePhase): ChatSurfaceValue {
@@ -898,7 +892,6 @@ function renderWorkspace(surface: ChatSurfaceValue | null, conversation?: Worksp
 
 describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation)", () => {
   beforeEach(() => {
-    presenterMounts = 0;
     // The dock panes mount the REAL presenter; jsdom lacks its scroll APIs.
     Element.prototype.scrollTo = vi.fn();
     Element.prototype.scrollIntoView = vi.fn();
@@ -911,7 +904,6 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
     expect(screen.getByText(/interactive conversation surface is not live-ready/)).toBeVisible();
     expect(screen.getByText(/G1–G5/)).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
-    expect(presenterMounts).toBe(0);
   });
 
   it("UT-CONSOLE-238-112: a binding for a different case never qualifies this route (AC-6: never a cross-case binding)", async () => {
@@ -947,7 +939,6 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
     const composer = await screen.findByLabelText(/type your message/i);
     expect(composer.closest(".kn-chat-panel-seat")).not.toBeNull();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
-    expect(presenterMounts).toBe(0);
   });
 
   it("UT-CONSOLE-238-115: an empty live conversation still opens as a fresh pane under a qualified binding", async () => {
@@ -961,7 +952,8 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
   // no transcript is ever adopted (CodeRabbit major; AC-6 lineage check,
   // now structural).
   it("UT-CONSOLE-238-115b: a MIXED-case transcript never presents under this case's workspace — the pane opens fresh (AC-6 lineage check)", async () => {
-    const rrIds = ["rr-0", "rr-1"];
+    // #373 cutover: the leak class is structural (the region never adopts a
+    // transcript; opening always creates a fresh session).
     renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.getByRole("button", { name: /open investigation in panel/i })).toBeVisible();
@@ -1042,7 +1034,6 @@ describe("UT-CONSOLE-238-150: workspace conversation crash isolation (ErrB2, reg
     expect(screen.getByRole("button", { name: /open investigation in panel/i })).toBeVisible();
     expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
-    expect(presenterMounts).toBe(0);
   });
 });
 
@@ -1057,7 +1048,6 @@ describe("UT-CONSOLE-238-170: Investigations-list session entry (Rev 1 rule 1)",
   const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
 
   beforeEach(() => {
-    presenterMounts = 0;
     Element.prototype.scrollTo = vi.fn();
     Element.prototype.scrollIntoView = vi.fn();
   });
@@ -1096,7 +1086,6 @@ describe("UT-CONSOLE-238-170: Investigations-list session entry (Rev 1 rule 1)",
     expect(composer.closest(".kn-chat-panel-seat")).toBeNull();
     // Exactly one presenter (rule 7).
     expect(screen.getAllByLabelText(/type your message/i)).toHaveLength(1);
-    expect(presenterMounts).toBe(0);
   });
 });
 
@@ -1109,7 +1098,6 @@ describe("UT-CONSOLE-238-170: Investigations-list session entry (Rev 1 rule 1)",
 // ---------------------------------------------------------------------------
 describe("UT-CONSOLE-238-180: the panel's session-close control (rule 5)", () => {
   beforeEach(() => {
-    presenterMounts = 0;
     Element.prototype.scrollTo = vi.fn();
     Element.prototype.scrollIntoView = vi.fn();
   });
@@ -1117,8 +1105,15 @@ describe("UT-CONSOLE-238-180: the panel's session-close control (rule 5)", () =>
   const wsRoute = (rrId: string): ConsoleRoute => ({ screenId: "investigations.workspace", params: { rrId }, query: {} });
 
   it("UT-CONSOLE-238-181: a presented session offers the word-labelled close; it closes the SESSION (not just the window)", async () => {
-    let hostApi: ReturnType<typeof useInvestigationChatHost> = null;
-    const Capture = () => { hostApi = useInvestigationChatHost(); return null; };
+    const hostApiRef: { current: ReturnType<typeof useInvestigationChatHost> } = { current: null };
+    // Capture AFTER commit (never during render — the hooks purity rule):
+    // the probe hands the host seam to the test through a ref.
+    const Capture = () => {
+      const host = useInvestigationChatHost();
+      useEffect(() => { hostApiRef.current = host; });
+      return null;
+    };
+    const hostApi = () => hostApiRef.current;
     render(
       <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
@@ -1129,7 +1124,7 @@ describe("UT-CONSOLE-238-180: the panel's session-close control (rule 5)", () =>
     );
     // Open a session from the panel affordance; it presents at the seat.
     fireEvent.click(await screen.findByRole("button", { name: /open investigation in panel/i }));
-    await waitFor(() => expect(hostApi?.sessions.length).toBe(1));
+    await waitFor(() => expect(hostApi()?.sessions.length).toBe(1));
     await waitFor(() => {
       const seat = document.querySelector(".kn-chat-panel-seat");
       expect(seat?.querySelector('textarea[aria-label="Type your message"]')).not.toBeNull();
@@ -1139,7 +1134,7 @@ describe("UT-CONSOLE-238-180: the panel's session-close control (rule 5)", () =>
     // ...and routes through the host's real close: the session, its registry
     // entry and its drawer go; the popover's "Return to case" is untouched.
     fireEvent.click(close);
-    await waitFor(() => expect(hostApi?.sessions.length).toBe(0));
+    await waitFor(() => expect(hostApi()?.sessions.length).toBe(0));
     await waitFor(() => expect(screen.queryByRole("textbox", { name: /type your message/i })).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: /close investigation/i })).not.toBeInTheDocument();
   });
