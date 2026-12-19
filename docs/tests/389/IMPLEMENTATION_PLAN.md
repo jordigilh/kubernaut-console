@@ -81,9 +81,13 @@
   (chat-surface.tsx:147-161) — exactly `ChatHistoryScope`, so the workspace
   can derive the CURRENT session's drawer segment without new plumbing. The
   standalone host supplies it (`qualifiedWorkspaceConversationHost`,
-  workspace-conversation.ts). The workspace read carries `workspace.phase`
-  (server-recorded); `isTerminalPhase` (chat-surface-state.ts:48) covers
-  `complete`/`failed`/`timed_out`.
+  `packages/standalone/src/console/workspace-conversation.ts`). The workspace
+  read carries `workspace.phase` (server-recorded, server vocabulary — see
+  §3.4a; possibly absent); `isTerminalPhase`
+  (`packages/ui-core/src/lib/chat-surface-state.ts:48`) covers the
+  chat-session vocabulary (`complete`/`completed`/`failed`/`timed_out`/
+  `cancelled`/`canceled`) and is NOT the server vocabulary's test — §3.4a
+  adds the server-side predicate.
 - **List seam:** rows already gate navigation through `validCaseReference`
   (`CaseOpenButton` :579); a per-case chat action follows the same gate.
 - **Route bridge** (`chat-surface-route-bridge.tsx`): the only upward seam
@@ -106,25 +110,35 @@
 
 ## 3. Design decisions
 
+> Round-1 adversarial review (2026-12-19): findings 1-12 addressed inline
+> below; receipts in the §9 execution record.
+
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
 In the committed-open effect, when a workspace open attaches at `routeId`
 (`record.rawAtOpen !== null && rawMountedRouteRef.current === record.rawAtOpen`),
-also delete `routeSelection[routeId]` when present. Rationale: the later
-workspace open is the operator's LATEST intent for that route — the same
-last-wins discipline `openPanel` already applies in the opposite direction
-(openPanel supersedes the route's pending attach; a committed workspace open
-supersedes the route's explicit selection). Both keys are the route's rrId at
-a workspace route, so the clearing is a symmetric twin of openPanel's
-pendingRouteAttach clear (:1022-1029). Resolution order after the fix:
-pendingRouteAttach (while unresolved) → by-rrId NEWEST — the explicit entry is
-gone precisely because a newer session now exists for that route.
+also delete `routeSelection[routeId]` when present — with a TIMESTAMP guard
+(round-1 finding 8): `routeSelection` entries become `{paneId, recordedAt}`,
+stamped by `openPanel`; the committed-open clear applies only when the
+selection's stamp is OLDER than the open record's `recordedAt`. An
+`openPanel` clicked while an earlier workspace open is still uncommitted is
+the operator's LATEST intent and must not be clobbered by the older open's
+late commit. Rationale: the later workspace open is the operator's latest
+intent for that route — the same last-wins discipline `openPanel` already
+applies in the opposite direction (openPanel supersedes the route's pending
+attach; a committed workspace open supersedes the route's earlier explicit
+selection). Both keys are the route's rrId at a workspace route, so the
+clearing is a symmetric twin of openPanel's pendingRouteAttach clear
+(:1022-1029). Resolution order after the fix: pendingRouteAttach (while
+unresolved) → by-rrId NEWEST — the explicit entry is gone precisely because
+a newer session now exists for that route.
 
 Not cleared when the open's route changed before commit (attaches nothing;
-the explicit selection stands — the operator never opened a newer session at
-that route). Not cleared for list opens (rawAtOpen null; no route involved).
-Cell IT-CONSOLE-POPOVER-056 keeps passing (its scenario has no later
-workspace open for the route).
+the explicit selection stands). Not cleared for list opens (rawAtOpen null;
+§3.3 residual). Cell IT-CONSOLE-POPOVER-056 keeps passing (its scenario has
+no later workspace open for the route; the `{paneId, recordedAt}` shape
+change is internal).
+
 
 ### 3.2 PR B — rr_id lookup of saved conversations (enumeration, not re-keying)
 
@@ -145,14 +159,49 @@ the issue's "re-keying OR indexing" and keeps every existing fence/sweep
 invariant byte-identical. The global most-recent startup restore
 (rule: one drawer seeds an owner) is UNCHANGED.
 
-The workspace history view constructs
-`createChatHistoryStore({ keys: { ...scopeKeys, snapshot: discovered.key } })`
-(without a bound conversationId) and calls `load()` — reusing the store's
-validation/projection/fence machinery instead of a parallel reader. Honest
-bound: history restores only from the CURRENT verified session's drawers
-(sign-out sweeps them; cross-session/backend-sourced history is strand 2).
+The workspace history view reads the discovered drawer through the
+NON-DESTRUCTIVE reader of §3.4(c) (never `load()`), constructing the
+`ChatHistoryKeys` shape `{ ...scopeKeys, snapshot: discovered.key }` from
+the qualified binding's scope. Honest bound: history restores only from the
+CURRENT verified session's drawers (sign-out sweeps them; cross-session/
+backend-sourced history is strand 2).
 
 ### 3.3 PR B — per-case "chat" action on the investigations list
+
+Each row gains a "Chat" action (same `validCaseReference` gate as
+`CaseOpenButton`). The click handler navigates to `workspaceRoute(caseId)`
+AND — only when the row's server-recorded phase is NOT terminal (3.4a) and
+the binding qualifies (`bindingQualifiesRoute(conversation?.resolveBinding
+(caseId), caseId)`, evaluated at the list — fail closed: unqualified navigates
+without an open) — records a pending-open intent on the route bridge.
+The intent is a SINGLE slot (`{rrId}`; a later request replaces it) with two
+clearers: consumption, and the sign-out fence (the bridge hook subscribes
+`signout-started` and drops it — the provider remount alone cannot, because
+the bridge state lives in KubernautChat ABOVE the keyed provider).
+
+**Consumption is PROVIDER-side (round-1 finding 2):** a consumer-side mount
+effect in the workspace area runs BEFORE the provider's
+`rawMountedRouteRef` sync effect (`InvestigationChatHost.tsx:265`) in the
+same commit — descendant effects precede ancestor effects — so `openSession`
+would capture the OLD route (the list ⇒ `null` ⇒ list-open/window semantics).
+Instead the bridge hook's pending state is passed INTO
+`InvestigationChatHostProvider` as a prop, and a provider-side effect
+(declared after the :265 ref-sync effect, so the ref is fresh in the same
+commit) consumes the intent when `rawMountedRouteRef.current === rrId` and
+calls `openSession(`Investigate case ${rrId}`)` — the existing
+committed-open machinery then attaches at the panel seat. The terminal and
+binding gates already ran at the click (the list row's phase and the
+binding are known there); the provider does not re-derive them.
+
+**Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
+NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
+auto-open proceeds and the backend answers honestly. Pinned.
+
+**Accepted residual:** a LIST-opened session that later resolves the same
+rrId does not clear a prior explicit selection for that route (no
+committed-open attach at the route; the PR#376 receipt covers workspace
+opens only). Consistent with cell 056's carve-out; documented, not fixed.
+
 
 Each row gains a "Chat" action (same `validCaseReference` gate as
 `CaseOpenButton`): navigate to `workspaceRoute(caseId)` and record a
@@ -169,45 +218,87 @@ direct (non-intent) arrivals.
 
 ### 3.4 PR B — read-only terminal chat history view
 
-In `WorkspaceConversationArea`, when `canOpenPanel` AND the server-recorded
-case phase is terminal (`isTerminalPhase(workspace.phase)`) AND no live
-session presents for this route: render `TerminalChatHistoryView` — an async
-lookup (3.2) through the qualified binding's scope that presents the saved
-transcript read-only (messages as a static record) plus a DISABLED composer
-(`<textarea disabled aria-label="Type your message">`) and an honest
-"remediation closed — history is read-only" notice; when no drawer matches,
-the honest "no recorded history in this browser session" note. Never a
-session: no owner mounts, no MCP session, no sends — follow-ups remain
-AF-managed behind kubernaut#2884.
+**(a) Server-phase vocabulary (round-1 BLOCKER):** `isTerminalPhase`
+(chat-surface-state.ts:48) matches the lowercase chat-session vocabulary
+(`complete`/`completed`/`failed`/`timed_out`/`cancelled`/`canceled`); the
+investigations read passes the SERVER enum through raw
+(`investigations-read.ts:58` PHASES: `Pending…Completed, Failed, TimedOut,
+Skipped, Cancelled` — `"TimedOut"` lowercased is `timedout`, not
+`timed_out`; `Skipped` matches nothing). A new
+`isTerminalRemediationPhase(phase)` helper (investigations-read.ts, next to
+the vocabulary it interprets) maps the SERVER vocabulary explicitly:
+`Completed`, `Failed`, `TimedOut`, `Skipped`, `Cancelled` ⇒ terminal;
+everything else including absent ⇒ non-terminal. Cells pin `TimedOut`,
+`Skipped`, `Cancelled`, and absent.
 
-Rule reconciliation (per the parent's binding reading): a LIVE/just-completed
-session at a terminal route keeps the panel seat + enabled composer (ADR-014
-Rev 1 rule 11, unchanged — `presentedSession` at this route wins); the
-read-only view is only the no-open-session historical shape. Rule 7 (panel
-XOR popover, one presenter): the history view is not a session presenter and
-mounts only when NO session presents at this route; its transcript is a
-static document region (`role="region"`, `aria-label`), NOT a second
-`role="log"` — the single-log contract stays with the live presenter.
+**(b) Live-at-route signal (round-1 finding 6):** the gate is
+`seatPresented?.rrId === caseId` where `seatPresented` is the session found
+by `host.presentedPaneId` in `host.sessions` (snippets carry `rrId`). When
+true — a LIVE/just-completed session for this case presents — the existing
+panel-seat branch (rule 11, composer enabled) wins. When false, the seat
+presents nothing for this case and the terminal branch renders the history
+view; a popover presenting ANOTHER case's session may float over it (rule 7
+unchanged — the history view is not a presenter; the popover is
+dismissible). Cell pins the popover-over-terminal-workspace shape.
 
-Cross-case protection (AC-6 / ASVS V4): the lookup matches the EXACT route
-rrId only; a mixed-lineage drawer qualifies through its messages but the
-view renders only that case's saved transcript under the case's own chrome,
-keyed by the same `bindingQualifiesRoute` gate that governs the panel seat.
+**(c) Non-destructive read (round-1 finding 4):** the history view does NOT
+call `load()` — it deletes the stored snapshot on reject paths
+(chat-history-store.ts:1703/1710/1721/1738/1752). A new non-destructive
+export shares the validation/projection core with `load()`
+(`isLoadableStoredSnapshotShape` + `projectRestoredMessage` + fence checks
++ provisional-fence defer + TTL/skew window, refactored so `load()` keeps
+its delete-on-reject semantics and the reader returns null WITHOUT
+touching storage). A read-only view must never erase a drawer a live
+sibling still needs.
+
+**(d) Presentation honesty (round-1 finding 3):** drawers are
+conversation-keyed; the ranked drawer is "the most recent saved conversation
+that referenced this case" — its FULL transcript renders, labeled exactly so
+(mixed-lineage included). Filtering to per-message rrIds would orphan the
+operator's prompts (they carry no rrId) and fake a coherence the saved
+conversation does not have. The view is scope-partitioned operator-private
+browser data (same principal+session), so cross-case leakage beyond the
+operator's own recorded conversation does not arise; the label is pinned by
+a mixed-lineage cell.
+
+**(e) Composition:** in `WorkspaceConversationArea`, when `canOpenPanel` AND
+`isTerminalRemediationPhase(workspace.phase)` AND NOT live-at-route (b):
+render `TerminalChatHistoryView` — an async lookup (3.2) through the
+qualified binding's scope presenting the saved transcript as a static
+document region (`role="region"`, `aria-label` — NOT a second `role="log"`;
+rule 7's single-log contract stays with the live presenter), a DISABLED
+composer (`<textarea disabled aria-label="Type your message">` — the focus
+machinery already skips disabled composers, InvestigationChatHost.tsx:312),
+and an honest "remediation closed — history is read-only" notice; when no
+drawer matches, the honest "no recorded history in this browser session"
+note. Never a session: no owner mounts, no MCP session, no sends —
+follow-ups remain AF-managed behind kubernaut#2884. A disabled history
+composer never coexists with a live presenter (mutual-exclusivity cell;
+existing `textarea[aria-label]` count assertions rely on it).
 
 ### 3.5 PR C — runbook requalification
 
 Rewrite `docs/tests/310/DEPLOYED_RUNBOOK.md` §6's committed focused-check
 template to the Rev 1 surface: journeys become (1) list → per-case Chat /
-New investigation → panel composer at the workspace (mock-llM latency wait on
+New investigation → panel composer at the workspace (mock-LLM latency wait on
 the seat's presenter), (2) SPA workspace→workspace case isolation (popover
 carry, no cross-case presenter), (3) G5 no-replay — zero `/a2a/invoke` across
 SPA navigations, (4) reload pre-check — restore re-presents per rule 3,
 (5) one `pagehide` → one keepalive POST per armed RR (no unintended
 cancels), (6) terminal case → read-only history view (PR B dependent;
 marked as such). Selectors: `.kn-chat-panel-seat`, `.kn-inv-open-panel`,
-`.kn-inv-new-investigation`, popover `.kn-chat-popover` family. The
-keep-environment caveat (§0/§7) is preserved verbatim — the runbook is a
-committed template; no environment is stood up by this PR.
+`.kn-inv-new-investigation`, popover `.kn-chat-popover` family.
+
+**Environment honesty (round-1 finding 5):** the kept environment's console
+is pinned at `CONSOLE_SHA=ccde7eac…` (pre-cutover, `/chat` +
+`data-conversation-live`), §7 forbids using it as a test bed for later
+work, and §0 keeps it a snapshot. The rewritten §6 therefore states
+explicitly: it targets a console image built at `CONSOLE_SHA ≥ a386985`
+(the runbook's own §4 head-build step, re-run at the new SHA on the NEXT
+deployment); it is NOT executable against the kept snapshot; the
+pre-cutover §6 remains the executable record of the kept environment
+(preserved in git history, referenced by a note). No environment is stood
+up by this PR.
 
 ## 4. Boundary
 
@@ -223,23 +314,38 @@ committed template; no environment is stood up by this PR.
 
 ## 5. Test plan (business-level cells; control objectives pinned)
 
-- **UT-CONSOLE-HISTORY-xxx** (`chat-history-store.test.ts`):
-  discoverDrawerByRrId ranks newest per exact rrId; no-match → null; fenced /
-  session-fenced / provisional-fenced fail closed; malformed/oversized
-  skipped; TTL window enforced; mixed-lineage drawer matched through
-  `rca.rrId`; enumeration denial fails closed. (AU-2/AU-3 attribution
+Cell IDs follow each file's existing convention; the plan's IDs are
+descriptive placeholders.
+
+- **`chat-history-store.test.ts`**: discoverDrawerByRrId ranks newest per
+  exact rrId; no-match → null; fenced / session-fenced / provisional-fenced
+  fail closed; malformed/oversized skipped; TTL window enforced;
+  mixed-lineage drawer matched through `rca.rrId`; enumeration denial fails
+  closed. The non-destructive reader: identical validation/projection
+  outcomes to `load()` on valid drawers; reject paths leave the stored
+  bytes INTACT (the destructive-delta cell). (AU-2/AU-3 attribution
   integrity, CC6.1, ASVS V4.)
-- **IT-CONSOLE-POPOVER-058** (`InvestigationChatHost.test.tsx`): open panel
+- **`InvestigationChatHost.test.tsx` — IT-CONSOLE-POPOVER-058**: open panel
   for A → open session B at the same route → resolve B's rrId to the same
-  rrId → B presents, not A. Fails on pre-fix code. (AU-2/AU-3.)
-- **IT-CONSOLE-INV-xxx** (`investigations-page.test.tsx`): list Chat action
-  navigates + auto-opens once (non-terminal, qualified); terminal + saved
-  drawer → read-only transcript + disabled composer; terminal + no drawer →
-  honest note; terminal + live presenting session → panel seat + ENABLED
-  composer (rule 11 pinned); cross-case drawer never presents; unqualified
-  binding → honest note (AC-6, ASVS V4, CC6.1, AU-2/AU-3).
-- **UT-CONSOLE-BRIDGE-xxx**: pending-open intent consumed exactly once;
-  dropped for terminal; cleared on sign-out fence.
+  rrId → B presents, not A. Fails on pre-fix code. (AU-2/AU-3.) Plus: the
+  openPanel-mid-open interleaving guard cell (a selection stamped AFTER the
+  open record survives the open's commit).
+- **`investigations-read.test.ts` / `investigations-page.test.tsx`**:
+  `isTerminalRemediationPhase` vocabulary cells (`Completed`, `Failed`,
+  `TimedOut`, `Skipped`, `Cancelled`, absent, chat-vocabulary strings never
+  leaking in); list Chat action navigates + requests the open only for
+  non-terminal qualified rows; terminal + saved drawer → read-only
+  transcript + disabled composer + the "conversation that referenced this
+  case" label (mixed-lineage cell); terminal + no drawer → honest note;
+  terminal + live presenting session → panel seat + ENABLED composer
+  (rule 11 pinned); popover presenting ANOTHER case over a terminal
+  workspace → history view still renders, one `role="log"` max;
+  disabled history composer never coexists with a live presenter;
+  unqualified binding → honest note. (AC-6, ASVS V4, CC6.1, AU-2/AU-3,
+  WCAG 4.1.2/1.3.1 for the a11y-shaped cells.)
+- **Route-bridge cells**: pending-open intent consumed exactly once,
+  provider-side after the route commits (rawAtOpen === rrId); dropped for
+  terminal rows; cleared on sign-out; a later request replaces it.
 
 ## 6. Run sequence
 
@@ -265,9 +371,12 @@ committed template; no environment is stood up by this PR.
 
 ## 8. Confidence score
 
-**0.88** — held below 0.90 by: (a) the auto-open sequencing's interaction
-with the committed-open effect and StrictMode under test (sized, not yet
-executed); (b) the rule-7/rule-11 reconciliation's edge shapes (a terminal
-route whose live session closes WHILE the history view renders); (c) the
-runbook rewrite's reliance on selector stability across the PR B diff. The
-pre-implementation review loop addresses exactly these before any code.
+**0.91** after the round-1 adversarial loop (was 0.88): the loop's BLOCKER
+(server-phase vocabulary mismatch), the consumption-ordering MAJOR, and the
+destructive-read MAJOR are now designed out with named mechanisms
+(`isTerminalRemediationPhase`, provider-side consumption, non-destructive
+reader), and the remaining risks are sized execution risks: the
+`load()`-refactor's regression surface in `chat-history-store.ts` (the
+existing 93.72% statement coverage is the backstop) and the bridge plumbing
+through KubernautChat's keyed provider remount. Each has a pinned cell
+before integration.
