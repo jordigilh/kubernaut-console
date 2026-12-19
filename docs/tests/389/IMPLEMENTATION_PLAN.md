@@ -437,9 +437,13 @@ violation), and a mid-lookup attach would not flip the gate. When either
 disjunct holds — a LIVE/just-completed session for this case presents —
 the existing panel-seat branch (rule 11, composer enabled) wins. When
 neither holds, the seat presents nothing for this case and the terminal
-branch renders the history view; a popover presenting ANOTHER case's
-session may float over it (rule 7 unchanged — the history view is not a
-presenter; the popover is dismissible). Cell pins the
+branch renders the history view. (Execution amendment, PR B post-impl
+review: the earlier "a popover presenting ANOTHER case's session may float
+over it" carve-out is STRUCTURALLY UNREACHABLE at a workspace route —
+route-conflict closes the window the moment a workspace route mounts with
+no registered session, so the single-log guarantee at the terminal
+workspace is unconditional; pinned by the popover-over-terminal cell's
+zero-log, zero-dialog assertions.) Cell pins the
 popover-over-terminal-workspace shape AND the
 terminal-read-settles-while-same-case-session-attached-but-unresolved
 shape (panel seat + enabled composer, never the history view).

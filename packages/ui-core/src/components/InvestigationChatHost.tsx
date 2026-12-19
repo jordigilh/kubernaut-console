@@ -1052,10 +1052,10 @@ export function InvestigationChatHostProvider({
       }, Math.max(0, (intent.armedAt ?? Date.now()) + 15_000 - Date.now()));
       return () => window.clearTimeout(timer);
     }
-    // PROCEED (ref-claim BEFORE the side effect: StrictMode re-runs setup
-    // before the state update flushes; the idempotent transition alone
-    // cannot dedupe the effect body).
-    if (consumedIntentTokenRef.current === intent.token) return;
+    // PROCEED — the entry ref-claim already returned on a consumed token;
+    // consumed here BEFORE the side effect (StrictMode re-runs setup before
+    // the state update flushes; the idempotent transition alone cannot
+    // dedupe the effect body).
     consumedIntentTokenRef.current = intent.token;
     consume();
     void openSession(`Investigate case ${intent.rrId}`);
@@ -1090,7 +1090,11 @@ export function InvestigationChatHostProvider({
   // §3.4b). A session attached at the route presents at the seat precisely
   // while its rrId is unresolved; without this field a terminal workspace
   // would replace a LIVE session's seat with the read-only history view
-  // during the lag window (rule 11 violation).
+  // during the lag window (rule 11 violation). Deliberately CONSERVATIVE
+  // vs the plan's `presentedPaneId === pendingRouteAttach[route]` wording:
+  // keyed on the attach entry being live-and-unresolved for the MOUNTED
+  // route (suppression of the terminal branch in more shapes, never
+  // fewer — a dead-pane entry cannot hold the panel branch open).
   const unresolvedSeatAttachRoute = useMemo(() => {
     if (mountedRouteSessionId === null) return null;
     const attached = pendingRouteAttach[mountedRouteSessionId];

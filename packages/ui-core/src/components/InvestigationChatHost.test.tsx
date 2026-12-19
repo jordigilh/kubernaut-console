@@ -2084,6 +2084,34 @@ it("IT-CONSOLE-POPOVER-064 [AC-12]: an armed intent whose route is NOT mounted H
   expect(probeRef.api?.sessions.length).toBe(0);
 });
 
+it("IT-CONSOLE-POPOVER-066 [AC-12]: a DEFERRED intent whose unresolved session closes mid-defer re-evaluates the table — never silently consumed", async () => {
+  // Phase 1: a case-less session opened route-less (unresolved, unattached).
+  const { rerender } = renderHost({ mountedRouteSessionId: null });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("just asking a question");
+  const unresolved = sessionIdOf(0);
+  // Phase 2: arm an intent at another case's route — DEFER (unresolved
+  // handle exists; armedAt NOW so the 15s patience has NOT elapsed).
+  const consumed: number[] = [];
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-middefer",
+    pendingWorkspaceOpen: { rrId: "rr-middefer", token: 9, status: "armed", armedAt: Date.now() },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  // Still deferred: nothing consumed, nothing opened.
+  expect(consumed).toEqual([]);
+  expect(probeRef.api?.sessions.length).toBe(1);
+  // Phase 3: the unresolved session CLOSES mid-defer — the unresolved-set
+  // dep flips, the table re-evaluates, and with no DROP condition and no
+  // unresolved handle left, PROCEED opens exactly one session at the seat.
+  act(() => probeRef.api!.closeSession(unresolved));
+  await waitFor(() => expect(consumed).toEqual([9]));
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(0));
+});
+
 it("IT-CONSOLE-POPOVER-065 [AU-2/AU-3]: StrictMode double-invocation opens exactly once (the token ref-claim)", async () => {
   const consumed: number[] = [];
   render(

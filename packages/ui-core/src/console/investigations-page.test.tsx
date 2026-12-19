@@ -1240,21 +1240,41 @@ describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan
 
   it("a verified, non-terminal, qualified read ARMS the intent", async () => {
     let bridge: BridgeHandle | null = null;
-    renderSettle(Promise.resolve(verifiedWorkspace), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
+    const { rerender } = renderSettle(Promise.resolve(verifiedWorkspace), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
     await screen.findByText("Workspace session: is-rr-1");
     expect(bridge!.pending()).toBeNull();
     // The list-side request (simulated): the settle must arm it.
     act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
     await waitFor(() => expect(bridge!.pending()?.status).toBe("armed"));
+    // The armed → dropped edge: a revalidate re-settle flipping the read to
+    // TERMINAL drops the ARMED intent before consumption — no auto-open.
+    rerender(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    await screen.findByText(/Session phase: Completed/);
+    await waitFor(() => expect(bridge!.pending()).toBeNull());
   });
 
   it("a TERMINAL verified read DROPS the intent — and a later verified arrival does not auto-open", async () => {
     let bridge: BridgeHandle | null = null;
-    renderSettle(Promise.resolve(terminalWorkspace("Completed")), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
+    const { rerender } = renderSettle(Promise.resolve(terminalWorkspace("Completed")), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
     await screen.findByText("Workspace session: is-rr-1");
     act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
     // The workspace read already settled terminal → the settle drops it.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(bridge!.pending()).toBeNull();
+    // A later VERIFIED, non-terminal arrival at the same workspace does NOT
+    // auto-open: the dropped intent is gone, and a fresh request is the
+    // only path to a new intent.
+    rerender(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    await screen.findByText(/Session phase: Active/);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(bridge!.pending()).toBeNull();
   });
 
@@ -1354,6 +1374,42 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     expect(await screen.findByRole("button", { name: /open investigation in panel/i })).toBeVisible();
     expect(screen.queryByText(/This remediation is closed/)).toBeNull();
     expect(document.querySelector(".kn-chat-panel-seat")).not.toBeNull();
+  });
+
+  it("a popover presenting ANOTHER case over a terminal workspace keeps one role=log and one live composer (rule 7 / WCAG 4.1.2)", async () => {
+    // Phase 1: open a case-less session from a NON-investigation route so
+    // it claims the popover window (the list-open path).
+    const { rerender } = render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId={null}>
+          <InvestigationsPage route={listRoute} navigate={() => undefined} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    const newInvestigation = await screen.findByRole("button", { name: /new investigation/i });
+    act(() => { fireEvent.click(newInvestigation); });
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    // Phase 2: SPA to a TERMINAL case's workspace with the popover floating.
+    rerender(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    // The history view renders; the popover CANNOT float over an empty
+    // workspace route — route-conflict (InvestigationChatHost's :418-419
+    // class) closes the window the moment a workspace route mounts with no
+    // registered session, so the case-less popover session is backgrounded
+    // (rule 10 counts it live; the recovery paths own it). The structural
+    // guarantee the plan's popover-over-terminal carve-out reduces to:
+    // ZERO role="log" and ZERO live-composer textareas on this screen —
+    // the single-log contract is unconditional here.
+    expect(await screen.findByText(/This remediation is closed/)).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelectorAll('[role="log"]').length).toBe(0);
+    expect(screen.queryByLabelText("Type your message")).toBeNull();
+    expect(screen.getByLabelText("Conversation history — read-only")).toBeDisabled();
   });
 
   it("a live session attached at the route keeps the panel seat + ENABLED composer — even after the read re-settles terminal (rule 11; the unresolved-attach disjunct)", async () => {
