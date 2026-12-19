@@ -124,7 +124,12 @@
 > sites, §8 score vintage). Round-5 review: 2 MAJOR + 1 NIT addressed
 > (list-open unresolved deferral via the popover window signal, the
 > `unresolvedSeatAttachRoute` disjunct on the live-at-route gate, §5
-> consumption-condition reword); receipts in the §9 execution record.
+> consumption-condition reword). Round-6 review: 1 BLOCKER + 1 MAJOR + 1
+> NIT addressed (the presentation-based deferral was provably vacuous —
+> replaced by the resolution-based DROP/DEFER/PROCEED table with a 15s
+> patience bound; the discriminated `{drawer|no-match|unavailable}` result
+> contract for both new store functions; route-bridge cell wording);
+> receipts in the §9 execution record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -168,7 +173,12 @@ New `discoverDrawerByRrId(storage, scopeKeys, rrId, now)` in
 provisional-fence skip, per-key tombstone fail-closed, shared shape
 validation, TTL/skew windows), and rank the greatest-`savedAt` drawer whose
 messages reference the requested rrId (`m.rrId` or `m.rca?.rrId`). Returns
-`DiscoveredDrawer | null`.
+a DISCRIMINATED result (round-6 finding 2 — a bare `| null` cannot express
+the view's three-way honesty): `{ outcome: "drawer", drawer: DiscoveredDrawer }`
+| `{ outcome: "no-match" }` | `{ outcome: "unavailable" }` — enumeration/
+read DENIAL maps to `"unavailable"` (fail closed, distinct from absence);
+shape/fence/TTL rejections SKIP a candidate (→ `"no-match"` when no
+candidate survives).
 
 Decision: LOOKUP BY ENUMERATION, no storage-format change. The drawers are
 already rr_id-bearing through their message projections; an rr_id index key
@@ -236,29 +246,42 @@ the existing-session guard cannot catch it — no descriptor is admitted
 yet). Cell asserts exactly one `openSession` under StrictMode
 double-invocation. **Dependency contracts (round-3 finding 4):** the
 consumption effect's deps are `[intent, mountedRouteSessionId,
-deferSignal]` (arming is a prop change after the route commit; deferral
-re-runs on the popover's unresolved-resolution flip — the provider is keyed
-by `principal\0authSession`, NOT by route, so navigation does not remount
-it); the workspace settle effect's deps are `[read-state, intent]`.
-**Unresolved-window guard (round-4 finding 1; round-5 finding 1):** the
-existing-session guard must cover ALL unresolved windows — a session opened
-moments earlier for the same case presents while its handle's rrId is
-still unresolved, and the attach entry only exists for WORKSPACE opens
-(`pendingRouteAttach` is written only by the attach branch,
-`record.rawAtOpen !== null`). Consumption therefore DEFERS (leaves the
-intent armed, consumes nothing) while ANY of: a handle has resolved
-`rrId === intent.rrId` (⇒ DROP — the by-rrId resolution presents the
-existing session), the route has an unresolved attach
-(`pendingRouteAttach[rrId]` defined ⇒ DROP), or the popover window
-presents a session whose handle rrId is UNRESOLVED (the LIST-open lag
-window — DEFER until resolution: same rrId ⇒ DROP, a different rrId or
-case-less ⇒ proceed). Deferral re-runs the effect through its dependency
-array — the consumption effect's deps are `[intent, mountedRouteSessionId,
-deferSignal]` where `deferSignal` is a compact derived boolean
-(popover-presents-unresolved; flips on the owner's rrId report). Cells:
+unresolvedHandles]` (arming is a prop change after the route commit;
+deferral re-runs on the unresolved-handle count flipping — the provider is
+keyed by `principal\0authSession`, NOT by route, so navigation does not
+remount it); the workspace settle effect's deps are `[read-state, intent]`.
+**Unresolved-window guard (round-4/5/6 findings):** the existing-session
+guard must cover ALL unresolved windows — a session opened moments earlier
+for the same case may still have `handles[paneId].rrId === undefined`, and
+the attach entry only exists for WORKSPACE opens (`pendingRouteAttach` is
+written only by the attach branch, `record.rawAtOpen !== null`; a
+route-conflict at `InvestigationChatHost.tsx:418-419` closes the popover
+over a workspace route, so a PRESENTATION-based deferral signal is
+provably vacuous at consumption time — round-6 BLOCKER). Consumption is
+therefore RESOLUTION-based with a DROP/DEFER/PROCEED table:
+
+- **DROP** (present the existing session, consume the intent): a handle has
+  resolved `rrId === intent.rrId`, OR the route has an attach entry
+  (`pendingRouteAttach[rrId]` defined — its session presents at the seat,
+  resolved or not).
+- **DEFER** (leave the intent armed, consume nothing): ANY live
+  descriptor's handle still has `rrId === undefined` — a bounded window
+  ending at the first rrId report, covering attach-lag, dismissed,
+  backgrounded, and cross-route shapes uniformly. The deferral is
+  TIME-BOUNDED: consumption proceeds when the deferral window empties OR
+  `now - intent.armedAt > 15s` (a genuinely case-less Q&A session never
+  reports an rrId and must not block Chat on unrelated cases forever;
+  on the timeout the resolved-rrId DROP rule has already had its chance).
+- **PROCEED** (`openSession(`Investigate case ${rrId}`)`): route matches,
+  no DROP condition, no unresolved handle (or the patience bound elapsed).
+
+Deferral re-runs the effect through its dependency array — the consumption
+effect's deps are `[intent, mountedRouteSessionId, unresolvedHandles]`
+where `unresolvedHandles` is a compact derived count of live descriptors
+with unresolved handles (flips when the owner's rrId reports land). Cells:
 Chat on a case whose session is open-but-rrId-unresolved — via workspace
 attach OR a list/window open — presents the EXISTING session, never a
-double-open.
+double-open; the case-less-session patience bound proceeds after 15s.
 
 **Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
 NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
@@ -319,8 +342,12 @@ call `load()` — it deletes the stored snapshot on reject paths
 export shares the validation/projection core with `load()`
 (`isLoadableStoredSnapshotShape` + `projectRestoredMessage` + fence checks
 + provisional-fence defer + TTL/skew window, refactored so `load()` keeps
-its delete-on-reject semantics and the reader returns null WITHOUT
-touching storage). A read-only view must never erase a drawer a live
+its delete-on-reject semantics and the reader returns its result WITHOUT
+touching storage). The reader returns the SAME discriminated shape as
+`discoverDrawerByRrId` (round-6 finding 2): `{ outcome: "restored",
+restored } | { outcome: "no-match" } | { outcome: "unavailable" }` —
+denied reads map to `"unavailable"`, reject paths map to `"no-match"`
+without deletion. A read-only view must never erase a drawer a live
 sibling still needs.
 
 **(d) Presentation honesty (round-1 finding 3):** drawers are
@@ -401,10 +428,11 @@ Cell IDs follow each file's existing convention; the plan's IDs are
 descriptive placeholders.
 
 - **`chat-history-store.test.ts`**: discoverDrawerByRrId ranks newest per
-  exact rrId; no-match → null; fenced / session-fenced / provisional-fenced
+  exact rrId; no-match and DENIED-unavailable are DISTINCT outcomes (the
+  discriminated contract); fenced / session-fenced / provisional-fenced
   fail closed; malformed/oversized skipped; TTL window enforced;
-  mixed-lineage drawer matched through `rca.rrId`; enumeration denial fails
-  closed. The non-destructive reader: identical validation/projection
+  mixed-lineage drawer matched through `rca.rrId`; enumeration denial ⇒
+  "unavailable". The non-destructive reader: identical validation/projection
   outcomes to `load()` on valid drawers; reject paths leave the stored
   bytes INTACT (the destructive-delta cell). (AU-2/AU-3 attribution
   integrity, CC6.1, ASVS V4.)
@@ -438,12 +466,12 @@ descriptive placeholders.
   (StrictMode-safe: idempotent transitions + ref claim; one `openSession`
   under double-invocation); consumption provider-side after the route
   commits (rawMountedRouteRef.current === intent.rrId); Chat on a case
-  whose session is open-but-rrId-unresolved — via workspace attach OR a
-  list/window open — presents the EXISTING session, never a double-open
-  (deferred through the popover's unresolved window; dropped on
-  resolution); dropped for terminal/denied reads and
-  verified-but-unqualified bindings; cleared on sign-out; a later request
-  replaces it.
+  whose session is open-but-rrId-unresolved — via workspace attach (DROP
+  immediately) OR a list/window open (DEFER on the unresolved-handle
+  signal until resolution or the 15s patience bound) — presents the
+  EXISTING session, never a double-open; dropped for terminal/denied
+  reads and verified-but-unqualified bindings; cleared on sign-out; a
+  later request replaces it.
 
 ## 6. Run sequence
 
@@ -471,9 +499,10 @@ descriptive placeholders.
 
 ## 8. Confidence score
 
-**0.92**, carried through the round-3/4/5 loops (the round-4/5 guards
-close the double-open hazard across all three unresolved windows —
-workspace attach, handle resolution, and the list-open popover lag):
+**0.92**, carried through the round-3..6 loops (the round-6
+resolution-based DROP/DEFER/PROCEED table closes the double-open hazard
+across all unresolved windows with an explicit patience bound, and the
+discriminated lookup contract carries the three-way honesty end-to-end):
 every mechanism the two rounds
 challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
