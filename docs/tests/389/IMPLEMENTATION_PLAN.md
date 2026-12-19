@@ -160,6 +160,8 @@
 > route-match conjunct so the listed order can never schedule a timer the
 > HOLD row forbids; the reader's success tag `restored` is named as the
 > one deliberate difference from discoverDrawerByRrId's `drawer`).
+> Round-15 review: 1 MINOR + 1 NIT addressed (§9 loop count, §8 vintage —
+> bookkeeping only, no design change).
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -606,12 +608,13 @@ descriptive placeholders.
 
 ## 8. Confidence score
 
-**0.92**, carried through the round-3..12 loops (the round-10 amendments
+**0.92**, carried through the round-3..14 loops (the round-10 amendments
 make the settle table extensional — arm only on a verified, non-terminal,
 qualified read; everything else drops — and close the dead-pane vacuity in
 the attach-entry re-verify; the round-11/12 MINOR amendments — HOLD row,
 `armed → dropped` edge, one-shot DEFER bound — changed settle/timer
-semantics without moving the score): every mechanism the rounds
+semantics without moving the score; the round-13/14 bookkeeping and
+DEFER-conjunct/`restored`-tag amendments moved nothing): every mechanism the rounds
 challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
 reader, timestamped clear, race resolution, honest three-way lookup notes)
@@ -624,9 +627,9 @@ cells — both sized, both gated by the test plan before integration.
 
 ## 9. Execution record (appended during execution)
 
-The pre-implementation adversarial review loop ran rounds 1-13 (2026-12-19,
+The pre-implementation adversarial review loop ran rounds 1-14 (2026-12-19,
 subagent reviews grounded in engram against this worktree); every round's
 findings are receipted in the §3 header note with the commits that
-addressed them (32ed873 → 156ebf4 and this amendment). Execution + review
+addressed them (32ed873 → 297e3ae and this amendment). Execution + review
 records for the three PRs are appended here as they happen, following the
 docs/tests/373/IMPLEMENTATION_PLAN.md §9/§10 convention.
