@@ -152,6 +152,8 @@
 > HOLD row for route-mismatch + one-shot timer semantics; the settle table
 > re-evaluates UNCONSUMED intents — the `armed → dropped` edge; the §9
 > reference points at the execution-record section appended below).
+> Round-12 review: 1 MINOR addressed (the one-shot timer's HOLD landing
+> leaves the intent armed — the one-shot bound constrains DEFER only).
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -351,7 +353,10 @@ therefore RESOLUTION-based with a DROP/DEFER/PROCEED table:
   DEFER reading schedules a timer at an already-past deadline and
   busy-loops at macrotask rate). The patience-timer callback is ONE-SHOT:
   it evaluates the table once and may only DROP or PROCEED — it never
-  re-enters DEFER and never reschedules.
+  re-enters DEFER and never reschedules; if its evaluation lands on HOLD
+  (ref/state skew after a route change), it leaves the intent armed and
+  exits without consuming (the one-shot bound constrains DEFER only; the
+  `mountedRouteSessionId` dep flip remains the re-evaluation mechanism).
 - **PROCEED** (`openSession(`Investigate case ${rrId}`)`): route matches,
   no DROP condition, no unresolved handle (or the patience timer fired).
 
