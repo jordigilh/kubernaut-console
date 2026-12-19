@@ -137,8 +137,13 @@
 > 1 MINOR addressed (the settle effect relocated to the workspace branch
 > level so denied/unavailable/missing outcomes actually drop the intent —
 > `WorkspaceConversationArea` mounts only in the verified branch; the
-> patience-timer callback reads the ref mirrors, never a stale closure);
-> receipts in the §9 execution record.
+> patience-timer callback reads the ref mirrors, never a stale closure).
+> Round-9 review: 1 MAJOR + 1 MINOR addressed (the settle effect lives in
+> `InvestigationsPage` itself — no workspace-branch component observes
+> status-level forbidden/unavailable/missing reads; the attach-entry DROP
+> re-verifies the session is still unresolved, and the consumption effect
+> is declared after the `:450-479` cleanup); receipts in the §9 execution
+> record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -221,24 +226,29 @@ bridge state lives in KubernautChat ABOVE the keyed provider, so the
 provider remount alone cannot clear it).
 
 **Authoritative gating at the workspace (round-2 finding 3; round-3
-finding 3; round-7 finding 4; round-8 finding 1):** the settle effect
-lives at the WORKSPACE branch level of `InvestigationsPage` (rendered for
-every read outcome — `WorkspaceConversationArea` itself mounts only inside
-the VERIFIED branch (`investigations-page.tsx:704-711/:723`), so a
-denied/unavailable/missing read would strand the intent there — round-8
-MAJOR). With deps `[read-state, intent]`, it evaluates ONLY when the
-mounted route equals `intent.rrId` (a read settling at ANOTHER case's
-workspace never touches the intent) and settles the intent once the
-workspace read settles: terminal phase (`isTerminalRemediationPhase`,
-3.4a), a denied/unavailable/missing read, OR a verified-but-UNQUALIFIED
-binding ⇒ `drop` (fail closed — terminality unknown or unqualified means
-no auto-open; the honest note is already visible; a lingering intent must
+finding 3; round-7 finding 4; round-8 finding 1; round-9 finding 1):**
+the settle effect lives in `InvestigationsPage` ITSELF, guarded by
+`route.params.rrId === intent.rrId` — NO component in the workspace branch
+is rendered for every read outcome (`WorkspaceView` mounts only for
+status `ready|partial|stale` at investigations-page.tsx:460-467;
+`WorkspaceConversationArea` only inside the verified *outcome* branch).
+The effect must observe STATUS-level `forbidden`/`unavailable`/`missing`
+reads (investigations-read.ts:623-644 — the reads that never mount
+`WorkspaceView`), not just outcome-level withheld values. With deps
+`[read-state, intent]`, it evaluates ONLY when the mounted route equals
+`intent.rrId` (a read settling at ANOTHER case's workspace never touches
+the intent) and settles the intent once the workspace read settles:
+terminal phase (`isTerminalRemediationPhase`, 3.4a), a
+denied/unavailable/missing read, OR a verified-but-UNQUALIFIED binding ⇒
+`drop` (fail closed — terminality unknown or unqualified means no
+auto-open; the honest note is already visible; a lingering intent must
 never arm on a late-arriving binding and auto-open an investigation the
 operator no longer wants); non-terminal and `bindingQualifiesRoute`
 (re-checked FRESH here) ⇒ `arm` (stamping `armedAt`). A route change away
 before settling KEEPS the intent requested (the stay-at-route class,
 matching pendingRouteAttach's survive-route-away semantics) — it settles
-on the next arrival at the case's workspace. Arming has no route-timing
+on the next arrival at the case's workspace (every arrival resets the
+read to null, flipping the read-state dep). Arming has no route-timing
 hazard — it does not call `openSession`.
 
 **Consumption is PROVIDER-side (round-1 finding 2):** a consumer-side
@@ -248,7 +258,9 @@ same commit — descendant effects precede ancestor effects — capturing the
 OLD route (the list ⇒ `null` ⇒ list-open/window semantics). Instead the
 bridge's intent state is passed into `InvestigationChatHostProvider` as a
 prop, and a provider-side effect (declared after the :265 ref-sync effect,
-so the ref is fresh) consumes an ARMED intent when
+so the effect's ref is fresh; the effect is declared AFTER the `:450-479`
+cleanup effect so a stale attach entry from a same-commit cross-case
+resolution is already dropped) consumes an ARMED intent when
 `rawMountedRouteRef.current === rrId` AND **no descriptor's handle has
 resolved `rrId === intent.rrId`** (round-2 BLOCKER finding 1: a case whose
 investigation already runs must NOT double-open — the by-rrId resolution
@@ -282,8 +294,12 @@ therefore RESOLUTION-based with a DROP/DEFER/PROCEED table:
 
 - **DROP** (present the existing session, consume the intent): a handle has
   resolved `rrId === intent.rrId`, OR the route has an attach entry
-  (`pendingRouteAttach[rrId]` defined — its session presents at the seat,
-  resolved or not).
+  (`pendingRouteAttach[rrId]` defined) whose session is STILL unresolved
+  (`handlesRef.current[paneId]?.rrId === undefined` — round-9 finding 2:
+  the cleanup effect at `InvestigationChatHost.tsx:450-479` drops an
+  attach entry in the same commit its session resolves a DIFFERENT rrId;
+  a stale entry must not consume the intent against a seat presenting
+  nothing for this route).
 - **DEFER** (leave the intent armed, consume nothing): ANY live
   descriptor's handle still has `handles[paneId]?.rrId === undefined`
   (never-reported handles included) — a bounded window ending at the first
