@@ -478,6 +478,17 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     };
   }, [authProvider, config.backendUrl, config.fetchFn, config.requireBackendIncarnation, authRetry, invalidateLifecycle, isGenerationCurrent, observeBackendIncarnation]);
 
+  // #373 cutover (plan v6): the investigation route bridge — the routed
+  // console reports the mounted workspace rrId and registers its
+  // rrId→workspace navigator; both feed InvestigationChatHostProvider
+  // (mountedRouteSessionId for rules 3/7, onNavigateToInvestigation for
+  // rule 5's "Open panel →"). The bridge state lives HERE (above the
+  // keyed host) so a provider remount never loses the mounted route.
+  // #389: declared ABOVE the auth-lifecycle effect below — that effect's
+  // sign-out branch clears the pending workspace-open intent through
+  // clearWorkspaceOpen (one subscription, one broadcast recipient).
+  const { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen, clearWorkspaceOpen } = useInvestigationRouteBridgeState();
+
   useEffect(() => {
     if (
       phase !== "ready" ||
@@ -563,6 +574,11 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
         // invalidates the cookie; fence and clear first, then authenticate a
         // fresh blank lifecycle. #167 (D9): the named reason triggers the
         // identity-loss history sweep in every receiving tab.
+        // #389: the pending workspace-open intent clears with the fence —
+        // the bridge state lives above the keyed provider, so the provider
+        // remount alone cannot; reusing THIS subscription (not a second
+        // channel) keeps one emit recipient per broadcast.
+        clearWorkspaceOpen();
         invalidateForGeneration("signout-started");
         return;
       }
@@ -572,7 +588,7 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       disposed = true;
       unsubscribe();
     };
-  }, [authProvider, config.backendUrl, config.fetchFn, config.requireBackendIncarnation, invalidateLifecycle, isGenerationCurrent, observeBackendIncarnation, phase, verifiedSource, lifecycle]);
+  }, [authProvider, config.backendUrl, config.fetchFn, config.requireBackendIncarnation, invalidateLifecycle, isGenerationCurrent, observeBackendIncarnation, phase, verifiedSource, lifecycle, clearWorkspaceOpen]);
 
   // Memoized scope: the provider's preparation effect keys off this object's
   // identity — an inline literal would re-run the sweeps (and could erase a
@@ -613,13 +629,8 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     [ownerReady, phase, authError, retryAuth],
   );
 
-  // #373 cutover (plan v6): the investigation route bridge — the routed
-  // console reports the mounted workspace rrId and registers its
-  // rrId→workspace navigator; both feed InvestigationChatHostProvider
-  // (mountedRouteSessionId for rules 3/7, onNavigateToInvestigation for
-  // rule 5's "Open panel →"). The bridge state lives HERE (above the
-  // keyed host) so a provider remount never loses the mounted route.
-  const { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen } = useInvestigationRouteBridgeState();
+  // #373 cutover (plan v6): the investigation route bridge is consumed
+  // ABOVE the auth-lifecycle effect (see the hoisted destructure).
 
   // #238 children-composition mode: children render in EVERY phase and
   // consume the surface context in the host slot; non-ready phases keep

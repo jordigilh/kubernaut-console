@@ -10,7 +10,7 @@
 // live.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { InvestigationsPage } from "./investigations-page";
@@ -1167,11 +1167,15 @@ describe("UT-CONSOLE-238-180: the panel's session-close control (rule 5)", () =>
 type BridgeHandle = InvestigationRouteBridge & { pending: () => PendingWorkspaceOpen | null };
 function BridgeHarness({ onBridge, children }: { onBridge: (b: BridgeHandle) => void; children: ReactNode }) {
   const state = useInvestigationRouteBridgeState();
-  const handleRef = useRef<BridgeHandle | null>(null);
   const pendingRef = useRef<PendingWorkspaceOpen | null>(null);
-  pendingRef.current = state.pendingWorkspaceOpen;
-  handleRef.current = { ...state.bridge, pending: () => pendingRef.current };
-  useEffect(() => { onBridge(handleRef.current!); });
+  const handle = useMemo<BridgeHandle>(() => ({
+    ...state.bridge,
+    pending: () => pendingRef.current,
+  }), [state.bridge]);
+  useEffect(() => {
+    pendingRef.current = state.pendingWorkspaceOpen;
+    onBridge(handle);
+  });
   return <InvestigationRouteBridgeProvider bridge={state.bridge}>{children}</InvestigationRouteBridgeProvider>;
 }
 

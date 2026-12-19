@@ -14,8 +14,7 @@
  * standalone render mounts ConsoleApp WITHOUT KubernautChat (#163), so the
  * bridge hooks are optional and no-ops when absent.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 
 export interface InvestigationRouteBridge {
   /**
@@ -82,6 +81,7 @@ export function useInvestigationRouteBridgeState(): {
   navigateToInvestigation: (rrId: string) => void;
   pendingWorkspaceOpen: PendingWorkspaceOpen | null;
   consumeWorkspaceOpen: (token: number) => void;
+  clearWorkspaceOpen: () => void;
 } {
   const [mountedRoute, setMountedRoute] = useState<string | null>(null);
   const navigatorRef = useRef<((rrId: string) => void) | null>(null);
@@ -111,13 +111,16 @@ export function useInvestigationRouteBridgeState(): {
   const consumeWorkspaceOpen = useCallback((token: number) => {
     setPendingWorkspaceOpen((prev) => (prev !== null && prev.token === token ? null : prev));
   }, []);
-  // The sign-out fence clears the intent: the bridge state lives above the
-  // keyed provider, so the provider remount alone cannot (plan §3.3).
-  useEffect(() => {
-    return subscribeAuthLifecycleNotifications((notification) => {
-      if (notification?.action === "signout-started") setPendingWorkspaceOpen(null);
-    });
-  }, []);
+  /**
+   * The sign-out fence clear — called from KubernautChat's EXISTING
+   * auth-lifecycle subscription (the bridge state lives above the keyed
+   * provider, so the provider remount alone cannot clear it). Deliberately
+   * NOT its own subscribeAuthLifecycleNotifications call: a second
+   * BroadcastChannel breaks single-channel harnesses (the real channel
+   * delivers name-wide; a second instance doubles every emit recipient
+   * count and test doubles route by instance).
+   */
+  const clearWorkspaceOpen = useCallback(() => setPendingWorkspaceOpen(null), []);
   const bridge = useMemo<InvestigationRouteBridge>(
     () => ({ reportMountedInvestigation, registerNavigator, requestWorkspaceOpen, settleWorkspaceOpen, pendingWorkspaceOpen }),
     [reportMountedInvestigation, registerNavigator, requestWorkspaceOpen, settleWorkspaceOpen, pendingWorkspaceOpen],
@@ -125,7 +128,7 @@ export function useInvestigationRouteBridgeState(): {
   const navigateToInvestigation = useCallback((rrId: string) => {
     navigatorRef.current?.(rrId);
   }, []);
-  return { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen };
+  return { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen, clearWorkspaceOpen };
 }
 
 export function InvestigationRouteBridgeProvider({
