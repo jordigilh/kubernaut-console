@@ -1866,3 +1866,99 @@ it("IT-CONSOLE-POPOVER-057 [R7]: a mid-open navigation to a non-investigation sc
     openGate.release = undefined;
   }
 });
+
+// #389 strand 3 (CodeRabbit PR#376 r4987842526, receipted to #389): an
+// explicit "Open panel →" selection must NOT survive a LATER workspace open
+// for the same route — the open is the operator's latest intent for that
+// route. When the newer session resolves the same rrId, the NEWEST session
+// presents (by-rrId newest-match), never the stale explicit selection.
+// AU-2/AU-3: the panel presents the conversation the operator actually
+// started last — attribution of the presented audit trail stays honest.
+it("IT-CONSOLE-POPOVER-058 [AU-2/AU-3]: a later workspace open supersedes the route's earlier explicit Open panel selection", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-shared" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  // A: opened at the route, then resolves the shared rrId (presents at seat).
+  await openSession("older session");
+  const older = sessionIdOf(0);
+  act(() => bump(older, { rrId: "rr-shared" }));
+  // The operator pops A out and explicitly re-attaches it via "Open panel →"
+  // (the round-11 selection — cell 056's behavior).
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId={null} presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  act(() => probeRef.api!.popOut(older));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  act(() => probeRef.api!.openPanel(older));
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-shared" presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(older));
+  // The operator now opens a NEW session for the same case at the same
+  // workspace (the later intent). When B resolves the SAME rrId, the newest
+  // session must present — not A's stale explicit selection.
+  await openSession("newer session");
+  const newer = sessionIdOf(1);
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  act(() => bump(newer, { rrId: "rr-shared" }));
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(newer));
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).not.toBe(older);
+});
+
+// #389 strand 3: the supersede guard — an "Open panel →" selection stamped
+// AFTER a workspace open's ENTRY (the operator clicked it while the open was
+// still uncommitted) is the operator's LATEST intent and SURVIVES the open's
+// late commit (strictly-older clearing only; a same-millisecond tie keeps
+// the selection). AU-2/AU-3: the presented conversation follows the
+// operator's latest action, never derivation latency.
+it("IT-CONSOLE-POPOVER-059 [AU-2/AU-3]: an Open panel selection stamped after an open's entry survives that open's commit", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-guard" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  try {
+    await openSession("older session");
+    const older = sessionIdOf(0);
+    act(() => bump(older, { rrId: "rr-guard" }));
+    // Start a workspace open for the same route; its derivation is HELD, so
+    // the record is uncommitted (entry timestamp T1 < the openPanel click).
+    openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+    await act(async () => {
+      void probeRef.api!.openSession("Investigate case rr-guard");
+    });
+    // While the open is held: leave the route, pop the older session out,
+    // and click "Open panel →" for it (stamp T2 > T1), then return.
+    rerender(
+      <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId={null} presenter={presenter}>
+        <main>console screen beneath the surface</main>
+        <Probe />
+      </InvestigationChatHostProvider>,
+    );
+    act(() => probeRef.api!.popOut(older));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    act(() => probeRef.api!.openPanel(older));
+    rerender(
+      <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-guard" presenter={presenter}>
+        <main>console screen beneath the surface</main>
+        <ChatSurfacePanelSeat />
+        <Probe />
+      </InvestigationChatHostProvider>,
+    );
+    // Release the held open: its committed-open attach must NOT clear the
+    // NEWER explicit selection. Once the new session resolves the same
+    // rrId, the EXPLICIT selection presents — the operator's latest intent.
+    act(() => openGate.release!());
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+    const newer = sessionIdOf(1);
+    act(() => bump(newer, { rrId: "rr-guard" }));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(older));
+    expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).not.toBe(newer);
+  } finally {
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});
