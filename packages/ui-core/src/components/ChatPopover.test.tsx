@@ -325,6 +325,58 @@ it("IT-CONSOLE-POPOVER-013: a terminal phase keeps the window open with the pill
   expect(screen.queryByText(/last observed/i)).not.toBeInTheDocument();
 });
 
+// CodeRabbit #382 (delta round): content growth re-clamps the desktop box.
+it("IT-CONSOLE-POPOVER-023: inserting the Needs-decision banner re-clamps a bottom-edge window; a fitting box keeps its position", () => {
+  const { rerender } = renderPopover({ session: session({ phase: "investigating", streaming: true }) });
+  const dialog = screen.getByRole("dialog");
+  const before = transformOf(dialog);
+  // Simulate a window parked at the bottom edge: clamp says bottom fits.
+  expect(before.y).toBeGreaterThan(0);
+
+  // The banner inserts height; the box must still fit (top re-clamps
+  // upward when the rendered height grows past the bottom edge).
+  rerender(
+    <div data-theme="light">
+      <ChatPopover
+        windowState={openWindow}
+        session={session({ phase: "decision", streaming: false })}
+        moreLive={0}
+        pendingDecision
+        presenterWired={false}
+        bodyRef={() => undefined}
+        onReturnToCase={() => undefined}
+        onOpenPanel={() => undefined}
+        onToggleCollapse={() => undefined}
+      />
+    </div>,
+  );
+  const after = transformOf(dialog);
+  expect(after.y).toBeLessThanOrEqual(before.y); // never pushes the footer off-screen
+  expect(after.y).toBeGreaterThanOrEqual(0);
+
+  // A fitting change keeps the position (no jump when there is room).
+  const stable = renderPopover({ session: session({ phase: "investigating" }) });
+  const d2 = screen.getAllByRole("dialog")[1] ?? stable.getByRole("dialog");
+  const sBefore = transformOf(d2);
+  stable.rerender(
+    <div data-theme="light">
+      <ChatPopover
+        windowState={openWindow}
+        session={session({ phase: "verifying" })}
+        moreLive={0}
+        pendingDecision={false}
+        presenterWired={false}
+        bodyRef={() => undefined}
+        onReturnToCase={() => undefined}
+        onOpenPanel={() => undefined}
+        onToggleCollapse={() => undefined}
+      />
+    </div>,
+  );
+  expect(transformOf(d2)).toEqual(sBefore);
+  stable.unmount();
+});
+
 // Rule 9 / D10 / P3 (round 4): cached content is labeled in TEXT, not only
 // by the data-provenance attribute.
 it("IT-CONSOLE-POPOVER-022: cached content renders a visible last-observed caption", () => {

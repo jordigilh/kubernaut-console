@@ -185,8 +185,20 @@ export function surfaceTransition(
       if (!liveForPopOut(input) || suppressedForPopOut(window, from, input)) {
         return { ...NO_CHANGE, window };
       }
+      // CodeRabbit #382 (delta round): navigate-away is an AUTOMATIC reopen
+      // and shares the liveness path's per-dismissal-cycle allowance — a
+      // cycle whose reclaim was already spent (reclaimed: true) does not
+      // reopen here; a first automatic reopen spends the allowance. Only
+      // "Return to case" starts a fresh cycle.
+      const record = window.dismissed[from];
+      if (record?.reclaimed) {
+        return { ...NO_CHANGE, window };
+      }
+      const dismissed = record
+        ? { ...window.dismissed, [from]: { ...record, terminalEpoch: input.terminalEpoch, decisionEpoch: input.decisionEpoch, reclaimed: true } }
+        : window.dismissed;
       return {
-        window: { ...window, sessionId: from, collapsed: false },
+        window: { sessionId: from, collapsed: false, dismissed },
         announcement: "A live investigation moved to the chat window.",
         // R3/R8: auto-pop-out announces, never steals focus.
         focus: "none",

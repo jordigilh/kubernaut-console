@@ -1252,6 +1252,147 @@ it("IT-CONSOLE-POPOVER-037b: a restored drawer with NO user message takes the mi
   expect(probeRef.api!.sessions[0].title).toBe("Restored conversation");
 });
 
+// CodeRabbit #382 (delta round): A live at its route -> mounting B's route
+// closes the window WITHOUT the stale "moved to the chat window"
+// announcement (route-mounted/route-conflict own that transition). Leaving
+// to a NON-investigation screen still announces.
+it("IT-CONSOLE-POPOVER-039: an investigation-to-investigation move makes no stale announcement; leaving to a plain screen does", async () => {
+  const view = await openSessionOnFreshHost("session A");
+  const paneA = sessionIdOf(0);
+  act(() => bump(paneA, { rrId: "rr-a", streaming: true, phase: "investigating" }));
+  await openSession("session B");
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  const paneB = sessionIdOf(1);
+  act(() => bump(paneB, { rrId: "rr-b", streaming: true, phase: "investigating" }));
+
+  // A is live at its route; B's route mounts: NO window, NO announcement.
+  view.rerender(hostTree({ mountedRouteSessionId: paneA }));
+  await act(async () => { await Promise.resolve(); });
+  view.rerender(hostTree({ mountedRouteSessionId: paneB }));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(document.querySelector('.kn-sr-only[role="status"]')?.textContent ?? "").not.toMatch(/chat window/i);
+
+  // Leave to a plain screen: the navigate-away path still announces.
+  view.rerender(hostTree({ mountedRouteSessionId: null }));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  expect(document.querySelector('.kn-sr-only[role="status"]')?.textContent).toMatch(/moved to the chat window/i);
+});
+
+// CodeRabbit #382 (delta round): a restore REJECTED by the registry cap
+// (or the dedup skip) must leave the window UNOCCUPIED — the landing fires
+// only after the host admits that exact descriptor.
+it("IT-CONSOLE-POPOVER-040: a cap-rejected decision restore never claims the window or blocks pop-outs", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!derived) throw new Error("key derivation unavailable");
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1,
+    conversationId: CONVERSATION,
+    savedAt: Date.now() - 1000,
+    messages: [{ id: "m1", role: "user", text: "Investigate", timestamp: 1 }],
+    draft: "",
+    phase: "decision",
+    interruptedAtSave: false,
+  }));
+  restoreGate.hold = new Promise<void>((resolve) => { restoreGate.release = resolve; });
+  try {
+    renderHost({ maxSessions: 1 });
+    // The operator opens the ONE allowed session inside the gated window.
+    await openSession("cap occupant");
+    expect(probeRef.api?.sessions.length).toBe(1);
+
+    // Release: the decision-phase restore is refused by the cap (registry
+    // full) — the landing timer must NOT claim the window.
+    act(() => restoreGate.release!());
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.querySelector('.kn-sr-only[role="status"]')?.textContent ?? "").not.toMatch(/restored investigation/i);
+
+    // No invisible occupant: the live session pops out cleanly.
+    const paneId = sessionIdOf(0);
+    act(() => bump(paneId, { rrId: "rr-cap", streaming: true }));
+    act(() => probeRef.api!.popOut(paneId));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  } finally {
+    restoreGate.hold = undefined;
+    restoreGate.release = undefined;
+  }
+}, 20_000);
+
+// CodeRabbit #382 (delta round): duplicate closeSession calls in one
+// handler are idempotent — one abandonment, one discard, no throw.
+it("IT-CONSOLE-POPOVER-041: a double close in one handler abandons and discards exactly once", async () => {
+  await openSessionOnFreshHost("double close");
+  const paneId = sessionIdOf(0);
+  const history = fakeState.histories[paneId];
+  act(() => {
+    history!.store!.save({
+      conversationId: history!.conversationId!,
+      messages: [{ id: "m1", role: "user", text: "double close", timestamp: 1 } as never],
+      draft: "",
+      phase: undefined,
+    });
+  });
+  const snapshotKey = history!.keys!.snapshot;
+  const originalClear = history!.store!.clearAndFenceCurrent.bind(history!.store!);
+  let clearCalls = 0;
+  history!.store!.clearAndFenceCurrent = () => { clearCalls += 1; return originalClear(); };
+  let threw = false;
+  act(() => {
+    probeRef.api!.closeSession(paneId);
+    try {
+      probeRef.api!.closeSession(paneId);
+    } catch {
+      threw = true;
+    }
+  });
+  expect(threw).toBe(false);
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(0));
+  // Exactly ONE abandonment dispatch (the armed path).
+  await waitFor(() => expect((fakeState.handles[paneId] as { abandonCalls?: number } | undefined)?.abandonCalls).toBe(1));
+  // The drawer was discarded ONCE (removed and fenced — reload restores
+  // nothing). Fresh-eyes: the discard itself must be single-run — a double
+  // clearAndFenceCurrent surfaces a spurious degraded notice under the
+  // failed/skipped tri-state and doubles store work under peer contention.
+  expect(clearCalls).toBe(1);
+  expect(localStorage.getItem(snapshotKey)).toBeNull();
+});
+
+// CodeRabbit #382 (delta round): sign-out INVALIDATES pending restore work
+// — a derivation held across the fence admits no owner and opens no window,
+// and a fenced host refuses new sessions.
+it("IT-CONSOLE-POPOVER-042: a sign-out during a gated restore admits no owner, window, or new session", async () => {
+  await seedDrawer();
+  restoreGate.hold = new Promise<void>((resolve) => { restoreGate.release = resolve; });
+  try {
+    renderHost();
+    await act(async () => { await Promise.resolve(); });
+    // Sign-out lands while the restore's derivation is still held. The
+    // broadcast delivery is asynchronous — give the listener a turn before
+    // releasing the gate so the fence token is bumped first.
+    act(() => notifyAuthLifecycleChanged("signout-started"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    act(() => restoreGate.release!());
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    // No owner was admitted for the restored drawer, and no window opened.
+    expect(probeRef.api?.sessions.length).toBe(0);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.querySelector('.kn-sr-only[role="status"]')?.textContent ?? "").not.toMatch(/restored investigation/i);
+    // The fenced surface refuses new sessions — including an open whose
+    // derivation was IN FLIGHT when the sign-out landed (fresh-eyes: the
+    // token, not the lagging state ref, must gate admission).
+    let opened = true;
+    await act(async () => { opened = await probeRef.api!.openSession("post signout"); });
+    expect(opened).toBe(false);
+    expect(probeRef.api?.sessions.length).toBe(0);
+  } finally {
+    restoreGate.hold = undefined;
+    restoreGate.release = undefined;
+  }
+}, 20_000);
+
 // Carried parity note: the popover is a single window — a second live
 // session never opens a second one (R2 + R10).
 it("IT-CONSOLE-POPOVER-015: a second pop-out does not open a second window (single-window invariant)", async () => {

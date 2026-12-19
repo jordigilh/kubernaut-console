@@ -1,4 +1,5 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
@@ -1883,7 +1884,10 @@ export interface PaneOwnerHandle {
  * remount via key change) discards it. The fallback is static: no
  * mid-session reset, so a crash cannot loop.
  */
-export class PanePresenterBoundary extends Component<{ children: ReactNode; inactive?: boolean }, { failed: boolean }> {
+export class PanePresenterBoundary extends Component<
+  { children: ReactNode; inactive?: boolean; fallbackTarget?: HTMLElement | null },
+  { failed: boolean },
+> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
@@ -1900,7 +1904,7 @@ export class PanePresenterBoundary extends Component<{ children: ReactNode; inac
     // presenter nor the fallback renders while the pane is inactive.
     if (!this.state.failed) return this.props.children;
     if (this.props.inactive) return null;
-    return (
+    const fallback = (
       <div className="kn-chat" data-pane-surface-failed="true">
         <header className="kn-header">
           <img src="/logo.svg" alt="Kubernaut" style={{ height: 28, width: 28, borderRadius: 6 }} />
@@ -1909,15 +1913,23 @@ export class PanePresenterBoundary extends Component<{ children: ReactNode; inac
         <div className="kn-error" role="alert">This conversation surface failed. Reload to retry.</div>
       </div>
     );
+    // CodeRabbit #382 (delta round): the chat-surface host renders its
+    // always-mounted owner hosts inside a zero-size clipped container; a
+    // fallback left there is INVISIBLE. When the host supplies the visible
+    // seat (panel column or popover body), the fallback portals into it.
+    return this.props.fallbackTarget ? createPortal(fallback, this.props.fallbackTarget) : fallback;
   }
 }
 
-export function PaneChatOwnerHost({ paneId, history, active, onHandle, children }: {
+export function PaneChatOwnerHost({ paneId, history, active, onHandle, children, fallbackTarget }: {
   paneId: string;
   history: ChatOwnerHistory | undefined;
   active: boolean;
   onHandle: (paneId: string, handle: PaneOwnerHandle) => void;
   children: ReactNode;
+  /** CodeRabbit #382: portal the boundary's error fallback into the
+   * currently visible seat; absent = render in place (pre-host behavior). */
+  fallbackTarget?: HTMLElement | null;
 }) {
   // CodeRabbit #360 round 9 (r4948673699): the DEFAULT session allocator
   // requires crypto.randomUUID with no fallback — after a terminal
@@ -1954,7 +1966,7 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children 
   // presenter when active, as before.
   return (
     <ChatOwnerContext.Provider value={owner}>
-      <PanePresenterBoundary inactive={!active}>{active ? children : null}</PanePresenterBoundary>
+      <PanePresenterBoundary inactive={!active} fallbackTarget={fallbackTarget}>{active ? children : null}</PanePresenterBoundary>
     </ChatOwnerContext.Provider>
   );
 }

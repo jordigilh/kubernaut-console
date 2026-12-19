@@ -29,6 +29,7 @@ import {
   type PaneSnippet,
 } from "../lib/investigation-pane-registry";
 import { ChatPopover } from "./ChatPopover";
+import { ChatSurfaceModeContext } from "./chat-surface-mode";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   isDecisionPhase,
@@ -153,6 +154,13 @@ export function InvestigationChatHostProvider({
   // F1 (round 2): a sign-out fences the ENTIRE surface — the attached panel
   // included, not just the window. Stays fenced for the provider lifetime.
   const [surfaceFenced, setSurfaceFenced] = useState(false);
+  // CodeRabbit #382 (delta round): the fence TOKEN — invalidated
+  // SYNCHRONOUSLY when sign-out starts, so in-flight async work (restore
+  // derivation, deferred landings, opens) can detect the fence before
+  // admitting an owner or claiming the window.
+  const fenceTokenRef = useRef(0);
+  const surfaceFencedRef = useRef(false);
+  useEffect(() => { surfaceFencedRef.current = surfaceFenced; }, [surfaceFenced]);
   const paneIdRef = useRef(0);
   // Un-present transitions mark a live session's retained content cached
   // until a NEW live observation (D10).
@@ -337,7 +345,15 @@ export function InvestigationChatHostProvider({
       }
       return;
     }
-    if (prev !== null) applyTransition({ type: "navigate-away", fromSessionId: prev, toRouteSessionId: mountedPaneId });
+    // CodeRabbit #382 (delta round): when the DESTINATION is an
+    // investigation route (A->B, or A->an unregistered route handled by
+    // route-conflict below), the navigate-away announcement would describe
+    // a window that route-mounted/route-conflict immediately closes. The
+    // window state ends identical either way; only the stale announcement
+    // is removed by gating the dispatch on a NON-investigation destination.
+    if (prev !== null && rawMountedRouteRef.current === null) {
+      applyTransition({ type: "navigate-away", fromSessionId: prev, toRouteSessionId: mountedPaneId });
+    }
     applyTransition({ type: "route-mounted", sessionId: mountedPaneId });
     if (mountedRouteSessionId !== null && mountedPaneId === null) {
       applyTransition({ type: "route-conflict" });
@@ -355,8 +371,17 @@ export function InvestigationChatHostProvider({
   useEffect(() => {
     if (!scope) return;
     let cancelled = false;
+    // The fence token at restore START; any later value means the surface
+    // was fenced (or otherwise invalidated) while derivation was pending.
+    const restoreFenceToken = fenceTokenRef.current;
     void (async () => {
       const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+      if (fenceTokenRef.current !== restoreFenceToken) {
+        // Fenced mid-derivation: no restore, but the host must not strand
+        // unprepared (the flag only gates presenter visibility).
+        setInitialPrepared(true);
+        return;
+      }
       if (cancelled) return;
       if (!scopeKeys) {
         setInitialPrepared(true);
@@ -378,6 +403,10 @@ export function InvestigationChatHostProvider({
         const keys = discovered
           ? { ...scopeKeys, snapshot: discovered.key }
           : await deriveChatHistoryKeys(scope, conversationId);
+        if (fenceTokenRef.current !== restoreFenceToken) {
+          setInitialPrepared(true);
+          return;
+        }
         if (cancelled || !keys) {
           setInitialPrepared(true);
           return;
@@ -458,10 +487,36 @@ export function InvestigationChatHostProvider({
             && rawMountedRouteRef.current === null
             && mountedPaneIdRef.current !== paneId
           ) {
-            window.setTimeout(() => {
+            // CodeRabbit #382 (delta round): the landing fires only when the
+            // host has actually ADMITTED this exact descriptor (a cap-blocked
+            // or duplicate-skipped restore never claimed it), the fence is
+            // still clear, and the route is still non-investigation.
+            // Rejected restores leave the window unoccupied and never strand
+            // an invisible occupant. Admission is read from the committed
+            // ref, which an effect syncs AFTER the commit — a bounded
+            // macrotask retry covers the one-tick lag; a rejected restore
+            // stays rejected and the loop gives up.
+            // Fresh-eyes (delta round): the retry is deadline-based (not a
+            // tick count) — under heavy commit load a valid restore's
+            // admission can take longer than a fixed number of macrotasks,
+            // and an eligible decision restore must not be silently dropped.
+            const landingDeadline = Date.now() + 2_000;
+            const tryLand = () => {
+              if (cancelled) return;
+              const admitted = surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId);
+              if (!admitted && Date.now() < landingDeadline) {
+                window.setTimeout(tryLand, 0);
+                return;
+              }
+              if (
+                !admitted
+                || fenceTokenRef.current !== restoreFenceToken
+                || rawMountedRouteRef.current !== null
+              ) return;
               const opened = applyTransition({ type: "restore-landed", sessionId: paneId });
               if (opened) setAnnouncement("A restored investigation needs a decision in the chat window.");
-            }, 0);
+            };
+            window.setTimeout(tryLand, 0);
           }
         }
       } catch {
@@ -479,6 +534,12 @@ export function InvestigationChatHostProvider({
   // this context seam. Atomic against interleaved opens: the registry and
   // descriptor transitions share ONE functional update.
   const openSession = useCallback(async (prompt: string): Promise<boolean> => {
+    // CodeRabbit #382 (delta round): a fenced surface admits nothing. The
+    // TOKEN is checked (bumped synchronously at sign-out) — the state-mirrored
+    // ref only catches up after the commit, so a sign-out landing mid-open
+    // must still refuse admission below.
+    if (surfaceFencedRef.current) return false;
+    const openFenceToken = fenceTokenRef.current;
     const label = prompt.trim().length > 0 ? prompt.trim() : "New investigation";
     const conversationId = generateConversationId();
     // D2 fail-open for the operator, fail-closed for the data: a storage
@@ -495,6 +556,10 @@ export function InvestigationChatHostProvider({
         storageDenied = true;
       }
     }
+    // Fresh-eyes (delta round): re-check the TOKEN after the async
+    // derivation — a sign-out that landed mid-open invalidates the attempt
+    // before any descriptor is admitted.
+    if (fenceTokenRef.current !== openFenceToken || surfaceFencedRef.current) return false;
     paneIdRef.current += 1;
     const paneId = `pane-${paneIdRef.current}`;
     // Honest-refusal pre-check against the latest committed state; the
@@ -580,11 +645,19 @@ export function InvestigationChatHostProvider({
   // discarded: the CURRENT drawer is cleared AND fenced in one store
   // operation. A failed discard surfaces — never silently. Rev 1 rule 5:
   // session close happens only from the panel.
+  // CodeRabbit #382 (delta round): a SYNCHRONOUS claim set — two
+  // closeSession calls in one handler both read the same committed ref, so
+  // the second would re-run abandonment/discard and its updater would call
+  // closePane on an already-removed id (throws). The claim makes the close
+  // idempotent before any side effect; the updater rechecks membership too.
+  const closingRef = useRef<Set<string>>(new Set());
   const closeSession = useCallback((paneId: string) => {
     // A stale/double close (the panel and a late callback both firing) is a
     // no-op — the registry's closePane throws on an unknown pane and a
     // crash must never take the whole surface down (AC-12 availability).
     if (!surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId)) return;
+    if (closingRef.current.has(paneId)) return;
+    closingRef.current.add(paneId);
     abandonRef.current[paneId]?.();
     const descriptor = surfaceStateRef.current.descriptors.find((d) => d.paneId === paneId);
     if (descriptor?.history.store) {
@@ -600,10 +673,13 @@ export function InvestigationChatHostProvider({
       }
     }
     applyTransition({ type: "session-closed", sessionId: paneId });
-    setSurfaceState((prev) => ({
-      registry: closePane(prev.registry, paneId),
-      descriptors: prev.descriptors.filter((d) => d.paneId !== paneId),
-    }));
+    setSurfaceState((prev) => {
+      if (!prev.descriptors.some((d) => d.paneId === paneId)) return prev;
+      return {
+        registry: closePane(prev.registry, paneId),
+        descriptors: prev.descriptors.filter((d) => d.paneId !== paneId),
+      };
+    });
     setHandles((prev) => {
       if (!(paneId in prev)) return prev;
       const next = { ...prev };
@@ -611,7 +687,22 @@ export function InvestigationChatHostProvider({
       return next;
     });
     delete abandonRef.current[paneId];
+    // The claim is NOT released here — a second synchronous closeSession in
+    // the same handler would pass both the claim check and the stale
+    // membership ref (the ref syncs post-commit) and double-run the discard.
+    // The committed-registry effect below releases it once the removal is
+    // actually committed.
   }, [applyTransition]);
+  // Fresh-eyes (delta round): release close claims only after the registry
+  // commit lands — the claim's lifetime spans the commit, making the close
+  // idempotent across synchronous duplicates.
+  useEffect(() => {
+    for (const id of closingRef.current) {
+      if (!surfaceState.registry.panes.some((pane) => pane.id === id)) {
+        closingRef.current.delete(id);
+      }
+    }
+  }, [surfaceState.registry]);
 
   // Per-session projections (parity: isolation): projected from each
   // session's OWN handle only.
@@ -644,6 +735,10 @@ export function InvestigationChatHostProvider({
   useEffect(() => {
     const unsubscribe = subscribeAuthLifecycleNotifications((notification) => {
       if (notification?.action !== "signout-started") return;
+      // Synchronous invalidation: pending restores/landings/opens observe
+      // the bumped token on their next check and abort before admission.
+      fenceTokenRef.current += 1;
+      surfaceFencedRef.current = true;
       setSurfaceFenced(true);
       for (const descriptor of surfaceStateRef.current.descriptors) {
         applyTransition({ type: "session-closed", sessionId: descriptor.paneId });
@@ -735,9 +830,19 @@ export function InvestigationChatHostProvider({
                     history={descriptor.history}
                     active={presented}
                     onHandle={reportHandle}
+                    fallbackTarget={presented && seat ? seat : null}
                   >
                     {presented && seat
-                      ? createPortal(<Presented />, seat)
+                      ? createPortal(
+                          // ADR-014 Rev 1 rule 6: the mount's MODE reaches
+                          // the presenter subtree (context propagates
+                          // through portals) — decision controls render on
+                          // the panel, never in the popover.
+                          <ChatSurfaceModeContext.Provider value={mountedPaneId === descriptor.paneId ? "panel" : "popover"}>
+                            <Presented />
+                          </ChatSurfaceModeContext.Provider>,
+                          seat,
+                        )
                       : null}
                   </OwnerHost>
                 );
@@ -755,7 +860,7 @@ export function InvestigationChatHostProvider({
          * session occupies it AND the mounted route is not presenting (the
          * state machine guarantees the invariant; the render guards it
          * defensively). */}
-        {popoverSession && mountedPaneId === null && (
+        {popoverSession && mountedPaneId === null && !surfaceFenced && (
           <ChatPopover
             windowState={popoverWindow}
             session={popoverSession}

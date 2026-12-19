@@ -39,5 +39,7 @@ export interface ChatSurfacePresenterComponents {
     active: boolean;
     onHandle: (paneId: string, handle: PaneOwnerHandle) => void;
     children: ReactNode;
+    /** Portal target for the boundary's error fallback (the visible seat). */
+    fallbackTarget?: HTMLElement | null;
   }>;
 }

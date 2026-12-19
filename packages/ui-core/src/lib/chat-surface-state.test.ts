@@ -243,6 +243,44 @@ describe("chat-surface-state (ADR-014 Rev 1 amendment)", () => {
     expect(gone.window.dismissed.s1).toBeUndefined();
   });
 
+  // CodeRabbit #382 (delta round): navigate-away shares the dismissal
+  // cycle's ONE automatic-reopen allowance with the liveness path.
+  it("UT-CONSOLE-POPOVER-036 [R4]: navigate-away spends the reclaim allowance once and honors a spent one", () => {
+    const sessions = { s1: session({ streaming: true, decisionEpoch: 1 }) };
+    const popped = step(initialPopoverWindow, { type: "manual-pop-out", sessionId: "s1" }, ctx(sessions)).window;
+    const closed = step(popped, { type: "return-to-case" }, ctx(sessions)).window; // cycle 1 begins
+
+    // A NEW decision (epoch change) — the FIRST automatic reopen may come
+    // from navigate-away, and it SPENDS the allowance.
+    const changed: SessionLivenessInput = { ...sessions.s1, phase: "decision", decisionEpoch: 2 };
+    const away = step(closed, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx({ s1: changed }));
+    expect(away.window.sessionId).toBe("s1");
+    expect(away.window.dismissed.s1!.reclaimed).toBe(true);
+
+    // Re-attach (window close WITHOUT starting a new cycle), then a second
+    // epoch change: the spent allowance blocks the second automatic reopen.
+    const attached = step(away.window, { type: "route-mounted", sessionId: "s1" }, ctx({ s1: changed }, "s1"));
+    expect(attached.window.sessionId).toBeNull();
+    const changed2: SessionLivenessInput = { ...changed, decisionEpoch: 3 };
+    const away2 = step(attached.window, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx({ s1: changed2 }));
+    expect(away2.window.sessionId).toBeNull();
+
+    // Only "Return to case" resets the allowance: a fresh cycle reopens.
+    const popped2 = step(away2.window, { type: "manual-pop-out", sessionId: "s1" }, ctx({ s1: changed2 })).window;
+    const closed2 = step(popped2, { type: "return-to-case" }, ctx({ s1: changed2 })).window;
+    const changed3: SessionLivenessInput = { ...changed2, decisionEpoch: 4 };
+    const away3 = step(closed2, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx({ s1: changed3 }));
+    expect(away3.window.sessionId).toBe("s1");
+  });
+
+  // No dismissal record = ordinary auto-pop-out, allowance untouched.
+  it("UT-CONSOLE-POPOVER-036b [R3]: navigate-away for a never-dismissed session is the ordinary auto-pop-out", () => {
+    const sessions = { s1: session({ streaming: true }) };
+    const away = step(initialPopoverWindow, { type: "navigate-away", fromSessionId: "s1", toRouteSessionId: null }, ctx(sessions));
+    expect(away.window.sessionId).toBe("s1");
+    expect(away.window.dismissed.s1).toBeUndefined();
+  });
+
   it("UT-CONSOLE-POPOVER-009b [R5]: Open panel with no occupying session is a no-op (no announcement, no focus)", () => {
     const result = step(initialPopoverWindow, { type: "open-panel", sessionId: "s1" }, ctx({ s1: session({ streaming: true }) }));
     expect(result.window).toEqual(initialPopoverWindow);

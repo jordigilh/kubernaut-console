@@ -15,8 +15,10 @@ import type { PopoverWindowState } from "../lib/chat-surface-state";
  *
  * Decisions NEVER render in the window (rule 6): a pending decision shows
  * the dominant "Needs decision" banner + phase pill + "Open panel →" and
- * nothing else decision-shaped. In-transcript decision-control suppression
- * is the presenter/cutover seam (receipted to #377/#373).
+ * nothing else decision-shaped. The in-transcript decision controls are
+ * suppressed by the same rule: the host marks the mount through
+ * chat-surface-mode and AgentBubble hides its decision surfaces in popover
+ * mode (pinned by IT-CONSOLE-POPOVER-043).
  *
  * "Return to case" (rule 5) is the word-labelled WINDOW close — sticky
  * dismissal handled by the host's state machine; ✕ stays reserved for the
@@ -94,6 +96,34 @@ export function ChatPopover({
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, [clamp]);
+
+  // CodeRabbit #382 (delta round): re-clamp when the CONTENT changes the
+  // rendered size — not only on viewport resize. clamp() preserves the
+  // current position whenever the box still fits; the mobile sheet stays
+  // bottom-anchored (isMobile path never carries a position).
+  //
+  // Two complementary mechanisms:
+  //  - ResizeObserver (fresh-eyes): the REAL content-growth path — a
+  //    streaming transcript growing inside the max-height-capped body
+  //    changes the rendered height without any prop changing. Real
+  //    browsers only; jsdom has no ResizeObserver.
+  //  - The prop-keyed layout effect below: the deterministic fallback that
+  //    also covers jsdom/tests (banner insert, expand, phase/excerpt).
+  useLayoutEffect(() => {
+    if (isMobile) return;
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      setPosition((prev) => (prev === null ? prev : clamp(prev.x, prev.y)));
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [isMobile, clamp]);
+  useLayoutEffect(() => {
+    setPosition((prev) => (prev === null || isMobile ? prev : clamp(prev.x, prev.y)));
+    // Content-affecting inputs: the banner (pendingDecision + phase), the
+    // streaming dot/excerpt growth, collapse, and the more-live suffix.
+  }, [pendingDecision, session.phase, session.streaming, session.excerpt, moreLive, windowState.collapsed, isMobile, clamp]);
 
   const close = useCallback(() => {
     dragStartRef.current = null;
