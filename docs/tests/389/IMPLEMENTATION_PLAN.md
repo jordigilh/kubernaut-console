@@ -154,6 +154,8 @@
 > reference points at the execution-record section appended below).
 > Round-12 review: 1 MINOR addressed (the one-shot timer's HOLD landing
 > leaves the intent armed — the one-shot bound constrains DEFER only).
+> Round-13 review: 2 MINOR + 1 NIT addressed (§9 loop count, §8 score
+> vintage, the "lingering" typo) — bookkeeping only, no design change.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -257,7 +259,7 @@ outcome gate is the settle's own responsibility); EVERY other settled
 read — any status-level `forbidden`/`unavailable`/`missing`, any
 outcome-level `unverified`/`missing`, terminal, or unqualified binding —
 DROPS** (fail closed; the honest withheld note is already visible; a
-linging intent must never arm on a late-arriving verified read and
+lingering intent must never arm on a late-arriving verified read and
 auto-open an investigation the operator no longer wants). **The settle
 table re-evaluates on EVERY read settlement while the intent is
 UNCONSUMED — requested OR armed (round-11 finding 2: a revalidate
@@ -598,10 +600,12 @@ descriptive placeholders.
 
 ## 8. Confidence score
 
-**0.92**, carried through the round-3..10 loops (the round-10 amendments
+**0.92**, carried through the round-3..12 loops (the round-10 amendments
 make the settle table extensional — arm only on a verified, non-terminal,
 qualified read; everything else drops — and close the dead-pane vacuity in
-the attach-entry re-verify): every mechanism the two rounds
+the attach-entry re-verify; the round-11/12 MINOR amendments — HOLD row,
+`armed → dropped` edge, one-shot DEFER bound — changed settle/timer
+semantics without moving the score): every mechanism the rounds
 challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
 reader, timestamped clear, race resolution, honest three-way lookup notes)
@@ -614,9 +618,9 @@ cells — both sized, both gated by the test plan before integration.
 
 ## 9. Execution record (appended during execution)
 
-The pre-implementation adversarial review loop ran rounds 1-11 (2026-12-19,
+The pre-implementation adversarial review loop ran rounds 1-13 (2026-12-19,
 subagent reviews grounded in engram against this worktree); every round's
 findings are receipted in the §3 header note with the commits that
-addressed them (32ed873 → 1e77e37 and this amendment). Execution + review
+addressed them (32ed873 → 156ebf4 and this amendment). Execution + review
 records for the three PRs are appended here as they happen, following the
 docs/tests/373/IMPLEMENTATION_PLAN.md §9/§10 convention.
