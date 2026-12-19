@@ -145,6 +145,57 @@ test("links rows to the qualified detail address and drills in with browser hist
   await expect(page.getByRole("heading", { name: "Executions", level: 1 })).toBeVisible();
 });
 
+test("renders an ATTACHED row-qualified effectiveness score end-to-end (#2842 wire: scored list row, continuation, qualified detail)", async ({ page }) => {
+  // The version-skew rollback guard (CodeRabbit architecture finding on
+  // this PR): a score-bearing list page AND a scored detail must render
+  // through the real standalone app — a reader that cannot handle an
+  // attached score would fail this whole page closed.
+  const scoredRow = historyRow({
+    id: "we-scored-1",
+    verification: {
+      lifecycle: { phase: "Completed", assessment_reason: "Full", completed_at: observedAt },
+      effectiveness: { score: 0.85, assessment_status: "scored", computed_at: observedAt },
+    },
+  });
+  await page.route(`**${LIVE_API}`, (route) => fulfill(route, 200, liveList()));
+  await page.route(`**${HISTORY_API}`, (route) => fulfill(route, 200, historyList({
+    executions: [scoredRow],
+    // A scored row needs no continuation here; the next page adds a
+    // second scored row through the DS cursor to prove the continuation
+    // path also tolerates scores.
+    paging: { limit: 50, has_more: true, next_cursor: "tok-score-1" },
+  })));
+  await page.route(`**${HISTORY_API}?*cursor=tok-score-1*`, (route) => fulfill(route, 200, historyList({
+    executions: [historyRow({ id: "we-scored-2", verification: { effectiveness: { score: null } } })],
+  })));
+  await page.route(`**${HISTORY_API}/we-scored-1**`, (route) => fulfill(route, 200, historyDetail({
+    execution_id: "we-scored-1",
+    execution: historyRow({
+      id: "we-scored-1",
+      verification: {
+        lifecycle: { phase: "Completed", assessment_reason: "Full", completed_at: observedAt },
+        effectiveness: { score: 0.85, assessment_status: "scored", computed_at: observedAt },
+      },
+    }),
+    // A DS row WITH a score carries no effectiveness absence marker.
+    missing_fields: [],
+  })));
+  await page.goto("/executions");
+  // The scored row renders on the list page (not a page-level failure).
+  await expect(page.getByText("Loaded reconstructed executions: 1")).toBeVisible();
+  // The continuation tolerates scored rows too (explicit-null arm).
+  await page.getByRole("button", { name: "Load more reconstructed executions" }).click();
+  await expect(page.getByText("Loaded reconstructed executions: 2")).toBeVisible();
+  // The qualified detail with an attached score renders as data.
+  await page.getByRole("link", { name: "Open reconstruction we-scored-1" }).click();
+  await expect(page.getByText("Execution ID: we-scored-1")).toBeVisible();
+  await expect(page.getByText(/Effectiveness \(row-qualified score riding the DS reconstruction row\): 0.85/)).toBeVisible();
+  await expect(page.getByText("Assessment status: scored")).toBeVisible();
+  await expect(page.getByText(`Computed: ${observedAt}`)).toBeVisible();
+  // The attached score never degrades into the absence note.
+  await expect(page.getByText(/not attached on this reconstruction/)).toHaveCount(0);
+});
+
 test("renders the retrieval-cap and identity-loss warnings and never a total", async ({ page }) => {
   await page.route(`**${LIVE_API}`, (route) => fulfill(route, 200, liveList()));
   await page.route(`**${HISTORY_API}`, (route) => fulfill(route, 200, historyList({
