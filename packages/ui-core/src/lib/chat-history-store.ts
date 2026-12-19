@@ -1258,6 +1258,179 @@ export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: Chat
   return best;
 }
 
+// ---------------------------------------------------------------------------
+// #389 strand 1: rr_id lookup of saved conversations (enumeration, not
+// re-keying — docs/tests/389/IMPLEMENTATION_PLAN.md §3.2). Discovery ranks
+// the greatest-savedAt drawer whose messages reference the requested rrId,
+// with discoverMostRecentDrawer's discipline verbatim; the read is
+// NON-DESTRUCTIVE (§3.4c — load() deletes on reject; the read-only history
+// view must never erase a drawer a live sibling still needs).
+// ---------------------------------------------------------------------------
+
+/** #389: the discriminated lookup result — absence and unavailability are
+ * DISTINCT honest outcomes (a denied read is never "no recorded history"). */
+export type DrawerByRrIdResult =
+  | { outcome: "drawer"; drawer: DiscoveredDrawer }
+  | { outcome: "no-match" }
+  | { outcome: "unavailable" };
+
+/** Does a validated stored snapshot reference the rrId (message or RCA)? */
+function snapshotReferencesRrId(snapshot: StoredSnapshot, rrId: string): boolean {
+  for (const message of snapshot.messages) {
+    if (message.rrId === rrId) return true;
+    if (message.rca?.rrId === rrId) return true;
+  }
+  return false;
+}
+
+/**
+ * #389 strand 1: enumerate this session's drawers and rank the
+ * greatest-`savedAt` one whose messages reference the exact requested rrId
+ * (`m.rrId` or `m.rca?.rrId`). Same fail-closed discipline as
+ * discoverMostRecentDrawer: the session sentinel gates the whole
+ * enumeration first (fenced or UNREADABLE ⇒ unavailable); a live
+ * provisional fence skips its drawer; a fenced/unreadable per-drawer
+ * tombstone skips the candidate; shape validation is the shared predicate;
+ * TTL/skew windows match load(). Enumeration or read DENIAL fails the whole
+ * lookup to "unavailable" — never a guess. No candidate ⇒ "no-match".
+ * The lookup NEVER writes or deletes anything.
+ */
+export function discoverDrawerByRrId(
+  storage: ChatHistoryStorage,
+  keys: ChatHistoryScopeKeys,
+  rrId: string,
+  now: number = Date.now(),
+): DrawerByRrIdResult {
+  if (readSessionFenceState(storage, keys.drawerPrefix, now) !== "unfenced") return { outcome: "unavailable" };
+  let best: DiscoveredDrawer | null = null;
+  try {
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(keys.drawerPrefix)) continue;
+      if (provisionalFenceActive(storage, key, now)) continue;
+      if (isChatHistoryFenced(storage, key)) continue;
+      let raw: string | null;
+      try {
+        raw = storage.getItem(key);
+      } catch {
+        return { outcome: "unavailable" }; // denied read: never guess
+      }
+      if (raw === null) continue;
+      if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!isLoadableStoredSnapshotShape(parsed)) continue;
+      const snapshot = parsed as StoredSnapshot;
+      if (now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS) continue;
+      if (!snapshotReferencesRrId(snapshot, rrId)) continue;
+      if (!best || snapshot.savedAt > best.savedAt) {
+        best = { key, conversationId: snapshot.conversationId, savedAt: snapshot.savedAt };
+      }
+    }
+  } catch {
+    // Enumeration denied: lookup unavailable, fail closed.
+    return { outcome: "unavailable" };
+  }
+  return best ? { outcome: "drawer", drawer: best } : { outcome: "no-match" };
+}
+
+/** The pure projection load() and the reader share: validated snapshot →
+ * the restored presentation view (message projection, retention trim,
+ * restored-rrId set, abandonment-cancellation record). Null = a message
+ * carrying decision-critical content (D7 rejects the whole snapshot). */
+function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | null {
+  for (const message of snapshot.messages) {
+    if (!projectRestoredMessage(message)) return null;
+  }
+  let restoredMessages = snapshot.messages;
+  if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
+    restoredMessages = restoredMessages.slice(-CHAT_HISTORY_MAX_MESSAGES);
+  }
+  const projected: HistorySnapshotMessage[] = [];
+  for (const message of restoredMessages) {
+    const view = projectRestoredMessage(message);
+    if (!view) return null;
+    projected.push(view);
+  }
+  const restoredRrIds = new Set<string>();
+  for (const message of projected) {
+    if (message.rrId) restoredRrIds.add(message.rrId);
+    if (message.rca?.rrId) restoredRrIds.add(message.rca.rrId);
+  }
+  const cancelledWire = snapshot.abandonmentCancelledRrIds;
+  const abandonmentCancelledRrIds = Array.isArray(cancelledWire)
+    ? cancelledWire.filter((id): id is string => typeof id === "string")
+    : [];
+  return {
+    conversationId: snapshot.conversationId,
+    messages: projected,
+    draft: snapshot.draft,
+    phase: snapshot.phase ?? undefined,
+    interruptedAtSave: snapshot.interruptedAtSave,
+    restoredRrIds,
+    abandonmentCancelledRrIds,
+  };
+}
+
+/** #389: the non-destructive read's discriminated result (§3.4c — the
+ * success tag is `restored`; the structure otherwise mirrors
+ * DrawerByRrIdResult's three-way honesty). */
+export type DrawerReadResult =
+  | { outcome: "restored"; restored: RestoredChatHistory }
+  | { outcome: "no-match" }
+  | { outcome: "unavailable" };
+
+/**
+ * #389 strand 1: read ONE drawer's snapshot WITHOUT touching storage —
+ * every reject path that load() answers with a delete (oversized,
+ * unparsable, shape-fail, TTL-expire, decision-critical content) here
+ * returns "no-match" with the bytes INTACT. Fences: a live provisional
+ * fence defers to "no-match"; a REAL per-drawer tombstone is an
+ * intentional discard ⇒ "no-match"; an UNREADABLE fence or a DENIED read
+ * ⇒ "unavailable" (never a guess, never a deletion). The reader has NO
+ * degrade() side effects on any live store.
+ */
+export function readChatHistoryDrawer(
+  storage: ChatHistoryStorage,
+  keys: ChatHistoryKeys,
+  now: number = Date.now(),
+): DrawerReadResult {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(keys.snapshot);
+  } catch {
+    return { outcome: "unavailable" };
+  }
+  if (raw === null) return { outcome: "no-match" };
+  if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) return { outcome: "no-match" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { outcome: "no-match" };
+  }
+  const snapshot = parsed as StoredSnapshot;
+  if (
+    !isLoadableStoredSnapshotShape(parsed) ||
+    now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS
+  ) {
+    return { outcome: "no-match" };
+  }
+  if (provisionalFenceActive(storage, keys.snapshot, now)) return { outcome: "no-match" };
+  // Per-drawer tombstone: a REAL fence is an intentional discard (absence);
+  // an unreadable fence list is unavailability — never a guess.
+  const fenceState = readFenceState(storage, keys.snapshot);
+  if (fenceState === "fenced") return { outcome: "no-match" };
+  if (fenceState === "unreadable") return { outcome: "unavailable" };
+  const restored = projectStoredSnapshot(snapshot);
+  if (restored === null) return { outcome: "no-match" };
+  return { outcome: "restored", restored };
+}
+
 /**
  * Best-effort removal of EVERY drawer under a session's segment
  * (auth-session-replaced path): fence first, then delete — the same
@@ -1732,48 +1905,16 @@ export function createChatHistoryStore(options: {
     if (fenceBlocksAndNotifies()) return null;
     // D7 restore-side rejection runs BEFORE the retention trim: a
     // decision-critical field hidden on an old message (outside the newest
-    // 200-message window) still rejects the whole snapshot.
-    for (const message of snapshot.messages) {
-      if (!projectRestoredMessage(message)) {
-        try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
-        return null;
-      }
+    // 200-message window) still rejects the whole snapshot. The projection
+    // itself is the shared core (projectStoredSnapshot — #389: the
+    // non-destructive reader uses the same sequence); load() keeps its
+    // delete-on-reject behavior on every reject path.
+    const restoredView = projectStoredSnapshot(snapshot);
+    if (restoredView === null) {
+      try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
+      return null;
     }
-    let restoredMessages = snapshot.messages;
-    if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
-      restoredMessages = restoredMessages.slice(-CHAT_HISTORY_MAX_MESSAGES);
-    }
-    // D7 restore-side projection: drop unknown fields; reject (fail closed)
-    // any message carrying decision-critical content.
-    const projected: HistorySnapshotMessage[] = [];
-    for (const message of restoredMessages) {
-      const view = projectRestoredMessage(message);
-      if (!view) {
-        try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
-        return null;
-      }
-      projected.push(view);
-    }
-    const restoredRrIds = new Set<string>();
-    for (const message of projected) {
-      if (message.rrId) restoredRrIds.add(message.rrId);
-      if (message.rca?.rrId) restoredRrIds.add(message.rca.rrId);
-    }
-    // #340 M-6: the abandonment-cancellation record. Malformed content is
-    // ignored (never fatal — see StoredSnapshot.abandonmentCancelledRrIds).
-    const cancelledWire = snapshot.abandonmentCancelledRrIds;
-    const abandonmentCancelledRrIds = Array.isArray(cancelledWire)
-      ? cancelledWire.filter((id): id is string => typeof id === "string")
-      : [];
-    return {
-      conversationId: snapshot.conversationId,
-      messages: projected,
-      draft: snapshot.draft,
-      phase: snapshot.phase ?? undefined,
-      interruptedAtSave: snapshot.interruptedAtSave,
-      restoredRrIds,
-      abandonmentCancelledRrIds,
-    };
+    return restoredView;
   };
 
   const save = (input: ChatHistorySaveInput): boolean => {
