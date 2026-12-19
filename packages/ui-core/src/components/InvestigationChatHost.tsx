@@ -848,6 +848,11 @@ export function InvestigationChatHostProvider({
     const now = Date.now();
     const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number }[] = [];
     let attachChanged = false;
+    // Round-9 NIT: same-tick double-open — the ref mirror lags this loop's
+    // own setPendingRouteAttach calls, so a second record's supersede check
+    // would miss the first record's attach. Track the just-attached
+    // route→pane mapping locally across the loop.
+    const justAttached: Record<string, string> = {};
     for (const record of pendingOpenRef.current) {
       const admitted = descriptors.some((d) => d.paneId === record.paneId);
       if (!admitted) {
@@ -874,7 +879,7 @@ export function InvestigationChatHostProvider({
         // recovery path). Residual (owner-ratified D4b, plan §9): a
         // typed-unsent DRAFT in the superseded composer is not visible to
         // the host and is discarded with the session.
-        const prev = pendingRouteAttachRef.current[record.rawAtOpen];
+        const prev = pendingRouteAttachRef.current[record.rawAtOpen] ?? justAttached[record.rawAtOpen];
         if (
           prev !== undefined
           && prev !== record.paneId
@@ -888,6 +893,7 @@ export function InvestigationChatHostProvider({
           closeSessionRef.current(prev);
         }
         setPendingRouteAttach((prevMap) => ({ ...prevMap, [routeId]: record.paneId }));
+        justAttached[routeId] = record.paneId;
         attachChanged = true;
       } else if (rawMountedRouteRef.current === null) {
         applyTransition({ type: "session-opened", sessionId: record.paneId });
