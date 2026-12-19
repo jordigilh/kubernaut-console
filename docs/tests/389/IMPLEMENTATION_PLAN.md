@@ -156,6 +156,10 @@
 > leaves the intent armed — the one-shot bound constrains DEFER only).
 > Round-13 review: 2 MINOR + 1 NIT addressed (§9 loop count, §8 score
 > vintage, the "lingering" typo) — bookkeeping only, no design change.
+> Round-14 review: 1 MINOR + 1 NIT addressed (the DEFER row gains the
+> route-match conjunct so the listed order can never schedule a timer the
+> HOLD row forbids; the reader's success tag `restored` is named as the
+> one deliberate difference from discoverDrawerByRrId's `drawer`).
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -328,7 +332,8 @@ therefore RESOLUTION-based with a DROP/DEFER/PROCEED table:
   host's own supersede guard needed a liveness conjunct for at
   `:922-925`; the re-verify is the mechanism — declaration order alone
   cannot drop a stale entry from the ref mirror in the same commit).
-- **DEFER** (leave the intent armed, consume nothing): ANY live
+- **DEFER** (leave the intent armed, consume nothing): the route matches
+  (`rawMountedRouteRef.current === intent.rrId`) AND ANY live
   descriptor's handle still has `handles[paneId]?.rrId === undefined`
   (never-reported handles included) — a bounded window ending at the first
   rrId report, covering attach-lag, dismissed, backgrounded, and
@@ -444,8 +449,9 @@ export shares the validation/projection core with `load()`
 (`isLoadableStoredSnapshotShape` + `projectRestoredMessage` + fence checks
 + provisional-fence defer + TTL/skew window, refactored so `load()` keeps
 its delete-on-reject semantics and the reader returns its result WITHOUT
-touching storage). The reader returns the SAME discriminated shape as
-`discoverDrawerByRrId` (round-6 finding 2): `{ outcome: "restored",
+touching storage). The reader carries the same THREE-WAY discriminated
+contract as `discoverDrawerByRrId` (round-6 finding 2; round-14 finding 2:
+the reader's success tag is `restored`): `{ outcome: "restored",
 restored } | { outcome: "no-match" } | { outcome: "unavailable" }` —
 denied reads map to `"unavailable"`, reject paths map to `"no-match"`
 without deletion. A read-only view must never erase a drawer a live
