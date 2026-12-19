@@ -228,19 +228,19 @@ file:
 > head-build step at the new SHA on the NEXT deployment before this pass.
 > The terminal-history journey (6) requires the #389 read-only history view.
 
-1. **Open**: the Investigations list's "Chat" action (or "New
-   investigation") navigates to the case workspace and presents the
-   conversation at the PANEL SEAT (`.kn-chat-panel-seat`) through the
-   shared chat presenter — the composer inside the seat, never the retired
-   fallback chat slot (which no longer exists outside the popover).
+1. **Open**: the Investigations list's per-case "Chat" action navigates to
+   the case workspace and presents the conversation at the PANEL SEAT
+   (`.kn-chat-panel-seat`) through the shared chat presenter — the
+   composer inside the seat. (The list's "New investigation" is the
+   separate case-less popover path and is NOT this journey.)
 2. **Case isolation**: with two live investigations, SPA-navigating
    between the two workspaces presents each case's own session at its
-   seat — another case's transcript never presents under the wrong
-   workspace chrome (AC-6/ASVS V4; the host's cross-case attach guard).
-3. **G5 no-replay**: the SPA navigations below (workspace → list →
-   workspace, popover dismissed via "Return to case" where the template
-   walks it) perform ZERO `/a2a/invoke` sends — presentation changes are
-   render-only.
+   seat — the walk asserts each stop's seat transcript carries THAT
+   case's prompt, so another case's transcript never presents under the
+   wrong workspace chrome (AC-6/ASVS V4; the host's cross-case attach
+   guard).
+3. **G5 no-replay**: the SPA navigations below perform ZERO
+   `/a2a/invoke` sends — presentation changes are render-only.
 4. **Reload pre-check**: same-principal reload restores the most recent
    saved conversation (rule 3's restore path) and re-presents it per the
    Rev 1 surface (the owner's manual pass is the claimable evidence).
@@ -332,8 +332,8 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
   //    workspace; the auto-opened session attaches at the seat carrying a
   //    SEEDED prompt (`Investigate case ${rrId}` — openSession's seedDraft,
   //    which is NOT a send). Fill + send INVESTIGATE_A for the deliberate
-  //    /a2a/invoke #1, replacing the seeded draft. The mock-LLM latency
-  //    wait is on the SEAT composer.
+  //    /a2a/invoke #1, replacing the seeded draft, and WAIT for the
+  //    response to settle before any zero-invoke accounting.
   await spaGoto(page, "/investigations");
   await page.locator(`tr:has-text("${rrId}") button.kn-inv-chat-action`).click();
   const seatComposer = page.locator(
@@ -341,15 +341,17 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
   );
   await expect(seatComposer).toBeVisible();
   await seatComposer.fill(INVESTIGATE_A);
+  const invokeA = page.waitForResponse((r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST");
   await page.locator("button[aria-label='Send message']").click();
-  await expect(page.locator(".kn-chat-panel-seat")).toBeVisible({ timeout: 180_000 });
+  await invokeA;
 
   // 4. Case isolation + G5 no-replay — the counter starts AFTER A's
-  //    deliberate send; the SPA navigations below must perform ZERO
-  //    /a2a/invoke sends (presentation changes are render-only). Open B
-  //    the same way (deliberate /a2a/invoke #2: fill + send), then walk
-  //    A ⇄ B: each workspace presents its OWN session at its seat, never
-  //    the other's.
+  //    deliberate send SETTLES; the SPA navigations below must perform
+  //    ZERO /a2a/invoke sends (presentation changes are render-only).
+  //    Open B the same way (deliberate /a2a/invoke #2, settled), then walk
+  //    A ⇄ B: each workspace presents its OWN session at its seat — the
+  //    stop asserts the seat transcript carries THAT case's prompt —
+  //    never the other's.
   let invokeCount = 0;
   page.on("request", (req) => {
     if (req.url().endsWith("/a2a/invoke")) invokeCount++;
@@ -361,14 +363,15 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
   );
   await expect(bComposer).toBeVisible({ timeout: 180_000 });
   await bComposer.fill(process.env.FLIP_CHECK_MSG_B!);
+  const invokeB = page.waitForResponse((r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST");
   await page.locator("button[aria-label='Send message']").click();
-  await expect(page.locator(".kn-chat-panel-seat")).toBeVisible({ timeout: 180_000 }); // B's deliberate send settles
+  await invokeB; // B's deliberate send SETTLES before the zero-invoke walk
   const beforeWalk = invokeCount;
   await spaGoto(page, `/investigations/workspace/${rrId}`);        // A's workspace
-  await expect(page.locator(".kn-chat-panel-seat")).toBeVisible();
+  await expect(page.locator(".kn-chat-panel-seat")).toContainText(INVESTIGATE_A, { timeout: 180_000 });
   await spaGoto(page, "/investigations");                          // the list
   await spaGoto(page, `/investigations/workspace/${otherRrId}`);   // B's workspace
-  await expect(page.locator(".kn-chat-panel-seat")).toBeVisible();
+  await expect(page.locator(".kn-chat-panel-seat")).toContainText(process.env.FLIP_CHECK_MSG_B!, { timeout: 180_000 });
   expect(invokeCount).toBe(beforeWalk);
 
   // 5. No unintended cancels: SPA navigation performs zero cancels; one
@@ -403,6 +406,9 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
     ["Completed", "Failed", "TimedOut", "Skipped", "Cancelled"].includes(c.phase ?? "")
     && c.id !== rrId && c.id !== otherRrId,
   );
+  if (!terminalCase) {
+    test.info().annotations.push({ type: "note", description: "no terminal-phase case in the fetched list — journey 6 skipped" });
+  }
   if (terminalCase) {
     await spaGoto(page, `/investigations/workspace/${terminalCase.id}`);
     const history = page.locator("[data-terminal-history] textarea[aria-label='Conversation history — read-only']");
@@ -412,8 +418,9 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
       await expect(history).toBeVisible();
     } else {
       // A live session presents (rule 11) — the read-only view correctly
-      // does not render; record and move on.
-      test.info().annotations.push({ type: "note", description: `terminal case ${terminalCase.id} kept its live session` });
+      // does not render — or neither surface rendered; record either
+      // shape so the §6 evidence pass stays honest.
+      test.info().annotations.push({ type: "note", description: `terminal case ${terminalCase.id}: ${which === "seat" ? "kept its live session (rule 11)" : "neither history view nor seat rendered"}` });
     }
   }
 });
