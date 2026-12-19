@@ -1891,7 +1891,14 @@ it("IT-CONSOLE-POPOVER-058 [AU-2/AU-3]: a later workspace open supersedes the ro
   );
   act(() => probeRef.api!.popOut(older));
   await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  // CodeRabbit #391 (Minor, deterministic clock): the selection stamp and
+  // the newer open's entry stamp could land in the same millisecond, and
+  // the tie-keeps-selection rule would then present `older` — a flaky
+  // failure of the cell's final assertion. Pin the selection's stamp to a
+  // fixed EARLY instant so the later open's entry is STRICTLY newer.
+  const selectionClock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 60_000);
   act(() => probeRef.api!.openPanel(older));
+  selectionClock.mockRestore();
   rerender(
     <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-shared" presenter={presenter}>
       <main>console screen beneath the surface</main>
