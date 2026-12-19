@@ -121,7 +121,10 @@
 > contracts for both effects, bridge-cell control objectives, routeSelection
 > adaptation sites + same-millisecond tie rule). Round-4 review: 1 MAJOR + 2
 > MINOR addressed (unresolved-window consumption guard, three adaptation
-> sites, §8 score vintage); receipts in the §9 execution record.
+> sites, §8 score vintage). Round-5 review: 2 MAJOR + 1 NIT addressed
+> (list-open unresolved deferral via the popover window signal, the
+> `unresolvedSeatAttachRoute` disjunct on the live-at-route gate, §5
+> consumption-condition reword); receipts in the §9 execution record.
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -232,20 +235,30 @@ the setup before the state update flushes, firing `openSession` twice, and
 the existing-session guard cannot catch it — no descriptor is admitted
 yet). Cell asserts exactly one `openSession` under StrictMode
 double-invocation. **Dependency contracts (round-3 finding 4):** the
-consumption effect's deps are `[intent, mountedRouteSessionId]` (arming is
-a prop change after the route commit — the provider is keyed by
-`principal\0authSession`, NOT by route, so navigation does not remount it);
-the workspace settle effect's deps are `[read-state, intent]`.
-**Unresolved-window guard (round-4 finding 1):** the existing-session
-guard must ALSO cover the rrId-unresolved window — a session opened moments
-earlier for the same case presents at the seat while its handle's rrId is
-still unresolved (the attach branch exists precisely because rrId-report
-lags). Consumption therefore skips `openSession` — dropping the intent —
-when EITHER a handle has resolved `rrId === intent.rrId` OR the route
-already has an unresolved attach (`pendingRouteAttach[rrId]` defined; its
-session presents at the seat). The by-rrId/attach resolution presents the
-existing session. Cell: Chat on a case whose session is
-open-but-rrId-unresolved presents the existing session, never a double-open.
+consumption effect's deps are `[intent, mountedRouteSessionId,
+deferSignal]` (arming is a prop change after the route commit; deferral
+re-runs on the popover's unresolved-resolution flip — the provider is keyed
+by `principal\0authSession`, NOT by route, so navigation does not remount
+it); the workspace settle effect's deps are `[read-state, intent]`.
+**Unresolved-window guard (round-4 finding 1; round-5 finding 1):** the
+existing-session guard must cover ALL unresolved windows — a session opened
+moments earlier for the same case presents while its handle's rrId is
+still unresolved, and the attach entry only exists for WORKSPACE opens
+(`pendingRouteAttach` is written only by the attach branch,
+`record.rawAtOpen !== null`). Consumption therefore DEFERS (leaves the
+intent armed, consumes nothing) while ANY of: a handle has resolved
+`rrId === intent.rrId` (⇒ DROP — the by-rrId resolution presents the
+existing session), the route has an unresolved attach
+(`pendingRouteAttach[rrId]` defined ⇒ DROP), or the popover window
+presents a session whose handle rrId is UNRESOLVED (the LIST-open lag
+window — DEFER until resolution: same rrId ⇒ DROP, a different rrId or
+case-less ⇒ proceed). Deferral re-runs the effect through its dependency
+array — the consumption effect's deps are `[intent, mountedRouteSessionId,
+deferSignal]` where `deferSignal` is a compact derived boolean
+(popover-presents-unresolved; flips on the owner's rrId report). Cells:
+Chat on a case whose session is open-but-rrId-unresolved — via workspace
+attach OR a list/window open — presents the EXISTING session, never a
+double-open.
 
 **Phase-unknown rule (round-1 finding 7):** an absent/not-recorded phase is
 NOT terminal (mirrors `isTerminalPhase(undefined) === false`) — the
@@ -278,15 +291,27 @@ input and maps the server vocabulary explicitly: `Completed`, `Failed`,
 absent ⇒ non-terminal (`Cancelling` stays non-terminal). Cells pin
 `TimedOut`, `Skipped`, `Cancelled`, absent, and a padded `" Completed "`.
 
-**(b) Live-at-route signal (round-1 finding 6):** the gate is
-`seatPresented?.rrId === caseId` where `seatPresented` is the session found
-by `host.presentedPaneId` in `host.sessions` (snippets carry `rrId`). When
-true — a LIVE/just-completed session for this case presents — the existing
-panel-seat branch (rule 11, composer enabled) wins. When false, the seat
-presents nothing for this case and the terminal branch renders the history
-view; a popover presenting ANOTHER case's session may float over it (rule 7
-unchanged — the history view is not a presenter; the popover is
-dismissible). Cell pins the popover-over-terminal-workspace shape.
+**(b) Live-at-route signal (round-1 finding 6; round-5 finding 2):** the
+gate is `seatPresented?.rrId === caseId` **OR
+`host.unresolvedSeatAttachRoute === caseId`**, where `seatPresented` is the
+session found by `host.presentedPaneId` in `host.sessions` (snippets carry
+`rrId`), and `unresolvedSeatAttachRoute` is a NEW derived field on the host
+value: the mounted route id when the presented seat session IS the route's
+unresolved attach (`presentedPaneId === pendingRouteAttach[route]` with
+`handles[paneId].rrId === undefined`), else null — a session attached at
+the route presents at the seat precisely while its rrId is unresolved, so
+without the second disjunct the terminal branch would replace a LIVE
+session's seat with the history view during the lag window (rule 11
+violation), and a mid-lookup attach would not flip the gate. When either
+disjunct holds — a LIVE/just-completed session for this case presents —
+the existing panel-seat branch (rule 11, composer enabled) wins. When
+neither holds, the seat presents nothing for this case and the terminal
+branch renders the history view; a popover presenting ANOTHER case's
+session may float over it (rule 7 unchanged — the history view is not a
+presenter; the popover is dismissible). Cell pins the
+popover-over-terminal-workspace shape AND the
+terminal-read-settles-while-same-case-session-attached-but-unresolved
+shape (panel seat + enabled composer, never the history view).
 
 **(c) Non-destructive read (round-1 finding 4):** the history view does NOT
 call `load()` — it deletes the stored snapshot on reject paths
@@ -400,7 +425,8 @@ descriptive placeholders.
   distinctly-labeled composer + the "conversation that referenced this
   case" label (mixed-lineage cell); terminal + no drawer → honest note;
   terminal + denied storage → degraded notice, never the no-history note;
-  terminal + live presenting session → panel seat + ENABLED composer
+  terminal + live presenting session (handle-resolved OR
+  attached-but-unresolved at the seat) → panel seat + ENABLED composer
   (rule 11 pinned); popover presenting ANOTHER case over a terminal
   workspace → history view still renders, one `role="log"` max, exactly
   one "Type your message" textarea; lookup-vs-attach race → live seat
@@ -411,11 +437,13 @@ descriptive placeholders.
   requested→armed/dropped→consumed transitions run exactly once
   (StrictMode-safe: idempotent transitions + ref claim; one `openSession`
   under double-invocation); consumption provider-side after the route
-  commits (rawAtOpen === rrId); Chat on a case whose session is
-  open-but-rrId-unresolved (attach present) OR handle-resolved presents the
-  EXISTING session, never a double-open; dropped for terminal/denied reads
-  and verified-but-unqualified bindings; cleared on sign-out; a later
-  request replaces it.
+  commits (rawMountedRouteRef.current === intent.rrId); Chat on a case
+  whose session is open-but-rrId-unresolved — via workspace attach OR a
+  list/window open — presents the EXISTING session, never a double-open
+  (deferred through the popover's unresolved window; dropped on
+  resolution); dropped for terminal/denied reads and
+  verified-but-unqualified bindings; cleared on sign-out; a later request
+  replaces it.
 
 ## 6. Run sequence
 
@@ -443,8 +471,10 @@ descriptive placeholders.
 
 ## 8. Confidence score
 
-**0.92**, carried through the round-3 and round-4 loops (round-4's
-unresolved-window guard closes the last double-open hazard): every mechanism the two rounds
+**0.92**, carried through the round-3/4/5 loops (the round-4/5 guards
+close the double-open hazard across all three unresolved windows —
+workspace attach, handle resolution, and the list-open popover lag):
+every mechanism the two rounds
 challenged (phase vocabulary + trim, provider-side consumption with the
 existing-session guard and workspace-authoritative gating, non-destructive
 reader, timestamped clear, race resolution, honest three-way lookup notes)
