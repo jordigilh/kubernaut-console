@@ -148,7 +148,10 @@
 > drops, closing the unverified-outcome auto-open; the attach-entry DROP
 > re-verify gains the liveness conjunct against the dead-pane vacuous
 > optional chain, and the declaration-order rationale is corrected; §8
-> vintage refreshed); receipts in the §9 execution record.
+> vintage refreshed). Round-11 review: 2 MINOR + 1 NIT addressed (the
+> HOLD row for route-mismatch + one-shot timer semantics; the settle table
+> re-evaluates UNCONSUMED intents — the `armed → dropped` edge; the §9
+> reference points at the execution-record section appended below).
 
 ### 3.1 PR A — routeSelection clearing at committed workspace open
 
@@ -253,7 +256,13 @@ read — any status-level `forbidden`/`unavailable`/`missing`, any
 outcome-level `unverified`/`missing`, terminal, or unqualified binding —
 DROPS** (fail closed; the honest withheld note is already visible; a
 linging intent must never arm on a late-arriving verified read and
-auto-open an investigation the operator no longer wants). Arming stamps
+auto-open an investigation the operator no longer wants). **The settle
+table re-evaluates on EVERY read settlement while the intent is
+UNCONSUMED — requested OR armed (round-11 finding 2: a revalidate
+re-settle can flip a verified non-terminal read to terminal/unverified
+between arming and consumption; the state machine gains the
+`armed → dropped` edge, since the consumption table carries no
+phase/outcome gate of its own).** Arming stamps
 `armedAt`. A route change away before settling KEEPS the intent requested
 (the stay-at-route class, matching pendingRouteAttach's
 survive-route-away semantics) — it settles on the next arrival at the
@@ -335,6 +344,14 @@ therefore RESOLUTION-based with a DROP/DEFER/PROCEED table:
   is stamped at the requested→armed transition (round-7 finding 5 —
   navigation + read latency must not silently eat the window). On the
   timeout the resolved-rrId DROP rule has already had its chance.
+- **HOLD** (leave the intent armed, consume nothing, schedule NO timer):
+  `rawMountedRouteRef.current !== intent.rrId` — the route left before
+  consumption; the `mountedRouteSessionId` dep flip re-evaluates the table
+  on the next arrival (round-11 finding 1: without this row, a literal
+  DEFER reading schedules a timer at an already-past deadline and
+  busy-loops at macrotask rate). The patience-timer callback is ONE-SHOT:
+  it evaluates the table once and may only DROP or PROCEED — it never
+  re-enters DEFER and never reschedules.
 - **PROCEED** (`openSession(`Investigate case ${rrId}`)`): route matches,
   no DROP condition, no unresolved handle (or the patience timer fired).
 
@@ -354,7 +371,9 @@ open-but-rrId-unresolved — via workspace attach OR a list/window open —
 presents the EXISTING session, never a double-open; the case-less-session
 patience bound proceeds after 15s; Chat → denied/unavailable/missing
 workspace read OR a ready read with `outcome: "unverified"`/`"missing"` ⇒
-intent dropped, and a later verified arrival does NOT auto-open; a
+intent dropped, and a later verified arrival does NOT auto-open; an ARMED
+intent dropped by a terminal/unverified re-settle before consumption never
+opens; a
 deferred intent whose attached session closes mid-defer re-evaluates the
 table, never silently consumed.
 
@@ -587,3 +606,12 @@ settle effects' dependency arrays — pinned above; the provider is keyed by
 `principal\0authSession`, not by route, so navigation must flow through
 props/state, never a remount) and the breadth of the investigations-page
 cells — both sized, both gated by the test plan before integration.
+
+## 9. Execution record (appended during execution)
+
+The pre-implementation adversarial review loop ran rounds 1-11 (2026-12-19,
+subagent reviews grounded in engram against this worktree); every round's
+findings are receipted in the §3 header note with the commits that
+addressed them (32ed873 → 1e77e37 and this amendment). Execution + review
+records for the three PRs are appended here as they happen, following the
+docs/tests/373/IMPLEMENTATION_PLAN.md §9/§10 convention.
