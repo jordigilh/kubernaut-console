@@ -1660,3 +1660,104 @@ it("IT-CONSOLE-POPOVER-051 [R13]: a sign-out fence never renders the chat window
   // session-closed dispatches leave.
   expect(probeRef.api?.sessions.length).toBe(2);
 });
+
+// Round-8 MAJOR: a repeat open at a route whose OLDER session already
+// resolved the same rrId must present the NEWEST conversation (D4b
+// last-wins post-resolution) — find-first would re-present the old one
+// and strand the new session at its own route.
+it("IT-CONSOLE-POPOVER-052 [D4b]: a repeat open after rrId resolution presents the NEWEST session at the route", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-dup" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("first open");
+  const first = sessionIdOf(0);
+  act(() => bump(first, { rrId: "rr-dup" }));
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(first));
+  await openSession("second open");
+  const second = sessionIdOf(1);
+  expect(second).not.toBe(first);
+  // The second session attaches while unresolved...
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(second));
+  // ...and KEEPS the seat once it resolves the SAME rrId (newest match).
+  act(() => bump(second, { rrId: "rr-dup" }));
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(second));
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId={null} presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-dup" presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(second));
+});
+
+// Round-8 MAJOR: the open-time route is captured BEFORE the key-derivation
+// await — an A→B navigation mid-open never attaches case A's session at
+// case B's seat (the cross-case guard cannot catch a fresh session with
+// no rrId).
+it("IT-CONSOLE-POPOVER-053 [ErrB2/AC-6]: a mid-open route change attaches nothing at the destination route", async () => {
+  openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+  try {
+    const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-alpha" });
+    await waitFor(() => expect(probeRef.api).not.toBeNull());
+    let openPromise: Promise<boolean> | null = null;
+    await act(async () => { openPromise = probeRef.api!.openSession("Investigate case rr-alpha"); });
+    // Navigate A→B while the open derivation is held.
+    rerender(
+      <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-beta" presenter={presenter}>
+        <main>console screen beneath the surface</main>
+        <ChatSurfacePanelSeat />
+        <Probe />
+      </InvestigationChatHostProvider>,
+    );
+    act(() => openGate.release!());
+    await act(async () => { await openPromise!; });
+    // The boolean is only authoritative for the SYNCHRONOUS refusal path
+    // (the suite's carried semantics) — the session's commitment is what
+    // the cell pins.
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    // NOTHING attaches at case B's seat: the session was opened for A.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(document.querySelector(".kn-chat-panel-seat")?.querySelector('textarea[aria-label="Type your message"]')).toBeNull();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  } finally {
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});
+
+// Round-8 MINOR: the attach records are keyed by ROUTE — opening at a
+// second route never strands the first route's unresolved session.
+it("IT-CONSOLE-POPOVER-054 [D4b]: per-route attach records — a second route's open keeps the first route's session attachable on return", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-one" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("first route open");
+  const first = sessionIdOf(0);
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(first));
+  // Navigate to route two (session one stays at its route, un-presented).
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-two" presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await openSession("second route open");
+  const second = sessionIdOf(1);
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(second));
+  // Return to route one: the FIRST session still presents at its seat.
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-one" presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(first));
+});

@@ -415,11 +415,11 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
     <section className="kn-console-screen kn-investigations-live" data-live="true" data-screen={route.screenId}>
       <h1>{screenHeadings[route.screenId] ?? route.screenId}</h1>
       {/* #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
-       * Investigations list — the Rev 1 replacement for the dropped FAB. A
-       * fresh conversation is case-less: it occupies the floating chat
-       * window (never over a mounted investigation route) and moves to its
-       * panel when its agent resolves the case. */}
-      <NewInvestigationAffordance />
+       * Investigations LIST — the Rev 1 replacement for the dropped FAB.
+       * List-only (round-8 MINOR): on the case/workspace screens a
+       * case-less open has no seat and the raw gate blocks the window —
+       * the click would strand the session. */}
+      {route.screenId === "investigations.list" && <NewInvestigationAffordance />}
       {isCase && (
         <p>
           <a

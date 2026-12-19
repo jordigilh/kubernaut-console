@@ -172,7 +172,20 @@ Executed per this plan with the TDD order T0 → unit(T2+T3+T4+T1) → T5 → T6
 - **ChatPopover escape-hatch edge (round-6 NIT, closed round 7):** a case-less session that somehow reaches a decision phase shows the needs-decision banner with no "Open panel →" (suppressed — no route exists). Arguably unreachable (decisions come from case-bound workflows); the operator's exit is "Return to case", with the rule-4 decision-epoch reclaim as the recovery path. Recorded rather than code-fixed.
 - **Committed-open prune edge (round-6 NIT):** an open whose commit takes >2s is pruned with refused opens — the session lands backgrounded with the rule-3/10 recovery paths. Documented rather than retried; the resolve tick's own bounded retry semantics stay unchanged.
 - **Fence-ghost inertness pinned (round-6 NIT):** the sign-out fence's per-descriptor session-closed dispatches can transiently reclaim a dying id into the window STATE; IT-CONSOLE-POPOVER-051 pins that no window ever RENDERS during a fence (the !surfaceFenced guard + provider remount).
-- **Routes/console surface gate parity:** ui-core vitest **2808 tests** (2806 passed + 2 skipped; main baseline 2788 passed) and standalone 140 green at the final head; eslint 0 errors both packages (2 set-state-in-effect warnings on touched files, pattern-consistent with the host's existing effects); tsc shows ZERO new-error files vs the main baseline (4 baseline errors removed; the standalone module-resolution deltas are the documented not-built-locally class that CI resolves by building ui-core first).
+- **Routes/console surface gate parity:** ui-core vitest **2813 tests** (2811 passed + 2 skipped; main baseline 2788 passed) and standalone 140 green at the final head; eslint 0 errors both packages (2 set-state-in-effect warnings on touched files, pattern-consistent with the host's existing effects); `tsc -b` shows ZERO new-error FILES vs the main baseline (the error COUNT is also below it — 24x vs 251 baseline — with the baseline classes being the package's pre-existing test-file typing debt, not this PR's).
+
+## 10. Round-8 record (CodeRabbit-loop sync, 2026-12-19)
+
+The CodeRabbit bot's findings on the undrafted head (7 comments) were independently verified by review round 8 and ALL addressed in the follow-up commits, with cells:
+
+- **BLOCKER (tsc, investigations-page.test.tsx:982-983):** the last two-arg `surfaceValue` call removed; the restored-lineage cell now pins the structural guarantee (the region never adopts a transcript); zero new-error files vs main verified.
+- **MAJOR (last-wins post-resolution):** the `mountedPaneId` resolution order is now pending-attach FIRST (while the operator's latest open is unresolved), then by-rrId taking the NEWEST match (manual reverse scan — the tsconfig lib predates findLast). Cell IT-CONSOLE-POPOVER-052.
+- **MAJOR (cross-case mid-open attach):** `rawAtOpen` is captured at `openSession` ENTRY (before the key-derivation await); a route change mid-open attaches nothing (the session stays backgrounded with the rule-3/10 recovery paths). Cell IT-CONSOLE-POPOVER-053.
+- **MINOR (per-route attach records):** `pendingRouteAttach` is now a route-keyed map — a second route's open never strands the first route's unresolved session. Cell IT-CONSOLE-POPOVER-054.
+- **MINOR (list-only entry):** `NewInvestigationAffordance` renders only on `investigations.list` (a case-less open on the case/workspace screens would strand — no seat, raw-gated window).
+- **MINOR (auth-setup wait):** `local-auth.setup.ts` waits on the landing route's Overview heading — a VERIFIED-only signal (the N05 gate renders the session surface pre-verification; the shell nav links render in both states).
+- The earlier round-8 e2e findings (focus-walk wrap, rule-6 card receipt, FAB-attached removals, causal-chain keyboard access) are receipted in the round-7 fix commit messages and §9 above.
+
 
 
 

@@ -176,7 +176,11 @@ test("renders the workspace route's verified context with an honest conversation
   await expect(workspaceScreen.getByLabel("Type your message")).toHaveCount(0);
   await expect(workspaceScreen.getByRole("log", { name: "Conversation" })).toHaveCount(0);
   await expect(page.getByLabel("Type your message")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /new investigation/i }).first()).toBeAttached();
+  // #373 cutover (rule 1): the session entry lives on the Investigations
+  // LIST only — a case-less open on the workspace route would strand (no
+  // qualified binding ⇒ no seat; the raw gate blocks the window). The
+  // dock-era FAB assertion went with the dock composition.
+  await expect(page.getByRole("button", { name: /new investigation/i })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Back to case rr-e2e-a" })).toHaveAttribute("href", "/investigations/case/rr-e2e-a");
 });
 

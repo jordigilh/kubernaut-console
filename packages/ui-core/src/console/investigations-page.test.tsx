@@ -979,8 +979,11 @@ describe("UT-CONSOLE-238-110: workspace conversation surface (gated presentation
   // lineage counts for nothing here because nothing is ever adopted
   // (CodeRabbit second major, now structural).
   it("UT-CONSOLE-238-115d: a RESTORED case-2 transcript never presents under a case-1 binding — the pane opens fresh", async () => {
-    const restored: Parameters<typeof surfaceValue>[1] = { rrId: undefined, empty: false, rrIds: ["rr-2"] };
-    renderWorkspaceWithHost(surfaceValue("ready", restored), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
+    // #373 cutover: the conversation identity field is RETIRED from
+    // ChatSurfaceValue (rule 7) — the restored-lineage leak class is
+    // structural: the region never adopts a transcript; opening always
+    // creates a FRESH session whose own lineage starts empty.
+    renderWorkspaceWithHost(surfaceValue("ready"), conversationHost({ "rr-1": qualifiedBinding("rr-1") }));
     expect(await screen.findByText("Workspace session: is-rr-1")).toBeVisible();
     expect(screen.getByRole("button", { name: /open investigation in panel/i })).toBeVisible();
     expect(screen.queryByTestId("conversation-stub")).not.toBeInTheDocument();
