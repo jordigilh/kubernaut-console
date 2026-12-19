@@ -885,9 +885,11 @@ export function InvestigationChatHostProvider({
   // route that changed between open and commit claims nothing (the window
   // never opens over a mounted route); the session stays backgrounded with
   // the rule-3/10 recovery paths. Refused opens never admit a descriptor;
-  // their records prune after a bounded window. Control objectives:
-  // WCAG 4.1.3 (named focus target), AU-2/AU-3 (supersede close runs the
-  // serialized discard path).
+  // their records prune after a bounded window (measured from open ENTRY —
+  // #389: recordedAt is the entry-time intent stamp, so the window bounds
+  // total record lifetime including derivation latency). Control
+  // objectives: WCAG 4.1.3 (named focus target), AU-2/AU-3 (supersede close
+  // runs the serialized discard path).
   useEffect(() => {
     const now = Date.now();
     const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number }[] = [];
@@ -949,7 +951,7 @@ export function InvestigationChatHostProvider({
         // #389 strand 3 (PR#376 r4987842526): the later workspace open is the
         // operator's LATEST intent for this route — it supersedes the route's
         // earlier explicit "Open panel →" selection (the symmetric twin of
-        // openPanel's pendingRouteAttach supersede above). STRICTLY older
+        // openPanel's pendingRouteAttach supersede in openPanel below). STRICTLY older
         // only: an openPanel clicked while THIS open was still uncommitted is
         // newer intent and survives; a same-millisecond tie keeps the
         // selection. Control objectives: AU-2/AU-3 — the presented
