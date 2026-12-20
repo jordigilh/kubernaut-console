@@ -115,8 +115,16 @@ interface ListState {
 }
 
 type CaseState = { request: { kind: "case"; caseId: string }; read: InvestigationCaseRead | null; workspace: InvestigationWorkspaceRead | null };
-/** #236: the workspace route reads only the relationship for the exact rrId. */
-type WorkspaceState = { request: { kind: "workspace"; rrId: string }; read: InvestigationWorkspaceRead | null };
+/**
+ * #236 (amended by the CodeRabbit 6432007237 round): the workspace route reads
+ * the relationship AND the case record for the exact rrId. The case read carries
+ * the RemediationRequest lifecycle (overallPhase) — the SOLE authority for
+ * remediation-terminal decisions; the workspace read's phase is the
+ * InvestigationSession phase (display-only, never a terminal input).
+ * caseRead === null means the case read is IN FLIGHT (distinct from a settled
+ * forbidden/unavailable read, which is phase-unknown → non-terminal).
+ */
+type WorkspaceState = { request: { kind: "workspace"; rrId: string }; read: InvestigationWorkspaceRead | null; caseRead: InvestigationCaseRead | null };
 type LiveState = ListState | CaseState | WorkspaceState | null;
 
 function caseRoute(caseId: string): string {
@@ -238,15 +246,24 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
         }
       });
     } else if (isWorkspace) {
-      // #236: the workspace route reads only the relationship for the exact
-      // requested rrId — the case read is a separate screen, never a
-      // prerequisite or an implicit join here.
+      // #236 (amended by CodeRabbit 6432007237): the workspace route reads the
+      // relationship AND the case record for the exact requested rrId — the
+      // case read's lifecycle.overallPhase is the RemediationRequest phase, the
+      // sole authority for remediation-terminal decisions (the workspace read's
+      // phase is the InvestigationSession phase, display-only).
       const request = { kind: "workspace" as const, rrId: rrId ?? "" };
       const apply = (read: InvestigationWorkspaceRead | null) => {
         if (!cancelled && !signedOut.current) {
           setLive((previous) => isWorkspaceState(previous) && previous.request.rrId === (rrId ?? "")
             ? { ...previous, read }
-            : { request, read });
+            : { request, read, caseRead: null });
+        }
+      };
+      const applyCase = (caseRead: InvestigationCaseRead | null) => {
+        if (!cancelled && !signedOut.current) {
+          setLive((previous) => isWorkspaceState(previous) && previous.request.rrId === (rrId ?? "")
+            ? { ...previous, caseRead }
+            : previous);
         }
       };
       apply(null);
@@ -254,6 +271,14 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
         apply(read);
       }).catch(() => {
         apply({ status: "unavailable", message: "The workspace-relationship read failed." });
+      });
+      // Parallel case read; identity-guarded so a late read for a superseded
+      // rrId never writes. A rejection settles as unavailable (phase-unknown,
+      // NOT an eternal in-flight null — the settle effect must never hang).
+      readInvestigations.readCase(rrId ?? "").then((caseRead) => {
+        applyCase(caseRead);
+      }).catch(() => {
+        applyCase({ status: "unavailable", message: "The recorded-case read failed." });
       });
     } else {
       const request = { kind: "list" as const };
@@ -290,7 +315,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
         setLive(isCase
           ? { request: { kind: "case", caseId: caseId ?? "" }, read: denied, workspace: null }
           : isWorkspace
-            ? { request: { kind: "workspace", rrId: rrId ?? "" }, read: denied }
+            ? { request: { kind: "workspace", rrId: rrId ?? "" }, read: denied, caseRead: denied }
             : { request: { kind: "list" }, epoch: listEpoch.current, read: denied, rows: [], hasMore: false, loadingMore: false });
         return;
       }
@@ -307,7 +332,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
       if (isCase) {
         setLive({ request: { kind: "case", caseId: caseId ?? "" }, read: null, workspace: null });
       } else if (isWorkspace) {
-        setLive({ request: { kind: "workspace", rrId: rrId ?? "" }, read: null });
+        setLive({ request: { kind: "workspace", rrId: rrId ?? "" }, read: null, caseRead: null });
       } else {
         // A new list generation: a continuation in flight for the previous
         // epoch must never write its rows after this clear.
@@ -335,13 +360,27 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
     if (intent === null || intent.rrId !== (rrId ?? "")) return; // route-match guard
     if (!isWorkspaceState(live) || live.request.rrId !== (rrId ?? "")) return;
     const read = live.read;
-    if (read === null) return; // loading — nothing settled yet
+    if (read === null) return; // workspace loading — nothing settled yet
+    // CodeRabbit 6432007237 (BLOCKER guard): the case read must SETTLE before
+    // the table runs — an in-flight null is NOT phase-unknown (treating it so
+    // armed the intent the moment the workspace read landed, firing the
+    // auto-open before the RR phase arrived). Settled forbidden/unavailable/
+    // missing reads below fall to the phase-unknown fail-open (non-terminal).
+    const caseRead = live.caseRead;
+    if (caseRead === null) return; // case read in flight — not settled yet
     const statusSettled = read.status === "ready" || read.status === "partial" || read.status === "stale";
+    // The RR lifecycle phase (CodeRabbit 6432007237): the RemediationRequest's
+    // overall_phase from the case read is the SOLE terminal authority. A
+    // settled-but-withheld case record (partial lacking overallPhase, denied,
+    // unavailable, missing) is phase-unknown → NON-terminal (fail-open to
+    // interactivity; the workspace read still governs AC-12 arming below).
+    const caseSettled = caseRead.status === "ready" || caseRead.status === "partial" || caseRead.status === "stale";
+    const rrPhase = caseSettled ? caseRead.record?.overallPhase : undefined;
     if (
       !statusSettled
       || read.outcome !== "verified"
       || !read.workspace
-      || isTerminalRemediationPhase(read.workspace.phase)
+      || isTerminalRemediationPhase(rrPhase)
       || !bindingQualifiesRoute(conversation?.resolveBinding(intent.rrId), intent.rrId)
     ) {
       routeBridge.settleWorkspaceOpen(intent.rrId, "drop");
@@ -515,7 +554,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
           // state-only envelope closed as unavailable), so the data-bearing
           // statuses are ready/partial/stale only.
           currentWorkspace && currentWorkspace.read && (currentWorkspace.read.status === "ready" || currentWorkspace.read.status === "partial" || currentWorkspace.read.status === "stale") ? (
-            <WorkspaceView read={currentWorkspace.read} caseId={rrId ?? ""} conversation={conversation} />
+            <WorkspaceView read={currentWorkspace.read} caseRead={currentWorkspace.caseRead} caseId={rrId ?? ""} conversation={conversation} />
           ) : null
         ) : isCase ? (
           currentCase && currentCase.read?.record ? (
@@ -896,11 +935,14 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
  * `host.unresolvedSeatAttachRoute === caseId` (the attach presents at the
  * seat while its rrId is unresolved — plan §3.4b).
  */
-function WorkspaceConversationArea({ caseId, verified, conversation, phase }: {
+function WorkspaceConversationArea({ caseId, verified, conversation, phase, rrPhase }: {
   caseId: string;
   verified: boolean;
   conversation?: WorkspaceConversationHost;
+  /** #392/6432007237: the SESSION phase — display-only, never a terminal input. */
   phase?: string;
+  /** #392/6432007237: the RemediationRequest lifecycle phase — the terminal authority. */
+  rrPhase?: string;
 }) {
   const host = useInvestigationChatHost();
   const binding: QualifiedConversationBinding | undefined = conversation?.resolveBinding(caseId);
@@ -920,7 +962,12 @@ function WorkspaceConversationArea({ caseId, verified, conversation, phase }: {
     : undefined;
   const liveAtRoute = seatPresented !== undefined
     && (seatPresented.rrId === caseId || host!.unresolvedSeatAttachRoute === caseId);
-  const terminal = isTerminalRemediationPhase(phase);
+  // CodeRabbit 6432007237: remediation-terminal decisions use the RR phase
+  // ONLY (the session phase is not interchangeable — a terminal RR can retain
+  // an Active/Disconnected session, and a completed session does not prove the
+  // remediation finished). Absent → phase-unknown → non-terminal (interactive;
+  // rule 11 keeps the composer; AC-12's arm is settle-gated on the same phase).
+  const terminal = isTerminalRemediationPhase(rrPhase);
   // CodeRabbit round-11 (rule 5): the panel is where session close lives —
   // "Return to case" only dismisses the WINDOW; the word-labelled close here
   // is the REAL discard (abandonment + drawer clear + registry removal
@@ -982,7 +1029,7 @@ function WorkspaceConversationArea({ caseId, verified, conversation, phase }: {
  * conversation. Unverified/missing/denied outcomes keep their honest
  * withheld states (AC-6).
  */
-function WorkspaceView({ read, caseId, conversation }: { read: InvestigationWorkspaceRead; caseId: string; conversation?: WorkspaceConversationHost }) {
+function WorkspaceView({ read, caseRead, caseId, conversation }: { read: InvestigationWorkspaceRead; caseRead: InvestigationCaseRead | null; caseId: string; conversation?: WorkspaceConversationHost }) {
   if (read.outcome !== "verified" || !read.workspace) {
     // AC-6: unverified/missing withhold all session data; the adapter
     // already fails closed on a withheld outcome carrying workspace data.
@@ -993,16 +1040,24 @@ function WorkspaceView({ read, caseId, conversation }: { read: InvestigationWork
     );
   }
   const workspace = read.workspace;
+  // CodeRabbit 6432007237: the RemediationRequest lifecycle phase from the
+  // case read — the SOLE terminal authority. The session phase above is
+  // display-only (a terminal RR can retain an Active/Disconnected session;
+  // a completed session does not prove the remediation finished). A settled
+  // but withheld case record is phase-unknown → non-terminal.
+  const caseSettled = caseRead !== null && (caseRead.status === "ready" || caseRead.status === "partial" || caseRead.status === "stale");
+  const rrPhase = caseSettled ? caseRead.record?.overallPhase : undefined;
   return (
     <div className="kn-inv-workspace-view" data-workspace-verified="true">
       <p>RR ID: {caseId}</p>
       <p>Workspace session: {workspace.sessionName}</p>
       <p>Session phase: {workspace.phase && workspace.phase.trim() ? workspace.phase : "Not yet recorded"}</p>
+      <p>Remediation phase: {rrPhase && rrPhase.trim() ? rrPhase : "Not yet recorded"}</p>
       {workspace.createdAt && <p>Session created: {workspace.createdAt}</p>}
       <p>Verification method: {read.method}</p>
       <section className="kn-inv-scope" aria-label="Conversation status">
         <h3>Conversation</h3>
-        <WorkspaceConversationArea caseId={caseId} verified={read.outcome === "verified"} conversation={conversation} phase={workspace.phase} />
+        <WorkspaceConversationArea caseId={caseId} verified={read.outcome === "verified"} conversation={conversation} phase={workspace.phase} rrPhase={rrPhase} />
       </section>
     </div>
   );

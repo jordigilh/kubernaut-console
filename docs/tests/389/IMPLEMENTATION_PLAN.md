@@ -695,6 +695,23 @@ honestly (the #340 terminal no-op), 180s race timeouts, annotated skips.
 Round 4 verdict: LOOP CLOSED — selector-accurate, wire-accurate,
 counter-bounded, evidence-honest.
 
+### 9.5 Execution amendment — CodeRabbit review 6432007237 (2026-12-20)
+
+§3.4a's input contract was WRONG: the workspace read's `phase` is the
+INVESTIGATION SESSION phase (free text, Active/Disconnected/...), not the
+RemediationRequest phase — confirmed against the pinned OpenAPI contract
+(`ConsoleRemediationWorkspaceRecord.phase?: string`). Remediation-terminal
+decisions (the settle effect and the terminal history view) now use the RR
+lifecycle `overall_phase` from a parallel case read at the workspace route as
+the SOLE authority; the session phase is display-only. The settle WAITS for
+the case read (in-flight ≠ phase-unknown — a BLOCKER caught by the adversarial
+plan review); a settled-but-withheld case read is phase-unknown → non-terminal
+(rule 11 keeps the interactive pane; AC-12 arming is settle-gated on the same
+phase). RR TimedOut/Skipped — values the session vocabulary cannot express —
+now govern; RR Cancelling with a session "Cancelled" stays interactive. Not a
+union: a session can complete while the RR continues. Cells:
+5 new (RED-confirmed on the two misclassification shapes).
+
 ### 9.4 Delivery state (2026-12-19)
 
 #391 (PR A) ← #392 (PR B, stacked) ← #393 (PR C, stacked); all linked to

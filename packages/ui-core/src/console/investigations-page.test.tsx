@@ -1187,6 +1187,12 @@ const terminalWorkspace = (phase: string): InvestigationWorkspaceRead => ({
   workspace: { sessionName: "is-rr-1", phase, createdAt: observedAt },
   provenance: { source: "remediation-request", observedAt },
 });
+const terminalCase = (phase: string): InvestigationCaseRead => ({
+  status: "ready",
+  record: { ...record, overallPhase: phase, completionStatus: phase === "Completed" ? { succeeded: true } : {} },
+  provenance: { source: "remediation-request", observedAt },
+});
+
 
 describe("UT-CONSOLE-389-01: the list's per-case Chat action (plan §3.3)", () => {
   it("navigates to the case workspace and requests an open for a qualified, non-terminal row", async () => {
@@ -1233,9 +1239,9 @@ describe("UT-CONSOLE-389-01: the list's per-case Chat action (plan §3.3)", () =
 });
 
 describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan §3.3 extensional table)", () => {
-  const renderSettle = (workspaceRead: Promise<InvestigationWorkspaceRead>, conversation: WorkspaceConversationHost | undefined, onBridge: (b: BridgeHandle) => void) => render(
+  const renderSettle = (workspaceRead: Promise<InvestigationWorkspaceRead>, conversation: WorkspaceConversationHost | undefined, onBridge: (b: BridgeHandle) => void, caseRead: InvestigationCaseRead = readyCase) => render(
     <BridgeHarness onBridge={onBridge}>
-      <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => workspaceRead })} conversation={conversation} />
+      <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => workspaceRead, caseRead: () => Promise.resolve(caseRead) })} conversation={conversation} />
     </BridgeHarness>,
   );
 
@@ -1251,7 +1257,7 @@ describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan
     // TERMINAL drops the ARMED intent before consumption — no auto-open.
     rerender(
       <BridgeHarness onBridge={(b) => { bridge = b; }}>
-        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
       </BridgeHarness>,
     );
     await screen.findByText(/Session phase: Completed/);
@@ -1260,7 +1266,7 @@ describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan
 
   it("a TERMINAL verified read DROPS the intent — and a later verified arrival does not auto-open", async () => {
     let bridge: BridgeHandle | null = null;
-    const { rerender } = renderSettle(Promise.resolve(terminalWorkspace("Completed")), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
+    const { rerender } = renderSettle(Promise.resolve(terminalWorkspace("Completed")), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; }, terminalCase("Completed"));
     await screen.findByText("Workspace session: is-rr-1");
     act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
     // The workspace read already settled terminal → the settle drops it.
@@ -1301,7 +1307,118 @@ describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
     expect(bridge!.pending()).toBeNull();
   });
-});
+  // ---------------------------------------------------------------------------
+  // CodeRabbit review 6432007237 (threadless Minor, verified by contract
+  // trace): workspace.phase is the INVESTIGATION SESSION phase, not the RR
+  // phase — remediation-terminal decisions must use the RR lifecycle
+  // (overall_phase from the case read) as the sole authority.
+  // ---------------------------------------------------------------------------
+
+  // RED cell 1 (settle): a terminal RR retaining an Active session must NOT
+  // arm the auto-open. AC-12: the auto-open never fires on a dead case.
+  it("a TERMINAL RR with an ACTIVE session never arms the auto-open — the RR phase governs the settle (AC-12)", async () => {
+    let bridge: BridgeHandle | null = null;
+    renderSettle(
+      Promise.resolve(verifiedWorkspace),
+      conversationHost({ "rr-1": qualifiedBinding("rr-1") }),
+      (b) => { bridge = b; },
+      terminalCase("Completed"),
+    );
+    await screen.findByText(/Remediation phase: Completed/);
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(bridge!.pending()).toBeNull();
+  });
+
+  // RED cell 2 (view): the same shape renders the READ-ONLY history, not the
+  // interactive pane. AU-2/AU-3: a closed case presents its recorded history.
+  it("a TERMINAL RR with an ACTIVE session renders the read-only history view — never the interactive pane (AU-2/AU-3)", async () => {
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(verifiedWorkspace), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/This remediation is closed/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /open investigation in panel/i })).toBeNull();
+    // The session phase stays DISPLAY-ONLY alongside the RR phase.
+    expect(screen.getByText(/Session phase:/)).toHaveTextContent("Active");
+    expect(screen.getByText(/Remediation phase:/)).toHaveTextContent("Completed");
+  });
+
+  // Boundary (phase-unknown): a settled-but-withheld case read (unavailable)
+  // is NON-terminal — rule 11 keeps the interactive pane; the settle may arm
+  // (AC-12 still governed by the verified workspace read).
+  it("an UNAVAILABLE case read is phase-unknown — the interactive pane stands (rule 11) and the settle may arm", async () => {
+    let bridge: BridgeHandle | null = null;
+    renderSettle(
+      Promise.resolve(verifiedWorkspace),
+      conversationHost({ "rr-1": qualifiedBinding("rr-1") }),
+      (b) => { bridge = b; },
+      { status: "unavailable", message: "case read down" },
+    );
+    await screen.findByText(/Session phase: Active/);
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("armed"));
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(verifiedWorkspace), caseRead: () => Promise.resolve({ status: "unavailable", message: "case read down" }) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByRole("button", { name: /open investigation in panel/i })).toBeVisible();
+    expect(screen.queryByText(/This remediation is closed/)).toBeNull();
+  });
+
+  // Boundary (BLOCKER guard): while the case read is IN FLIGHT, the settle
+  // must not run at all — an in-flight null is NOT phase-unknown.
+  it("the settle WAITS for the case read — an in-flight case read never arms prematurely (AC-12)", async () => {
+    let bridge: BridgeHandle | null = null;
+    const gate = deferred<InvestigationCaseRead>();
+    render(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(verifiedWorkspace), caseRead: () => gate.promise })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    await screen.findByText(/Session phase: Active/);
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    // The workspace read has settled; the case read is held. The intent
+    // stays REQUESTED — never armed on the in-flight window.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(bridge!.pending()?.status).toBe("requested");
+    // The case read settles TERMINAL → the settle drops it.
+    act(() => { gate.resolve(terminalCase("Completed")); });
+    await waitFor(() => expect(bridge!.pending()).toBeNull());
+  });
+
+  // Boundary (vocabulary): RR TimedOut/Skipped (values the session
+  // vocabulary cannot express) govern; RR Cancelling with a session
+  // "Cancelled" stays interactive (RR not yet terminal).
+  it("RR TimedOut/Skipped govern terminal; RR Cancelling with a Cancelled session stays interactive (AU-2/AU-3)", async () => {
+    for (const rrPhase of ["TimedOut", "Skipped"]) {
+      cleanup();
+      render(
+        <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+          <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(verifiedWorkspace), caseRead: () => Promise.resolve(terminalCase(rrPhase)) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          </InvestigationChatHostProvider>
+        </ChatSurfaceContext.Provider>,
+      );
+      expect(await screen.findByText(/This remediation is closed/)).toBeVisible();
+    }
+    cleanup();
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Cancelled")), caseRead: () => Promise.resolve(terminalCase("Cancelling")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByRole("button", { name: /open investigation in panel/i })).toBeVisible();
+    expect(screen.queryByText(/This remediation is closed/)).toBeNull();
+  });});
 
 describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.4)", () => {
   const HISTORY_SCOPE: ChatHistoryScope = { source: "https://af", principal: "issuer|subject", session: "session-1" };
@@ -1337,7 +1454,7 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     render(
       <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1361,7 +1478,7 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     render(
       <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Failed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Failed")), caseRead: () => Promise.resolve(terminalCase("Failed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1394,7 +1511,7 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     rerender(
       <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1429,7 +1546,7 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     rerender(
       <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1497,7 +1614,7 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
       render(
         <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
           <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
           </InvestigationChatHostProvider>
         </ChatSurfaceContext.Provider>,
       );
@@ -1583,7 +1700,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
       render(
         <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
           <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
           </InvestigationChatHostProvider>
         </ChatSurfaceContext.Provider>,
       );
@@ -1608,7 +1725,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     render(
       <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1641,7 +1758,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1663,7 +1780,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     render(
       <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1685,7 +1802,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1697,7 +1814,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1768,7 +1885,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1806,7 +1923,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     const { unmount } = render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1821,7 +1938,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1852,7 +1969,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
         </InvestigationChatHostProvider>
       </ChatSurfaceContext.Provider>,
     );
@@ -1909,7 +2026,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
       render(
         <ChatSurfaceContext.Provider value={surface}>
           <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
           </InvestigationChatHostProvider>
         </ChatSurfaceContext.Provider>,
       );
@@ -1919,5 +2036,10 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     } finally {
       localStorage.getItem = originalGetItem;
     }
+
+
+
+
   });
+
 });
