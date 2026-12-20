@@ -45,6 +45,15 @@ export interface InvestigationRouteBridge {
    * dropped` edge). Fail closed everywhere.
    */
   settleWorkspaceOpen: (rrId: string, outcome: "arm" | "drop") => void;
+  /**
+   * #392 CodeRabbit round-2 (r4994031548 + arch stale-approval): route
+   * departure demotes an ARMED intent back to `requested` (token and
+   * ownerScope preserved) — the returning operator's fresh workspace read
+   * must re-authorize (re-arm) before the host may open; an armed verdict
+   * never survives a route departure to fire on arrival. Idempotent for
+   * non-armed intents and same-route calls.
+   */
+  resetWorkspaceOpen: (rrId: string) => void;
   /** #389: read-only view of the pending intent (the workspace's settle
    * effect keys on it; never mutated through this field). */
   pendingWorkspaceOpen: PendingWorkspaceOpen | null;
@@ -91,6 +100,7 @@ export function useInvestigationRouteBridgeState(ownerScope?: { source: string; 
   navigateToInvestigation: (rrId: string) => void;
   pendingWorkspaceOpen: PendingWorkspaceOpen | null;
   consumeWorkspaceOpen: (token: number) => void;
+  resetWorkspaceOpen: (rrId: string) => void;
   clearWorkspaceOpen: () => void;
 } {
   const [mountedRoute, setMountedRoute] = useState<string | null>(null);
@@ -120,6 +130,20 @@ export function useInvestigationRouteBridgeState(ownerScope?: { source: string; 
       return { ...prev, status: "armed", armedAt: Date.now() };
     });
   }, []);
+  /**
+   * #392 round-2 (r4994031548): armed → requested demotion on route
+   * departure. Idempotent: only a SAME-rrId ARMED intent demotes (token and
+   * ownerScope preserved so the settle's re-arm on return keeps the
+   * ref-claim coherent); every other shape returns prev, so effect re-runs
+   * churn nothing.
+   */
+  const resetWorkspaceOpen = useCallback((rrId: string) => {
+    setPendingWorkspaceOpen((prev) => (
+      prev !== null && prev.rrId === rrId && prev.status === "armed"
+        ? { ...prev, status: "requested", armedAt: undefined }
+        : prev
+    ));
+  }, []);
   /** Consumption: the provider calls this after its ref-claim — clears the
    * slot only when the token still matches (a REPLACED intent is never
    * consumed by a stale in-flight open). */
@@ -137,13 +161,13 @@ export function useInvestigationRouteBridgeState(ownerScope?: { source: string; 
    */
   const clearWorkspaceOpen = useCallback(() => setPendingWorkspaceOpen(null), []);
   const bridge = useMemo<InvestigationRouteBridge>(
-    () => ({ reportMountedInvestigation, registerNavigator, requestWorkspaceOpen, settleWorkspaceOpen, pendingWorkspaceOpen }),
-    [reportMountedInvestigation, registerNavigator, requestWorkspaceOpen, settleWorkspaceOpen, pendingWorkspaceOpen],
+    () => ({ reportMountedInvestigation, registerNavigator, requestWorkspaceOpen, settleWorkspaceOpen, resetWorkspaceOpen, pendingWorkspaceOpen }),
+    [reportMountedInvestigation, registerNavigator, requestWorkspaceOpen, settleWorkspaceOpen, resetWorkspaceOpen, pendingWorkspaceOpen],
   );
   const navigateToInvestigation = useCallback((rrId: string) => {
     navigatorRef.current?.(rrId);
   }, []);
-  return { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen, clearWorkspaceOpen };
+  return { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen, resetWorkspaceOpen, clearWorkspaceOpen };
 }
 
 export function InvestigationRouteBridgeProvider({

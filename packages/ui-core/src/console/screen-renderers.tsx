@@ -207,8 +207,8 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
   // filter; the workspace read settles authoritatively), so dropping
   // `conversation` here made even a qualified non-terminal row navigate
   // without recording an intent.
-  "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} conversation={context?.investigations?.conversation} />,
-  "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} conversation={context?.investigations?.conversation} />,
+  "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} conversation={context?.investigations?.conversation} spaNavigate={(context?.investigations?.onNavigate ?? context?.onNavigate) !== undefined} />,
+  "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} conversation={context?.investigations?.conversation} spaNavigate={(context?.investigations?.onNavigate ?? context?.onNavigate) !== undefined} />,
   // #236: the workspace screen mounts only with the host-supplied
   // relationship read; without it the honest not-live-ready fallback
   // renders (the #171 fixture-fallback amendment covers list/case only).

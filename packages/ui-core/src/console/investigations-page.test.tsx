@@ -23,7 +23,7 @@ import { InvestigationChatHostProvider, useInvestigationChatHost } from "../comp
 import { chatContainerPresenter } from "../components/chat-surface-chat-container-wiring";
 import { InvestigationRouteBridgeProvider, useInvestigationRouteBridgeState, type InvestigationRouteBridge, type PendingWorkspaceOpen } from "../components/chat-surface-route-bridge";
 import { consoleScreenRenderers } from "./screen-renderers";
-import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
+import { deriveChatHistoryKeys, deriveChatHistoryScopeKeys, writeSessionFenceStrict, type ChatHistoryScope } from "../lib/chat-history-store";
 import type { ChatConversationIdentity, ChatSurfacePhase, ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "../components/chat-surface";
 
 const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
@@ -1194,7 +1194,7 @@ describe("UT-CONSOLE-389-01: the list's per-case Chat action (plan §3.3)", () =
     let bridge: BridgeHandle | null = null;
     render(
       <BridgeHarness onBridge={(b) => { bridge = b; }}>
-        <InvestigationsPage route={listRoute} navigate={navigate} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        <InvestigationsPage route={listRoute} navigate={navigate} spaNavigate readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
       </BridgeHarness>,
     );
     const buttons = await screen.findAllByRole("button", { name: "Chat" });
@@ -1216,7 +1216,7 @@ describe("UT-CONSOLE-389-01: the list's per-case Chat action (plan §3.3)", () =
     };
     render(
       <BridgeHarness onBridge={(b) => { bridge = b; }}>
-        <InvestigationsPage route={listRoute} navigate={navigate} readInvestigations={service({ list: Promise.resolve(terminalRow) })} conversation={conversationHost({ "rr-done": qualifiedBinding("rr-done") })} />
+        <InvestigationsPage route={listRoute} navigate={navigate} spaNavigate readInvestigations={service({ list: Promise.resolve(terminalRow) })} conversation={conversationHost({ "rr-done": qualifiedBinding("rr-done") })} />
       </BridgeHarness>,
     );
     // Terminal row (qualified or not — the phase gate alone): navigate only.
@@ -1702,6 +1702,161 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
       </ChatSurfaceContext.Provider>,
     );
     expect(await screen.findByText(/No recorded chat history for this case in this browser session/)).toBeVisible();
+
   });
 
+  // #392 round-2 (r4994031555): without an SPA navigator the renderer falls
+  // back to browserInvestigationsNavigate (a full document navigation) —
+  // the Chat action stays PURE NAVIGATION: no intent is recorded, because
+  // the destination could never arm or consume it (fail closed; the
+  // sessionStorage-persistence alternative was receipted away — it would
+  // add a browser-storage write surface with TTL/fence obligations far
+  // beyond this PR). AC-12.
+  it("without an SPA navigator the Chat action navigates WITHOUT recording an intent (AC-12 fail closed)", async () => {
+    let bridge: BridgeHandle | null = null;
+    const element = consoleScreenRenderers["investigations.list"]!(listRoute, {
+      investigations: { read: service(), conversation: conversationHost({ "rr-1": qualifiedBinding("rr-1") }) },
+    } as never);
+    render(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        {element}
+      </BridgeHarness>,
+    );
+    const buttons = await screen.findAllByRole("button", { name: "Chat" });
+    // The click must actually NAVIGATE through the fallback — pin the
+    // window.location.assign call itself (jsdom's location is replaceable),
+    // guarding against a "click does nothing at all" regression (#392
+    // round-2 synthesis row 7).
+    const assign = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", { value: { ...originalLocation, assign }, configurable: true });
+    try {
+      act(() => { fireEvent.click(buttons.find((b) => b.closest("tr")?.textContent?.includes("rr-1"))!); });
+      expect(assign).toHaveBeenCalledWith(expect.stringContaining("/investigations/workspace/rr-1"));
+      // NO intent was recorded: the fallback document navigation could
+      // never arm or consume one.
+      expect(bridge!.pending()).toBeNull();
+    } finally {
+      Object.defineProperty(window, "location", { value: originalLocation, configurable: true });
+    }
+  });
+
+  // #392 round-2 (arch cross-partition-newest): the globally-NEWEST verified
+  // candidate across BOTH partitions renders — the owner partition's older
+  // transcript must not shadow the binding partition's newer one (the label
+  // says "the most recent saved conversation that referenced this case").
+  // AC-6/AU-2/AU-3.
+  it("the globally-newest matching transcript renders across both partitions — not just the owner partition's", async () => {
+    // Owner partition (source ""): an OLDER matching drawer.
+    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+    const ownerConv = "12121212-1212-4121-8121-121212121212";
+    const ownerKeys = await deriveChatHistoryKeys(OWNER_SCOPE, ownerConv);
+    localStorage.setItem(ownerKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: ownerConv, savedAt: Date.now() - 10_000,
+      messages: [{ id: "o1", role: "agent", text: "owner partition OLDER summary for rr-1", timestamp: 1, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    // Binding partition (the test's HISTORY_SCOPE_392): a NEWER matching drawer.
+    const bindingConv = "13131313-1313-4131-8131-131313131313";
+    const bindingKeys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, bindingConv);
+    localStorage.setItem(bindingKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: bindingConv, savedAt: Date.now() - 100,
+      messages: [{ id: "b1", role: "agent", text: "binding partition NEWER summary for rr-1", timestamp: 2, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const surface = { ...surfaceValue("ready"), historyScope: OWNER_SCOPE };
+    render(
+      <ChatSurfaceContext.Provider value={surface}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/binding partition NEWER summary for rr-1/)).toBeVisible();
+    expect(screen.queryByText(/owner partition OLDER summary for rr-1/)).toBeNull();
+
+
+  });
+  // #392 round-2 synthesis row 1 (mixed degradation): a partition's OWN
+  // session sentinel (per-partition by construction) must not shadow the
+  // other partition's readable transcript; only a denial with NO verified
+  // transcript anywhere degrades. CC6.1.
+  it("a FENCED owner partition does not shadow the binding partition's readable transcript; both denied degrades honestly", async () => {
+    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+    // Owner partition: readable matching drawer, then FENCED via its own
+    // session sentinel.
+    const ownerConv = "14141414-1414-4141-8141-141414141414";
+    const ownerKeys = await deriveChatHistoryKeys(OWNER_SCOPE, ownerConv);
+    localStorage.setItem(ownerKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: ownerConv, savedAt: Date.now() - 100,
+      messages: [{ id: "o1", role: "agent", text: "owner fenced summary for rr-1", timestamp: 1, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const ownerScopeKeys = await deriveChatHistoryScopeKeys(OWNER_SCOPE);
+    writeSessionFenceStrict(localStorage, ownerScopeKeys!.drawerPrefix, Date.now());
+    // Binding partition: readable matching drawer (older).
+    const bindingConv = "15151515-1515-4151-8151-151515151515";
+    const bindingKeys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, bindingConv);
+    localStorage.setItem(bindingKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: bindingConv, savedAt: Date.now() - 200,
+      messages: [{ id: "b1", role: "agent", text: "binding fallback summary for rr-1", timestamp: 1, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const surface = { ...surfaceValue("ready"), historyScope: OWNER_SCOPE };
+    const { unmount } = render(
+      <ChatSurfaceContext.Provider value={surface}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    // The fenced owner partition does NOT degrade the view — the binding
+    // partition's transcript renders.
+    expect(await screen.findByText(/binding fallback summary for rr-1/)).toBeVisible();
+    expect(screen.queryByText(/Browser storage is unavailable/)).toBeNull();
+    unmount();
+    // Both partitions fenced: the honest degraded notice, never "no history".
+    const bindingScopeKeys = await deriveChatHistoryScopeKeys(HISTORY_SCOPE_392);
+    writeSessionFenceStrict(localStorage, bindingScopeKeys!.drawerPrefix, Date.now());
+    render(
+      <ChatSurfaceContext.Provider value={surface}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/Browser storage is unavailable/)).toBeVisible();
+    expect(screen.queryByText(/No recorded chat history/)).toBeNull();
+  });
+
+  // #392 round-2 synthesis row 8: equal savedAt across partitions keeps the
+  // OWNER partition's transcript (deterministic tie-break, documented).
+  it("equal savedAt across partitions keeps the owner partition's transcript (tie contract)", async () => {
+    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+    const ownerConv = "16161616-1616-4161-8161-161616161616";
+    const ownerKeys = await deriveChatHistoryKeys(OWNER_SCOPE, ownerConv);
+    const savedAt = Date.now() - 500;
+    localStorage.setItem(ownerKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: ownerConv, savedAt,
+      messages: [{ id: "o1", role: "agent", text: "owner TIE summary for rr-1", timestamp: 1, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const bindingConv = "17171717-1717-4171-8171-171717171717";
+    const bindingKeys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, bindingConv);
+    localStorage.setItem(bindingKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: bindingConv, savedAt,
+      messages: [{ id: "b1", role: "agent", text: "binding TIE summary for rr-1", timestamp: 1, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const surface = { ...surfaceValue("ready"), historyScope: OWNER_SCOPE };
+    render(
+      <ChatSurfaceContext.Provider value={surface}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/owner TIE summary for rr-1/)).toBeVisible();
+    expect(screen.queryByText(/binding TIE summary for rr-1/)).toBeNull();
+  });
 });

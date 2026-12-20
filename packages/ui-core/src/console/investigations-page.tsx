@@ -80,6 +80,15 @@ export interface InvestigationsPageProps {
   readInvestigations?: InvestigationsReadService;
   /** #238: host-owned qualified per-case conversation binding; absent ⇒ the honest note. */
   conversation?: WorkspaceConversationHost;
+  /**
+   * #392 CodeRabbit round-2 (r4994031555): true when `navigate` is the
+   * host's SPA navigator; false when the renderer fell back to
+   * browserInvestigationsNavigate (a full document navigation that would
+   * discard the bridge's in-memory intent). The Chat action records its
+   * workspace-open intent ONLY when spaNavigate — without SPA navigation it
+   * stays pure navigation (fail closed, no auto-open, no storage writes).
+   */
+  spaNavigate?: boolean;
 }
 
 // The request key is a discriminated shape, not an overloaded string: a
@@ -170,7 +179,7 @@ function NewInvestigationAffordance() {
   );
 }
 
-export function InvestigationsPage({ route, navigate, readInvestigations, conversation }: InvestigationsPageProps) {
+export function InvestigationsPage({ route, navigate, readInvestigations, conversation, spaNavigate = false }: InvestigationsPageProps) {
   const isCase = route.screenId === "investigations.case";
   const caseId = isCase ? route.params.caseId : undefined;
   const isWorkspace = route.screenId === "investigations.workspace";
@@ -534,7 +543,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
                         <td>
                           <div className="kn-inv-actions">
                             <CaseOpenButton row={row} navigate={navigate} />
-                            <CaseChatButton row={row} navigate={navigate} conversation={conversation} bridge={routeBridge} />
+                            <CaseChatButton row={row} navigate={navigate} conversation={conversation} bridge={routeBridge} spaNavigate={spaNavigate} />
                           </div>
                         </td>
                       </tr>
@@ -635,20 +644,25 @@ function CaseOpenButton({ row, navigate }: { row: InvestigationCaseRow; navigate
  * (plan §3.3). AC-12: an open intent exists only for a qualified,
  * non-terminal row.
  */
-function CaseChatButton({ row, navigate, conversation, bridge }: {
+function CaseChatButton({ row, navigate, conversation, bridge, spaNavigate }: {
   row: InvestigationCaseRow;
   navigate: (path: string) => void;
   conversation?: WorkspaceConversationHost;
   bridge: ReturnType<typeof useInvestigationRouteBridge>;
+  /** #392 round-2 (r4994031555): an intent survives only SPA navigation. */
+  spaNavigate: boolean;
 }) {
   const caseId = row.id.trim();
   if (!validCaseReference(caseId)) return null;
   const onClick = () => {
     const qualified = bindingQualifiesRoute(conversation?.resolveBinding(caseId), caseId);
     const terminal = isTerminalRemediationPhase(row.phase);
-    // Fail closed: only a qualified, non-terminal row records the intent;
-    // navigation itself is always offered (the case record is viewable).
-    if (qualified && !terminal) bridge?.requestWorkspaceOpen(caseId);
+    // Fail closed: only a qualified, non-terminal row on an SPA navigator
+    // records the intent; navigation itself is always offered (the case
+    // record is viewable). Without SPA navigation the fallback is a full
+    // document navigation that discards the bridge's in-memory intent —
+    // recording it would be a promise the destination can never keep.
+    if (qualified && !terminal && spaNavigate) bridge?.requestWorkspaceOpen(caseId);
     navigate(workspaceRoute(caseId));
   };
   return <button type="button" className="kn-inv-chat-action" onClick={onClick}>Chat</button>;
@@ -731,14 +745,29 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
           && (ownerScope.source !== scope.source || ownerScope.principal !== scope.principal || ownerScope.session !== scope.session)
           ? [ownerScope, scope]
           : [scope];
+        // #392 round-2 (arch cross-partition-newest): the globally-NEWEST
+        // verified candidate across BOTH partitions renders (the label says
+        // "the most recent saved conversation that referenced this case" —
+        // owner-first ordering could show an older transcript when the
+        // binding partition holds a newer one). Ties keep the OWNER
+        // partition (first, strict >). A partition's "unavailable" (denied
+        // enumeration/read, OR its OWN session sentinel — the sentinel is
+        // per-partition by construction, so a fenced owner partition says
+        // nothing about the binding partition) no longer short-circuits the
+        // other partition: record it, continue, and the view degrades only
+        // when NO partition produced a verified transcript (a denied
+        // partition can never prove "no history" — CC6.1 fail-closed).
+        let bestRestored: { savedAt: number; messages: HistorySnapshotMessage[] } | null = null;
+        let sawUnavailable = false;
         for (const partition of partitions) {
           const scopeKeys = await deriveChatHistoryScopeKeys(partition);
           if (cancelled) return;
           if (!scopeKeys) {
-            // Derivation unavailable is partition-global — the honest
-            // degraded result, not "no history".
-            setState({ status: "unavailable" });
-            return;
+            // Derivation unavailable — record and try the next partition
+            // (the other scope may derive fine); degrades only if nothing
+            // verified anywhere.
+            sawUnavailable = true;
+            continue;
           }
           // #394 latent-Minor fix (consume-time re-verification): a drawer
           // discovered by rrId can be REWRITTEN by an active tab before
@@ -759,19 +788,23 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
             const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId, Date.now(), excluded);
             if (cancelled) return;
             if (found.outcome === "unavailable") {
-              setState({ status: "unavailable" });
-              return;
+              sawUnavailable = true;
+              break; // this partition's storage is denied — next partition
             }
             if (found.outcome !== "drawer") break; // partition exhausted
             const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
             if (cancelled) return;
             if (result.outcome === "unavailable") {
-              setState({ status: "unavailable" });
-              return;
+              sawUnavailable = true;
+              break; // partition-level denial — next partition
             }
             if (result.outcome === "restored" && result.restored.restoredRrIds.has(caseId)) {
-              setState({ status: "restored", messages: result.restored.messages });
-              return;
+              if (bestRestored === null || found.drawer.savedAt > bestRestored.savedAt) {
+                bestRestored = { savedAt: found.drawer.savedAt, messages: result.restored.messages };
+              }
+              // This partition's best verified candidate — continue to the
+              // next partition (its newest may be newer).
+              break;
             }
             // Read no-match (deleted/fenced between discovery and read) or
             // the rrId no longer in the restored projection (concurrent
@@ -779,7 +812,10 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
             excluded.add(found.drawer.key);
           }
         }
-        if (!cancelled) setState({ status: "none" });
+        if (cancelled) return;
+        if (bestRestored !== null) setState({ status: "restored", messages: bestRestored.messages });
+        else if (sawUnavailable) setState({ status: "unavailable" });
+        else setState({ status: "none" });
       } catch {
         if (!cancelled) setState({ status: "unavailable" });
       }

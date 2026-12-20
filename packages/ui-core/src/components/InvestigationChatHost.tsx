@@ -128,6 +128,14 @@ export interface InvestigationChatHostProps {
   /** #389 strand 1: consumption callback (token-guarded clear). */
   onConsumeWorkspaceOpen?: (token: number) => void;
   /**
+   * #392 CodeRabbit round-2 (r4994031548): route-departure demotion —
+   * the host calls this with the intent's rrId when the mounted route
+   * departs, returning an ARMED intent to `requested` so the returning
+   * operator's fresh workspace read re-authorizes (re-arms) before any
+   * open. An armed verdict never survives a route departure.
+   */
+  onResetWorkspaceOpen?: (rrId: string) => void;
+  /**
    * PRESENTER SEAM (#377): the presenter components. Absent until the
    * ChatContainer wiring lands — a session without a presenter seam
    * presents its disabled notice (dead-but-tested).
@@ -147,6 +155,7 @@ export function InvestigationChatHostProvider({
   onNavigateToInvestigation,
   pendingWorkspaceOpen = null,
   onConsumeWorkspaceOpen,
+  onResetWorkspaceOpen,
   presenter,
   children,
 }: InvestigationChatHostProps) {
@@ -1025,6 +1034,27 @@ export function InvestigationChatHostProvider({
     () => descriptors.filter((d) => handles[d.paneId]?.rrId === undefined).map((d) => d.paneId).join("\0"),
     [descriptors, handles],
   );
+  // #392 CodeRabbit round-2 (r4994031548 + arch stale-approval): route
+  // departure DEMOTES an armed intent back to requested. A DEDICATED effect
+  // keyed on the committed route (the consumption effect cannot tell why it
+  // re-ran — its unresolved-set dep flips on any session's rrId report, so
+  // HOLD there must not double as the departure signal). Idempotent bridge
+  // setter: re-runs churn nothing. The mount-time case (host mounting
+  // while its route report lags one commit — the child's report is a child
+  // effect) can spuriously demote an on-route armed intent; that is the
+  // fail-safe side of the route-report-lag tension (a stale open before
+  // demotion is the alternative) and the settle re-arms from the next
+  // verified read. The settle
+  // effect re-arms from the next verified workspace read on return; the
+  // patience timer's own HOLD landing cannot fire a stale open after
+  // demotion (the consumption effect early-returns on status !== "armed").
+  useEffect(() => {
+    if (pendingWorkspaceOpen === null) return;
+    if (pendingWorkspaceOpen.status !== "armed") return;
+    if (pendingWorkspaceOpen.rrId === mountedRouteSessionId) return;
+    onResetWorkspaceOpen?.(pendingWorkspaceOpen.rrId);
+  }, [mountedRouteSessionId, pendingWorkspaceOpen, onResetWorkspaceOpen]);
+
   useEffect(() => {
     if (pendingWorkspaceOpen === null || pendingWorkspaceOpen.status !== "armed") return;
     const intent = pendingWorkspaceOpen;
@@ -1052,10 +1082,22 @@ export function InvestigationChatHostProvider({
       && intent.ownerScope.session === scope.session;
     if (!ownerScopeMatches) {
       consumedIntentTokenRef.current = intent.token;
-      consume(); // DROP: provenance mismatch — never a predecessor's open
+      consume(); // DROP: provenance mismatch — never a predecessor's open.
+      // (Declared BEFORE the initialPrepared guard below — provenance is
+      // knowable without restoration, so a foreign intent never lingers
+      // armed through the restoration window for a successor to
+      // re-evaluate; fresh-eyes round-2.)
       return;
     }
-    if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD
+    // #392 CodeRabbit round-2 (r4994031540): wait for initial restoration —
+    // an intent arming while scope-key derivation is in flight must not open
+    // a fresh session before the restored same-case descriptor is admitted
+    // (a duplicate). The DROP branch then sees the restored descriptor; a
+    // restored-but-rrId-unreported session rides DEFER until its rrId
+    // reports. No deadlock: every live-host path sets initialPrepared true
+    // (cancelled paths are post-unmount only).
+    if (!initialPrepared) return;
+    if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD — a one-commit transient: the dedicated demotion effect below flips the intent to requested in this same commit
     if (surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === intent.rrId)) {
       consumedIntentTokenRef.current = intent.token;
       consume(); // DROP: an existing session already owns this case
@@ -1070,7 +1112,7 @@ export function InvestigationChatHostProvider({
       // DEFER: one-shot patience timer; the callback reads the ref mirrors.
       const timer = window.setTimeout(() => {
         if (consumedIntentTokenRef.current === intent.token) return;
-        if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD landing: leave armed
+        if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD — a one-commit transient: the dedicated demotion effect below flips the intent to requested in this same commit landing: leave armed
         const resolvedNow = surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === intent.rrId);
         const attachLiveNow = attachIsLive(pendingRouteAttachRef.current[intent.rrId]);
         consumedIntentTokenRef.current = intent.token;
@@ -1088,7 +1130,7 @@ export function InvestigationChatHostProvider({
     consume();
     void openSession(`Investigate case ${intent.rrId}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the table's inputs: the intent prop, the committed route, and the unresolved-set identity (flips on rrId reports); refs cover the rest
-  }, [pendingWorkspaceOpen, mountedRouteSessionId, unresolvedPaneIds, openSession, onConsumeWorkspaceOpen]);
+  }, [pendingWorkspaceOpen, mountedRouteSessionId, unresolvedPaneIds, openSession, onConsumeWorkspaceOpen, initialPrepared]);
 
   // Per-session projections (parity: isolation): projected from each
   // session's OWN handle only.

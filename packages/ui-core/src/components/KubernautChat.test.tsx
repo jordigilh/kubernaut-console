@@ -77,23 +77,46 @@ function makeMockConfig(overrides?: Partial<KubernautConfig>): KubernautConfig {
 class TestBroadcastChannel {
   static instances: TestBroadcastChannel[] = [];
   onmessage: ((event: MessageEvent) => void) | null = null;
+  /** #392 CodeRabbit round-2 (r4994031545): close() is honored — closed
+   * channels receive nothing, and emit delivers name-wide to every OPEN
+   * instance (a real BroadcastChannel delivers to all subscribers of the
+   * name; unicast-to-self made the mock deliver through channels the
+   * production code had already closed, letting regressions pass). */
+  closed = false;
 
   constructor(readonly name: string) {
     TestBroadcastChannel.instances.push(this);
   }
 
   postMessage(_message: unknown): void {}
-  close(): void {}
+  close(): void {
+    this.closed = true;
+    this.onmessage = null;
+    // Prune so activeAuthChannel's first-open selection never lands on a
+    // stale closed instance.
+    TestBroadcastChannel.instances = TestBroadcastChannel.instances.filter((c) => c !== this);
+  }
 
+  /** emit simulates CROSS-TAB ARRIVAL, not postMessage: a real channel
+   * never delivers to the sending object, but the test's captured instance
+   * stands in for another tab's channel — self-delivery is the point. */
   emit(data: unknown): void {
+    if (this.closed) return;
     this.onmessage?.({ data } as MessageEvent);
+    // Name-wide delivery: every other OPEN instance of the same channel
+    // name receives the message, as in production.
+    for (const candidate of TestBroadcastChannel.instances) {
+      if (candidate !== this && !candidate.closed && candidate.name === this.name) {
+        candidate.onmessage?.({ data } as MessageEvent);
+      }
+    }
   }
 }
 
 async function activeAuthChannel(): Promise<TestBroadcastChannel> {
   let channel: TestBroadcastChannel | undefined;
   await waitFor(() => {
-    channel = TestBroadcastChannel.instances.find((candidate) => candidate.onmessage);
+    channel = TestBroadcastChannel.instances.find((candidate) => candidate.onmessage && !candidate.closed);
     expect(channel).toBeDefined();
   });
   return channel!;
@@ -839,19 +862,117 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
     act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: undefined }); });
     await waitFor(() => expect(getUserCalls).toBe(2));
     await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("none"));
-    // The cross-tab SIGN-OUT lands INSIDE the window. Post-fix the lifetime
-    // subscription still hears it and clears the pending intent; pre-fix
-    // nothing is subscribed and the pre-sign-out intent survives to a retry.
-    act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: "signout-started" }); });
+    // The cross-tab SIGN-OUT lands INSIDE the window, delivered through a
+    // FRESH channel captured post-teardown. This is the discriminating
+    // assertion for r4993674279: post-fix the LIFETIME subscription is still
+    // open in the window (activeAuthChannel finds it and delivers);
+    // pre-fix, the ready-phase subscription died with the teardown and NO
+    // open subscriber exists — the helper times out and the cell fails.
+    // (#392 round-2 synthesis row 5: the slot value itself is now cleared
+    // redundantly by invalidateLifecycle, so the channel's existence — not
+    // the slot — is what this cell pins.)
+    const windowChannel = await activeAuthChannel();
+    act(() => { windowChannel.emit({ type: "kubernaut-console-auth-changed", action: "signout-started" }); });
     // Recovery through the chat's own retry (the D9 auth-error surface's
     // path — cross-tab revalidation is correctly gated to the ready phase
     // in BOTH the old and new code, so it cannot be the recovery vehicle).
-    // The remounted bridge shows the slot CLEARED — the sign-out reached
-    // the intent through the auth-error window (post-fix). Pre-fix, the
-    // subscription died with the ready phase, the sign-out never arrived,
-    // and the stale pre-sign-out intent survives the retry.
+    // The remounted bridge shows the slot CLEARED.
     act(() => { fireEvent.click(screen.getByTestId("retry-probe")); });
     await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
     await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
+    void channel;
+  });
+  // #392 round-2 (arch finding: incarnation/session replacement inherits an
+  // armed intent): EVERY valid lifecycle invalidation clears the pending
+  // workspace-open slot — invalidateLifecycle itself clears it, so the
+  // backend-incarnation restart path (which bypasses the gated effect's
+  // invalidateForGeneration) and the auth-session replacement cannot hand a
+  // predecessor's armed verdict to a successor host with unchanged login
+  // identity. AC-12.
+  it("IT-CONSOLE-389-022 [AC-12]: a lifecycle invalidation without sign-out clears a pending intent — a successor host never inherits it", async () => {
+    const userA = { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", authSession: "s1" };
+    const userB = { ...userA, authSession: "s2" };
+    let getUserCalls = 0;
+    const provider = makeMockAuthProvider({ getUser: vi.fn(async () => {
+      getUserCalls += 1;
+      if (getUserCalls <= 1) return userA;
+      return userB;
+    }) });
+    render(
+      <KubernautChat authProvider={provider} config={makeMockConfig()}>
+        <BridgeProbe />
+        <RetryProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await screen.findByTestId("chat-surface-host");
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-inherit"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-inherit"));
+    // A cross-tab auth event revalidates: getUser now reports a REPLACED
+    // session (same principal) → invalidate("auth-session-replaced") →
+    // invalidateLifecycle clears the slot AND tears down the provider.
+    const channel = await activeAuthChannel();
+    act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: undefined }); });
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("none"));
+    // Recovery through the chat's own retry: the remounted bridge shows the
+    // slot CLEARED — no armed verdict survives into the successor host.
+    act(() => { fireEvent.click(screen.getByTestId("retry-probe")); });
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
+  });
+  // #392 round-2 synthesis row 2 (arch inherited-intent): the SOURCE-CHANGE
+  // teardown (provider/backendUrl swap) bypasses invalidateLifecycle — the
+  // layout-effect teardown and the cleanup-pending branch both clear the
+  // slot now, so a successor host with unchanged login identity never
+  // carries out a predecessor's armed request. AC-12.
+  it("IT-CONSOLE-389-023 [AC-12]: a source-change teardown clears a pending intent — the successor host never inherits it", async () => {
+    const userA = { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", authSession: "s1" };
+    const providerA = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userA) });
+    const providerB = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userA) });
+    const { rerender } = render(
+      <KubernautChat authProvider={providerA} config={makeMockConfig()}>
+        <BridgeProbe />
+        <RetryProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await screen.findByTestId("chat-surface-host");
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-src"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-src"));
+    // The provider instance swaps (same user identity): the source-change
+    // teardown tears down the lifecycle without invalidateLifecycle — the
+    // slot must clear anyway.
+    rerender(
+      <KubernautChat authProvider={providerB} config={makeMockConfig()}>
+        <BridgeProbe />
+        <RetryProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
+  });
+
+  // #392 round-2 synthesis row 2: a lifecycleResetKey change remounts the
+  // host beneath ChatOwnerBoundary without invalidateLifecycle — the bridge
+  // slot lives ABOVE the boundary, so it must clear from KubernautChat or
+  // the remounted host inherits the armed verdict under unchanged identity.
+  it("IT-CONSOLE-389-024 [AC-12]: a lifecycleResetKey remount clears a pending intent", async () => {
+    const provider = makeMockAuthProvider();
+    const { rerender } = render(
+      <KubernautChat authProvider={provider} config={makeMockConfig()} lifecycleResetKey="a">
+        <BridgeProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await screen.findByTestId("chat-surface-host");
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-reset"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-reset"));
+    rerender(
+      <KubernautChat authProvider={provider} config={makeMockConfig()} lifecycleResetKey="b">
+        <BridgeProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
   });
 });
