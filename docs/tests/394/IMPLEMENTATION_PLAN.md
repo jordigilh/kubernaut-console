@@ -45,6 +45,28 @@ The settle effect's deps already include `live` and `routeBridge`; the re-arm fo
 
 **Sibling of the ratified residual — UNCHANGED:** two OVERLAPPING EXPLICIT opens still commit-order-supersede (owner-ratified D4b, plan §9 of #389's plan; the draft residual there stands). This slice only corrects the auto-vs-explicit ordering the finding flags as #392's addition.
 
+## Owner dispositions (recorded at the review gate, 2026-12-20)
+
+1. **§7 deeper variant (mid-admission stale-verdict window): ACCEPTED residual.** The claim-to-attach gap keeps the existing mitigations (denied reads withhold the presenter; the open only seeds a draft; route-departure demotion covers leave/return). The compliant redesign — binding approval to the read generation through claim and attachment (generation check at attach = the compliant minimum; a greyed skeleton layout presenting first with permission-gated content = optional UX polish) — is DEFERRED to a NEW follow-up issue that must survive #394's closure, referenced from the PR description and from #394 at closure. NOT implemented in this PR.
+2. **§8 explicit-vs-explicit draft residual: ACCEPTED (reconfirmed).** Unsent composer text is not captured in this version by design (minimum scope); a draft-capture enhancement may come later. The pinning cell pins the current behavior; scope is not expanded to protect drafts.
+
+## Implementation deviations from the plan text (recorded, behavior-preserving)
+
+- **Cell IDs:** the plan names the §8 cells IT-CONSOLE-POPOVER-068/069; those IDs were already taken on `a0befdb` (owner-scope and restoration cells). This slice uses the next free IDs: **IT-CONSOLE-POPOVER-071** (RED) and **IT-CONSOLE-POPOVER-072** (pinning; the plan's "069"). UT-CONSOLE-394-01 lands in the UT-CONSOLE-389-02 describe (per amendment 8) with a second boundary `it` for the case-read loading leg.
+- **§7 combined loading guard:** the plan's snippet writes two demote blocks (read-null, then caseRead-null). Implemented as ONE combined guard (`read === null || caseRead === null → demote-if-armed; return`) because the read-null leg always runs first in every reachable reset (the read effect never clears the case read alone on a same-route refetch — it is retained; a request-identity reset nulls both, hitting the read-null leg first). Behavior is identical on both legs; the combined shape keeps every changed branch reachable and honestly covered (the two-block shape left the second block's armed-arm structurally dead). The CodeRabbit 6432007237 BLOCKER-guard comment is retained at the guard.
+- **Cell 059 delta (amendment-3 consequence):** IT-CONSOLE-POPOVER-059's losing older open now self-closes as the empty duplicate (sessions.length 1, the explicit selection presents) instead of surviving invisibly; the cell was updated to pin the amended honest outcome. Its core assertion — a selection stamped after an open's entry survives that open's commit — is unchanged.
+
+## Pre-push review fan-out (2026-12-20) — synthesis record
+
+Three fresh-context area reviews (plan-conformance, finding-grounded fresh eyes, execution risk) over the cumulative diff vs `a0befdb`, then this chained synthesis:
+
+- **Plan-conformance: NO FINDINGS** (all 9 consumer sites, all 10 amendments, scope exact).
+- **Finding A (Minor, fresh-eyes ≡ execution-risk, deduped): §7 one-commit demotion-propagation gap.** The settle-effect demotion lands on the next commit; a DEFER patience timer firing inside that single-commit gap still sees the armed prop, can PROCEED on the stale verdict, and its token-claim consume() clears the bridge slot so a later re-arm never happens (silent intent loss). The reviewers' suggested ref-mirror check closes nothing (a ref flips on the same commit as the prop; the pre-commit sub-window is unknowable to the whole tree). The only real closer is the generation-check-at-consume/attach redesign — the owner-ACCEPTED deeper variant, deferred to #395. The structure is pre-existing from the #392 departure demotion (r4994031548); §7 widens the reachable occasions, it does not create the gap. **Disposition: recorded as a residual for the owner at the PR review gate (cross-ref #395, trace posted there); the settle-effect comment now states the residual honestly instead of overclaiming.**
+- **Finding B (NIT):** the winner-branch routeSelection supersede's `>=` tie arm is dead by construction (the winner gate resolved the tie); kept defensive, commented.
+- **Finding C (Minor, test hygiene):** the new cells' fixed sleeps + synchronous positive assertions were a flake vector; converted to `waitFor` (absence assertions keep their bounded sleep, matching the file's convention).
+- **Execution-risk pin:** the cleanup effect's declaration order before the ref mirrors and the committed-open effect is deliberate (same-commit stale-entry reads traced consistent); pinned with a do-not-reorder comment.
+- Type-safety sweep, React-semantics sweep, §8 interleaving sweep, prune-window/openGate interaction: clean per the reviewers' traces.
+
 ## Probes
 - P1: §7 RED cell fails on pre-fix code (stash the two source files, run, unstash).
 - P2: §8 RED cell fails on pre-fix code (same).

@@ -1418,7 +1418,104 @@ describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan
     );
     expect(await screen.findByRole("button", { name: /open investigation in panel/i })).toBeVisible();
     expect(screen.queryByText(/This remediation is closed/)).toBeNull();
-  });});
+  });
+
+  // #394 §7 (Minor · security): stale workspace verdict on same-route
+  // revalidation. An ARMED intent is only valid while the read that armed it
+  // stays SETTLED — BOTH loading legs of this settle effect demote
+  // armed→requested through the same resetWorkspaceOpen primitive as route
+  // departure (retryNonce/principal-change refetch, route-return request
+  // reset). The host's consumption effect requires status === "armed", so a
+  // demoted intent is NOT consumable mid-window (the demotion flips the
+  // bridge state → the consumption effect re-runs → its cleanup tears down
+  // the DEFER patience timer → the re-run early-returns). Control
+  // objective: AC-12 — the auto-open fires only on an available,
+  // authorized, verified read that is STILL SETTLED.
+  it("UT-CONSOLE-394-01 [AC-12]: a revalidation returning the workspace read to loading DEMOTES the armed intent — a fresh verified read re-arms, a terminal one drops", async () => {
+    let bridge: BridgeHandle | null = null;
+    const { rerender } = renderSettle(Promise.resolve(verifiedWorkspace), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
+    await screen.findByText("Workspace session: is-rr-1");
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("armed"));
+    // The same-route revalidation: a NEW service (read-effect dep flip) whose
+    // reads are DEFERRED — `live` returns to loading while the chat
+    // lifecycle stays mounted. Pre-fix: the settle plain-returned on the
+    // loading leg and the intent stayed ARMED (the RED) — consumable by the
+    // host (patience timer, unresolved-set flip, rrId report) before the
+    // fresh read returned forbidden/unverified/terminal.
+    const wsGate = deferred<InvestigationWorkspaceRead>();
+    const caseGate = deferred<InvestigationCaseRead>();
+    rerender(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => wsGate.promise, caseRead: () => caseGate.promise })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("requested"));
+    // The fresh read re-settles verified + non-terminal: the settle RE-ARMS
+    // (the re-arm path after a demotion — no new request needed).
+    act(() => { wsGate.resolve(verifiedWorkspace); caseGate.resolve(readyCase); });
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("armed"));
+    // A second revalidation whose fresh read settles TERMINAL (the RR phase
+    // from the case read is the sole terminal authority): the intent DROPS —
+    // the armed window never allowed consumption, and it never re-arms.
+    const wsGate2 = deferred<InvestigationWorkspaceRead>();
+    const caseGate2 = deferred<InvestigationCaseRead>();
+    rerender(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => wsGate2.promise, caseRead: () => caseGate2.promise })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("requested"));
+    act(() => { wsGate2.resolve(verifiedWorkspace); caseGate2.resolve(terminalCase("Completed")); });
+    await waitFor(() => expect(bridge!.pending()).toBeNull());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(bridge!.pending()).toBeNull(); // never re-arms on its own
+    // The re-arm path after a DROP is a fresh request against a fresh
+    // verified read (the dropped intent is gone — never a lingering slot).
+    rerender(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service()} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    await screen.findByText(/Session phase: Active/);
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("armed"));
+  });
+
+  // #394 §7, second loading leg (UT-CONSOLE-394-01 boundary cell): the CASE read back in flight while the
+  // workspace read is settled (the request identity flips on route return,
+  // resetting both reads; the workspace read lands first). Pre-fix the
+  // settle plain-returned there too, leaving the stale armed verdict
+  // consumable mid-window. AC-12 as above.
+  it("the case-read loading leg demotes too — the armed intent never survives a revalidation whose case read is back in flight (AC-12)", async () => {
+    let bridge: BridgeHandle | null = null;
+    const { rerender } = renderSettle(Promise.resolve(verifiedWorkspace), conversationHost({ "rr-1": qualifiedBinding("rr-1") }), (b) => { bridge = b; });
+    await screen.findByText("Workspace session: is-rr-1");
+    act(() => { bridge!.requestWorkspaceOpen("rr-1"); });
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("armed"));
+    // Route away and back (the request identity flips → live resets BOTH
+    // reads to loading) with a service whose case read stays deferred: the
+    // workspace read re-settles while the case read is in flight — the
+    // caseRead === null leg.
+    const caseGate = deferred<InvestigationCaseRead>();
+    const gatedService = service({ workspace: () => Promise.resolve(verifiedWorkspace), caseRead: () => caseGate.promise });
+    rerender(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={caseRoute("rr-1")} navigate={() => undefined} readInvestigations={gatedService} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    rerender(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={gatedService} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </BridgeHarness>,
+    );
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("requested"));
+    // The case read settles verified-phase (non-terminal): the settle
+    // re-arms from the now-fully-settled fresh read.
+    act(() => { caseGate.resolve(readyCase); });
+    await waitFor(() => expect(bridge!.pending()?.status).toBe("armed"));
+  });
+});
 
 describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.4)", () => {
   const HISTORY_SCOPE: ChatHistoryScope = { source: "https://af", principal: "issuer|subject", session: "session-1" };

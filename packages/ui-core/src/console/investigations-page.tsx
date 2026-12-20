@@ -360,14 +360,44 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
     if (intent === null || intent.rrId !== (rrId ?? "")) return; // route-match guard
     if (!isWorkspaceState(live) || live.request.rrId !== (rrId ?? "")) return;
     const read = live.read;
-    if (read === null) return; // workspace loading — nothing settled yet
+    const caseRead = live.caseRead;
+    // #394 §7 (Minor · security): an armed verdict is only valid while the
+    // read that armed it stays SETTLED. A same-route revalidation (retryNonce
+    // or principal-change refetch) or a route-return request reset returns
+    // the reads to loading while the chat lifecycle stays mounted — EITHER
+    // loading leg (the workspace read, or the case read landing later than
+    // it) demotes armed→requested through the SAME resetWorkspaceOpen
+    // primitive as route departure (r4994031548), never a plain return that
+    // leaves the stale verdict consumable mid-window (patience timer,
+    // unresolved-set flip, rrId report). One combined guard, because the
+    // read-null leg always runs first in a reset (the read effect never
+    // clears the case read alone): the demotion is identical on both legs.
+    // Load-bearing ordering: the demotion flips pendingWorkspaceOpen state
+    // → the host's consumption effect re-runs → its cleanup tears down the
+    // DEFER patience timer → the re-run early-returns on status !==
+    // "armed" — no stale timer fires once the demotion commits. Residual
+    // (one commit, #394 review-gate disposition, cross-ref #395): the
+    // demotion state lands on the NEXT commit, so a patience timer firing
+    // inside that single-commit propagation gap still sees the armed prop —
+    // the same pre-existing shape as the #392 route-departure demotion
+    // (r4994031548); only the deferred generation-check-at-attach redesign
+    // closes it. The re-arm follows when
+    // the fresh read re-settles verified/non-terminal/qualified; the drop
+    // follows otherwise (AC-12). Demotion can only fire on a genuine
+    // `live` reset (the read effect's deps: route params, retryNonce,
+    // service identity, or the auth-notification clear) — the
+    // spurious-demotion cost is one refetch cycle and re-arms, the same
+    // fail-safe direction the :1040-1050 route-report-lag comment already
+    // ratified.
     // CodeRabbit 6432007237 (BLOCKER guard): the case read must SETTLE before
     // the table runs — an in-flight null is NOT phase-unknown (treating it so
     // armed the intent the moment the workspace read landed, firing the
     // auto-open before the RR phase arrived). Settled forbidden/unavailable/
     // missing reads below fall to the phase-unknown fail-open (non-terminal).
-    const caseRead = live.caseRead;
-    if (caseRead === null) return; // case read in flight — not settled yet
+    if (read === null || caseRead === null) {
+      if (intent.status === "armed") routeBridge.resetWorkspaceOpen(intent.rrId);
+      return; // a read is still loading — nothing settled yet
+    }
     const statusSettled = read.status === "ready" || read.status === "partial" || read.status === "stale";
     // The RR lifecycle phase (CodeRabbit 6432007237): the RemediationRequest's
     // overall_phase from the case read is the SOLE terminal authority. A
