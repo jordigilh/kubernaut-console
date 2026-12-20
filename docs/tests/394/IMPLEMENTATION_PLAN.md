@@ -67,6 +67,11 @@ Three fresh-context area reviews (plan-conformance, finding-grounded fresh eyes,
 - **Execution-risk pin:** the cleanup effect's declaration order before the ref mirrors and the committed-open effect is deliberate (same-commit stale-entry reads traced consistent); pinned with a do-not-reorder comment.
 - Type-safety sweep, React-semantics sweep, §8 interleaving sweep, prune-window/openGate interaction: clean per the reviewers' traces.
 
+## CodeRabbit round 1 (PR #396, 2026-12-20) — findings verified and fixed
+
+- **Architecture (trivial, VERIFIED):** a RETIRED attach entry could veto an admitted older open. When the incumbent pane's removal and the older record's descriptor admission batch into ONE commit, the cleanup effect only QUEUES deletion of the incumbent's stamp while the committed-open loop reads it through the ref mirror — the retired stamp made the older record a "loser" that self-closed as an empty duplicate, losing the handoff with no retry (RED cell IT-CONSOLE-POPOVER-073: pre-fix `expected +0 to be 1` — both panes gone, seat empty). **Fix:** an incumbent or selection vetoes only while LIVE (descriptor exists; a selection additionally requires its rrId to still match the route — the same discipline the mountedPaneId resolution applies); a live but rrId-resolved incumbent still vetoes (its pane owns the case by-rrId; an older duplicate must not steal the seat back through the attach preference). This supersedes the earlier "traced consistent" claim in the execution-risk ordering pin.
+- **Inline (minor, VERIFIED — test hygiene):** cell 059 released the gate without awaiting the held open's promise before asserting; the cell now retains the promise and awaits it inside `act` after release, so assertions never run while the open's key derivation is pending.
+
 ## Probes
 - P1: §7 RED cell fails on pre-fix code (stash the two source files, run, unstash).
 - P2: §8 RED cell fails on pre-fix code (same).

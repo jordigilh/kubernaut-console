@@ -1022,11 +1022,30 @@ export function InvestigationChatHostProvider({
         // selection on ties while the attach write still dethroned it via
         // the :248 preference; the fix makes the tie rule honest).
         const incumbent = justAttached[routeId] ?? pendingRouteAttachRef.current[routeId];
-        const selection = routeSelectionRef.current[routeId];
-        const newerThanAttach = incumbent === undefined
+        // CodeRabbit PR#396 (trivial, verified — cell POPOVER-073): a
+        // RETIRED entry must not veto. The cleanup effect only QUEUES the
+        // deletion of a dead pane's attach entry; in the same commit, the
+        // ref mirror still serves its stamp. An incumbent therefore vetoes
+        // only while its pane is LIVE — a dead incumbent is no incumbent
+        // (pre-fix, its stale stamp made the older record a "loser" that
+        // self-closed, losing the handoff with no retry). A LIVE but
+        // rrId-RESOLVED incumbent still vetoes: its pane owns the case
+        // by-rrId (newest-match), and an older duplicate must not steal
+        // the seat back through the attach preference.
+        const incumbentLive = incumbent !== undefined
+          && surfaceStateRef.current.descriptors.some((d) => d.paneId === incumbent.paneId);
+        const newerThanAttach = !incumbentLive
           || record.recordedAt > incumbent.recordedAt
           || (record.recordedAt === incumbent.recordedAt && record.entrySeq > incumbent.entrySeq);
-        const newerThanSelection = selection === undefined || record.recordedAt > selection.recordedAt;
+        // The selection vetoes under the SAME liveness discipline the
+        // mountedPaneId resolution applies (live pane, rrId still matching
+        // the route) — a retired selection (pane closed or rrId drifted,
+        // its deletion merely queued) cannot veto an admitted open either.
+        const selection = routeSelectionRef.current[routeId];
+        const selectionLive = selection !== undefined
+          && surfaceStateRef.current.descriptors.some((d) => d.paneId === selection.paneId)
+          && handlesRef.current[selection.paneId]?.rrId === routeId;
+        const newerThanSelection = !selectionLive || record.recordedAt > selection.recordedAt;
         if (!newerThanAttach || !newerThanSelection) {
           // LOSER (plan amendments 3 and 10): an older record's commit
           // attaches NOTHING — it does not close the newer pane, does not
