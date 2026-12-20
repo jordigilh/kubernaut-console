@@ -18,6 +18,7 @@
 export KUBERNAUT_SHA=0086417375052d098cbadc967bf7924bb30adaeb   # upstream kubernaut main HEAD (run 49369782014)
 export UPSTREAM_RUN_ID=49369782014
 export CONSOLE_SHA=ccde7eacadfb1fb187d49aacf2e26afd1a004c80     # kubernaut-console main HEAD (PR #308 wiring)
+export SCENARIOS_SHA=""   # fill the 40-char requal pin (record into the §1 manifest); the kept run recorded HEAD at clone time - §2 aborts while this is empty
 export IMAGE_TAG="main-${KUBERNAUT_SHA}"
 export RUN_ROOT="$HOME/keep-310"                                 # persistent — the env is kept
 export CLUSTER=kubernaut-live-310
@@ -67,17 +68,51 @@ scp -r . <deploy-host>:keep-310-images/                   # pre-create ~/keep-31
 
 Record into the evidence manifest (§6): each tar's sha256, the upstream run
 URL, the job names, `operator-provenance.json` contents, and the full
-40-char SHAs (`KUBERNAUT_SHA`, `CONSOLE_SHA`, scenarios SHA from step 2).
+40-char SHAs (`KUBERNAUT_SHA`, `CONSOLE_SHA`, `SCENARIOS_SHA` (§0)).
 
 ## 2. Checkouts on the deployment host
 
 ```bash
 cd "${RUN_ROOT}"
-git clone https://github.com/jordigilh/kubernaut.git
-git -C kubernaut checkout "${KUBERNAUT_SHA}"
-git clone https://github.com/jordigilh/kubernaut-demo-scenarios.git   # record HEAD SHA
-git clone https://github.com/jordigilh/kubernaut-console.git
-git -C kubernaut-console checkout "${CONSOLE_SHA}"
+# The three SHA pins come from §0; abort before building if any is unset.
+for v in KUBERNAUT_SHA CONSOLE_SHA SCENARIOS_SHA; do
+  [ -n "${!v:-}" ] || { echo "ERROR: $v is unset - re-run §0"; exit 1; }
+done
+# NOTE: this block ABORTS THE SHELL on failure (exit 1) - intended: a
+# failed fetch or checkout must never fall through to the old working
+# tree, and re-running §0 restores the exported pins.
+# Fresh host: the clones below create the checkouts. Reused kept checkout
+# (the usual requalification shape): the guards skip the clone - a plain
+# clone fails on the existing directory.
+if [ ! -d kubernaut/.git ]; then git clone https://github.com/jordigilh/kubernaut.git; fi
+if [ ! -d kubernaut-demo-scenarios/.git ]; then git clone https://github.com/jordigilh/kubernaut-demo-scenarios.git; fi
+if [ ! -d kubernaut-console/.git ]; then git clone https://github.com/jordigilh/kubernaut-console.git; fi
+# A dirty kept tree would build local modifications at the pinned SHA -
+# abort per repo before fetching.
+for repo in kubernaut kubernaut-demo-scenarios kubernaut-console; do
+  [ -z "$(git -C "$repo" status --porcelain)" ] || { echo "ERROR: $repo has uncommitted changes"; exit 1; }
+done
+# Fetch the pinned revisions (a kept clone may not contain the new SHAs),
+# check them out, VERIFY HEAD, and abort BEFORE building (see the note
+# above).
+git -C kubernaut fetch origin "${KUBERNAUT_SHA}" \
+  || { echo "ERROR: fetch of KUBERNAUT_SHA failed"; exit 1; }
+git -C kubernaut checkout --detach "${KUBERNAUT_SHA}" \
+  || { echo "ERROR: kubernaut checkout failed"; exit 1; }
+[ "$(git -C kubernaut rev-parse HEAD)" = "${KUBERNAUT_SHA}" ] \
+  || { echo "ERROR: kubernaut HEAD != pinned SHA"; exit 1; }
+git -C kubernaut-demo-scenarios fetch origin \
+  || { echo "ERROR: scenarios fetch failed"; exit 1; }
+git -C kubernaut-demo-scenarios checkout --detach "${SCENARIOS_SHA}" \
+  || { echo "ERROR: scenarios checkout failed"; exit 1; }
+[ "$(git -C kubernaut-demo-scenarios rev-parse HEAD)" = "${SCENARIOS_SHA}" ] \
+  || { echo "ERROR: scenarios HEAD != recorded manifest SHA"; exit 1; }
+git -C kubernaut-console fetch origin "${CONSOLE_SHA}" \
+  || { echo "ERROR: fetch of CONSOLE_SHA failed"; exit 1; }
+git -C kubernaut-console checkout --detach "${CONSOLE_SHA}" \
+  || { echo "ERROR: kubernaut-console checkout failed"; exit 1; }
+[ "$(git -C kubernaut-console rev-parse HEAD)" = "${CONSOLE_SHA}" ] \
+  || { echo "ERROR: kubernaut-console HEAD != pinned SHA"; exit 1; }
 ```
 
 ## 3. Host prerequisites (root; quoted from the lane)
@@ -226,7 +261,15 @@ file:
 > bed for later work, and the pre-cutover §6 journeys remain the executable
 > record of that environment (preserved in git history). Re-run the §4
 > head-build step at the new SHA on the NEXT deployment before this pass.
-> The terminal-history journey (6) requires the #389 read-only history view.
+> The journeys require the #389/#392 strand-1 surface - the per-case Chat
+> action, the terminal-history view, and the "Remediation phase:" line the
+> terminal-history journey uses as its case-read settle marker - i.e. a
+> CONSOLE_SHA at or beyond the #392 squash merge on main (27acc3f), not
+> merely the a386985 cutover.
+> For a requalification pass, RE-EXPORT the §0 pins before §2/§4:
+> `CONSOLE_SHA` at the qualifying SHA (≥ 27acc3f) and `SCENARIOS_SHA`
+> (pinned in §0 below) - the §0 values on record remain the KEPT
+> environment's and are not what this pass builds.
 
 1. **Open**: the Investigations list's per-case "Chat" action navigates to
    the case workspace and presents the conversation at the PANEL SEAT
@@ -241,19 +284,27 @@ file:
    guard).
 3. **G5 no-replay**: the SPA navigations below perform ZERO
    `/a2a/invoke` sends — presentation changes are render-only.
-4. **Reload pre-check**: same-principal reload restores the most recent
-   saved conversation (rule 3's restore path) and re-presents it per the
-   Rev 1 surface (the owner's manual pass is the claimable evidence).
-5. **No unintended cancels**: one `pagehide` → one keepalive cancellation
-   POST per armed RR (abandonment fence), zero cancels on SPA navigation.
-6. **Terminal history**: a terminal-state case (server phase Completed/
-   Failed/TimedOut/Skipped/Cancelled) with no live session at its route
-   shows the read-only chat history view (`[data-terminal-history]`, the
-   disabled "Conversation history — read-only" composer); a live session
-   at the route keeps the ENABLED panel composer (rule 11) and the step
-   records the shape instead of failing.
+4. **No unintended cancels**: one `pagehide` → one keepalive cancellation
+   POST per armed RR (abandonment fence), zero cancels on SPA
+   navigation, asserted per armed RR identity.
+5. **Reload pre-check**: AFTER journey 4's deliberate pagehide (which
+   may have canceled case A's armed RR), a full reload of the primary
+   case's workspace re-presents per rule 3 - the restored saved
+   conversation, via the live seat if the session survived or via the
+   read-only history view if the case is now terminal - and the step
+   asserts the restored surface carries case A's saved prompt (the
+   owner's manual pass is the claimable evidence for the live-seat
+   shape).
+6. **Terminal history** (REQUIRED - a lane with no terminal-phase case
+   cannot produce this evidence; drive one case to terminal - a prior
+   pass's deliberate investigation completing - before the pass): a
+   terminal-state case (server phase Completed/Failed/TimedOut/Skipped/
+   Cancelled) with no live session at its route shows the read-only chat
+   history view (`[data-terminal-history]`, its DISABLED read-only
+   composer); a live session at the route keeps the
+   ENABLED panel composer (rule 11) and the step records that shape.
 
-Screenshots → `${RUN_ROOT}/diagnostics/`.
+Screenshots are optional operator captures → `${RUN_ROOT}/diagnostics/`; the journey's own record is the test's pass/fail plus its `test.info()` annotations.
 
 Focused-check template (this block is the committed template; the
 instance you write lives under the console checkout's scratch space or
@@ -291,13 +342,49 @@ async function spaGoto(page: Page, path: string): Promise<void> {
 // fixtures — so the RR binds; FLIP_CHECK_CASE_* match target /
 // alert.signal_name from the case list).
 const INVESTIGATE_A = process.env.FLIP_CHECK_MSG_A!;
+const INVESTIGATE_B = process.env.FLIP_CHECK_MSG_B!;
+type CaseSummary = { id: string; target?: string; alert?: { signal_name?: string }; phase?: string };
+const TERMINAL_PHASES: readonly string[] = ["Completed", "Failed", "TimedOut", "Skipped", "Cancelled"];
+// Follow the server's forward cursor to exhaustion (paging.next_cursor):
+// the seeded lane provisions all 16 fixtures from fixtures.list and prior
+// passes add RRs - the default page size (50) is never assumed.
+async function fetchAllCases(page: Page): Promise<CaseSummary[]> {
+  const all: CaseSummary[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const resp = await page.request.get(cursor === undefined
+      ? "/api/v1/console/remediation-cases"
+      : `/api/v1/console/remediation-cases?cursor=${encodeURIComponent(cursor)}`);
+    expect(resp.ok()).toBeTruthy();
+    const body = (await resp.json()) as { cases: CaseSummary[]; paging: { next_cursor?: string } };
+    all.push(...body.cases);
+    cursor = body.paging.next_cursor ?? undefined;
+    if (cursor !== undefined) {
+      // No-progress guard: the server contract says a continuation always
+      // advances at least one row - a repeated cursor would otherwise
+      // loop to the test timeout. (JSON null normalizes to undefined.)
+      expect(seenCursors.has(cursor), `case-list cursor made no progress: ${cursor}`).toBe(false);
+      seenCursors.add(cursor);
+    }
+  } while (cursor !== undefined);
+  return all;
+}
+
 
 test("deployed flip focused check (#389 panel/popover requalification)", async ({ page }) => {
-  // NOTE: the deliberate sends below start NEW investigations — run this
+  test.setTimeout(1_800_000); // 30 min: the explicit 180s waits sum to ~21 min worst case, plus login and pagination
+  // The two deliberate messages must be distinct: the walk's
+  // not.toContainText isolation assertions break on identical prompts
+  // (substring overlap is a documented residual).
+  expect(INVESTIGATE_A).not.toBe(INVESTIGATE_B);
+  // NOTE: the deliberate sends below start NEW investigations - run this
   // against a lane deployment whose fixtures have fired and whose case
-  // list already shows both fixtures' cases (§5 seeding, then wait for
-  // alert ingestion); never against a KEPT snapshot, where it would create
-  // new cases and violate the keep-caveat (§0/§7).
+  // list shows the two fixture cases this check drives (§5 seeding, then
+  // wait for alert ingestion; the lane provisions all 16 fixtures from
+  // fixtures.list - this check deliberately drives two of them); never
+  // against a KEPT snapshot, where it would create new cases and violate
+  // the keep-caveat (§0/§7).
 
   // 1. Sign in through the real Keycloak → oauth2-proxy session
   //    (same selectors as the live suite's loginAtIdp).
@@ -305,6 +392,14 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
   await page.locator("#username").fill(process.env.LIVE_E2E_KEYCLOAK_USERNAME!);
   await page.locator("#password").fill(process.env.LIVE_E2E_KEYCLOAK_PASSWORD!);
   await page.locator("#kc-login").click();
+  // Invoke counter: installed right after login, BEFORE any open, so the
+  // pre-walk baseline below sees exactly the deliberate sends and
+  // nothing navigational (G5: opens/navigations perform zero
+  // /a2a/invoke; the seeded draft is not a send).
+  let invokeCount = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/a2a/invoke")) invokeCount++;
+  });
 
   // 2. Resolve the seeded cases' rrIds at run time — the fixtures state
   //    file records fixture identities, not rrIds. Read the SAME-ORIGIN
@@ -312,16 +407,15 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
   //    the console's nginx to the API frontend): the oauth2-proxy session
   //    cookie is scoped to the console origin, so a direct API-frontend
   //    request carries no identity. Match each case by its fixture
-  //    identity (target / alert.signal_name) — never by list order.
-  //    NOTE: a single page (the server's default limit) — the seeded lane
-  //    carries two fixtures; a larger deployment follows the cursor.
-  const list = await page.request.get("/api/v1/console/remediation-cases");
-  expect(list.ok()).toBeTruthy();
-  type CaseSummary = { id: string; target?: string; alert?: { signal_name?: string }; phase?: string };
-  const page1 = (await list.json()) as { cases: CaseSummary[] };
-  expect(page1.cases.length).toBeGreaterThanOrEqual(2);
+  //    identity (target / alert.signal_name) - never by list order. The
+  //    read follows the server's forward cursor to exhaustion
+  //    (paging.next_cursor) - the seeded lane provisions all 16 fixtures
+  //    from fixtures.list and prior passes add RRs, so the default page
+  //    size (50) is never assumed.
+  const allCases = await fetchAllCases(page);
+  expect(allCases.length).toBeGreaterThanOrEqual(2);
   const matchCase = (needle: string): CaseSummary => {
-    const hit = page1.cases.find(
+    const hit = allCases.find(
       (c) => c.target?.includes(needle) || c.alert?.signal_name === needle,
     );
     expect(hit, `no seeded case matches ${needle}`).toBeDefined();
@@ -337,11 +431,13 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
   //    /a2a/invoke #1, replacing the seeded draft, and WAIT for the
   //    response to settle before any zero-invoke accounting.
   await spaGoto(page, "/investigations");
-  await page.locator(`tr:has-text("${rrId}") button.kn-inv-chat-action`).click();
+  const rowA = page.locator(`tr:has-text("${rrId}")`);
+  await expect(rowA).toHaveCount(1); // a substring-sibling id would multi-match: fail loudly BEFORE the click
+  await rowA.locator("button.kn-inv-chat-action").click();
   const seatComposer = page.locator(
     ".kn-chat-panel-seat textarea[aria-label='Type your message']",
   );
-  await expect(seatComposer).toBeVisible();
+  await expect(seatComposer).toBeVisible({ timeout: 180_000 }); // mock-llm open latency, like B's below
   await seatComposer.fill(INVESTIGATE_A);
   const invokeA = page.waitForResponse((r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST");
   await page.locator("button[aria-label='Send message']").click();
@@ -354,86 +450,139 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
   //    A ⇄ B: each workspace presents its OWN session at its seat — the
   //    stop asserts the seat transcript carries THAT case's prompt —
   //    never the other's.
-  let invokeCount = 0;
+  // Cancel listener (F5): installed BEFORE B's open so the zero-cancel
+  // assertion below covers the A→B navigation too; captures the rrId per
+  // POST (the console REST cancel route - NOT an /a2a/ route).
+  const cancelUrls: string[] = [];
   page.on("request", (req) => {
-    if (req.url().endsWith("/a2a/invoke")) invokeCount++;
+    const m = req.url().match(/\/api\/v1\/console\/investigations\/([^/]+)\/cancel/);
+    if (m && req.method() === "POST") cancelUrls.push(decodeURIComponent(m[1]));
   });
   await spaGoto(page, "/investigations");
-  await page.locator(`tr:has-text("${otherRrId}") button.kn-inv-chat-action`).click();
+  const rowB = page.locator(`tr:has-text("${otherRrId}")`);
+  await expect(rowB).toHaveCount(1); // a substring-sibling id would multi-match: fail loudly BEFORE the click
+  await rowB.locator("button.kn-inv-chat-action").click();
   const bComposer = page.locator(
     ".kn-chat-panel-seat textarea[aria-label='Type your message']",
   );
   await expect(bComposer).toBeVisible({ timeout: 180_000 });
-  await bComposer.fill(process.env.FLIP_CHECK_MSG_B!);
+  await bComposer.fill(INVESTIGATE_B);
   const invokeB = page.waitForResponse((r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST");
   await page.locator("button[aria-label='Send message']").click();
   await invokeB; // B's deliberate send SETTLES before the zero-invoke walk
   const beforeWalk = invokeCount;
+  // Exactly the two deliberate sends (A's and B's) - the listener was
+  // installed before A's open, and opens/navigations/seedDraft perform
+  // no /a2a/invoke. An app-level retry lands here as 3+ and fails
+  // loudly - intended (the baseline must not absorb stray sends).
+  expect(beforeWalk).toBe(2);
+  const seat = page.locator(".kn-chat-panel-seat");
   await spaGoto(page, `/investigations/workspace/${rrId}`);        // A's workspace
-  await expect(page.locator(".kn-chat-panel-seat")).toContainText(INVESTIGATE_A, { timeout: 180_000 });
+  await expect(seat).toContainText(INVESTIGATE_A, { timeout: 180_000 });
+  await expect(seat).not.toContainText(INVESTIGATE_B);
   await spaGoto(page, "/investigations");                          // the list
   await spaGoto(page, `/investigations/workspace/${otherRrId}`);   // B's workspace
-  await expect(page.locator(".kn-chat-panel-seat")).toContainText(process.env.FLIP_CHECK_MSG_B!, { timeout: 180_000 });
+  await expect(seat).toContainText(INVESTIGATE_B, { timeout: 180_000 });
+  await expect(seat).not.toContainText(INVESTIGATE_A);
   expect(invokeCount).toBe(beforeWalk);
 
-  // 5. No unintended cancels: SPA navigation performs zero cancels; one
-  //    pagehide → one keepalive cancellation POST per ARMED RR. The cancel
-  //    is the console REST route (abandonment-cancel.ts:
-  //    /api/v1/console/investigations/{rr_id}/cancel), NOT an /a2a/ route.
-  //    An RR that already reached terminal by now is a client-side no-op
-  //    (the #340 contract), so zero cancels is RECORDED, not failed.
-  let cancelCount = 0;
-  page.on("request", (req) => {
-    if (req.url().includes("/api/v1/console/investigations/") && req.url().endsWith("/cancel") && req.method() === "POST") cancelCount++;
-  });
-  await spaGoto(page, "/investigations");
-  expect(cancelCount).toBe(0);
+  // 5. No unintended cancels (per ARMED RR). SPA navigation performs zero
+  //    cancels - asserted across the WHOLE walk including the A→B
+  //    navigation (the listener above was installed before B's open; the
+  //    walk keeps both panes mounted, so a pane-close abandonment would
+  //    also land here and fail - none is expected). One pagehide → one
+  //    keepalive cancellation POST per ARMED RR: armed-ness is established
+  //    from a FRESH case-list read immediately before pagehide (the server
+  //    phase proxies the client's abandonmentArmed gate, which follows the
+  //    RR status stream); a phase flipping inside the window is re-checked
+  //    after pagehide.
+  const phaseOf = (id: string, pages: CaseSummary[]): string | undefined =>
+    pages.find((c) => c.id === id)?.phase;
+  const preHide = await fetchAllCases(page);
+  expect(cancelUrls).toEqual([]);
+  const armed = [rrId, otherRrId].filter((id) => !TERMINAL_PHASES.includes(phaseOf(id, preHide) ?? ""));
   await page.evaluate(() => { window.dispatchEvent(new Event("pagehide")); });
   await page.waitForTimeout(2_000);
-  if (cancelCount > 0) {
-    expect(cancelCount).toBeGreaterThan(0); // one per armed RR (bounded by the deliberate sends)
-  } else {
-    test.info().annotations.push({ type: "note", description: "no armed RR at pagehide — both deliberate investigations already terminal (the #340 client-side no-op shape)" });
+  const cancelsPer = (id: string): number => cancelUrls.filter((u) => u === id).length;
+  const postHide = await fetchAllCases(page);
+  for (const id of armed) {
+    const flippedInWindow = TERMINAL_PHASES.includes(phaseOf(id, postHide) ?? "") && cancelsPer(id) === 0;
+    if (flippedInWindow) {
+      test.info().annotations.push({ type: "note", description: `RR ${id} flipped terminal inside the pagehide window after the fresh pre-pagehide read; its zero-cancel shape recorded as the #340 client-side no-op` });
+      continue;
+    }
+    expect(cancelsPer(id), `one cancellation POST expected for armed RR ${id}`).toBe(1);
+  }
+  for (const id of [rrId, otherRrId]) {
+    if (!armed.includes(id)) {
+      expect(cancelsPer(id), `no cancellation POST expected for terminal RR ${id}`).toBe(0);
+    }
+  }
+  if (armed.length === 0) {
+    test.info().annotations.push({ type: "note", description: "both deliberate investigations already terminal at pagehide - zero cancels is the #340 client-side no-op shape" });
   }
 
-  // 6. Reload pre-check (separate from the SPA-scoped checks above): a
-  //    full reload of the PRIMARY case's workspace — matching the recorded
-  //    run — keeps the same-principal session and re-presents per rule 3
-  //    (or, once the case reached a terminal server phase with no live
-  //    session, the read-only history view).
+  // 6. Reload pre-check: AFTER step 5's deliberate pagehide (which may
+  //    have canceled A's armed RR), a full reload of the primary case's
+  //    workspace re-presents per rule 3 - the restored saved conversation,
+  //    via the live seat if the session survived or via the read-only
+  //    history view if the case is now terminal.
   await spaGoto(page, `/investigations/workspace/${rrId}`);
   await page.reload();
   await expect(
     page.locator(".kn-chat-panel-seat textarea[aria-label='Type your message'], [data-terminal-history]"),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 180_000 });
+  // ...plus the CONTENT check: the restored surface must carry case A's
+  // saved prompt - A's conversation was saved in THIS browser session (the
+  // deliberate send above), so the restored transcript contains it; an
+  // empty composer or an empty history container cannot satisfy this.
+  await expect(
+    page.locator(".kn-chat-panel-seat, [data-terminal-history]"),
+  ).toContainText(INVESTIGATE_A, { timeout: 180_000 });
 
-  // 7. Terminal history: a case the server reports terminal with NO LIVE
-  //    SESSION at its route shows the read-only history view (requires the
-  //    #389 read-only history view; skip on a console image without it,
-  //    and skip a case whose session still presents — rule 11 keeps the
-  //    ENABLED panel composer there and the assertion would false-fail).
-  const terminalCase = page1.cases.find((c) =>
-    ["Completed", "Failed", "TimedOut", "Skipped", "Cancelled"].includes(c.phase ?? "")
+  // 7. Terminal history (REQUIRED on this lane - §6's evidence): a case
+  //    the server reports terminal with NO LIVE SESSION at its route shows
+  //    the read-only history view. The seeded fixtures alone may never
+  //    reach terminal (mock-llm scenario selectors key on conversation
+  //    keywords, fixtures.list:11-17), so completing a prior pass's
+  //    deliberate investigation is the pre-step that produces the case.
+  const journeyCases = await fetchAllCases(page); // fresh: a case reaching terminal during this pass must be visible
+  const terminalCase = journeyCases.find((c) =>
+    TERMINAL_PHASES.includes(c.phase ?? "")
     && c.id !== rrId && c.id !== otherRrId,
   );
-  if (!terminalCase) {
-    test.info().annotations.push({ type: "note", description: "no terminal-phase case in the fetched list — journey 6 skipped" });
-  }
+  expect(terminalCase, "no terminal-phase case in the case list - §6's terminal-history journey requires one; drive a case to terminal on this lane (e.g. let a prior pass's deliberate investigation complete) before requalifying").toBeDefined();
   if (terminalCase) {
     await spaGoto(page, `/investigations/workspace/${terminalCase.id}`);
-    const history = page.locator("[data-terminal-history] textarea[aria-label='Conversation history — read-only']");
-    const liveSeat = page.locator(".kn-chat-panel-seat");
+    // Settle the case read BEFORE classifying the surface: the workspace
+    // renders "Remediation phase:" unconditionally, showing "Not yet
+    // recorded" until the case read settles (#392's RR-phase authority) -
+    // wait for a REAL phase value, else an empty seat below is
+    // misclassified as a live session.
+    const phaseLine = page.locator('div[data-workspace-verified="true"] > p', { hasText: "Remediation phase:" });
+    await expect(phaseLine).toBeVisible({ timeout: 180_000 });
+    await expect(phaseLine).not.toContainText("Not yet recorded", { timeout: 180_000 });
+    const history = page.locator("[data-terminal-history] textarea");
+    const seatComposer2 = page.locator(".kn-chat-panel-seat textarea[aria-label='Type your message']");
     const which = await Promise.race([
       history.waitFor({ state: "visible", timeout: 180_000 }).then(() => "history"),
-      liveSeat.waitFor({ state: "visible", timeout: 180_000 }).then(() => "seat"),
+      seatComposer2.waitFor({ state: "visible", timeout: 180_000 }).then(() => "seat"),
     ]).catch(() => "neither");
     if (which === "history") {
       await expect(history).toBeVisible();
+      await expect(history).toBeDisabled();
+    } else if (which === "seat") {
+      // A live session presents (rule 11) - the ENABLED panel composer.
+      await expect(seatComposer2).toBeEnabled();
+      test.info().annotations.push({ type: "note", description: `terminal case ${terminalCase.id}: kept its live session (rule 11)` });
     } else {
-      // A live session presents (rule 11) — the read-only view correctly
-      // does not render — or neither surface rendered; record either
-      // shape so the §6 evidence pass stays honest.
-      test.info().annotations.push({ type: "note", description: `terminal case ${terminalCase.id}: ${which === "seat" ? "kept its live session (rule 11)" : "neither history view nor seat rendered"}` });
+      // Neither surface rendered after the case read settled: selector
+      // drift (check [data-terminal-history] textarea / .kn-chat-panel-seat
+      // textarea against the deployed image) or an unverified workspace
+      // relationship (the withheld branch renders neither composer). Both
+      // need operator investigation - a green pass must not omit the
+      // REQUIRED journey's evidence.
+      throw new Error(`terminal case ${terminalCase.id}: neither the history view nor a seat composer rendered after the case read settled - check selector drift or the case's workspace-relationship verification`);
     }
   }
 });
