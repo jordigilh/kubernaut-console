@@ -554,6 +554,31 @@ function provisionalFenceActive(storage: ChatHistoryStorage, drawerKey: string, 
 }
 
 /**
+ * CodeRabbit #391 round 2: the TRI-STATE provisional-fence read. The
+ * boolean above is the fail-safe projection for the store's own save/load
+ * gates (defer on ANY unverifiable state); the read-only #389 APIs must
+ * instead DISTINGUISH a denied read ("unreadable" — the lookup is
+ * UNAVAILABLE, CC6.1 fail-closed honesty) from a live or malformed fence
+ * ("fenced" — fail-safe skip/defer, the boolean's own semantics).
+ */
+function readProvisionalFenceState(storage: ChatHistoryStorage, drawerKey: string, now: number): FenceReadState {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(provisionalFenceKeyOf(drawerKey));
+  } catch {
+    return "unreadable";
+  }
+  if (raw === null) return "unfenced";
+  try {
+    const parsed = JSON.parse(raw) as { at?: unknown };
+    if (!parsed || typeof parsed.at !== "number") return "fenced"; // malformed: fail-safe defer
+    return now - parsed.at < CHAT_HISTORY_PROVISIONAL_TTL_MS + CLOCK_SKEW_MS ? "fenced" : "unfenced";
+  } catch {
+    return "fenced"; // malformed: fail-safe defer
+  }
+}
+
+/**
  * Heartbeat-ridden collection of expired/malformed provisional keys
  * (bounded cadence; saves never pay an enumeration). Collect-then-remove —
  * never mutates during the index enumeration. Uses the SAME skew-tolerant
@@ -1307,8 +1332,16 @@ export function discoverDrawerByRrId(
     for (let i = 0; i < storage.length; i += 1) {
       const key = storage.key(i);
       if (!key || !key.startsWith(keys.drawerPrefix)) continue;
-      if (provisionalFenceActive(storage, key, now)) continue;
-      if (isChatHistoryFenced(storage, key)) continue;
+      // CodeRabbit #391 round 2: a DENIED fence read is UNAVAILABILITY
+      // (CC6.1 fail-closed honesty — never a silent skip to no-match);
+      // only a REAL fence (live/malformed provisional, real tombstone)
+      // skips the candidate.
+      const provisionalState = readProvisionalFenceState(storage, key, now);
+      if (provisionalState === "unreadable") return { outcome: "unavailable" };
+      if (provisionalState === "fenced") continue;
+      const fenceState = readFenceState(storage, key);
+      if (fenceState === "unreadable") return { outcome: "unavailable" };
+      if (fenceState === "fenced") continue;
       let raw: string | null;
       try {
         raw = storage.getItem(key);
@@ -1326,7 +1359,14 @@ export function discoverDrawerByRrId(
       if (!isLoadableStoredSnapshotShape(parsed)) continue;
       const snapshot = parsed as StoredSnapshot;
       if (now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS) continue;
-      if (!snapshotReferencesRrId(snapshot, rrId)) continue;
+      // CodeRabbit #391 round 2: match only inside the RETAINED window the
+      // reader projects — a drawer whose only referencing message falls
+      // outside the newest CHAT_HISTORY_MAX_MESSAGES would restore a
+      // transcript that omits the match (an AU-2/AU-3 label-honesty gap).
+      const retainedMessages = snapshot.messages.length > CHAT_HISTORY_MAX_MESSAGES
+        ? snapshot.messages.slice(-CHAT_HISTORY_MAX_MESSAGES)
+        : snapshot.messages;
+      if (!snapshotReferencesRrId({ ...snapshot, messages: retainedMessages }, rrId)) continue;
       if (!best || snapshot.savedAt > best.savedAt) {
         best = { key, conversationId: snapshot.conversationId, savedAt: snapshot.savedAt };
       }
@@ -1388,10 +1428,12 @@ export type DrawerReadResult =
  * #389 strand 1: read ONE drawer's snapshot WITHOUT touching storage —
  * every reject path that load() answers with a delete (oversized,
  * unparsable, shape-fail, TTL-expire, decision-critical content) here
- * returns "no-match" with the bytes INTACT. Fences: a live provisional
- * fence defers to "no-match"; a REAL per-drawer tombstone is an
- * intentional discard ⇒ "no-match"; an UNREADABLE fence or a DENIED read
- * ⇒ "unavailable" (never a guess, never a deletion). The reader has NO
+ * returns "no-match" with the bytes INTACT. Fences (CodeRabbit #391
+ * round 2): the session sentinel precedes the read (a fenced/UNREADABLE
+ * scope refuses like load() and discovery); a live provisional fence
+ * defers to "no-match" while a DENIED provisional or tombstone read is
+ * "unavailable"; a REAL per-drawer tombstone is an intentional discard
+ * ⇒ "no-match" (never a guess, never a deletion). The reader has NO
  * degrade() side effects on any live store.
  */
 export function readChatHistoryDrawer(
@@ -1399,6 +1441,11 @@ export function readChatHistoryDrawer(
   keys: ChatHistoryKeys,
   now: number = Date.now(),
 ): DrawerReadResult {
+  // CodeRabbit #391 round 2 (architecture Major): the session sentinel
+  // precedes the read — a fenced or UNREADABLE session scope refuses
+  // exactly like load() and discovery (the outgoing session's revocation
+  // is enforced at the point of read), never restores, never deletes.
+  if (readSessionFenceState(storage, keys.drawerPrefix, now) !== "unfenced") return { outcome: "unavailable" };
   let raw: string | null;
   try {
     raw = storage.getItem(keys.snapshot);
@@ -1420,13 +1467,12 @@ export function readChatHistoryDrawer(
   ) {
     return { outcome: "no-match" };
   }
-  if (provisionalFenceActive(storage, keys.snapshot, now)) return { outcome: "no-match" };
-  // Session sentinel (round-15/post-impl review finding 4): load() gates on
-  // BOTH the per-drawer tombstone and the session-wide sentinel
-  // (fenceBlocksAndNotifies); a sign-out sweep landing between discovery
-  // and this read must not present a swept session's transcript. Unfenced
-  // only — fenced/unreadable ⇒ unavailable, never a guess.
-  if (readSessionFenceState(storage, keys.drawerPrefix, now) !== "unfenced") return { outcome: "unavailable" };
+  // CodeRabbit #391 round 2: the TRI-STATE provisional read — a DENIED
+  // read is unavailability (never a silent no-match); a live/malformed
+  // fence defers (no-match, bytes kept — the boolean's fail-safe skip).
+  const provisionalState = readProvisionalFenceState(storage, keys.snapshot, now);
+  if (provisionalState === "unreadable") return { outcome: "unavailable" };
+  if (provisionalState === "fenced") return { outcome: "no-match" };
   // Per-drawer tombstone: a REAL fence is an intentional discard (absence);
   // an unreadable fence list is unavailability — never a guess.
   const fenceState = readFenceState(storage, keys.snapshot);
