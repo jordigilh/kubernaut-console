@@ -16,7 +16,9 @@ import {
   createChatHistoryStore,
   deriveChatHistoryKeys,
   deriveChatHistoryScopeKeys,
+  discoverDrawerByRrId,
   discoverMostRecentDrawer,
+  readChatHistoryDrawer,
   fenceSessionDrawers,
   getChatHistoryTabId,
   hasChatHistoryTombstone,
@@ -2647,5 +2649,263 @@ describe("listDiscardTargetKeys (R18-5 multi-target view)", () => {
     // The retained set itself is untouched (a later explicit discard still
     // sees the same targets).
     expect(store.peekDiscardTargetKey()).toBe(keys.snapshot);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #389 strand 1: rr_id lookup (discoverDrawerByRrId) + the non-destructive
+// drawer read (readChatHistoryDrawer). Control objectives: FedRAMP AU-2/AU-3
+// (attribution integrity of the recorded transcript), SOC2 CC6.1, OWASP
+// ASVS V4 (the lookup never presents another scope's data, never writes).
+// ---------------------------------------------------------------------------
+describe("discoverDrawerByRrId (#389 strand 1 — enumeration lookup by exact rrId)", () => {
+  const seed = async (conversationId: string, rrIds: string[], savedAtOffset: number, extra: Partial<{ rcaRrId: string }> = {}) => {
+    const derived = await deriveChatHistoryKeys(SCOPE, conversationId);
+    storage.setItem(derived!.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      conversationId,
+      savedAt: now - savedAtOffset,
+      messages: [
+        { id: "m1", role: "user", text: "investigate", timestamp: 1 },
+        ...rrIds.map((rrId, i) => ({ id: `m-${i}`, role: "agent", text: `summary ${rrId}`, timestamp: 2 + i, rrId })),
+        ...(extra.rcaRrId ? [{ id: "m-rca", role: "agent", text: "rca", timestamp: 9, rca: { severity: "high", confidence: 0.9, causalChain: ["a"], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s", rrId: extra.rcaRrId } }] : []),
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    return derived!;
+  };
+
+  it("UT-CONSOLE-CHS-160 [AU-2/AU-3]: ranks the NEWEST drawer referencing the exact rrId — message and rca matches both qualify", async () => {
+    const older = await seed(CONVERSATION_A, ["rr-target"], 10_000);
+    const newer = await seed(CONVERSATION_B, ["rr-other", "rr-target"], 5_000);
+    const result = discoverDrawerByRrId(storage, keys, "rr-target", now);
+    expect(result).toEqual({ outcome: "drawer", drawer: { key: newer.snapshot, conversationId: CONVERSATION_B, savedAt: now - 5_000 } });
+    expect(result).not.toEqual({ outcome: "drawer", drawer: { key: older.snapshot, conversationId: CONVERSATION_A, savedAt: now - 10_000 } });
+    // RCA-carried rrIds match too.
+    const rcaDrawer = await seed("33333333-3333-4333-8333-333333333333", [], 1_000, { rcaRrId: "rr-rca" });
+    expect(discoverDrawerByRrId(storage, keys, "rr-rca", now)).toEqual({ outcome: "drawer", drawer: { key: rcaDrawer.snapshot, conversationId: "33333333-3333-4333-8333-333333333333", savedAt: now - 1_000 } });
+  });
+
+  it("UT-CONSOLE-CHS-161: no referencing drawer ⇒ no-match — never a guess, never another case's transcript", async () => {
+    await seed(CONVERSATION_A, ["rr-a"], 100);
+    expect(discoverDrawerByRrId(storage, keys, "rr-b", now)).toEqual({ outcome: "no-match" });
+    // Another session's drawers are invisible (session-scoped enumeration).
+    const otherSession = await deriveChatHistoryKeys({ ...SCOPE, session: "sess-2" }, CONVERSATION_A);
+    storage.setItem(otherSession!.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt: now, messages: [{ id: "m", role: "agent", text: "t", timestamp: 1, rrId: "rr-b" }], draft: "", phase: null, interruptedAtSave: false }));
+    expect(discoverDrawerByRrId(storage, keys, "rr-b", now)).toEqual({ outcome: "no-match" });
+  });
+
+  it("UT-CONSOLE-CHS-162: session-fenced, per-drawer tombstoned, and provisional-fenced drawers never surface", async () => {
+    await seed(CONVERSATION_A, ["rr-t"], 100);
+    // Per-drawer tombstone: the candidate is skipped, and with no sibling the
+    // lookup is an honest no-match.
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
+    expect(isChatHistoryFenced(storage, keys.snapshot)).toBe(true);
+    expect(discoverDrawerByRrId(storage, keys, "rr-t", now)).toEqual({ outcome: "no-match" });
+    clearChatHistoryTombstone(storage, keys.snapshot);
+    // Session sentinel: a fenced session enumerates NOTHING.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now);
+    expect(discoverDrawerByRrId(storage, keys, "rr-t", now)).toEqual({ outcome: "unavailable" });
+  });
+
+  it("UT-CONSOLE-CHS-163: malformed, oversized, TTL-expired, and skew-future snapshots are skipped, not fatal", async () => {
+    await seed(CONVERSATION_A, ["rr-t"], 100);
+    const bad = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    storage.setItem(bad!.snapshot, "{not-json");
+    const oversized = await deriveChatHistoryKeys(SCOPE, "44444444-4444-4444-8444-444444444444");
+    storage.setItem(oversized!.snapshot, "x".repeat(CHAT_HISTORY_MAX_BYTES + 1));
+    const stale = await seed("55555555-5555-4555-8555-555555555555", ["rr-t"], CHAT_HISTORY_TTL_MS + 10);
+    storage.setItem(stale.snapshot, JSON.stringify({ version: 1, conversationId: "55555555-5555-4555-8555-555555555555", savedAt: now + 999_999_999, messages: [{ id: "m", role: "agent", text: "t", timestamp: 1, rrId: "rr-t" }], draft: "", phase: null, interruptedAtSave: false }));
+    // The valid older drawer still wins through the garbage.
+    const result = discoverDrawerByRrId(storage, keys, "rr-t", now);
+    expect(result.outcome).toBe("drawer");
+  });
+
+  it("UT-CONSOLE-CHS-164: a DENIED read or enumeration ⇒ unavailable — distinct from absence (CC6.1 fail-closed honesty)", async () => {
+    await seed(CONVERSATION_A, ["rr-t"], 100);
+    storage.failRead = () => true;
+    expect(discoverDrawerByRrId(storage, keys, "rr-t", now)).toEqual({ outcome: "unavailable" });
+    storage.failRead = undefined;
+    // Enumeration denial (length/key throwing): MemoryStorage only models
+    // read failures, so the getItem path above is the representative probe;
+    // the no-match outcome with NO writes is asserted below.
+    const before = JSON.stringify(Array.from({ length: storage.length }, (_, i) => storage.key(i)));
+    discoverDrawerByRrId(storage, keys, "rr-none", now);
+    const after = JSON.stringify(Array.from({ length: storage.length }, (_, i) => storage.key(i)));
+    expect(after).toBe(before);
+  });
+});
+
+describe("readChatHistoryDrawer (#389 strand 1 — non-destructive read; load()'s delete-on-reject is never exercised)", () => {
+  const seedValid = (conversationId: string, savedAt = now) => {
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId, savedAt,
+      messages: [{ id: "m1", role: "user", text: "investigate", timestamp: 1 }, { id: "m2", role: "agent", text: "summary", timestamp: 2, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+  };
+
+  it("UT-CONSOLE-CHS-170 [AU-2/AU-3]: restores a valid drawer — identical projection outcomes to load()", () => {
+    seedValid(CONVERSATION_A);
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const viaLoad = store.load();
+    const viaReader = readChatHistoryDrawer(storage, keys, now);
+    expect(viaReader.outcome).toBe("restored");
+    expect(viaReader.restored).toEqual(viaLoad);
+    expect(viaReader.restored.restoredRrIds.has("rr-1")).toBe(true);
+  });
+
+  it("UT-CONSOLE-CHS-171 (the destructive-delta cell): every load()-delete reject path leaves the bytes INTACT under the reader", () => {
+    // Unparsable.
+    storage.setItem(keys.snapshot, "{oops");
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
+    expect(storage.getItem(keys.snapshot)).toBe("{oops");
+    // Oversized.
+    storage.setItem(keys.snapshot, "x".repeat(CHAT_HISTORY_MAX_BYTES + 1));
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    // Shape-fail.
+    storage.setItem(keys.snapshot, JSON.stringify({ version: 99 }));
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    // TTL-expired.
+    seedValid(CONVERSATION_A, now - CHAT_HISTORY_TTL_MS - 1);
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    // Decision-critical content (D7): rejects WITHOUT deletion.
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: now,
+      messages: [{ id: "m", role: "agent", text: "t", timestamp: 1, approvalRequest: { id: "a" } } as never],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    // load() still deletes the same content (the destructive twin).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("UT-CONSOLE-CHS-172: fences — a REAL tombstone is absence; an UNREADABLE or DENIED state is unavailability", () => {
+    seedValid(CONVERSATION_A);
+    writeChatHistoryTombstone(storage, keys.snapshot, now);
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
+    clearChatHistoryTombstone(storage, keys.snapshot);
+    storage.failRead = () => true;
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "unavailable" });
+    storage.failRead = undefined;
+    // A live provisional fence defers (no-match, bytes kept).
+    storage.setItem(`${CHAT_HISTORY_PROVISIONAL_PREFIX}${keys.snapshot}`, JSON.stringify({ at: now, nonce: "n" }));
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// CodeRabbit #391 round-2 findings on the #389 strand-1 store APIs (verified
+// live at head): (1) a DENIED fence read — tombstone list or provisional
+// key — collapsed to skip/no-match instead of the promised "unavailable"
+// (CC6.1 fail-closed honesty); (2) discovery matched rrIds outside the
+// RETAINED message window the reader projects (AU-2/AU-3 label honesty —
+// a selected drawer must restore a transcript that still contains the
+// match); (3) readChatHistoryDrawer never checked the SESSION sentinel —
+// a fenced scope restored where load() and discovery refuse (the
+// architecture review's outgoing-session revocation gap).
+// ---------------------------------------------------------------------------
+describe("CodeRabbit #391 round-2: denial-vs-fence honesty, retained-window match, session sentinel", () => {
+  const seedReferencing = async (conversationId: string, rrId: string, savedAtOffset: number) => {
+    const derived = await deriveChatHistoryKeys(SCOPE, conversationId);
+    storage.setItem(derived!.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      conversationId,
+      savedAt: now - savedAtOffset,
+      messages: [
+        { id: "m1", role: "user", text: "investigate", timestamp: 1 },
+        { id: "m2", role: "agent", text: `summary ${rrId}`, timestamp: 2, rrId },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    return derived!;
+  };
+
+  it("UT-CONSOLE-CHS-165 [CC6.1]: a DENIED tombstone or provisional-fence read is UNAVAILABILITY in discovery — never a silent no-match", async () => {
+    await seedReferencing(CONVERSATION_A, "rr-t", 100);
+    // Only the global tombstone key denied: every candidate's fence read
+    // fails — the lookup must fail closed to unavailable, not skip every
+    // drawer and report "no recorded history".
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    expect(discoverDrawerByRrId(storage, keys, "rr-t", now)).toEqual({ outcome: "unavailable" });
+    storage.failRead = undefined;
+    // Only the candidate's provisional-fence key denied: same honesty.
+    await seedReferencing(CONVERSATION_B, "rr-t", 50);
+    storage.failRead = (key) => key.startsWith(CHAT_HISTORY_PROVISIONAL_PREFIX);
+    expect(discoverDrawerByRrId(storage, keys, "rr-t", now)).toEqual({ outcome: "unavailable" });
+    storage.failRead = undefined;
+    // Nothing was deleted by either denied pass.
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+  });
+
+  it("UT-CONSOLE-CHS-166 [AU-2/AU-3]: discovery matches only inside the RETAINED message window — the reader's projection bounds the match", async () => {
+    const total = CHAT_HISTORY_MAX_MESSAGES + 20;
+    const fillers = (offset: number) => Array.from({ length: total - 1 }, (_, i) => ({
+      id: `f-${offset}-${i}`, role: "user" as const, text: `filler ${i}`, timestamp: 10 + i,
+    }));
+    // The matching rrId ONLY in the dropped (oldest) window: the reader
+    // would project a transcript that omits the match — discovery must not
+    // select (and the view then mislabel) that drawer.
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: now - 100,
+      messages: [
+        { id: "m-old", role: "agent" as const, text: "old summary", timestamp: 1, rrId: "rr-window" },
+        ...fillers(1),
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    expect(discoverDrawerByRrId(storage, keys, "rr-window", now)).toEqual({ outcome: "no-match" });
+    // The same rrId inside the RETAINED (newest) window matches.
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: now - 100,
+      messages: [
+        ...fillers(2),
+        { id: "m-new", role: "agent" as const, text: "new summary", timestamp: 999, rrId: "rr-window" },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    expect(discoverDrawerByRrId(storage, keys, "rr-window", now).outcome).toBe("drawer");
+  });
+
+  it("UT-CONSOLE-CHS-173 [CC6.1]: a DENIED provisional-fence or tombstone read is UNAVAILABILITY in the reader — never a silent no-match", () => {
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: now,
+      messages: [
+        { id: "m1", role: "user", text: "investigate", timestamp: 1 },
+        { id: "m2", role: "agent", text: "summary", timestamp: 2, rrId: "rr-1" },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    storage.failRead = (key) => key === `${CHAT_HISTORY_PROVISIONAL_PREFIX}${keys.snapshot}`;
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "unavailable" });
+    storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "unavailable" });
+    storage.failRead = undefined;
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+  });
+
+  it("UT-CONSOLE-CHS-174 [AU-2/AU-3]: a SESSION-FENCED scope never restores through the reader — the same refusal as load() and discovery, bytes intact", () => {
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: now,
+      messages: [
+        { id: "m1", role: "user", text: "investigate", timestamp: 1 },
+        { id: "m2", role: "agent", text: "summary", timestamp: 2, rrId: "rr-1" },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now);
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "unavailable" });
+    expect(storage.getItem(keys.snapshot)).not.toBeNull();
+    // load() refuses the same scope (the parity anchor).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.load()).toBeNull();
   });
 });

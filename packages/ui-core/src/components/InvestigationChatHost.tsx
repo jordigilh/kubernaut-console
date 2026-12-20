@@ -191,7 +191,12 @@ export function InvestigationChatHostProvider({
   // chose, even when a newer session shares its rrId (the default
   // newest-match resolution stays the rule for ordinary workspace opens).
   // Entries clear when the session closes or its rrId stops matching.
-  const [routeSelection, setRouteSelection] = useState<Record<string, string>>({});
+  // #389 strand 3 (PR#376 r4987842526): entries carry a TIMESTAMP — a LATER
+  // workspace open for the same route supersedes the selection (the
+  // committed-open effect clears strictly-older entries), so an explicit
+  // selection never resurrects a stale session over the operator's latest
+  // open. A same-millisecond tie keeps the selection (operator-latest-intent).
+  const [routeSelection, setRouteSelection] = useState<Record<string, { paneId: string; recordedAt: number }>>({});
   const popoverWindowRef = useRef(popoverWindow);
   useEffect(() => { popoverWindowRef.current = popoverWindow; }, [popoverWindow]);
   const [announcement, setAnnouncement] = useState<string | null>(null);
@@ -234,7 +239,7 @@ export function InvestigationChatHostProvider({
     // CodeRabbit round-11: an explicit "Open panel →" selection wins next —
     // guarded on the session being live AND its rrId matching this route
     // (cross-case safe; the entry clears on close or rrId drift).
-    const explicit = routeSelection[mountedRouteSessionId];
+    const explicit = routeSelection[mountedRouteSessionId]?.paneId;
     if (
       explicit !== undefined
       && descriptors.some((d) => d.paneId === explicit)
@@ -466,13 +471,13 @@ export function InvestigationChatHostProvider({
     // changed).
     setRouteSelection((prev) => {
       let changed = false;
-      const next: Record<string, string> = {};
-      for (const [rrId, paneId] of Object.entries(prev)) {
-        if (!descriptors.some((d) => d.paneId === paneId) || handles[paneId]?.rrId !== rrId) {
+      const next: Record<string, { paneId: string; recordedAt: number }> = {};
+      for (const [rrId, selection] of Object.entries(prev)) {
+        if (!descriptors.some((d) => d.paneId === selection.paneId) || handles[selection.paneId]?.rrId !== rrId) {
           changed = true;
           continue;
         }
-        next[rrId] = paneId;
+        next[rrId] = selection;
       }
       return changed ? next : prev;
     });
@@ -686,6 +691,12 @@ export function InvestigationChatHostProvider({
     // recovery paths.
     openTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const rawAtOpen = rawMountedRouteRef.current;
+    // #389 strand 3: the open's INTENT timestamp — captured at ENTRY beside
+    // rawAtOpen (not at the post-await push), so the committed-open
+    // routeSelection supersede compares the operator's action ORDER, never
+    // the derivation latency (a selection clicked mid-derivation is NEWER
+    // intent and must survive this open's commit).
+    const recordedAtOpen = Date.now();
     // CodeRabbit #382 (delta round): a fenced surface admits nothing. The
     // TOKEN is checked (bumped synchronously at sign-out) — the state-mirrored
     // ref only catches up after the commit, so a sign-out landing mid-open
@@ -754,7 +765,7 @@ export function InvestigationChatHostProvider({
     // authoritative for the SYNCHRONOUS refusal path. #373 cutover (plan
     // v6): the window claim / seat attach is processed by the
     // committed-open effect below, once the descriptor is observable.
-    pendingOpenRef.current.push({ paneId, rawAtOpen, recordedAt: Date.now() });
+    pendingOpenRef.current.push({ paneId, rawAtOpen, recordedAt: recordedAtOpen });
     return new Promise<boolean>((resolve) => {
       setTimeout(() => {
         resolve(surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId));
@@ -874,9 +885,11 @@ export function InvestigationChatHostProvider({
   // route that changed between open and commit claims nothing (the window
   // never opens over a mounted route); the session stays backgrounded with
   // the rule-3/10 recovery paths. Refused opens never admit a descriptor;
-  // their records prune after a bounded window. Control objectives:
-  // WCAG 4.1.3 (named focus target), AU-2/AU-3 (supersede close runs the
-  // serialized discard path).
+  // their records prune after a bounded window (measured from open ENTRY —
+  // #389: recordedAt is the entry-time intent stamp, so the window bounds
+  // total record lifetime including derivation latency). Control
+  // objectives: WCAG 4.1.3 (named focus target), AU-2/AU-3 (supersede close
+  // runs the serialized discard path).
   useEffect(() => {
     const now = Date.now();
     const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number }[] = [];
@@ -935,6 +948,21 @@ export function InvestigationChatHostProvider({
         setPendingRouteAttach((prevMap) => ({ ...prevMap, [routeId]: record.paneId }));
         justAttached[routeId] = record.paneId;
         attachChanged = true;
+        // #389 strand 3 (PR#376 r4987842526): the later workspace open is the
+        // operator's LATEST intent for this route — it supersedes the route's
+        // earlier explicit "Open panel →" selection (the symmetric twin of
+        // openPanel's pendingRouteAttach supersede in openPanel below). STRICTLY older
+        // only: an openPanel clicked while THIS open was still uncommitted is
+        // newer intent and survives; a same-millisecond tie keeps the
+        // selection. Control objectives: AU-2/AU-3 — the presented
+        // conversation matches the operator's latest action.
+        setRouteSelection((prev) => {
+          const selection = prev[routeId];
+          if (selection === undefined || selection.recordedAt >= record.recordedAt) return prev;
+          const next = { ...prev };
+          delete next[routeId];
+          return next;
+        });
       } else if (record.rawAtOpen === null && rawMountedRouteRef.current === null) {
         // CodeRabbit round-11 (Minor, verified): ONLY a LIST open (captured
         // route-less at entry) may claim the window. A WORKSPACE open whose
@@ -1018,7 +1046,7 @@ export function InvestigationChatHostProvider({
     // The same rrId's pending workspace-open attach is SUPERSEDED: the
     // openPanel is the operator's LATEST intent for that route.
     if (rrId !== undefined) {
-      setRouteSelection((prev) => ({ ...prev, [rrId]: paneId }));
+      setRouteSelection((prev) => ({ ...prev, [rrId]: { paneId, recordedAt: Date.now() } }));
       setPendingRouteAttach((prev) => {
         if (rrId in prev) {
           const next = { ...prev };
