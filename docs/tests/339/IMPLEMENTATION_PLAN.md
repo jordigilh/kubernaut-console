@@ -30,6 +30,15 @@
   are spec, verified against current code; empirical probes and receipts
   quote pushed hashes; bot threads are never resolved without owner
   authorization; never force-push; the owner merges.
+- **Amendment (v2, 2026-12-20):** drafted against main `3e3a282`; amended
+  after re-verification against main `39786a0`, which merged PR #391 (the
+  #389 strand-3 routeSelection supersede fix + the #389 plan of record,
+  docs/tests/389/IMPLEMENTATION_PLAN.md) and after the #389 design record
+  comments of 2026-12-19 (terminal follow-ups AF-managed). The #389 plan of
+  record's bounding — spike-dependent strands (AF terminal-follow-up session
+  type, backend-authoritative status/strand 2, ADR-014 status-authority
+  amendment) are "do not start" behind kubernaut#2884 — matches this plan's
+  §5 sequencing; the two plans are aligned.
 - No live probe, auth/RBAC repair, or environment mutation is authorized by
   this plan; the journey itself executes under #174's coordination, not here.
 
@@ -67,7 +76,7 @@ exactly that gap (§2, P-cells).
 | J-1 | Principal signs in once in the frame | Page-scoped identity anchor (#309/#325 discipline — never `.kn-header-avatar`) shows the verified identity; one `sid`; per-pane isolation comes from each pane's own conversation id and drawer, not from distinct session generations |
 | J-2 | Pane A opened from the panel's new-investigation affordance | RR-A created (backend RR read); presenter streams pane A; `liveCount` 1; RR-B does not exist yet |
 | J-3 | Pane B opened from `investigations.workspace` (verified relationship) | RR-B created; the mounted route wins the presenter (ADR-014 Rev 1 rule 7); pane A is displaced to the registry still live (rule-10 "N more live" projection), its driver/stream/status untouched |
-| J-4 | Cross-observation by alternating presenters (`openPanel` on A, back to B) | Each pane surfaces only its own RR's phase, banner identity keys, and RCA; no cross-RR content, decision, or action bleed (G4/G5); the non-presented pane's projections track only its own RR |
+| J-4 | Cross-observation by alternating presenters (`openPanel` on A, back to B) | Each pane surfaces only its own RR's phase, banner identity keys, and RCA; no cross-RR content, decision, or action bleed (G4/G5); the non-presented pane's projections track only its own RR. Driving note (v2): the panel-vs-popover conflict now resolves newest-presents deterministically (PR #391's routeSelection supersede, pinned by IT-CONSOLE-POPOVER-058/059) — the driver asserts the sequencing it causes, never a stale selection |
 | J-5 | Bounded action on A while B investigates | Approve/execute on RR-A; RR-B's driver, stream, and status remain live and untouched. Both panes dispatch through their **own** per-pane `McpClient` (§3) — the R-1 verification cell P-1 |
 | J-6 | Status observation of both | Both status subscriptions report their own RR's phases independently (backend RR reads + audit correlation); a terminal event for A does not disturb B's channel |
 | J-7 | Cleanup | Explicit terminal paths for both RRs; fixtures torn down; no orphaned drivers, sessions, or namespaces (lane owner's teardown contract) |
@@ -202,10 +211,19 @@ page-scoped identity anchors, honest-refusal rendering (P-4).
 
 Assert terminal state via **RR terminal phase only** (`Completed | Failed |
 TimedOut | Skipped | Cancelled`), read from the backend. Do not pin
-terminal-chat UX (composer state, terminal presentation, follow-up affordances
-while detached) — the kubernaut #2884 follow-up session class changes what a
-terminal session is; that qualification belongs in **TP-2884**, not in this
-M-matrix.
+terminal-chat UX (composer state, terminal presentation, follow-up
+affordances while detached) — the kubernaut #2884 follow-up session class
+changes what a terminal session is; that qualification belongs in **TP-2884**,
+not in this M-matrix.
+
+**v2 clarification (per the #389 design record, 2026-12-19):** terminal
+follow-ups are AF-managed ephemeral sessions — read-only context assembled
+from the rr_id-scoped audit-lifecycle read, no KA session created, no console
+drawer persistence, audit-captured. The M-matrix therefore also excludes
+**terminal follow-up Q&A** entirely: no pane exercises the composer after
+RR terminal phase; follow-up qualification travels with the #2884/TP-2884
+work, not here. Rule 11 (composer stays enabled on live/just-completed
+sessions) is untouched by this exclusion.
 
 ### 5.3 Isolated driving helpers
 
@@ -221,12 +239,16 @@ that file.
 ### 5.4 Hold list — IMPLEMENT-AFTER-#389-STRAND-1
 
 - Terminal presentation cells (any assertion on what a terminal pane looks
-  like beyond RR terminal phase).
+  like beyond RR terminal phase) — including terminal follow-up Q&A (§5.2).
 - Restore/history semantics (M-1 restore side: latest-saved drawer restore,
-  D10 last-observed labeling, per-case history reads).
+  D10 last-observed labeling, per-case history reads) — PR #392 (strand-1
+  vertical: rr_id lookup, per-case chat actions, read-only terminal history
+  for historical remediations with no open session) is in flight; history
+  semantics re-key under it.
 - Session-fencing **surface** specifics pending the ADR-008 follow-up
   variant (backend fencing semantics assert now; popover-close-on-signout
-  and per-pane callback fencing surfaces wait).
+  and per-pane callback fencing surfaces wait) — the variant sits behind
+  kubernaut#2884 per the #389 plan of record's bounding.
 
 These cells are specced with skipped/allowlisted markers referencing this
 plan, not silently omitted; the skip-allowlist entry cites #389.
