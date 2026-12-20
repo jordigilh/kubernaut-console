@@ -974,5 +974,17 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
     );
     await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
     expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
+    // #392 round-3 (r4994311324): REMOVAL (string -> undefined) resets
+    // ChatOwnerBoundary exactly like a swap — the slot must clear on this
+    // transition too. A new intent is recorded, then the key is REMOVED.
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-removed"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-removed"));
+    rerender(
+      <KubernautChat authProvider={provider} config={makeMockConfig()}>
+        <BridgeProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
   });
 });

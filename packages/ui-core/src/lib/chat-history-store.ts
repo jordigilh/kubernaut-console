@@ -257,6 +257,13 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
 
 export interface RestoredChatHistory {
   conversationId: string;
+  /**
+   * #392 CodeRabbit round-3 (r4994311326): the VALIDATED snapshot's
+   * savedAt — the read-time value, not a discovery-time one. Consumers
+   * ranking candidates across concurrent rewrites must rank on THIS (the
+   * messages and the timestamp describe the same bytes).
+   */
+  savedAt: number;
   messages: HistorySnapshotMessage[];
   draft: string;
   phase: ChatMessage["phase"] | undefined;
@@ -1414,6 +1421,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     : [];
   return {
     conversationId: snapshot.conversationId,
+    savedAt: snapshot.savedAt,
     messages: projected,
     draft: snapshot.draft,
     phase: snapshot.phase ?? undefined,

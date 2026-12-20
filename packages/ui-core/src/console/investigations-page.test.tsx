@@ -1858,5 +1858,66 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
     );
     expect(await screen.findByText(/owner TIE summary for rr-1/)).toBeVisible();
     expect(screen.queryByText(/binding TIE summary for rr-1/)).toBeNull();
+
+
+
+  });
+  // #392 round-3 (r4994311326): rank the snapshot that was actually
+  // RESTORED. The owner drawer is discovered at T1 with old bytes, rewritten
+  // by an active tab at read time to NEWER bytes (T3, still referencing the
+  // case), and the binding partition holds T2 (T1 < T2 < T3). Ranking on the
+  // read-time savedAt renders the REWRITTEN owner transcript; ranking on the
+  // discovery-time value would show the older binding one. AC-6/AU-2/AU-3.
+  it("cross-partition ranking uses the RESTORED snapshot's savedAt — a concurrent rewrite wins on its read-time timestamp", async () => {
+    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+    const ownerConv = "18181818-1818-4181-8181-181818181818";
+    const ownerKeys = await deriveChatHistoryKeys(OWNER_SCOPE, ownerConv);
+    const ownerOldBytes = JSON.stringify({
+      version: 1, conversationId: ownerConv, savedAt: Date.now() - 10_000,
+      messages: [{ id: "o-old", role: "agent", text: "owner OLD summary for rr-1", timestamp: 1, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    });
+    const ownerRewrittenBytes = JSON.stringify({
+      version: 1, conversationId: ownerConv, savedAt: Date.now() - 50,
+      messages: [{ id: "o-new", role: "agent", text: "owner REWRITTEN newer summary for rr-1", timestamp: 2, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    });
+    localStorage.setItem(ownerKeys!.snapshot, ownerOldBytes);
+    // Binding partition: T2 — newer than the owner's DISCOVERY-time bytes,
+    // older than the REWRITE the read will observe.
+    const bindingConv = "19191919-1919-4191-8191-191919191919";
+    const bindingKeys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, bindingConv);
+    localStorage.setItem(bindingKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: bindingConv, savedAt: Date.now() - 5_000,
+      messages: [{ id: "b-mid", role: "agent", text: "binding MIDDLE summary for rr-1", timestamp: 1, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    // Discovery sees the OLD owner bytes; the read sees the REWRITE (the
+    // active tab's save landing between the two).
+    const originalGetItem = localStorage.getItem.bind(localStorage);
+    const readCounts = new Map<string, number>();
+    localStorage.getItem = (key: string): string | null => {
+      if (key === ownerKeys!.snapshot) {
+        const n = (readCounts.get(key) ?? 0) + 1;
+        readCounts.set(key, n);
+        if (n >= 2) return ownerRewrittenBytes;
+      }
+      return originalGetItem(key);
+    };
+    try {
+      const surface = { ...surfaceValue("ready"), historyScope: OWNER_SCOPE };
+      render(
+        <ChatSurfaceContext.Provider value={surface}>
+          <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          </InvestigationChatHostProvider>
+        </ChatSurfaceContext.Provider>,
+      );
+      expect(await screen.findByText(/owner REWRITTEN newer summary for rr-1/)).toBeVisible();
+      expect(screen.queryByText(/binding MIDDLE summary for rr-1/)).toBeNull();
+      expect(screen.queryByText(/owner OLD summary for rr-1/)).toBeNull();
+    } finally {
+      localStorage.getItem = originalGetItem;
+    }
   });
 });

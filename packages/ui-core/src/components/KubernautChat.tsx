@@ -546,10 +546,14 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   // remounts the host beneath ChatOwnerBoundary WITHOUT invalidateLifecycle —
   // and the bridge slot lives above the boundary, so it must be cleared from
   // HERE or the remounted host inherits an armed verdict under unchanged
-  // storage identity. The mount-time run is a harmless no-op (a fresh mount
-  // carries no pending intent).
+  // storage identity. ANY key inequality clears, including REMOVAL
+  // (string -> undefined resets the boundary the same as a swap — CodeRabbit
+  // r4994311324); the mount-time run is a no-op (prev starts at the current
+  // key, and a fresh mount carries no pending intent).
+  const prevResetKeyRef = useRef(lifecycleResetKey);
   useEffect(() => {
-    if (lifecycleResetKey === undefined) return;
+    if (prevResetKeyRef.current === lifecycleResetKey) return;
+    prevResetKeyRef.current = lifecycleResetKey;
     clearWorkspaceOpen();
   }, [lifecycleResetKey, clearWorkspaceOpen]);
 

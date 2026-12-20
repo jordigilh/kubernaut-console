@@ -799,8 +799,14 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
               break; // partition-level denial — next partition
             }
             if (result.outcome === "restored" && result.restored.restoredRrIds.has(caseId)) {
-              if (bestRestored === null || found.drawer.savedAt > bestRestored.savedAt) {
-                bestRestored = { savedAt: found.drawer.savedAt, messages: result.restored.messages };
+              // #392 round-3 (r4994311326): rank on the READ-TIME savedAt
+              // (the validated snapshot's own value, carried through the
+              // projection) — a concurrent rewrite between discovery and
+              // read changes both the messages AND their savedAt, and the
+              // discovery-time value would mis-rank the rewritten drawer
+              // against the other partition's candidates.
+              if (bestRestored === null || result.restored.savedAt > bestRestored.savedAt) {
+                bestRestored = { savedAt: result.restored.savedAt, messages: result.restored.messages };
               }
               // This partition's best verified candidate — continue to the
               // next partition (its newest may be newer).
