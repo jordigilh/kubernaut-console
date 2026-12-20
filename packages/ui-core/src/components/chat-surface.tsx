@@ -51,6 +51,18 @@ export interface ChatSurfaceValue {
   error?: string | null;
   /** The chat host's own retry action (auth-error phase). */
   retry?: () => void;
+  /**
+   * #392 CodeRabbit Major: the chat OWNER's persistence scope — the exact
+   * drawer partition the owner's history store writes ({source, principal,
+   * session}; source is the configured backendUrl, which the standalone
+   * deployment pins to ""). The terminal history view needs it because the
+   * qualified workspace binding's scope uses a DIFFERENT source
+   * (window.location.origin in standalone) and key derivation hashes the
+   * literal source. Absent when no verified owner exists (or outside a
+   * ChatSurfaceContext host) — consumers must fall back to their own scope
+   * and fail closed.
+   */
+  historyScope?: { source: string; principal: string; session: string };
   // #373 cutover (2026-12-18): `Presenter` and `conversation` are RETIRED
   // with the legacy presenter-swap seam — ADR-014 Rev 1 rule 7: the
   // investigation panel seat and the provider-internal popover own the

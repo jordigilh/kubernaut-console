@@ -484,10 +484,66 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
   // (mountedRouteSessionId for rules 3/7, onNavigateToInvestigation for
   // rule 5's "Open panel →"). The bridge state lives HERE (above the
   // keyed host) so a provider remount never loses the mounted route.
-  // #389: declared ABOVE the auth-lifecycle effect below — that effect's
-  // sign-out branch clears the pending workspace-open intent through
-  // clearWorkspaceOpen (one subscription, one broadcast recipient).
-  const { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen, clearWorkspaceOpen } = useInvestigationRouteBridgeState();
+  // #389: declared ABOVE the auth-lifecycle effects below — the LIFETIME
+  // subscription effect's sign-out branch clears the pending workspace-open
+  // intent through clearWorkspaceOpen (one subscription, one broadcast
+  // recipient; #392 hoisted it out of the ready-phase gate).
+  // Memoized scope: the provider's preparation effect keys off this object's
+  // identity — an inline literal would re-run the sweeps (and could erase a
+  // newer owner's partition from a stale-session tab) on every re-render.
+  // #392: declared ABOVE the bridge hook — the hook stamps it on every
+  // workspace-open request (the intent's ownerScope provenance).
+  const historyScope = useMemo<ChatOwnerScopeProp | undefined>(
+    // eslint-disable-next-line react-hooks/preserve-manual-memoization -- manual memo below early returns is intentional and identity-stable
+    () => (user?.authSession ? { source: config.backendUrl, principal: user.principalKey, session: user.authSession } : undefined),
+    [config.backendUrl, user?.principalKey, user?.authSession],
+  );
+
+  const { bridge, mountedRoute, navigateToInvestigation, pendingWorkspaceOpen, consumeWorkspaceOpen, clearWorkspaceOpen } = useInvestigationRouteBridgeState(historyScope);
+
+  // #392 CodeRabbit Minor (r4993674279): the auth-lifecycle SUBSCRIPTION must
+  // stay active for the bridge's full lifetime — the pending workspace-open
+  // intent's sign-out fence lives in the handler below, and the previous
+  // shape subscribed only while phase==="ready" with a verified source, so
+  // an auth-unavailable window left a pending intent unreachable by a later
+  // cross-tab sign-out (the bridge state survives the phase transition).
+  // Split: this lifetime subscription dispatches through a REF that the
+  // gated revalidation effect (below) installs when its machinery is live —
+  // revalidation stays phase-gated, sign-out clearing never lapses, and
+  // there is still exactly ONE channel (no second BroadcastChannel).
+  const authLifecycleDispatchRef = useRef<{
+    revalidate: () => void;
+    invalidate: (reason?: string, message?: string) => void;
+  } | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAuthLifecycleNotifications((notification) => {
+      if (notification?.action === "signout-started") {
+        // A sign-out notification is sent before navigation can complete. Do
+        // not leave the old tab's private transcript visible while the server
+        // invalidates the cookie; fence and clear first, then authenticate a
+        // fresh blank lifecycle. #167 (D9): the named reason triggers the
+        // identity-loss history sweep in every receiving tab.
+        // #389/#392: the pending workspace-open intent clears with the
+        // fence — the bridge state lives above the keyed provider, so the
+        // provider remount alone cannot; reusing THIS subscription (not a
+        // second channel) keeps one emit recipient per broadcast, and the
+        // subscription now outlives the ready phase so a pending intent can
+        // never survive a sign-out that lands outside it. The invalidate
+        // dispatch no-ops when no verified lifecycle is current (nothing to
+        // sweep — the host is not mounted).
+        clearWorkspaceOpen();
+        authLifecycleDispatchRef.current?.invalidate("signout-started");
+        return;
+      }
+      // Revalidation stays gated: the dispatch ref is installed only by the
+      // ready-phase effect below, so auth-changed events arriving during
+      // non-ready windows (including this component's OWN notifications)
+      // are a no-op.
+      authLifecycleDispatchRef.current?.revalidate();
+    });
+    return unsubscribe;
+  }, [clearWorkspaceOpen]);
 
   useEffect(() => {
     if (
@@ -519,33 +575,33 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
          const verifiedUser = await authProvider.getUser();
          if (!isCurrent()) return;
          if (!hasTrustedPrincipalKey(verifiedUser)) {
-           invalidateForGeneration("authentication-unavailable", "Authentication provider returned no trusted principal identity");
-           return;
-         }
+          invalidateForGeneration("authentication-unavailable", "Authentication provider returned no trusted principal identity");
+          return;
+        }
 
          if (config.requireBackendIncarnation && !USE_MOCK) {
-          const incarnation = await readBackendIncarnation({
-            baseUrl: config.backendUrl,
-            fetchFn: config.fetchFn,
-          });
-          if (!isCurrent()) return;
-          observeBackendIncarnation(incarnation, generation);
-          if (!isCurrent()) return;
-        }
+           const incarnation = await readBackendIncarnation({
+             baseUrl: config.backendUrl,
+             fetchFn: config.fetchFn,
+           });
+           if (!isCurrent()) return;
+           observeBackendIncarnation(incarnation, generation);
+           if (!isCurrent()) return;
+         }
 
-        if (revalidationRequested) return;
-        // #167 (D11): a same-principal authSession change is a session
-        // replacement and routes through invalidation (never a silent
-        // provider remount); a different principal is a scope replacement.
-        if (verifiedUser.principalKey !== principalKeyRef.current) {
-          invalidateForGeneration("principal-replaced");
-          return;
-        }
-        if (verifiedUser.authSession !== activeAuthSessionRef.current) {
-          invalidateForGeneration("auth-session-replaced");
-          return;
-        }
-        setUser(verifiedUser);
+         if (revalidationRequested) return;
+         // #167 (D11): a same-principal authSession change is a session
+         // replacement and routes through invalidation (never a silent
+         // provider remount); a different principal is a scope replacement.
+         if (verifiedUser.principalKey !== principalKeyRef.current) {
+           invalidateForGeneration("principal-replaced");
+           return;
+         }
+         if (verifiedUser.authSession !== activeAuthSessionRef.current) {
+           invalidateForGeneration("auth-session-replaced");
+           return;
+         }
+         setUser(verifiedUser);
       } catch (err) {
         if (!isCurrent() || err instanceof AuthenticationSupersededError) return;
         if (err instanceof AuthenticationRequiredError) {
@@ -567,37 +623,19 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       }
     };
 
-    const unsubscribe = subscribeAuthLifecycleNotifications((notification) => {
-      if (notification?.action === "signout-started") {
-        // A sign-out notification is sent before navigation can complete. Do
-        // not leave the old tab's private transcript visible while the server
-        // invalidates the cookie; fence and clear first, then authenticate a
-        // fresh blank lifecycle. #167 (D9): the named reason triggers the
-        // identity-loss history sweep in every receiving tab.
-        // #389: the pending workspace-open intent clears with the fence —
-        // the bridge state lives above the keyed provider, so the provider
-        // remount alone cannot; reusing THIS subscription (not a second
-        // channel) keeps one emit recipient per broadcast.
-        clearWorkspaceOpen();
-        invalidateForGeneration("signout-started");
-        return;
-      }
-      void revalidate();
-    });
+    // #392: install the dispatch for the lifetime subscription above. The
+    // ref is cleared in cleanup, so a superseded lifecycle's closures can
+    // never be invoked after its effect run ends (currency is inherent —
+    // the dispatch only exists while this run is live).
+    authLifecycleDispatchRef.current = {
+      revalidate: () => { void revalidate(); },
+      invalidate: invalidateForGeneration,
+    };
     return () => {
       disposed = true;
-      unsubscribe();
+      authLifecycleDispatchRef.current = null;
     };
-  }, [authProvider, config.backendUrl, config.fetchFn, config.requireBackendIncarnation, invalidateLifecycle, isGenerationCurrent, observeBackendIncarnation, phase, verifiedSource, lifecycle, clearWorkspaceOpen]);
-
-  // Memoized scope: the provider's preparation effect keys off this object's
-  // identity — an inline literal would re-run the sweeps (and could erase a
-  // newer owner's partition from a stale-session tab) on every re-render.
-  const historyScope = useMemo<ChatOwnerScopeProp | undefined>(
-    // eslint-disable-next-line react-hooks/preserve-manual-memoization -- manual memo below early returns is intentional and identity-stable
-    () => (user?.authSession ? { source: config.backendUrl, principal: user.principalKey, session: user.authSession } : undefined),
-    [config.backendUrl, user?.principalKey, user?.authSession],
-  );
+  }, [authProvider, config.backendUrl, config.fetchFn, config.requireBackendIncarnation, invalidateLifecycle, isGenerationCurrent, observeBackendIncarnation, phase, verifiedSource, lifecycle]);
 
   // #238: the chat's own retry (unchanged behavior; stable so the surface
   // value does not churn) and the base ChatSurfaceContext value —
@@ -625,8 +663,11 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       Surface: ChatSurface,
       error: phase === "auth-error" ? authError : null,
       retry: retryAuth,
+      // #392: the owner's persistence scope — the terminal history view's
+      // primary lookup partition (the one the owner's store writes).
+      historyScope,
     }),
-    [ownerReady, phase, authError, retryAuth],
+    [ownerReady, phase, authError, retryAuth, historyScope],
   );
 
   // #373 cutover (plan v6): the investigation route bridge is consumed

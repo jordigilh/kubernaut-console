@@ -1038,6 +1038,23 @@ export function InvestigationChatHostProvider({
     const attachIsLive = (attachedPaneId: string | undefined) => attachedPaneId !== undefined
       && surfaceStateRef.current.descriptors.some((d) => d.paneId === attachedPaneId)
       && handlesRef.current[attachedPaneId]?.rrId === undefined;
+    // #392 CodeRabbit arch finding: bind consumption to the authenticated
+    // lifecycle that REQUESTED the intent. The bridge slot survives a keyed
+    // provider replacement (principal/session/source swap without a
+    // sign-out event), so verify the intent's ownerScope stamp against THIS
+    // provider's scope BEFORE the route-match HOLD — a foreign or unstamped
+    // intent is consumed-and-dropped (fail closed; never lingers armed for
+    // a successor to re-evaluate, never opens).
+    const ownerScopeMatches = scope !== undefined
+      && intent.ownerScope !== null
+      && intent.ownerScope.source === scope.source
+      && intent.ownerScope.principal === scope.principal
+      && intent.ownerScope.session === scope.session;
+    if (!ownerScopeMatches) {
+      consumedIntentTokenRef.current = intent.token;
+      consume(); // DROP: provenance mismatch — never a predecessor's open
+      return;
+    }
     if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD
     if (surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === intent.rrId)) {
       consumedIntentTokenRef.current = intent.token;

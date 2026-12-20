@@ -22,6 +22,7 @@ import { ChatSurface, ChatSurfaceContext } from "../components/chat-surface";
 import { InvestigationChatHostProvider, useInvestigationChatHost } from "../components/InvestigationChatHost";
 import { chatContainerPresenter } from "../components/chat-surface-chat-container-wiring";
 import { InvestigationRouteBridgeProvider, useInvestigationRouteBridgeState, type InvestigationRouteBridge, type PendingWorkspaceOpen } from "../components/chat-surface-route-bridge";
+import { consoleScreenRenderers } from "./screen-renderers";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import type { ChatConversationIdentity, ChatSurfacePhase, ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "../components/chat-surface";
 
@@ -1511,4 +1512,196 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
       localStorage.getItem = originalGetItem;
     }
   });
+});
+
+const HISTORY_SCOPE_392: ChatHistoryScope = { source: "https://af", principal: "issuer|subject", session: "session-1" };
+
+// ---------------------------------------------------------------------------
+// #392 CodeRabbit round-1: renderer-level conversation threading (arch
+// finding F5), read no-match candidate fallback (r4993674286), RCA content
+// rendering (r4993674291), and the dual-partition scope lookup with the
+// ACTUAL standalone source values (r4993674295). Control objectives:
+// AC-12, AU-2/AU-3, AC-6/ASVS V4, CC6.1, WCAG 4.1.2/1.3.1.
+// ---------------------------------------------------------------------------
+describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    Element.prototype.scrollTo = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it("the LIST renderer threads the conversation host — a qualified non-terminal row records the open intent (AC-12)", async () => {
+    let bridge: BridgeHandle | null = null;
+    const navigate = vi.fn();
+    const element = consoleScreenRenderers["investigations.list"]!(listRoute, {
+      onNavigate: navigate,
+      investigations: { read: service(), onNavigate: navigate, conversation: conversationHost({ "rr-1": qualifiedBinding("rr-1") }) },
+    } as never);
+    render(
+      <BridgeHarness onBridge={(b) => { bridge = b; }}>
+        {element}
+      </BridgeHarness>,
+    );
+    const buttons = await screen.findAllByRole("button", { name: "Chat" });
+    act(() => { fireEvent.click(buttons.find((b) => b.closest("tr")?.textContent?.includes("rr-1"))!); });
+    expect(navigate).toHaveBeenCalledWith("/investigations/workspace/rr-1");
+    expect(bridge!.pending()?.rrId).toBe("rr-1");
+  });
+
+  it("a drawer DELETED between discovery and read falls through to the older matching candidate — never an empty 'no history' (CC6.1/AU-2/AU-3)", async () => {
+    // Older drawer: references rr-1.
+    const olderConv = "66666666-6666-4666-8666-666666666666";
+    const olderKeys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, olderConv);
+    localStorage.setItem(olderKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: olderConv, savedAt: Date.now() - 2_000,
+      messages: [
+        { id: "o1", role: "user", text: "older drawer prompt", timestamp: 1 },
+        { id: "o2", role: "agent", text: "older summary for rr-1", timestamp: 2, rrId: "rr-1" },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    // Newer drawer: references rr-1 — deleted between discovery and read.
+    const newerConv = "55555555-5555-4555-8555-555555555555";
+    const newerKeys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, newerConv);
+    localStorage.setItem(newerKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: newerConv, savedAt: Date.now() - 1_000,
+      messages: [{ id: "n0", role: "agent", text: "newer summary for rr-1", timestamp: 2, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const originalGetItem = localStorage.getItem.bind(localStorage);
+    const readCounts = new Map<string, number>();
+    localStorage.getItem = (key: string): string | null => {
+      if (key === newerKeys!.snapshot) {
+        const n = (readCounts.get(key) ?? 0) + 1;
+        readCounts.set(key, n);
+        // Discovery sees the bytes; the READ sees them DELETED (another tab).
+        if (n >= 2) return null;
+      }
+      return originalGetItem(key);
+    };
+    try {
+      render(
+        <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+          <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          </InvestigationChatHostProvider>
+        </ChatSurfaceContext.Provider>,
+      );
+      expect(await screen.findByText(/older summary for rr-1/)).toBeVisible();
+      expect(screen.queryByText(/No recorded chat history/)).toBeNull();
+    } finally {
+      localStorage.getItem = originalGetItem;
+    }
+  });
+
+  it("an RCA message with EMPTY text renders its summary and causal chain — read-only, no controls (WCAG 4.1.2/1.3.1)", async () => {
+    const conv = "44444444-4444-4444-8444-444444444444";
+    const keys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, conv);
+    localStorage.setItem(keys!.snapshot, JSON.stringify({
+      version: 1, conversationId: conv, savedAt: Date.now() - 500,
+      messages: [{
+        id: "rca-1", role: "agent", text: "", timestamp: 2, rrId: "rr-1",
+        rca: { severity: "high", confidence: 0.9, causalChain: ["deployed bad config", "crashloop started"], target: "deploy/nginx", toolCallsCount: 3, llmTurns: 2, summary: "A bad rollout config caused the crashloop." },
+      }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/This remediation is closed/)).toBeVisible();
+    // The retained RCA content renders as read-only content.
+    expect(await screen.findByText(/A bad rollout config caused the crashloop/)).toBeVisible();
+    expect(await screen.findByText(/deployed bad config/)).toBeVisible();
+    expect(screen.getByRole("group", { name: /root-cause analysis — read-only/i })).toBeInTheDocument();
+    // The causal chain renders BOTH steps (not just the region existing).
+    const chain = screen.getByRole("list", { name: "Causal chain" });
+    expect(within(chain).getAllByRole("listitem").length).toBe(2);
+  });
+
+  it("the ACTUAL standalone source values find the owner's drawer partition — the chat owner saves with source:\"\" (CC6.1/AU-2/AU-3)", async () => {
+    // The owner's persistence scope in standalone: backendUrl "" (App.tsx).
+    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+    const conv = "33333333-3333-4333-8333-333333333333";
+    const keys = await deriveChatHistoryKeys(OWNER_SCOPE, conv);
+    localStorage.setItem(keys!.snapshot, JSON.stringify({
+      version: 1, conversationId: conv, savedAt: Date.now() - 500,
+      messages: [
+        { id: "s1", role: "user", text: "standalone owner prompt", timestamp: 1 },
+        { id: "s2", role: "agent", text: "standalone summary for rr-1", timestamp: 2, rrId: "rr-1" },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    // The binding scope (window.location.origin in standalone) is a
+    // DIFFERENT partition — nothing seeded there.
+    const surface = { ...surfaceValue("ready"), historyScope: OWNER_SCOPE };
+    render(
+      <ChatSurfaceContext.Provider value={surface}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/standalone summary for rr-1/)).toBeVisible();
+    expect(screen.queryByText(/No recorded chat history/)).toBeNull();
+  });
+
+  it("an RCA message with an EMPTY causal chain renders its summary without an empty labelled region (WCAG 4.1.2)", async () => {
+    const conv = "22222222-2222-4222-8222-222222222222";
+    const keys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, conv);
+    localStorage.setItem(keys!.snapshot, JSON.stringify({
+      version: 1, conversationId: conv, savedAt: Date.now() - 500,
+      messages: [{
+        id: "rca-2", role: "agent", text: "", timestamp: 2, rrId: "rr-1",
+        rca: { severity: "low", confidence: 0.5, causalChain: [], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "Summary-only diagnosis." },
+      }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/Summary-only diagnosis/)).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Causal chain" })).toBeNull();
+  });
+
+  it("the BINDING-scope partition is still reachable when the owner partition is empty (the legacy fallback)", async () => {
+    // Nothing seeded under the owner scope (source ""); the legacy
+    // binding-scope drawer exists (the pre-#392 partition).
+    const conv = "11111111-1111-4111-8111-111111111111";
+    const keys = await deriveChatHistoryKeys(HISTORY_SCOPE_392, conv);
+    localStorage.setItem(keys!.snapshot, JSON.stringify({
+      version: 1, conversationId: conv, savedAt: Date.now() - 500,
+      messages: [{ id: "b1", role: "agent", text: "legacy partition summary for rr-1", timestamp: 1, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const surface = { ...surfaceValue("ready"), historyScope: { source: "", principal: "issuer|subject", session: "session-1" } };
+    render(
+      <ChatSurfaceContext.Provider value={surface}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/legacy partition summary for rr-1/)).toBeVisible();
+  });
+
+  it("both partitions empty renders the honest no-history note (CC6.1)", async () => {
+    const surface = { ...surfaceValue("ready"), historyScope: { source: "", principal: "issuer|subject", session: "session-1" } };
+    render(
+      <ChatSurfaceContext.Provider value={surface}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/No recorded chat history for this case in this browser session/)).toBeVisible();
+  });
+
 });

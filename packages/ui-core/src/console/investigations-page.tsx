@@ -37,6 +37,7 @@ import { FixtureInvestigations } from "./fixture-investigations";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   bindingQualifiesRoute,
+  useChatSurface,
   type QualifiedConversationBinding,
   type WorkspaceConversationHost,
 } from "../components/chat-surface";
@@ -699,6 +700,7 @@ function WithheldWorkspaceOutcome({ outcome }: { outcome?: "verified" | "unverif
  * rendering this view the moment a session presents at the route).
  */
 function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: ChatHistoryScope }) {
+  const surface = useChatSurface();
   const [state, setState] = useState<
     | { status: "loading" }
     | { status: "none" }
@@ -713,49 +715,77 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
       // lookup so the view shows the honest unavailable notice instead of
       // sticking on "Loading chat history…" forever.
       try {
-        const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-        if (cancelled) return;
-        if (!scopeKeys) {
-          setState({ status: "unavailable" });
-          return;
-        }
-        // #394 latent-Minor fix (consume-time re-verification): a drawer
-        // discovered by rrId can be REWRITTEN by an active tab before this
-        // read lands — the newer bytes may no longer reference the case
-        // (retention/size cap evicting the only matching message). Re-verify
-        // the rrId against the RESTORED projection at the point of read and
-        // fall back to the NEXT-BEST candidate; a transcript is never
-        // labeled as this case's history unless it still references it.
-        // Bounded: each retry excludes one more key, so the loop terminates
-        // in no-match at worst. AC-6/AU-2/AU-3.
-        const excluded = new Set<string>();
-        for (;;) {
-          const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId, Date.now(), excluded);
+        // #392 CodeRabbit Major (r4993674295): search BOTH persistence
+        // partitions — the chat OWNER's scope (surface.historyScope, the
+        // partition the owner's store writes; the standalone deployment
+        // pins its source to the configured backendUrl "") first, then the
+        // workspace binding's scope (whose source is window.location.origin
+        // in standalone — a DIFFERENT partition because key derivation
+        // hashes the literal source). Owner-first preserves the writer's
+        // drawers; the binding-scope pass preserves drawers written under
+        // the legacy/aligned identity. Identical triples collapse to one
+        // pass. Missing surface or field (the view can render outside a
+        // ChatSurfaceContext host) falls back to the binding scope only.
+        const ownerScope = surface?.historyScope;
+        const partitions: ChatHistoryScope[] = ownerScope !== undefined
+          && (ownerScope.source !== scope.source || ownerScope.principal !== scope.principal || ownerScope.session !== scope.session)
+          ? [ownerScope, scope]
+          : [scope];
+        for (const partition of partitions) {
+          const scopeKeys = await deriveChatHistoryScopeKeys(partition);
           if (cancelled) return;
-          if (found.outcome !== "drawer") {
-            setState({ status: found.outcome === "unavailable" ? "unavailable" : "none" });
+          if (!scopeKeys) {
+            // Derivation unavailable is partition-global — the honest
+            // degraded result, not "no history".
+            setState({ status: "unavailable" });
             return;
           }
-          const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
-          if (cancelled) return;
-          if (result.outcome !== "restored") {
-            setState({ status: result.outcome === "unavailable" ? "unavailable" : "none" });
-            return;
+          // #394 latent-Minor fix (consume-time re-verification): a drawer
+          // discovered by rrId can be REWRITTEN by an active tab before
+          // this read lands — the newer bytes may no longer reference the
+          // case (retention/size cap evicting the only matching message).
+          // Re-verify the rrId against the RESTORED projection at the point
+          // of read and fall back to the NEXT-BEST candidate; a transcript
+          // is never labeled as this case's history unless it still
+          // references it. #392 CodeRabbit Minor (r4993674286): a read
+          // "no-match" (drawer deleted or fenced between discovery and
+          // read) ALSO continues to the next candidate; "unavailable"
+          // stays the immediate degraded result (partition-wide denial —
+          // continuing could not help). Bounded: each pass excludes one
+          // more key, so the loop terminates in no-match at worst.
+          // AC-6/AU-2/AU-3.
+          const excluded = new Set<string>();
+          for (;;) {
+            const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId, Date.now(), excluded);
+            if (cancelled) return;
+            if (found.outcome === "unavailable") {
+              setState({ status: "unavailable" });
+              return;
+            }
+            if (found.outcome !== "drawer") break; // partition exhausted
+            const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
+            if (cancelled) return;
+            if (result.outcome === "unavailable") {
+              setState({ status: "unavailable" });
+              return;
+            }
+            if (result.outcome === "restored" && result.restored.restoredRrIds.has(caseId)) {
+              setState({ status: "restored", messages: result.restored.messages });
+              return;
+            }
+            // Read no-match (deleted/fenced between discovery and read) or
+            // the rrId no longer in the restored projection (concurrent
+            // rewrite) — try the next candidate.
+            excluded.add(found.drawer.key);
           }
-          if (result.restored.restoredRrIds.has(caseId)) {
-            setState({ status: "restored", messages: result.restored.messages });
-            return;
-          }
-          // The discovered drawer no longer references the case after the
-          // concurrent rewrite — try the next candidate.
-          excluded.add(found.drawer.key);
         }
+        if (!cancelled) setState({ status: "none" });
       } catch {
         if (!cancelled) setState({ status: "unavailable" });
       }
     })();
     return () => { cancelled = true; };
-  }, [scope, caseId]);
+  }, [scope, caseId, surface?.historyScope]);
   return (
     <div className="kn-inv-terminal-history" data-terminal-history={caseId}>
       <p className="kn-inv-history-note" role="note">
@@ -773,6 +803,25 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
               <li key={message.id} data-role={message.role}>
                 <span className="kn-inv-history-role">{message.role === "user" ? "Operator" : "Agent"}</span>
                 <p>{message.text}</p>
+                {/* #392 CodeRabbit Major (r4993674291): an RCA message can
+                 * carry its result in rca.summary + rca.causalChain with
+                 * EMPTY text — without this branch the saved diagnosis
+                 * renders as an empty Agent entry. Read-only content only:
+                 * no workflow or approval controls (the live presenter owns
+                 * those). WCAG 4.1.2/1.3.1: the findings region is labelled
+                 * and structured. */}
+                {message.role !== "user" && message.rca !== undefined && message.text.length === 0 && (
+                  <div className="kn-inv-history-rca" role="group" aria-label="Root-cause analysis — read-only">
+                    {message.rca.summary.length > 0 && <p className="kn-inv-history-rca-summary">{message.rca.summary}</p>}
+                    {message.rca.causalChain.length > 0 && (
+                      <ol className="kn-inv-history-rca-chain" aria-label="Causal chain">
+                        {message.rca.causalChain.map((step, index) => (
+                          <li key={`${message.id}-rca-${index}`}>{step}</li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                )}
               </li>
             ))}
           </ol>

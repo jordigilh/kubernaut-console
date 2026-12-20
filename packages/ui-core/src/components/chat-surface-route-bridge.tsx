@@ -14,7 +14,7 @@
  * standalone render mounts ConsoleApp WITHOUT KubernautChat (#163), so the
  * bridge hooks are optional and no-ops when absent.
  */
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 export interface InvestigationRouteBridge {
   /**
@@ -57,12 +57,22 @@ export interface InvestigationRouteBridge {
  * a later request, or the sign-out fence (the bridge state lives ABOVE the
  * keyed provider, so the provider remount alone cannot clear it — the
  * subscription in useInvestigationRouteBridgeState does).
+ *
+ * #392 CodeRabbit arch finding: `ownerScope` binds the intent to the
+ * authenticated lifecycle that REQUESTED it (the chat owner's persistence
+ * scope: source+principal+session). The bridge slot survives a keyed
+ * provider replacement (principal/session swap without a sign-out event),
+ * so the consuming provider verifies its OWN scope against the stamp — a
+ * replacement owner never consumes a predecessor's armed intent. Absent or
+ * null stamps fail closed at consumption (drop, never open).
  */
 export interface PendingWorkspaceOpen {
   rrId: string;
   token: number;
   status: "requested" | "armed";
   armedAt?: number;
+  /** The requesting owner's scope triple, or null when no verified owner existed. */
+  ownerScope: { source: string; principal: string; session: string } | null;
 }
 
 
@@ -75,7 +85,7 @@ const InvestigationRouteBridgeContext = createContext<InvestigationRouteBridge |
  * an Object.is-guarded setter so unrelated KubernautChat re-renders (auth
  * revalidation churn) never re-report an unchanged route.
  */
-export function useInvestigationRouteBridgeState(): {
+export function useInvestigationRouteBridgeState(ownerScope?: { source: string; principal: string; session: string } | null): {
   bridge: InvestigationRouteBridge;
   mountedRoute: string | null;
   navigateToInvestigation: (rrId: string) => void;
@@ -87,6 +97,11 @@ export function useInvestigationRouteBridgeState(): {
   const navigatorRef = useRef<((rrId: string) => void) | null>(null);
   const [pendingWorkspaceOpen, setPendingWorkspaceOpen] = useState<PendingWorkspaceOpen | null>(null);
   const intentTokenRef = useRef(0);
+  // #392 arch finding: stamp the REQUESTING owner's scope (kept in a ref so
+  // a KubernautChat re-render with a new identity does not resurrect an
+  // older request's stamp).
+  const ownerScopeRef = useRef<{ source: string; principal: string; session: string } | null>(ownerScope ?? null);
+  useEffect(() => { ownerScopeRef.current = ownerScope ?? null; }, [ownerScope]);
   const reportMountedInvestigation = useCallback((rrId: string | null) => {
     setMountedRoute((prev) => (Object.is(prev, rrId) ? prev : rrId));
   }, []);
@@ -95,7 +110,7 @@ export function useInvestigationRouteBridgeState(): {
   }, []);
   const requestWorkspaceOpen = useCallback((rrId: string) => {
     intentTokenRef.current += 1;
-    setPendingWorkspaceOpen({ rrId, token: intentTokenRef.current, status: "requested" });
+    setPendingWorkspaceOpen({ rrId, token: intentTokenRef.current, status: "requested", ownerScope: ownerScopeRef.current });
   }, []);
   const settleWorkspaceOpen = useCallback((rrId: string, outcome: "arm" | "drop") => {
     setPendingWorkspaceOpen((prev) => {

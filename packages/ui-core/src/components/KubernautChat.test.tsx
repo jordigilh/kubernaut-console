@@ -750,6 +750,15 @@ function KubernaitChatHarness({ provider }: { provider: KubernautAuthProvider })
 // ---------------------------------------------------------------------------
 const bridgeProbe: { bridge: ReturnType<typeof useInvestigationRouteBridge> } = { bridge: null };
 
+function RetryProbe() {
+  const surface = useChatSurface();
+  return (
+    <button type="button" data-testid="retry-probe" onClick={() => surface?.retry?.()}>
+      retry
+    </button>
+  );
+}
+
 function BridgeProbe() {
   const bridge = useInvestigationRouteBridge();
   useEffect(() => { bridgeProbe.bridge = bridge; });
@@ -790,6 +799,59 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
     // subscription (KubernautChat's own channel — the bridge creates none).
     const channel = await activeAuthChannel();
     act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: "signout-started" }); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
+  });
+  // #392 CodeRabbit Minor (r4993674279): the sign-out fence stays subscribed
+  // for the bridge's FULL lifetime. Pre-fix, the subscription lived inside
+  // the ready-phase-gated effect — once a revalidation detected a session
+  // replacement (the auth-error window), the effect unsubscribed and a
+  // later cross-tab sign-out could not reach clearWorkspaceOpen: the
+  // pre-sign-out intent survived and a retry resumed it. AC-12: an intent
+  // never survives the fence, whatever phase the owner is in.
+  it("IT-CONSOLE-389-021 [AC-12]: a cross-tab sign-out clears a pending intent even after authentication became unavailable", async () => {
+    const userA = { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", authSession: "s1" };
+    let getUserCalls = 0;
+    const provider = makeMockAuthProvider({ getUser: vi.fn(async () => {
+      getUserCalls += 1;
+      if (getUserCalls === 1) return userA;
+      // Call 2: authentication becomes unavailable while the intent is
+      // pending — the owner enters the auth-error window and (pre-fix) its
+      // subscription died with the ready phase. Call 3+: recovered.
+      if (getUserCalls === 2) throw new AuthenticationRequiredError();
+      return userA;
+    }) });
+    render(
+      <KubernautChat authProvider={provider} config={makeMockConfig()}>
+        <BridgeProbe />
+        <RetryProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    // The host/lifecycle readiness signal (the dispatch ref installs only
+    // once the verified lifecycle exists — the 168-suite convention).
+    await screen.findByTestId("chat-surface-host");
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-stale"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-stale"));
+    // A cross-tab auth event triggers revalidation, which finds auth
+    // unavailable and invalidates — the auth-error window opens (the
+    // provider tears down; the bridge context goes with it).
+    const channel = await activeAuthChannel();
+    act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: undefined }); });
+    await waitFor(() => expect(getUserCalls).toBe(2));
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("none"));
+    // The cross-tab SIGN-OUT lands INSIDE the window. Post-fix the lifetime
+    // subscription still hears it and clears the pending intent; pre-fix
+    // nothing is subscribed and the pre-sign-out intent survives to a retry.
+    act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: "signout-started" }); });
+    // Recovery through the chat's own retry (the D9 auth-error surface's
+    // path — cross-tab revalidation is correctly gated to the ready phase
+    // in BOTH the old and new code, so it cannot be the recovery vehicle).
+    // The remounted bridge shows the slot CLEARED — the sign-out reached
+    // the intent through the auth-error window (post-fix). Pre-fix, the
+    // subscription died with the ready phase, the sign-out never arrived,
+    // and the stale pre-sign-out intent survives the retry.
+    act(() => { fireEvent.click(screen.getByTestId("retry-probe")); });
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
     await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
   });
 });

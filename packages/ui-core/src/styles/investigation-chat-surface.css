@@ -387,3 +387,28 @@
   min-height: 2.2em;
   background: var(--kn-surface, #F4F7FA);
 }
+
+/* #392 CodeRabbit Major (r4993674291): read-only RCA content in the
+   terminal history transcript — labeled, structured, no controls. */
+.kn-inv-history-rca {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--kn-edge, #D9E2EE);
+  background: var(--kn-surface, #F4F7FA);
+}
+
+.kn-inv-history-rca-summary {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.kn-inv-history-rca-chain {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.kn-inv-history-rca-chain li {
+  padding: 0;
+  border-bottom: none;
+  background: none;
+}

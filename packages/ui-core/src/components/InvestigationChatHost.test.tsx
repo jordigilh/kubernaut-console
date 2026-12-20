@@ -188,7 +188,7 @@ function hostTree(props?: {
   maxSessions?: number;
   mountedRouteSessionId?: string | null;
   withSeat?: boolean;
-  pendingWorkspaceOpen?: { rrId: string; token: number; status: "requested" | "armed"; armedAt?: number } | null;
+  pendingWorkspaceOpen?: { rrId: string; token: number; status: "requested" | "armed"; armedAt?: number; ownerScope: { source: string; principal: string; session: string } | null } | null;
   onConsumeWorkspaceOpen?: (token: number) => void;
 }) {
   return (
@@ -212,7 +212,7 @@ function renderHost(props?: {
   maxSessions?: number;
   mountedRouteSessionId?: string | null;
   withSeat?: boolean;
-  pendingWorkspaceOpen?: { rrId: string; token: number; status: "requested" | "armed"; armedAt?: number } | null;
+  pendingWorkspaceOpen?: { rrId: string; token: number; status: "requested" | "armed"; armedAt?: number; ownerScope: { source: string; principal: string; session: string } | null } | null;
   onConsumeWorkspaceOpen?: (token: number) => void;
 }) {
   return render(
@@ -1990,7 +1990,7 @@ it("IT-CONSOLE-POPOVER-060 [AC-12/AU-2/AU-3]: an armed intent at its own route o
   const { rerender } = renderHost({
     withSeat: true,
     mountedRouteSessionId: "rr-intent",
-    pendingWorkspaceOpen: { rrId: "rr-intent", token: 1, status: "armed", armedAt: Date.now() },
+    pendingWorkspaceOpen: { rrId: "rr-intent", token: 1, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
     onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
   });
   await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
@@ -2018,7 +2018,7 @@ it("IT-CONSOLE-POPOVER-061 [AC-12]: an armed intent DROPS when a session already
   rerender(hostTree({
     withSeat: true,
     mountedRouteSessionId: "rr-owned",
-    pendingWorkspaceOpen: { rrId: "rr-owned", token: 2, status: "armed", armedAt: Date.now() },
+    pendingWorkspaceOpen: { rrId: "rr-owned", token: 2, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
     onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
   }));
   await waitFor(() => expect(consumed).toEqual([2]));
@@ -2030,7 +2030,7 @@ it("IT-CONSOLE-POPOVER-061 [AC-12]: an armed intent DROPS when a session already
 it("IT-CONSOLE-POPOVER-062 [AC-12]: an armed intent DROPS when the route carries a LIVE unresolved attach", async () => {
   const consumed: number[] = [];
   const consume = (token: number) => { consumed.push(token); };
-  const intent = (token: number) => ({ rrId: "rr-attach", token, status: "armed" as const, armedAt: Date.now() });
+  const intent = (token: number) => ({ rrId: "rr-attach", token, status: "armed" as const, armedAt: Date.now(), ownerScope: SCOPE });
   const { rerender } = renderHost({
     withSeat: true,
     mountedRouteSessionId: "rr-attach",
@@ -2071,7 +2071,7 @@ it("IT-CONSOLE-POPOVER-063 [AC-12]: an armed intent DEFERS on an unresolved sess
   rerender(hostTree({
     withSeat: true,
     mountedRouteSessionId: "rr-other",
-    pendingWorkspaceOpen: { rrId: "rr-other", token: 6, status: "armed", armedAt: Date.now() - 60_000 },
+    pendingWorkspaceOpen: { rrId: "rr-other", token: 6, status: "armed", armedAt: Date.now() - 60_000, ownerScope: SCOPE },
     onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
   }));
   await waitFor(() => expect(consumed).toEqual([6]));
@@ -2083,7 +2083,7 @@ it("IT-CONSOLE-POPOVER-064 [AC-12]: an armed intent whose route is NOT mounted H
   const consumed: number[] = [];
   renderHost({
     mountedRouteSessionId: null,
-    pendingWorkspaceOpen: { rrId: "rr-held", token: 7, status: "armed", armedAt: Date.now() },
+    pendingWorkspaceOpen: { rrId: "rr-held", token: 7, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
     onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
   });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
@@ -2103,7 +2103,7 @@ it("IT-CONSOLE-POPOVER-066 [AC-12]: a DEFERRED intent whose unresolved session c
   rerender(hostTree({
     withSeat: true,
     mountedRouteSessionId: "rr-middefer",
-    pendingWorkspaceOpen: { rrId: "rr-middefer", token: 9, status: "armed", armedAt: Date.now() },
+    pendingWorkspaceOpen: { rrId: "rr-middefer", token: 9, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
     onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
   }));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
@@ -2127,7 +2127,7 @@ it("IT-CONSOLE-POPOVER-065 [AU-2/AU-3]: StrictMode double-invocation opens exact
         scope={SCOPE}
         mountedRouteSessionId="rr-strict"
         presenter={presenter}
-        pendingWorkspaceOpen={{ rrId: "rr-strict", token: 8, status: "armed", armedAt: Date.now() }}
+        pendingWorkspaceOpen={{ rrId: "rr-strict", token: 8, status: "armed", armedAt: Date.now(), ownerScope: SCOPE }}
         onConsumeWorkspaceOpen={(token) => { consumed.push(token); }}
       >
         <main>console screen beneath the surface</main>
@@ -2179,4 +2179,27 @@ it("IT-CONSOLE-POPOVER-067 [AU-2/AU-3]: an open whose derivation exceeds the 2s 
     openGate.hold = undefined;
     openGate.release = undefined;
   }
+});
+
+// #392 CodeRabbit arch finding (r4993674295 companion): consumption binds to
+// the authenticated lifecycle that REQUESTED the intent. The bridge slot
+// survives a keyed provider replacement (principal/session/source swap
+// without a sign-out event) — a successor owner must never consume a
+// predecessor's armed intent. AC-12.
+it("IT-CONSOLE-POPOVER-068 [AC-12]: an intent stamped with a DIFFERENT owner scope is consumed-and-dropped — never opened by a successor owner", async () => {
+  const consumed: number[] = [];
+  renderHost({
+    withSeat: true,
+    mountedRouteSessionId: "rr-foreign",
+    pendingWorkspaceOpen: {
+      rrId: "rr-foreign", token: 11, status: "armed", armedAt: Date.now(),
+      // Stamped by a DIFFERENT owner (the predecessor's scope).
+      ownerScope: { source: "https://af-surface.example", principal: "issuer\u0000jane", session: "sess-surface-b" },
+    },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  });
+  // Dropped at consumption (token claimed, intent cleared) — never opened.
+  await waitFor(() => expect(consumed).toEqual([11]));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(probeRef.api?.sessions.length).toBe(0);
 });
