@@ -323,3 +323,92 @@
   font-size: 0.8rem;
   color: var(--kn-muted, #526575);
 }
+
+/* ---- #389 strand 1: the read-only terminal chat history view ---- */
+
+.kn-inv-terminal-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.kn-inv-history-note {
+  font-size: 0.85rem;
+  color: var(--kn-muted, #526575);
+  margin: 0;
+}
+
+.kn-inv-history-transcript {
+  border: 1px solid var(--kn-edge, #D9E2EE);
+  border-radius: 8px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.kn-inv-history-transcript ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.kn-inv-history-transcript li {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--kn-edge, #D9E2EE);
+}
+
+.kn-inv-history-transcript li:last-child {
+  border-bottom: none;
+}
+
+.kn-inv-history-transcript li[data-role="agent"] {
+  background: var(--kn-surface, #F4F7FA);
+}
+
+.kn-inv-history-role {
+  display: block;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--kn-muted, #526575);
+  margin-bottom: 2px;
+}
+
+.kn-inv-history-transcript p {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.kn-inv-history-composer {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 2.2em;
+  background: var(--kn-surface, #F4F7FA);
+}
+
+/* #392 CodeRabbit Major (r4993674291): read-only RCA content in the
+   terminal history transcript — labeled, structured, no controls. */
+.kn-inv-history-rca {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--kn-edge, #D9E2EE);
+  background: var(--kn-surface, #F4F7FA);
+}
+
+.kn-inv-history-rca-summary {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.kn-inv-history-rca-chain {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.kn-inv-history-rca-chain li {
+  padding: 0;
+  border-bottom: none;
+  background: none;
+}

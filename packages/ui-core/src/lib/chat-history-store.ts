@@ -257,6 +257,13 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
 
 export interface RestoredChatHistory {
   conversationId: string;
+  /**
+   * #392 CodeRabbit round-3 (r4994311326): the VALIDATED snapshot's
+   * savedAt — the read-time value, not a discovery-time one. Consumers
+   * ranking candidates across concurrent rewrites must rank on THIS (the
+   * messages and the timestamp describe the same bytes).
+   */
+  savedAt: number;
   messages: HistorySnapshotMessage[];
   draft: string;
   phase: ChatMessage["phase"] | undefined;
@@ -1319,12 +1326,18 @@ function snapshotReferencesRrId(snapshot: StoredSnapshot, rrId: string): boolean
  * TTL/skew windows match load(). Enumeration or read DENIAL fails the whole
  * lookup to "unavailable" — never a guess. No candidate ⇒ "no-match".
  * The lookup NEVER writes or deletes anything.
+ *
+ * #394 latent-Minor companion: `excludeKeys` lets a consumer re-verify the
+ * rrId at the point of read and fall back to the NEXT-BEST candidate when a
+ * concurrently-rewritten drawer no longer references the case — consume-time
+ * re-verification per the kubernaut-development-methodology skill.
  */
 export function discoverDrawerByRrId(
   storage: ChatHistoryStorage,
   keys: ChatHistoryScopeKeys,
   rrId: string,
   now: number = Date.now(),
+  excludeKeys?: ReadonlySet<string>,
 ): DrawerByRrIdResult {
   if (readSessionFenceState(storage, keys.drawerPrefix, now) !== "unfenced") return { outcome: "unavailable" };
   let best: DiscoveredDrawer | null = null;
@@ -1332,6 +1345,7 @@ export function discoverDrawerByRrId(
     for (let i = 0; i < storage.length; i += 1) {
       const key = storage.key(i);
       if (!key || !key.startsWith(keys.drawerPrefix)) continue;
+      if (excludeKeys !== undefined && excludeKeys.has(key)) continue;
       // CodeRabbit #391 round 2: a DENIED fence read is UNAVAILABILITY
       // (CC6.1 fail-closed honesty — never a silent skip to no-match);
       // only a REAL fence (live/malformed provisional, real tombstone)
@@ -1407,6 +1421,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     : [];
   return {
     conversationId: snapshot.conversationId,
+    savedAt: snapshot.savedAt,
     messages: projected,
     draft: snapshot.draft,
     phase: snapshot.phase ?? undefined,

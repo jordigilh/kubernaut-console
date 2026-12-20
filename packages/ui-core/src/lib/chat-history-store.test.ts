@@ -2750,7 +2750,7 @@ describe("readChatHistoryDrawer (#389 strand 1 — non-destructive read; load()'
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const viaLoad = store.load();
     const viaReader = readChatHistoryDrawer(storage, keys, now);
-    expect(viaReader.outcome).toBe("restored");
+    if (viaReader.outcome !== "restored") throw new Error("expected restored");
     expect(viaReader.restored).toEqual(viaLoad);
     expect(viaReader.restored.restoredRrIds.has("rr-1")).toBe(true);
   });
@@ -2791,6 +2791,11 @@ describe("readChatHistoryDrawer (#389 strand 1 — non-destructive read; load()'
     writeChatHistoryTombstone(storage, keys.snapshot, now);
     expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
     clearChatHistoryTombstone(storage, keys.snapshot);
+    // Session sentinel (post-impl review finding 4): a swept session never
+    // presents — unavailable, never a guess.
+    writeSessionFenceStrict(storage, keys.drawerPrefix, now);
+    expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "unavailable" });
+    storage.removeItem(sessionFenceKeyOf(keys.drawerPrefix));
     storage.failRead = () => true;
     expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "unavailable" });
     storage.failRead = undefined;

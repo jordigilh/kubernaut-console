@@ -201,8 +201,14 @@ export const consoleScreenRenderers: Partial<Record<ConsoleScreenId, ConsoleScre
     : undefined,
   // #171: recorded investigations reading the landed kubernaut MCP reads;
   // without the host service the synthetic-labeled fallback mounts.
-  "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
-  "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} />,
+  // #392 CodeRabbit arch finding: the qualified conversation binding threads
+  // to the LIST and CASE renderers too — the per-case Chat action's
+  // workspace-open request needs `bindingQualifiesRoute` at the list (a UX
+  // filter; the workspace read settles authoritatively), so dropping
+  // `conversation` here made even a qualified non-terminal row navigate
+  // without recording an intent.
+  "investigations.list": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} conversation={context?.investigations?.conversation} spaNavigate={(context?.investigations?.onNavigate ?? context?.onNavigate) !== undefined} />,
+  "investigations.case": (route, context) => <InvestigationsPage route={route} navigate={context?.investigations?.onNavigate ?? context?.onNavigate ?? browserInvestigationsNavigate} readInvestigations={context?.investigations?.read} conversation={context?.investigations?.conversation} spaNavigate={(context?.investigations?.onNavigate ?? context?.onNavigate) !== undefined} />,
   // #236: the workspace screen mounts only with the host-supplied
   // relationship read; without it the honest not-live-ready fallback
   // renders (the #171 fixture-fallback amendment covers list/case only).
