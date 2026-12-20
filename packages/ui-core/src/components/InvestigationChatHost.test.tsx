@@ -2141,3 +2141,42 @@ it("IT-CONSOLE-POPOVER-065 [AU-2/AU-3]: StrictMode double-invocation opens exact
   expect(probeRef.api?.sessions.length).toBe(1);
   expect(consumed).toEqual([8]);
 });
+
+// #394 latent-Minor fix (architecture review): a slow key derivation must
+// not lose the committed-open handoff. The open's prune window starts at
+// ENQUEUE (post-derivation), not at open ENTRY — an ADMITTED session whose
+// derivation consumed more than the 2s descriptor-visibility window still
+// attaches at the seat. Pre-fix, the entry-stamped record was dead on
+// arrival whenever an unrelated descriptor commit ran the effect in the
+// pre-commit window (a production-only interleaving — React batching
+// closes it under this harness, so this cell is a regression PIN of the
+// attach contract, not a RED-discriminating cell; the fix removes the race
+// by construction). AU-2/AU-3: the panel presents the conversation the
+// operator opened.
+it("IT-CONSOLE-POPOVER-067 [AU-2/AU-3]: an open whose derivation exceeds the 2s window still attaches at the seat", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-slow" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  try {
+    // Hold the open's key derivation; start the open (uncommitted).
+    openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+    await act(async () => {
+      void probeRef.api!.openSession("Investigate case rr-slow");
+    });
+    // Derivation outlasts the window: advance the clock past 2s from ENTRY.
+    const entryClock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_000);
+    act(() => openGate.release!());
+    // The descriptor admits; the committed-open effect must STILL attach the
+    // record (window measured from enqueue — now ≈ entry+3000) and present
+    // the new session at the seat, never drop the handoff.
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(0)));
+    entryClock.mockRestore();
+    // The route's attach entry stands (rule 3 recovery shape): a rerender at
+    // the route keeps presenting the attached session.
+    rerender(hostTree({ withSeat: true, mountedRouteSessionId: "rr-slow" }));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(0)));
+  } finally {
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});

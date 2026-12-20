@@ -677,7 +677,7 @@ export function InvestigationChatHostProvider({
   // #373 cutover (plan v6): opens awaiting the COMMITTED descriptor. The
   // resolve tick can run before React commits (carried semantics), so the
   // window claim / seat attach is processed by the committed-open effect.
-  const pendingOpenRef = useRef<{ paneId: string; rawAtOpen: string | null; recordedAt: number }[]>([]);
+  const pendingOpenRef = useRef<{ paneId: string; rawAtOpen: string | null; recordedAt: number; enqueuedAt: number }[]>([]);
   // #373 cutover (plan v6, D4b): last-wins supersede — a repeat workspace
   // open replaces the attach record; the superseded session CLOSES (not
   // strands) when it is provably an empty duplicate: no rrId, no phase,
@@ -778,7 +778,14 @@ export function InvestigationChatHostProvider({
     // authoritative for the SYNCHRONOUS refusal path. #373 cutover (plan
     // v6): the window claim / seat attach is processed by the
     // committed-open effect below, once the descriptor is observable.
-    pendingOpenRef.current.push({ paneId, rawAtOpen, recordedAt: recordedAtOpen });
+    // #394 latent-Minor fix (architecture review): the prune window starts
+    // at ENQUEUE — a slow key derivation (>2s) must not make the record dead
+    // on arrival at the committed-open effect, dropping the only handoff
+    // that attaches an ADMITTED session to the seat. recordedAt stays the
+    // ENTRY-time intent stamp (the routeSelection supersede compares action
+    // order, never derivation latency); enqueuedAt bounds the record's
+    // post-derivation lifetime, matching the merge-base behavior.
+    pendingOpenRef.current.push({ paneId, rawAtOpen, recordedAt: recordedAtOpen, enqueuedAt: Date.now() });
     return new Promise<boolean>((resolve) => {
       setTimeout(() => {
         resolve(surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId));
@@ -905,7 +912,7 @@ export function InvestigationChatHostProvider({
   // runs the serialized discard path).
   useEffect(() => {
     const now = Date.now();
-    const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number }[] = [];
+    const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number; enqueuedAt: number }[] = [];
     let attachChanged = false;
     // Round-9/10 NIT: same-tick double-open — the ref mirror lags this loop's
     // own setPendingRouteAttach calls, so a later record's supersede check
@@ -916,7 +923,11 @@ export function InvestigationChatHostProvider({
     for (const record of pendingOpenRef.current) {
       const admitted = descriptors.some((d) => d.paneId === record.paneId);
       if (!admitted) {
-        if (now - record.recordedAt < 2_000) remaining.push(record);
+        // #394 latent-Minor fix: measured from ENQUEUE, not open entry — an
+        // admitted-but-slow-derived session keeps its handoff (the 2s window
+        // bounds post-derivation descriptor-visibility lag, as at the merge
+        // base; refused opens still prune at the same bound).
+        if (now - record.enqueuedAt < 2_000) remaining.push(record);
         continue;
       }
       if (surfaceFencedRef.current) continue;

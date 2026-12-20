@@ -1438,4 +1438,77 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     expect(document.querySelector(".kn-chat-panel-seat")).not.toBeNull();
     expect(screen.queryByLabelText("Conversation history — read-only")).toBeNull();
   });
+
+  // #394 latent-Minor fix (consume-time re-verification): a drawer
+  // discovered by rrId can be REWRITTEN by an active tab between the
+  // lookup and the read — the newer bytes may no longer reference the case
+  // (retention/size cap evicting the only matching message). The view
+  // re-verifies the rrId against the restored projection at the point of
+  // read and falls back to the NEXT-BEST candidate; a transcript that no
+  // longer references the case is never labeled as its history.
+  // AC-6/AU-2/AU-3.
+  it("a concurrently-rewritten newest drawer no longer referencing the case never renders — the older referencing drawer does (AC-6/AU-2/AU-3)", async () => {
+    // Older drawer: references rr-1 (saved 2s ago).
+    const olderConv = "88888888-8888-4888-8888-888888888888";
+    const olderKeys = await deriveChatHistoryKeys(HISTORY_SCOPE, olderConv);
+    localStorage.setItem(olderKeys!.snapshot, JSON.stringify({
+      version: 1, conversationId: olderConv, savedAt: Date.now() - 2_000,
+      messages: [
+        { id: "o1", role: "user", text: "older drawer prompt", timestamp: 1 },
+        { id: "o2", role: "agent", text: "older summary for rr-1", timestamp: 2, rrId: "rr-1" },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    // Newer drawer: references rr-1 (saved 1s ago).
+    const newerConv = "77777777-7777-4777-8777-777777777777";
+    const newerKeys = await deriveChatHistoryKeys(HISTORY_SCOPE, newerConv);
+    const referencingBytes = JSON.stringify({
+      version: 1, conversationId: newerConv, savedAt: Date.now() - 1_000,
+      messages: [
+        { id: "n0", role: "agent", text: "newer summary for rr-1", timestamp: 2, rrId: "rr-1" },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    });
+    const rewrittenBytes = JSON.stringify({
+      version: 1, conversationId: newerConv, savedAt: Date.now(),
+      // The active tab's rewrite evicted the only matching message.
+      messages: [
+        { id: "n1", role: "user", text: "rewritten drawer content", timestamp: 3 },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+    });
+    localStorage.setItem(newerKeys!.snapshot, referencingBytes);
+    // Simulate the between-lookup-and-read rewrite: the FIRST read of the
+    // newer snapshot (discovery) sees the referencing bytes; every later
+    // read (the reader) sees the REWRITTEN bytes.
+    const originalGetItem = localStorage.getItem.bind(localStorage);
+    const readCounts = new Map<string, number>();
+    const getItemHook = (key: string): string | null => {
+      if (key === newerKeys!.snapshot) {
+        const n = (readCounts.get(key) ?? 0) + 1;
+        readCounts.set(key, n);
+        if (n >= 2) return rewrittenBytes;
+      }
+      return originalGetItem(key);
+    };
+    localStorage.getItem = getItemHook;
+    try {
+      render(
+        <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+          <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+            <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+          </InvestigationChatHostProvider>
+        </ChatSurfaceContext.Provider>,
+      );
+      expect(await screen.findByText(/This remediation is closed/)).toBeVisible();
+      // The OLDER, still-referencing drawer renders…
+      expect(await screen.findByText(/older summary for rr-1/)).toBeVisible();
+      // …and the REWRITTEN non-referencing bytes never render under the
+      // case's history label.
+      expect(screen.queryByText(/rewritten drawer content/)).toBeNull();
+      expect(screen.queryByText(/newer summary for rr-1/)).toBeNull();
+    } finally {
+      localStorage.getItem = originalGetItem;
+    }
+  });
 });

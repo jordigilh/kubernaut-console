@@ -719,16 +719,37 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
           setState({ status: "unavailable" });
           return;
         }
-        const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId);
-        if (cancelled) return;
-        if (found.outcome !== "drawer") {
-          setState({ status: found.outcome === "unavailable" ? "unavailable" : "none" });
-          return;
+        // #394 latent-Minor fix (consume-time re-verification): a drawer
+        // discovered by rrId can be REWRITTEN by an active tab before this
+        // read lands — the newer bytes may no longer reference the case
+        // (retention/size cap evicting the only matching message). Re-verify
+        // the rrId against the RESTORED projection at the point of read and
+        // fall back to the NEXT-BEST candidate; a transcript is never
+        // labeled as this case's history unless it still references it.
+        // Bounded: each retry excludes one more key, so the loop terminates
+        // in no-match at worst. AC-6/AU-2/AU-3.
+        const excluded = new Set<string>();
+        for (;;) {
+          const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId, Date.now(), excluded);
+          if (cancelled) return;
+          if (found.outcome !== "drawer") {
+            setState({ status: found.outcome === "unavailable" ? "unavailable" : "none" });
+            return;
+          }
+          const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
+          if (cancelled) return;
+          if (result.outcome !== "restored") {
+            setState({ status: result.outcome === "unavailable" ? "unavailable" : "none" });
+            return;
+          }
+          if (result.restored.restoredRrIds.has(caseId)) {
+            setState({ status: "restored", messages: result.restored.messages });
+            return;
+          }
+          // The discovered drawer no longer references the case after the
+          // concurrent rewrite — try the next candidate.
+          excluded.add(found.drawer.key);
         }
-        const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
-        if (cancelled) return;
-        if (result.outcome === "restored") setState({ status: "restored", messages: result.restored.messages });
-        else setState({ status: result.outcome === "unavailable" ? "unavailable" : "none" });
       } catch {
         if (!cancelled) setState({ status: "unavailable" });
       }
