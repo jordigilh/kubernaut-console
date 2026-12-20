@@ -810,8 +810,11 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
         <BridgeProbe />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
-    expect(bridgeProbe.bridge).not.toBeNull();
+    // #392 round-3 CI hardening: wait on the HANDLE itself (the module-level
+    // bridgeProbe.bridge is assigned by an effect; waiting on the probe TEXT
+    // first left a one-tick race where the handle was still null under slow
+    // CI timing — one atomic wait, no two-step observation).
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     // Replace semantics: the single slot holds the LATEST request.
     act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-a"); });
     await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-a"));
@@ -849,7 +852,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
         <RetryProbe />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     // The host/lifecycle readiness signal (the dispatch ref installs only
     // once the verified lifecycle exists — the 168-suite convention).
     await screen.findByTestId("chat-surface-host");
@@ -878,7 +881,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
     // in BOTH the old and new code, so it cannot be the recovery vehicle).
     // The remounted bridge shows the slot CLEARED.
     act(() => { fireEvent.click(screen.getByTestId("retry-probe")); });
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
     void channel;
   });
@@ -904,7 +907,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
         <RetryProbe />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     await screen.findByTestId("chat-surface-host");
     act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-inherit"); });
     await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-inherit"));
@@ -917,7 +920,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
     // Recovery through the chat's own retry: the remounted bridge shows the
     // slot CLEARED — no armed verdict survives into the successor host.
     act(() => { fireEvent.click(screen.getByTestId("retry-probe")); });
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
   });
   // #392 round-2 synthesis row 2 (arch inherited-intent): the SOURCE-CHANGE
@@ -935,7 +938,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
         <RetryProbe />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     await screen.findByTestId("chat-surface-host");
     act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-src"); });
     await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-src"));
@@ -948,7 +951,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
         <RetryProbe />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
   });
 
@@ -963,7 +966,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
         <BridgeProbe />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     await screen.findByTestId("chat-surface-host");
     act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-reset"); });
     await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-reset"));
@@ -972,7 +975,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
         <BridgeProbe />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
     // #392 round-3 (r4994311324): REMOVAL (string -> undefined) resets
     // ChatOwnerBoundary exactly like a swap — the slot must clear on this
@@ -984,7 +987,7 @@ describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
         <BridgeProbe />
       </KubernautChat>,
     );
-    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("bridge"));
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
     expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
   });
 });
