@@ -92,7 +92,7 @@ done
 for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
   console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
   console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
-  console_e2e_audit_lifecycle; do
+  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -411,6 +411,25 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_crashloop \
   kubepodcrashlooping crashloop-rollback-v1 RollbackDeployment high \
   "$(fixture_ns console-e2e-lifecycle-3)" Deployment worker apps/v1)" || exit 1
+# #339 (two-context journey): two independent fixture classes, each in its
+# own namespace, keyworded to its own suffixed namespace per the #316
+# selector discipline. Pane A (chat-entry leg) investigates the crashloop
+# fixture — the same deterministic 3-deep chain and catalog alternatives as
+# the contract/lifecycle crashloop fixtures; pane B (workspace leg) the
+# StatefulSet PVC fixture — the same chain as the approval fixtures. Both
+# selectors exist so J-2..J-7's two concurrent conversations each resolve
+# their own RR deterministically instead of racing one selector (#309
+# class-1 precedent: a fixture namespace without its selector stalls the
+# journey at the 300s investigation wait).
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_a \
+  "$(fixture_ns console-e2e-339-a)" Deployment worker apps/v1 \
+  crashloop-rollback-v1 high \
+  "The worker Deployment is in CrashLoopBackOff after a bad release." \
+  rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_b \
+  "$(fixture_ns console-e2e-339-b)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 
 # Golden transcripts (BR-TESTING-001) were tried and deliberately NOT used:
 # the replay scenarios outrank the signal selectors at confidence 1.1 but

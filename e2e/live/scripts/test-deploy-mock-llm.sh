@@ -61,7 +61,7 @@ docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
 cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
 sels = cfg["scenario_selectors"]
-assert len(sels) == 18, f"expected 18 selectors, got {len(sels)}"
+assert len(sels) == 20, f"expected 20 selectors, got {len(sels)}"
 
 by = {s["name"]: s for s in sels}
 assert len(by) == len(sels), "duplicate selector names"
@@ -150,6 +150,42 @@ for name, ns in (("console_e2e_approvals_review", "console-e2e-approvals-review-
     assert ar_opts[0]["name"] == "fix-statefulset-pvc-v1", (name, ar_opts)
     assert ar_opts[0]["recommended"] is True, name
 
+# #339 (two-context journey): the two pane fixtures — each selector must
+# resolve its OWN conversation's RR deterministically. Same structural
+# contract as the approvals-review pair above: keyworded to its own suffixed
+# namespace, AF-scoped, full_remediation, 3-deep chain, fleet-attributed
+# investigate whose target tuple names the fixture the keyword points at
+# (a selector keyworded to one #339 namespace but investigating the sibling
+# fixture's target would pass every structural check and still cross the
+# two RRs — exactly what J-4 exists to catch).
+for name, ns, kind, target, workflow, alts in (
+    ("console_e2e_339_a", "console-e2e-339-a-r999", "Deployment", "worker",
+     "crashloop-rollback-v1", ["rollback-deployment-v1", "crashloop-rollback-risk-v1"]),
+    ("console_e2e_339_b", "console-e2e-339-b-r999", "StatefulSet", "kv-store",
+     "fix-statefulset-pvc-v1", None),
+):
+    t = by[name]
+    assert t["keywords"] == [ns], (name, t["keywords"])
+    assert t["caller"] == "af", name
+    assert t["match_last_only"] is False, name
+    assert [t["tool_call"]["name"],
+            t["next_tool_call"]["name"],
+            t["next_tool_call"]["next_tool_call"]["name"]] == [
+        "kubernaut_investigate", "kubernaut_discover_workflows", "kubernaut_present_decision"], name
+    assert t["tool_call"]["arguments"]["interaction_mode"] == "full_remediation", name
+    assert t["tool_call"]["arguments"]["cluster_id"] == "remote-cluster", (
+        f"{name}: the pane investigate must carry fleet cluster attribution (DD-FLEET-015, kubernaut#2787)"
+    )
+    args = t["tool_call"]["arguments"]
+    assert (args["namespace"], args["kind"], args["name"], args["api_version"]) == (ns, kind, target, "apps/v1"), (
+        name, args)
+    assert t["root_cause"] and t["severity"] and t["contributing_factors"] and t["workflow_id"], (
+        f"{name}: typed RCA + workflow_id required (the interactive discover re-extraction builds from them)"
+    )
+    t_opts = t["next_tool_call"]["next_tool_call"]["arguments"]["options"]
+    assert [o["name"] for o in t_opts] == ([workflow] + (alts or [])), (name, t_opts)
+    assert t_opts[0]["recommended"] is True, name
+
 # Kubernetes service-link env injection must not become the listen port.
 d = docs[1]["spec"]["template"]["spec"]["containers"][0]
 env = {e["name"]: e["value"] for e in d["env"]}
@@ -198,6 +234,7 @@ assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
 assert sorted(cfg["scenarios"]) == [
+    "console_e2e_339_a", "console_e2e_339_b",
     "console_e2e_approval", "console_e2e_approval_decline",
     "console_e2e_approvals_review", "console_e2e_approvals_review_2",
     "console_e2e_audit_lifecycle", "console_e2e_full_remediation",
@@ -205,7 +242,7 @@ assert sorted(cfg["scenarios"]) == [
     "console_e2e_signal_memory", "console_e2e_signal_statefulset",
     "crashloop", "oomkilled",
 ], "scenario overrides"
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle"):
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "signal selectors need the confidence override (respondWithSubmitToolCall rebuilds from typed fields)"
 print("fleet manifest OK")
 PY
