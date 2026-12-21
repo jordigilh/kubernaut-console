@@ -57,6 +57,11 @@ interface ApiAuditEvent {
   reason?: unknown; policy_ref?: unknown; resource?: unknown;
   severity?: unknown; cluster_id?: unknown; namespace?: unknown;
   legal_hold?: unknown; retention_days?: unknown;
+  // #397: the follow-up family's typed payload columns (upstream
+  // kubernaut#2899 extension; absent on a pre-extension read).
+  question?: unknown; answer?: unknown; context_as_of?: unknown;
+  mcp_session_id?: unknown; refusal_reason?: unknown;
+  bound_principal?: unknown; requested_rr_id?: unknown;
 }
 
 interface ApiAuditLifecyclePage {
@@ -85,6 +90,20 @@ const STATE_MAP: Record<string, AuditListRead["status"]> = {
 
 const string = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
 const optionalString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
+/**
+ * #397 (round-2 finding 5): the follow-up payload columns validate-and-
+ * THROW on a wrong type — a deliberate delta from the silently-dropping
+ * optionalString convention. A wrong-typed `answer` silently dropped would
+ * fabricate a false "answer not recorded" degradation in the transcript
+ * projection; the whole-page fail-closed (mapPage's catch) is the honest
+ * outcome (AC-6 fail-closed, mirroring the required-field discipline).
+ */
+function followupString(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new Error("malformed followup payload");
+  return value.length > 0 ? value : undefined;
+}
 
 /**
  * True for an event reference that composes into the /audit/events/:eventId
@@ -153,6 +172,14 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
     namespace: optionalString(api.namespace),
     legalHold: typeof api.legal_hold === "boolean" ? api.legal_hold : undefined,
     retentionDays: typeof api.retention_days === "number" ? api.retention_days : undefined,
+    // #397 follow-up payload columns: validate-and-throw (see followupString).
+    question: followupString(api.question),
+    answer: followupString(api.answer),
+    contextAsOf: followupString(api.context_as_of),
+    mcpSessionId: followupString(api.mcp_session_id),
+    refusalReason: followupString(api.refusal_reason),
+    boundPrincipal: followupString(api.bound_principal),
+    requestedRrId: followupString(api.requested_rr_id),
   };
 }
 

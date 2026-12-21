@@ -21,6 +21,7 @@
 import { useId, useState } from "react";
 import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
+import { projectFollowupTranscript } from "./followup-transcript";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
 import { screenHeadings } from "./screen-content";
@@ -37,6 +38,15 @@ export interface AuditEventRecord {
   correlationId?: string; phase?: string;
   /** Optional context supplied by the qualified read (kubernaut#2749); never fabricated. */
   severity?: string; clusterId?: string; namespace?: string; legalHold?: boolean; retentionDays?: number;
+  /**
+   * #397 (kubernaut#2884 / upstream kubernaut#2899): the terminal
+   * follow-up Q&A payload columns. Optional — a pre-extension #2749 read
+   * omits them entirely, and the transcript projection fails closed to the
+   * honest degraded note rather than fabricating content. Wrong-typed
+   * values fail the whole page closed at the adapter (never a silent drop).
+   */
+  question?: string; answer?: string; contextAsOf?: string; mcpSessionId?: string;
+  refusalReason?: string; boundPrincipal?: string; requestedRrId?: string;
 }
 
 /** One remediation lifecycle, reconstructed from audit traces by correlation ID. */
@@ -158,6 +168,7 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
               </section>
             ))}
             {groups.length === 0 && <p>{lifecycle.events.length === 0 ? "No recorded events for this correlation ID." : "No matching loaded events."}</p>}
+            <FollowupTranscriptSection events={lifecycle.events} />
           </>
         ) : null}
       </ReadStatePanel>
@@ -166,6 +177,47 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
           No lifecycle resolved{read.correlationId ? ` for correlation ID: ${read.correlationId}` : " for the requested correlation ID"}.
         </p>
       )}
+    </section>
+  );
+}
+
+/**
+ * #397: the terminal follow-up Q&A transcript, reconstructed from the
+ * loaded lifecycle's typed followup events (AU-2/AU-3 reconstructability,
+ * CC7.2 projection parity). Renders behind the same auditAccess fence as
+ * the hosting AuditTrailScreen — it consumes only the loaded events.
+ */
+function FollowupTranscriptSection({ events }: { events: readonly AuditEventRecord[] }) {
+  const transcript = projectFollowupTranscript(events);
+  if (transcript.status === "absent") return null;
+  if (transcript.status === "degraded") {
+    return (
+      <section className="kn-audit-followup" data-followup-transcript="degraded" aria-label="Terminal follow-up Q&A">
+        <h2>Terminal follow-up Q&amp;A</h2>
+        {/* #397 version-skew note: fail-closed degradation, never a fabricated
+         * or silently-empty transcript (AC-6 honesty, SI-10 surfacing). */}
+        <p role="alert">{transcript.message}</p>
+        <p>{transcript.followupEventCount} follow-up session events are on record for this correlation ID.</p>
+      </section>
+    );
+  }
+  return (
+    <section className="kn-audit-followup" data-followup-transcript="ready" aria-label="Terminal follow-up Q&A">
+      <h2>Terminal follow-up Q&amp;A</h2>
+      <ul>
+        {transcript.exchanges.map((exchange) => (
+          <li key={exchange.anchorEventId} data-followup-exchange={exchange.answerNotRecorded ? "unanswered" : exchange.refused ? "refused" : "answered"}>
+            <Field label="Question" value={exchange.question} />
+            {exchange.answerNotRecorded
+              ? <p role="note">The answer was not recorded for this question (the session ended before it was delivered).</p>
+              : exchange.refused
+                ? <p role="alert">Refused: {exchange.refusalReason || "the question is outside the recorded as-of-terminal context."}</p>
+                : <Field label="Answer" value={exchange.answer} />}
+            {exchange.contextAsOf && <Field label="Context as of" value={exchange.contextAsOf} />}
+            {exchange.mcpSessionId && <Field label="Follow-up session" value={exchange.mcpSessionId} />}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

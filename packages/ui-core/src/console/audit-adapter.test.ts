@@ -43,6 +43,48 @@ function adapterWith(fetchImpl: ReturnType<typeof vi.fn<(url: string, init?: Req
   return createAuditLifecycleAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken });
 }
 
+describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and whole-page fail-closed on wrong types", () => {
+  it("maps the follow-up family's typed payload columns onto the record (validate-and-throw convention)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{
+        ...apiEvent,
+        id: "evt-fu-1",
+        type: "apifronted.followup.answer_delivered",
+        question: "what changed?",
+        answer: "the deployment scaled to 3",
+        context_as_of: "2026-02-01T09:55:00Z",
+        mcp_session_id: "sess-fu-1",
+        refusal_reason: "",
+        bound_principal: "operator-b",
+        requested_rr_id: "rr-42",
+      }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0]).toMatchObject({
+      question: "what changed?",
+      answer: "the deployment scaled to 3",
+      contextAsOf: "2026-02-01T09:55:00Z",
+      mcpSessionId: "sess-fu-1",
+      // An empty string is absent (the string() discipline), never "".
+      refusalReason: undefined,
+      boundPrincipal: "operator-b",
+      requestedRrId: "rr-42",
+    });
+  });
+
+  it("a wrong-typed answer fails the whole page closed as malformed, never a silent drop (AC-6 fail-closed)", async () => {
+    // Round-2 finding 5: silently dropping a wrong-typed answer would
+    // fabricate a false "answer not recorded" degradation downstream.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-bad", type: "apifronted.followup.answer_delivered", answer: { nested: "object" } }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
+});
+
 describe("UT-CONSOLE-114-LIVE1: adapter maps the frozen kubernaut#2749 contract", () => {
   it("maps a success page onto the sanitized record seam with actor and acting user distinct", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));

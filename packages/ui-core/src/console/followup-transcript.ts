@@ -1,0 +1,169 @@
+// #397 — terminal follow-up Q&A transcript projection over the #2749
+// correlation lifecycle read (kubernaut#2884 consumption, BR-INTERACTIVE-012).
+//
+// PR #2887's typed writes persist everything a reconstructable projection
+// needs (question / answer / context_as_of / mcp_session_id); the #2749
+// read surfaces them as the followup family's typed payload columns (the
+// upstream read-extension request, kubernaut#2899). This module is the
+// pure projection: it pairs query/answer/refusal events by
+// (mcp_session_id, rr binding), newest-last, dedups re-served ids, and
+// fails closed — an unpaired question renders the honest "answer not
+// recorded" degradation and a content-less followup event set renders the
+// version-skew note, never fabricated content.
+//
+// FedRAMP AU-2/AU-3: the Q&A exchange is reconstructable from the audit
+// store (CC7.2 projection parity). AC-6: refusals render as refusals, and
+// the projection renders only behind the hosting screen's auditAccess
+// fence (presentation visibility is never authorization).
+
+import type { AuditEventRecord } from "./audit-screen";
+
+/** The five typed follow-up lifecycle/Q&A event types (data-storage OpenAPI family, `apifronted.*` prefix as specified). */
+export const FOLLOWUP_EVENT_TYPES = {
+  sessionStarted: "apifronted.followup.session_started",
+  queryReceived: "apifronted.followup.query_received",
+  answerDelivered: "apifronted.followup.answer_delivered",
+  outOfScopeRefused: "apifronted.followup.out_of_scope_refused",
+  sessionDisposed: "apifronted.followup.session_disposed",
+} as const;
+
+/**
+ * Version-skew note (owner decision 4 on PR #2887): DataStorage must
+ * upgrade together with AF; older correlation readers reject the new
+ * apifronted.followup.* event types — and a pre-extension #2749 read does
+ * not carry the Q&A payload columns. Both degrade to this honest note.
+ */
+export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
+  "Follow-up Q&A content is not carried by this audit read yet: DataStorage must upgrade together with API Frontend (kubernaut#2899), and older correlation readers reject the apifronted.followup.* event types. The transcript projection fails closed.";
+
+/** One Q&A exchange, reconstructed from typed follow-up events. */
+export interface FollowupExchange {
+  /** The recorded question (query_received; answer_delivered may re-carry it). */
+  question?: string;
+  /** The recorded answer; absent on refusals and unanswered questions. */
+  answer?: string;
+  /** True when the question was refused (out_of_scope_refused). */
+  refused?: boolean;
+  refusalReason?: string;
+  /** The as-of-terminal context label recorded with the answer/refusal. */
+  contextAsOf?: string;
+  /** The AF follow-up MCP session the exchange ran in (AC-4 binding). */
+  mcpSessionId?: string;
+  /** The anchor event id (the answer/refusal event, else the question event). */
+  anchorEventId: string;
+  /** ISO time of the anchor event. */
+  time: string;
+  /** True when no answer/refusal event recorded — honest degradation, never fabrication. */
+  answerNotRecorded?: boolean;
+}
+
+export type FollowupTranscriptRead =
+  /** No follow-up events in the loaded lifecycle. */
+  | { status: "absent" }
+  /** Follow-up events exist but the read carries none of the Q&A payload columns (pre-extension reader / version skew). */
+  | { status: "degraded"; message: string; followupEventCount: number }
+  /** A reconstructable exchange list, oldest-first. */
+  | { status: "ready"; exchanges: FollowupExchange[] };
+
+const isFollowupEvent = (event: AuditEventRecord): boolean =>
+  event.type !== undefined
+  && (Object.values(FOLLOWUP_EVENT_TYPES) as readonly string[]).includes(event.type);
+
+/**
+ * Project the follow-up Q&A transcript from a loaded lifecycle's events.
+ * Pure and total: it never throws and never fabricates — every degradation
+ * is named. Re-served event ids (insert-induced re-serve across cursor
+ * pages) dedup here in addition to the container's paging dedup
+ * (producer-independence: reader-side validation over the full space of
+ * storable/re-servable rows).
+ */
+export function projectFollowupTranscript(events: readonly AuditEventRecord[]): FollowupTranscriptRead {
+  // Dedup by id first: a re-served row must not double-render an exchange.
+  const seen = new Set<string>();
+  const followup: AuditEventRecord[] = [];
+  for (const event of events) {
+    if (!isFollowupEvent(event)) continue;
+    if (seen.has(event.id)) continue;
+    seen.add(event.id);
+    followup.push(event);
+  }
+  if (followup.length === 0) return { status: "absent" };
+
+  // Degraded arm: the read carries none of the Q&A payload columns — the
+  // pre-extension #2749 wire (or a version-skewed reader that rejects the
+  // family). Fail closed with the honest note rather than rendering an
+  // empty transcript that would read as "no Q&A happened".
+  const carriesContent = followup.some((event) =>
+    event.question !== undefined || event.answer !== undefined || event.refusalReason !== undefined);
+  if (!carriesContent) {
+    return { status: "degraded", message: FOLLOWUP_CONTENT_UNAVAILABLE_NOTE, followupEventCount: followup.length };
+  }
+
+  // Pair queries with their answer/refusal within the same follow-up MCP
+  // session (AC-4: session-to-rr binding; the rr binding is the lifecycle
+  // scope itself). Oldest-first so the transcript reads chronologically.
+  const ordered = followup.slice().sort((a, b) => a.time.localeCompare(b.time));
+  const queries = new Map<string, AuditEventRecord[]>();
+  for (const event of ordered) {
+    if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived) continue;
+    const key = event.mcpSessionId ?? "";
+    const bucket = queries.get(key) ?? [];
+    bucket.push(event);
+    queries.set(key, bucket);
+  }
+
+  const exchanges: FollowupExchange[] = [];
+  const consumedQueries = new Set<string>();
+  const takeQuery = (event: AuditEventRecord): AuditEventRecord | undefined => {
+    // Prefer the question carried by the answer/refusal event itself;
+    // otherwise match the earliest unconsumed query of the same session.
+    const bucket = queries.get(event.mcpSessionId ?? "");
+    const match = bucket?.find((candidate) => !consumedQueries.has(candidate.id));
+    if (match) consumedQueries.add(match.id);
+    return match;
+  };
+
+  for (const event of ordered) {
+    if (event.type === FOLLOWUP_EVENT_TYPES.answerDelivered) {
+      const query = takeQuery(event);
+      const question = event.question ?? query?.question;
+      const mcpSessionId = event.mcpSessionId ?? query?.mcpSessionId;
+      exchanges.push({
+        question,
+        answer: event.answer,
+        contextAsOf: event.contextAsOf,
+        mcpSessionId,
+        anchorEventId: event.id,
+        time: event.time,
+        // The server rejects empty answers; a carried-but-empty question on
+        // an answer event degrades honestly below, never fabricates.
+      });
+    } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
+      const query = takeQuery(event);
+      exchanges.push({
+        question: event.question ?? query?.question,
+        refused: true,
+        refusalReason: event.refusalReason ?? event.reason,
+        contextAsOf: event.contextAsOf,
+        mcpSessionId: event.mcpSessionId ?? query?.mcpSessionId,
+        anchorEventId: event.id,
+        time: event.time,
+      });
+    }
+  }
+
+  // Unpaired queries render the honest degradation entry — the question
+  // was asked and recorded, but no answer/refusal event exists for it.
+  for (const event of ordered) {
+    if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived || consumedQueries.has(event.id)) continue;
+    exchanges.push({
+      question: event.question,
+      mcpSessionId: event.mcpSessionId,
+      anchorEventId: event.id,
+      time: event.time,
+      answerNotRecorded: true,
+    });
+  }
+
+  return { status: "ready", exchanges };
+}
