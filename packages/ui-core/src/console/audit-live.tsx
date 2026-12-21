@@ -24,10 +24,23 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
   const [page, setPage] = useState<AuditLifecyclePageRead | undefined>();
   const [events, setEvents] = useState<readonly AuditEventRecord[]>([]);
   const [moreError, setMoreError] = useState<string | undefined>();
+  // #397 short-page stop rule (R4-2 consumer port): a short page carrying an
+  // offered continuation is a contract anomaly (the upstream count-then-select
+  // race) — paging stops defensively rather than trusting hasMore as the sole
+  // stop signal. boundHit retires Load-more at the 100-page bound. The paging
+  // note is rendered outside the hasMore conditional (round-4 finding 1).
+  const [pagingStopped, setPagingStopped] = useState(false);
+  const [boundHit, setBoundHit] = useState(false);
+  const [pagingNote, setPagingNote] = useState<string | undefined>();
   // Revision guard: only the latest in-flight read may apply its result.
   const revision = useRef(0);
   // Total from the last applied page — the frozen contract's drift signal.
   const totalRef = useRef<number | undefined>(undefined);
+  // Event ids already appended this trail — insert-induced re-serves across
+  // cursor pages dedup here (R4-2 EventID dedup analog).
+  const loadedIds = useRef<Set<string>>(new Set());
+  // Pages applied to the current trail — the load-loop paging bound counter.
+  const pageCount = useRef(0);
   // True while the rendered query is owned by the URL (vs a form submit).
   const urlOwned = useRef(false);
 
@@ -42,6 +55,13 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       setLoadingMore(false);
       setLoading(true);
       setMoreError(undefined);
+      // A fresh trail restarts the paging disciplines: dedup set, stop rule,
+      // and bound counter all reset.
+      loadedIds.current = new Set();
+      pageCount.current = 0;
+      setPagingStopped(false);
+      setBoundHit(false);
+      setPagingNote(undefined);
     }
     try {
       const result = await adapter.read(correlationId, { cursor, limit: 200 });
@@ -63,15 +83,40 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       // Frozen-contract drift detection: pages are not snapshots — a changed
       // total means events were appended and the offset page may skip or
       // repeat records. A drifted page is never appended; the read must be
-      // restarted from the first page for an honest reconstruction.
+      // restarted from the first page for an honest reconstruction. This
+      // check runs BEFORE the short-page/terminal stop below (#397 ordering
+      // pin): a shrunken set must surface the drift error, never a silent
+      // stop or a false "missing".
       if (cursor && result.total !== undefined && totalRef.current !== undefined && result.total !== totalRef.current) {
         setMoreError("The record count changed while paging (events were appended); restart the read from the first page to reconstruct the lifecycle.");
         return;
       }
       totalRef.current = result.total;
       setMoreError(undefined);
+      const incoming = result.lifecycle?.events ?? [];
+      // Dedup by event id: an insert can re-serve rows across cursor pages;
+      // duplicates are absorbed here, never appended twice.
+      const fresh = incoming.filter((item) => !loadedIds.current.has(item.id));
+      for (const item of incoming) loadedIds.current.add(item.id);
+      pageCount.current += 1;
       setPage(result);
-      setEvents((previous) => (cursor ? [...previous, ...(result.lifecycle?.events ?? [])] : result.lifecycle?.events ?? []));
+      setEvents((previous) => (cursor ? [...previous, ...fresh] : fresh));
+      // Short-page stop rule (R4-2): stop only on a short page — a page of
+      // fewer than 200 rows with an offered continuation is the terminal
+      // signal that wins over hasMore. A short page WITHOUT an offered
+      // continuation is a normal terminal read (no note).
+      if (incoming.length < 200 && result.hasMore === true && result.nextCursor) {
+        setPagingStopped(true);
+        setPagingNote("Paging stopped on a short page despite the offered continuation; loaded events are kept and the read may be incomplete.");
+        return;
+      }
+      // Trail paging bound: 100 pages × 200 events (the contract's 20,000-
+      // event scan bound). At the bound the loaded events are KEPT and
+      // Load-more is retired with an honest bound note — never a discard.
+      if (pageCount.current >= 100 && result.hasMore === true && result.nextCursor) {
+        setBoundHit(true);
+        setPagingNote("Paging bound reached (100 pages); loaded events are kept.");
+      }
     } catch {
       if (current !== revision.current) return;
       // A rejected continuation must not discard the loaded events either:
@@ -106,6 +151,9 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         setPage(undefined);
         setEvents([]);
         setMoreError(undefined);
+        setPagingStopped(false);
+        setBoundHit(false);
+        setPagingNote(undefined);
         setLoading(false);
       }
       return;
@@ -149,7 +197,9 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
             ...page,
             // Staleness is the more specific honest signal: a stale page with
             // more pages stays stale rather than being coerced to partial.
-            status: page.hasMore === true && page.status !== "stale" ? ("partial" as const) : page.status,
+            // A defensively stopped or bound trail keeps the page's own
+            // status — never "partial" with a suppressed Load-more button.
+            status: page.hasMore === true && !pagingStopped && !boundHit && page.status !== "stale" ? ("partial" as const) : page.status,
             lifecycle: page.lifecycle ? { ...page.lifecycle, events } : undefined,
           }
         : { status: "unavailable" as const, message: "The audit lifecycle read did not complete." };
@@ -171,7 +221,10 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       ) : (
         <>
           <AuditTrailScreen route={{ ...route, query: { ...route.query, correlation: submitted } }} read={read} auditAccess />
-          {page?.hasMore === true && page.lifecycle && (
+          {/* #397: the paging note renders outside the hasMore conditional so
+              the short-page/bound honesty survives Load-more retirement. */}
+          {pagingNote && <p role="alert" className="kn-audit-more-error">{pagingNote}</p>}
+          {page?.hasMore === true && page.lifecycle && !pagingStopped && !boundHit && (
             <>
               <button type="button" className="kn-audit-load-more" onClick={() => void load(submitted, page.nextCursor)} disabled={loading || loadingMore || !page.nextCursor}>
                 {loadingMore ? "Loading…" : "Load more events"}
@@ -227,12 +280,23 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
           setRead({ ...page, status: page.hasMore === true && page.status !== "stale" ? "partial" : page.status, event });
           return;
         }
-        if (page.hasMore !== true || !page.nextCursor) {
+        // Drift BEFORE every terminal/short-page stop (#397 ordering pin,
+        // UT-CONSOLE-397-032b): a shrunken set must surface the drift error,
+        // never a false missing. The event-found return above is exempt —
+        // an id match on a drifted page is authoritative.
+        if (total !== undefined && page.total !== undefined && page.total !== total) {
+          setRead({ status: "unavailable", message: "The record count changed while paging; restart the read to resolve the event." });
+          return;
+        }
+        // Short-page stop rule (R4-2): a short page is terminal even when the
+        // server offers a continuation — the stop decision never trusts
+        // hasMore/nextCursor as the sole signal.
+        if (page.lifecycle.events.length < 200) {
           setRead({ status: "missing", message: "The event is not among the records for this correlation ID." });
           return;
         }
-        if (total !== undefined && page.total !== undefined && page.total !== total) {
-          setRead({ status: "unavailable", message: "The record count changed while paging; restart the read to resolve the event." });
+        if (page.hasMore !== true || !page.nextCursor) {
+          setRead({ status: "missing", message: "The event is not among the records for this correlation ID." });
           return;
         }
         total = page.total;
