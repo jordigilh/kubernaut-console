@@ -153,6 +153,26 @@
   border-radius: 9px;
   padding: 1rem;
 }
+/* #354: the shared card vocabulary (.kn-console-card) — the mock's .card
+ * treatment on the hub/context/administration destination cards. Defined
+ * in the shell sheet so every per-screen export consumer that styles any
+ * screen has it: the class mounts across three screens' sheets and a
+ * per-sheet definition would leave independently-imported entries
+ * unstyled (PR 5 OCR review). */
+.kn-console-card {
+  background: var(--kn-surface, #fff);
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 9px;
+  padding: 1rem;
+}
+.kn-console-card > h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.5rem;
+}
+.kn-console-card > h3 {
+  font-size: 1rem;
+  margin: 0.75rem 0 0.25rem;
+}
 .kn-console-screen a:not(.kn-chat *) { color: var(--kn-link, #06636d); overflow-wrap: anywhere; }
 /* Primary-action and navigation links carry the mock's chip treatment —
  * the #353 overview precedent (.study-queue chip): the interactive

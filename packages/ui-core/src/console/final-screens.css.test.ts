@@ -57,9 +57,29 @@ describe("final screens composition (#354)", () => {
     // Both the in-read note and the access screen's outer
     // no-credential-management qualification (a direct child of the root)
     // carry the annotation language — the same vocabulary as the
-    // administration hub's read-only disclaimer.
+    // administration hub's read-only disclaimer. The two selectors split
+    // on margin: the in-read note owns its spacing (normal flow in the
+    // panel); the root-level note is a shell grid child where the gap
+    // already separates it (OCR r(PR5)-2).
     expect(settings).toMatch(
-      /\.kn-console-settings \.kn-foundation-read > p:last-child,\s*\n\.kn-console-settings > p:last-child\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*border-left: 3px solid var\(--kn-primary, #087f8c\);/,
+      /\.kn-console-settings \.kn-foundation-read > p:last-child\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*margin: 1rem 0 0;/,
+    );
+    expect(settings).toMatch(
+      /\.kn-console-settings > p:last-child\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*margin: 0;/,
+    );
+    // The display-fields disclaimer is its own paragraph: the recorded
+    // display values must NOT read as an annotation (AU-2/AU-3
+    // demarcation, OCR r(PR5)-4).
+    const settingsSource = readFileSync(resolve(process.cwd(), "src/console/settings-screens.tsx"), "utf8");
+    expect(settingsSource).toMatch(
+      /<p>Display name: \{data\.displayName \?\? "not supplied"\} · Email: \{data\.email \?\? "not supplied"\}<\/p>/,
+    );
+    expect(settingsSource).toMatch(
+      /<p>Display fields are not trusted identity or capability evidence\.<\/p>/,
+    );
+    // And the two are NOT one mixed paragraph anymore.
+    expect(settingsSource).not.toMatch(
+      /not supplied"\} — display fields are not trusted/,
     );
   });
 

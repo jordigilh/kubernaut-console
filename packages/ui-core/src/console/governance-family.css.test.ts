@@ -30,16 +30,19 @@ describe("governance family paired-theme tokens (#354)", () => {
     );
   });
 
-  it("defines the shared card treatment once, on the hub sheet", () => {
+  it("defines the shared card treatment once, in the shell sheet", () => {
     // The .kn-console-card vocabulary mounts on the hub, the context
-    // engine cards and (PR 5) the administration grid — one unscoped
-    // definition in policies-page.css; the other sheets must not
-    // re-declare it in ANY form (drift guard; regex catches newline,
-    // compound and grouped re-declarations the literal missed).
-    expect(policiesHub).toMatch(
+    // engine cards and the administration grid — one unscoped definition
+    // in foundation.css (moved from the hub sheet in PR 5's OCR round so
+    // per-export consumers are not import-order dependent); the per-screen
+    // sheets must not re-declare it in ANY form (drift guard; regex
+    // catches newline, compound and grouped re-declarations).
+    const foundation = readFileSync(resolve(process.cwd(), "src/console/foundation.css"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(foundation).toMatch(
       /\.kn-console-card\s*\{[^}]*background: var\(--kn-surface, #fff\);[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);[^}]*border-radius: 9px;/,
     );
-    for (const sheet of [policyContext, policiesScope, auditScreen]) {
+    for (const sheet of [policiesHub, policyContext, policiesScope, auditScreen]) {
       expect(sheet).not.toMatch(/\.kn-console-card[\s,{:]/);
     }
   });
