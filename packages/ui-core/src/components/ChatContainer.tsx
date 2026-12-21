@@ -777,11 +777,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // #397: typed session-class rejections disable the follow-up composer with
   // the honest reason (the owner surfaces followupBlocked; the presenter
   // disables the send affordance). Refusals and per-question errors do NOT
-  // block — the composer stays enabled for the next question.
+  // block — the composer stays enabled for the next question. Owner
+  // decision (2026-12-21, corpus-grounded): the blocking set is the
+  // session-class trio only — per-action denials follow the corpus AC-6
+  // pattern (IT-CONSOLE-CANCEL-002: denied action renders its error, the
+  // affordance stays), and unauthenticated loss fences the whole lifecycle
+  // making composer state moot. Prefix-matched for prose-embedded tolerance.
   const handleFollowupOutcome = useCallback((outcome: FollowupSendOutcome) => {
-    if (outcome.kind === "error"
-      && (outcome.message === "followup_unavailable" || outcome.message === "not_terminal" || outcome.message === "missing_rr_id")) {
-      setFollowupBlocked(outcome.message);
+    if (outcome.kind === "error") {
+      const blocked = ["followup_unavailable", "not_terminal", "missing_rr_id"]
+        .some((code) => outcome.message === code || outcome.message.startsWith(`${code}:`) || outcome.message.startsWith(`${code} `));
+      if (blocked) setFollowupBlocked(outcome.message);
     }
   }, []);
 

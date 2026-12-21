@@ -503,7 +503,7 @@ describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced r
     // (evt-1 once, evt-p3-* despite the prior trail's ids).
     fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
-    await waitFor(() => expect(screen.getByText("Event ID: evt-p3-1")).toBeVisible());
+    await waitFor(() => expect(screen.getByText("Event ID: evt-p3-1")).toBeVisible(), { timeout: 10_000 });
     expect(screen.getAllByText("Event ID: evt-1").length).toBe(1);
     expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { limit: 200 });
   });

@@ -185,6 +185,12 @@ export class McpClient {
   private mcpSessionId: string | null = null;
   private backendIncarnation: string | undefined;
   private disposed = false;
+  // #397 (owner decision 2026-12-21, corpus-grounded): an ADOPTED session
+  // (adoptSession after the -32600 reuse rejection) may be shared with
+  // another tab — dispose() suppresses the eager DELETE for it (the idle
+  // timeout remains the backstop, per the #358 rationale's own text) so
+  // closing this pane never kills another tab's follow-up session.
+  private adopted = false;
   private readonly lifecycleAbort = new AbortController();
 
   constructor(private readonly options: McpClientOptions = {}) {}
@@ -483,6 +489,7 @@ export class McpClient {
     this.mcpSessionId = sessionId;
     this.sessionInitialized = true;
     this.initializingPromise = null;
+    this.adopted = true;
   }
 
   async callTool(toolName: string, args: Record<string, string>): Promise<McpResult> {
@@ -514,7 +521,11 @@ export class McpClient {
     const sessionId = this.mcpSessionId;
     const baseUrl = this.options.baseUrl || "";
     const fetchFn = this.options.fetchFn ?? fetch;
-    if (sessionId && lifecycleCurrent) {
+    // #397 (owner decision 2026-12-21): an ADOPTED session may be shared
+    // with another tab (adopt-and-continue after the -32600 reuse
+    // rejection) — this pane closing must not kill it; the server's idle
+    // timeout remains the backstop (the #358 rationale's own text).
+    if (sessionId && lifecycleCurrent && !this.adopted) {
       try {
         void fetchFn(`${baseUrl}/mcp`, {
           method: "DELETE",

@@ -395,17 +395,7 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
 // CodeRabbit round-3 follow-up: a restored id AT Number.MAX_SAFE_INTEGER is
 // itself "safe", but ++ saturates immediately after it — new ids must switch
 // to a collision-free namespace instead of colliding.
-// IT-CONSOLE-167-014 — RETIRED (#397 owner decision 2026-12-20): the cell
-// pinned "a stale terminal from the previous RR does not reset the new RR's
-// context", whose scenario (starting RR B from the SAME pane after RR A went
-// terminal) is unreachable on the live path now: the terminal composer
-// drives kubernaut_followup_query (ADR-014 rule 11) and never sends A2A, so
-// a pane carries exactly one live RR lineage. The per-RR fence discipline
-// the cell protected remains pinned by IT-CONSOLE-CHAT-170-012 (a late
-// cancellation cannot abort the successor conversation) and the rr-scoped
-// response fences in ChatContainer. The deprecated same-pane continuation
-// flow is superseded with the legacy chat window (plan §12.6).
-
+// IT-CONSOLE-167-013: a MAX_SAFE_INTEGER restored id does not cause duplicate new ids
 it("IT-CONSOLE-167-013: a MAX_SAFE_INTEGER restored id does not cause duplicate new ids", async () => {
   let stream: Parameters<typeof streamA2A>[1] | undefined;
   vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
@@ -432,10 +422,78 @@ it("IT-CONSOLE-167-013: a MAX_SAFE_INTEGER restored id does not cause duplicate 
 // CodeRabbit round-3 follow-up (UZnn): the one-shot terminal reset must not
 // fire for the NEWLY selected RR using the PREVIOUS RR's stale terminal
 // state during the transition commit.
-// IT-CONSOLE-167-014 — RETIRED (#397 owner decision 2026-12-20): superseded
-// scenario, see the note above IT-CONSOLE-167-013. The same-pane new-RR
-// flow it exercised (submitting a second investigation after the first went
-// terminal) is unreachable: the terminal composer drives
-// kubernaut_followup_query and never sends A2A, so a pane carries exactly
-// one live RR lineage. Per-RR fence discipline remains pinned by
-// IT-CONSOLE-CHAT-170-012 and the rr-scoped response fences.
+// IT-CONSOLE-167-014 — RE-PINNED (#397 owner decision 2026-12-21): the
+// original scenario (a second investigation from the SAME pane after the
+// first went terminal) is now reachable only through the New conversation
+// button — the terminal composer drives kubernaut_followup_query and never
+// sends A2A (ADR-014 rule 11). The re-pin holds the invariant against that
+// live path: New conversation rotates to a fresh context (no silent
+// reattach, the ADR-008 #43/#44 lesson), RR B's terminal arms follow-up
+// mode bound to B's own rr_id, and A's stale terminal state never bleeds
+// into B's session class. The original composer-path fixture is retired
+// with the legacy chat window (plan §12.6).
+it("IT-CONSOLE-167-014 (re-pinned): same-pane RR succession via New conversation — fresh context, B's terminal arms B's follow-up, no cross-RR bleed", async () => {
+  await seedSnapshot(SCOPE_A);
+  let stream: Parameters<typeof streamA2A>[1] | undefined;
+  vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
+  let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
+  vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
+  const followupRequests: Array<Record<string, unknown>> = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const method = String(init?.method ?? "POST");
+    if (method === "DELETE") return new Response("{}", { status: 200 });
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    followupRequests.push(body);
+    if (body.method === "initialize") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "af", version: "1" } } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu-b" },
+      });
+    }
+    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0",
+      id: body.id,
+      result: { content: [{ type: "text", text: JSON.stringify({ rr_id: "fixture/rr-2", answer: "as of B terminal" }) }] },
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+
+  // Live-observe RR A and drive it terminal (A's one-shot reset fires).
+  submit("First investigation");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  act(() => stream!.onEvent({ kind: "status-update", taskId: "t", contextId: CONVERSATION,
+    status: { state: "working", message: { role: "agent", parts: [] } }, metadata: { rr_id: "fixture/rr-1", phase: "Investigating" } }));
+  await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("fixture/rr-1", expect.anything()));
+  act(() => status!.onTerminal!("Completed"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+
+  // New conversation: the pane rotates to a FRESH context (no silent
+  // reattach to A's session — the clearConversation seam is mandatory).
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear history" }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); }); // send throttle
+
+  submit("Second investigation for RR B");
+  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(2));
+  const contextAfterClear = vi.mocked(buildStreamRequest).mock.calls[1][1];
+  expect(contextAfterClear).toBeTruthy();
+  expect(contextAfterClear).not.toBe(CONVERSATION);
+  // A's stale terminal state must not bleed: the A2A request carries no
+  // deferred-context prefix from A's terminal reset.
+  expect(vi.mocked(buildStreamRequest).mock.calls[1][0]).not.toContain("fixture/rr-1");
+
+  // RR B goes live and terminal: B's terminal arms follow-up mode bound to
+  // B's own rr_id (the initialize _meta carries rr-2, never rr-1), and no
+  // follow-up session was ever created for A on this pane.
+  act(() => stream!.onEvent({ kind: "status-update", taskId: "t2", contextId: CONVERSATION,
+    status: { state: "working", message: { role: "agent", parts: [] } }, metadata: { rr_id: "fixture/rr-2", phase: "Investigating" } }));
+  await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("fixture/rr-2", expect.anything()));
+  act(() => status!.onTerminal!("Completed"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+  submit("Follow-up after B terminal");
+  await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
+  const init = followupRequests.find((r) => r.method === "initialize") as { params?: { _meta?: { kubernaut_followup_context?: { rr_id?: string } } } } | undefined;
+  expect(init?.params?._meta?.kubernaut_followup_context?.rr_id).toBe("fixture/rr-2");
+});

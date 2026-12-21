@@ -122,6 +122,21 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(expired.error).toBeDefined();
     expect(fetchMock).toHaveBeenCalledTimes(1); // the one tools/call, no replay
   });
+
+  it("dispose() suppresses the eager DELETE for an ADOPTED session (another tab may hold it; idle timeout is the backstop)", async () => {
+    fetchMock.mockResolvedValueOnce(reuseRejectionResponse("sess-shared"));
+    const client = new McpClient({
+      initializeMeta: { kubernaut_session_type: "followup", kubernaut_followup_context: { rr_id: "rr-42" } },
+    });
+    const rejected = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
+    client.adoptSession(parseFollowupReuseRejection(rejected.error)!.sessionId);
+    fetchMock.mockClear();
+    client.dispose();
+    // No DELETE ever fires for the adopted session (owner decision
+    // 2026-12-21, corpus-grounded: the #358 rationale names the idle
+    // timeout as the backstop; peerKept preserves cross-tab state).
+    expect(fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE")).toHaveLength(0);
+  });
 });
 
 describe("UT-CONSOLE-397-003: the in-flight reuse variant carries no session id and never adopts", () => {
