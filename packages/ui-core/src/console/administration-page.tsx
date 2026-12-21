@@ -37,7 +37,7 @@ export function AdministrationScreen({ route, access, navigate }: Administration
   };
   const consolePath = formatConsoleRoute("settings.console");
   const accessPath = formatConsoleRoute("settings.access");
-  return <div className="kn-console-administration">
+  return <div className="kn-console-screen kn-console-administration">
     <header><h1>Settings</h1><p>Read-only ownership overview. Browser preferences, platform configuration and identity/access context have separate owners.</p></header>
     <div className="kn-console-administration-grid">
       <section className="kn-console-card">

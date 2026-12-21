@@ -44,7 +44,7 @@ export function PoliciesHubScreen({ route, access, navigate, readPolicyContext }
   const scopePath = formatConsoleRoute("policies.scope");
   const contextPath = formatConsoleRoute("policies.context");
   const auditPath = formatConsoleRoute("governance.audit");
-  return <div className="kn-console-policies-hub">
+  return <div className="kn-console-screen kn-console-policies-hub">
     <header><h1>Policies &amp; audit</h1><p>Read-only governance context. Policy ownership and scope are separate from audit access.</p></header>
     <div className="kn-console-policies-grid">
       <section className="kn-console-card">
