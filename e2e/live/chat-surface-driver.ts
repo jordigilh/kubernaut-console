@@ -94,22 +94,6 @@ export async function openAdditionalChatEntryPane(page: Page): Promise<void> {
 }
 
 /**
- * P-4's guarded variant: attempts the chat-entry open and reports whether
- * a pane was created, instead of asserting the composer — an
- * honestly-refused open (registry cap) renders NO composer, and the
- * refusal must be observable rather than a helper timeout.
- */
-export async function tryOpenChatEntryPane(page: Page): Promise<boolean> {
-  await newInvestigationButton(page).click();
-  const created = await page
-    .locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle")
-    .first()
-    .isVisible({ timeout: 10_000 })
-    .catch(() => false);
-  return created;
-}
-
-/**
  * Presents a live session at its panel seat through the case list's
  * per-case chat action — the RECORDED intent path (#392 strand 1:
  * `kn-inv-chat-action` → `requestWorkspaceOpen(caseId)`; the #310

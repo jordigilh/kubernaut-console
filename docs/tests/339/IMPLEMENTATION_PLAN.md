@@ -393,7 +393,27 @@ cross-cell state (M-5b/M-5c terminal in-cell; M-6/M-7 clean); route
 unrouting, skip-before-await, idempotent teardowns; allowlist titles
 match character-for-character; self-test PASS.
 
-*(round 3 to be appended per review round)*
+**Round 3 (2026-12-20, closing verification on dcdc440):** one
+fresh-context subagent verified all four round-2 fixes against source
+(M-9's by-rrId seat presentation puts pane B in panel mode so
+WorkflowCards render; M-1's history branch survives the reload through
+the identity-derived binding, no list intent needed; M-4's soft
+projection; P-4's loud dedup guard), swept the cumulative diff
+fresh-eyes (all selectors exist, no dead code, ordering holds,
+journey-record deviations match the cells), and re-ran the gates
+(eslint 0, allowlist titles character-exact, self-test PASS). One
+residual, fixed in this round:
+
+5. **P-4's refusal detection:** composer visibility cannot discriminate a
+   refused open (a refused open leaves the previous pane's composer
+   mounted in the popover), so the `!created` branch was dead and a
+   genuine refusal would be mis-recorded as "cap not reached." The cell
+   now observes the refusal at its own surface — `openSession`'s
+   blocked-open `blockedMessage` rendered in
+   `.kn-surface-notice[role="alert"]` — and `tryOpenChatEntryPane` was
+   removed.
+
+**Loop closed at round 3: no outstanding findings.**
 
 ## 9. Confidence score
 

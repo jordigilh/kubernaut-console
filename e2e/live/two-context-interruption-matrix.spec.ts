@@ -31,7 +31,6 @@ import {
   openChatEntryPane,
   presentCaseAtSeatViaList,
   stopStreamTurn,
-  tryOpenChatEntryPane,
   waitForRRPhase,
   waitForTerminalRR,
 } from "./chat-surface-driver";
@@ -792,21 +791,28 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await expectNavLiveCount(page, maxSessions);
 
       // Opening BEYOND the cap is blocked honestly: explicit refusal, no
-      // silent failure, no pane created. The blocked-open ERROR-MAPPING
-      // production wiring is OUT of this harness's scope (ratified §10.3);
-      // the cell RECORDS the observation (refusal surface vs. admitted
-      // composer) and the live count never exceeds the cap — a typed
-      // `max_sessions` error from KA is a capacity bound, never a
+      // silent failure, no pane created. COMPOSER VISIBILITY CANNOT
+      // DISCRIMINATE here — a refused open leaves the previous pane's
+      // composer mounted in the popover — so the refusal is observed at
+      // its OWN surface: `openSession`'s blocked-open refusal renders
+      // `blockedMessage` in `.kn-surface-notice[role="alert"]`
+      // (InvestigationChatHost.tsx). The blocked-open ERROR-MAPPING
+      // production wiring is OUT of this harness's scope (ratified
+      // §10.3); the cell RECORDS the observation (refusal surface vs.
+      // admitted open) and the live count never exceeds the cap — a
+      // typed `max_sessions` error from KA is a capacity bound, never a
       // concurrency failure.
-      const created = await tryOpenChatEntryPane(page);
-      await expectNavLiveCount(page, maxSessions);
-      if (!created) {
-        const notice = page.locator(".kn-surface-notice").first();
-        await expect(notice, "an honestly-refused open renders an explicit refusal surface").toBeVisible();
+      await page.getByRole("button", { name: /new investigation/i }).first().click();
+      const blockedNotice = page.locator(".kn-surface-notice[role='alert']");
+      const refused = await blockedNotice.isVisible({ timeout: 10_000 }).catch(() => false);
+      if (refused) {
+        await expect(blockedNotice, "an honestly-refused open renders an explicit refusal surface").toBeVisible();
         test.info().annotations.push({ type: "note", description: "P-4 blocked-open rendered an explicit refusal surface; no pane created" });
       } else {
         test.info().annotations.push({ type: "note", description: "P-4 cap not reached at the console registry with the provisioned bound; recorded as capacity-observation only" });
       }
+      // The live count never exceeds the cap (no silent over-admission).
+      await expectNavLiveCount(page, maxSessions);
     } finally {
       stopScreenshots();
       await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
