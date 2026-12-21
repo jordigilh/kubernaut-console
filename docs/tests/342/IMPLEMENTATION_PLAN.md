@@ -190,6 +190,16 @@ suites; coverage ≥90/90 verified on the changed files by probe P3.
     onPeerKept; reset proceeds), pinning the #167 discard tri-state routing
     (SOC2 CC6.1 pinned in comments). Both green; changed-line coverage now
     7/7 executable changed lines.
+  - **CI flake receipt (2026-12-21):** the standalone `UT-CONSOLE-169-051`
+    "wires a host-supplied live audit adapter" cell (self-documented CI-load
+    flake, e3a78a8 precedent) failed CI attempts 1–2 with an Overview-route
+    DOM at waitFor failure; green locally in ~10 attempts including
+    parallel-loaded runs. Attempt 3 passed with zero changes — confirmed
+    load-flake, not a diff regression (the diff is type-only, line-traced
+    twice). Flake-hardening that test is out of #342 scope (owner call).
+  - **CodeRabbit final review:** "No actionable comments were generated."
+    Merge-risk rated Moderate — the intended policy consequence of the new
+    release-blocking gate, not a defect finding.
 
 - P1 receipt: `pnpm build` on 4248643 exits 0; dts logs 42 errors (TS1009 ×1,
   TS18048 ×27, TS2322 ×5, TS2339 ×3, TS2345 ×6) across fixture-scope.tsx (35),
