@@ -718,13 +718,19 @@ export function captureBackendIncarnation(page: Page): { current: () => string |
  * lifecycle error instead (CodeRabbit round 3). The pane must
  * re-initialize (a FRESH Mcp-Session-Id) to recover.
  */
-export async function invalidateNextMcpSession(page: Page, sessionId: string, incarnation: string | undefined): Promise<void> {
+export async function invalidateNextMcpSession(
+  page: Page,
+  sessionId: string,
+  incarnation: string | undefined,
+): Promise<{ fired: () => number }> {
+  let faultHits = 0;
   await page.route("**/mcp*", async (route) => {
     const request = route.request();
     if (request.method() !== "POST") return route.continue();
     const header = request.headers()["mcp-session-id"];
     if (header !== sessionId) return route.continue();
     await page.unroute("**/mcp*");
+    faultHits += 1;
     return route.fulfill({
       status: 404,
       contentType: "application/json",
@@ -732,4 +738,9 @@ export async function invalidateNextMcpSession(page: Page, sessionId: string, in
       body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "session not found or already closed" } }),
     });
   });
+  // The caller asserts `fired()` so the cell cannot pass on a reset the
+  // injection never caused (CodeRabbit round 6): a page-wide
+  // fresh-session-id observation alone is not proof the fault hit R's
+  // session.
+  return { fired: () => faultHits };
 }

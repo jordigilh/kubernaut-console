@@ -877,12 +877,18 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // (CodeRabbit round 3): the injected 404 must carry
       // x-kubernaut-backend-incarnation, or McpClient fences the whole
       // chat on a backend-lifecycle error instead of entering the
-      // pane-local session-reset branch.
+      // pane-local session-reset branch. Round 6: the FAULT HIT is
+      // asserted — the injection is scoped to R's session id and
+      // `fired()` proves it matched R's dispatch, so a reset the
+      // injection never caused cannot satisfy the cell.
       await presentCaseAtSeatViaList(page, rrR.name);
-      await invalidateNextMcpSession(page, paneRSessionId!, incarnation.current());
+      const fault = await invalidateNextMcpSession(page, paneRSessionId!, incarnation.current());
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
       await approveButton.click().catch(() => {});
+      await expect
+        .poll(() => fault.fired(), { timeout: 60_000 })
+        .toBe(1);
       await page.waitForTimeout(10_000);
 
       // Sibling Q through R's reset window: same RR, still at its gate,
