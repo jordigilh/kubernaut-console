@@ -1946,9 +1946,11 @@ it("IT-CONSOLE-POPOVER-059 [AU-2/AU-3]: an Open panel selection stamped after an
     // Start a workspace open for the same route; its derivation is HELD, so
     // the record is uncommitted (entry timestamp T1 < the openPanel click).
     openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
-    await act(async () => {
-      void probeRef.api!.openSession("Investigate case rr-guard");
-    });
+    // CodeRabbit PR#396 (inline): retain the open's promise so the release
+    // leg can AWAIT the released open completing (inside act) before
+    // asserting — never assert while its key derivation is still pending.
+    const heldOpenPromise = probeRef.api!.openSession("Investigate case rr-guard");
+    await act(async () => { await Promise.resolve(); });
     // While the open is held: leave the route, pop the older session out,
     // and click "Open panel →" for it (stamp T2 > T1), then return.
     rerender(
@@ -1968,14 +1970,19 @@ it("IT-CONSOLE-POPOVER-059 [AU-2/AU-3]: an Open panel selection stamped after an
       </InvestigationChatHostProvider>,
     );
     // Release the held open: its committed-open attach must NOT clear the
-    // NEWER explicit selection. Once the new session resolves the same
-    // rrId, the EXPLICIT selection presents — the operator's latest intent.
-    act(() => openGate.release!());
-    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
-    const newer = sessionIdOf(1);
-    act(() => bump(newer, { rrId: "rr-guard" }));
+    // NEWER explicit selection (the #394 §8 routeSelection gate — an older
+    // record losing the supersede attaches nothing). The losing open's own
+    // pane is a provably-empty duplicate: it SELF-CLOSES (the #394 §8
+    // amendment-3 loser path — honest dedup instead of a rule-10-stranded
+    // invisible session), so exactly the selected session remains and the
+    // EXPLICIT selection presents — the operator's latest intent.
+    await act(async () => {
+      openGate.release!();
+      await heldOpenPromise;
+    });
+    expect(probeRef.api?.sessions.length).toBe(1);
+    expect(probeRef.api?.sessions[0].paneId).toBe(older);
     await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(older));
-    expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).not.toBe(newer);
   } finally {
     openGate.hold = undefined;
     openGate.release = undefined;
@@ -2300,4 +2307,161 @@ it("IT-CONSOLE-POPOVER-070 [AC-12]: route departure demotes the armed intent to 
   await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
   await waitFor(() => expect(consumed).toEqual([22, 23]));
   expect(resets).toEqual(["rr-depart2"]);
+});
+
+// ---------------------------------------------------------------------------
+// #394 §8 (Minor · reliability): reverse-order attach discards a newer pane's
+// unsent draft. After the host claims a list intent, the workspace's explicit
+// Open-in-panel action can attach FIRST; when the older automatic open's
+// commit lands afterward, the D4b supersede loop closed the NEWER unresolved
+// pane and replaced its attachment — the emptiness check protects
+// sent/restored content but not a typed draft. The fix: newest-initiating-
+// action-wins — the supersede closes/replaces only when the committing
+// record is STRICTLY newer than the incumbent attach (recordedAt, tiebroken
+// by the open's entrySeq); an OLDER record's commit attaches nothing,
+// self-closes its own provably-empty pane, and leaves the newer pane's
+// draft intact. (Cell ID note: the plan of record names this cell
+// POPOVER-068/069; those IDs were already taken on main, so this slice uses
+// the next free IDs, 071/072.)
+// ---------------------------------------------------------------------------
+
+// RED cell (plan amendment 8, entry-order shape): open A's key derivation is
+// HELD at the module openGate (A consumes the held promise); open B flows
+// normally (B commits, attaches at the seat); the operator types an unsent
+// draft into B's composer; releasing A's held promise makes A's record
+// commit LAST with the OLDER entry stamp. Pre-fix: A's commit closed B
+// (empty by the guard — a typed draft is not protected) and stole the
+// attach. Post-fix: B survives and presents at the seat with its draft
+// intact; A self-closes as the empty duplicate. Control objectives:
+// AU-2/AU-3 (the presented conversation follows the operator's latest
+// action), CC6.1 (fail-closed honesty of the dedup).
+it("IT-CONSOLE-POPOVER-071 [AU-2/AU-3/CC6.1]: an OLDER open committing after a newer attach loses — the newer pane keeps its unsent draft; the older empty pane self-closes", async () => {
+  // Deterministic entry stamps (the 059 cell's clock pattern): A's entry
+  // stamp precedes B's even on a fast machine; a same-millisecond tie falls
+  // to the entrySeq tiebreak, which also orders A older.
+  let clock = 1_700_000_000_000;
+  const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => (clock += 1));
+  try {
+    renderHost({ withSeat: true, mountedRouteSessionId: "rr-attach" });
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+    // Open A (the older automatic open): its derivation is HELD, so its
+    // record stays uncommitted (entry stamp T_A, captured at entry).
+    openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+    const aOpenPromise = probeRef.api!.openSession("Investigate case rr-attach");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    // Ungate so open B flows normally (each openSession reads openGate.hold
+    // at derive time — A keeps waiting on the promise it already consumed).
+    // B commits FIRST and attaches at the seat: the operator's latest action
+    // at this route.
+    openGate.hold = undefined;
+    await act(async () => {
+      void probeRef.api!.openSession("Investigate case rr-attach");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    const b = sessionIdOf(0);
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(b));
+    // The operator types an UNSENT draft into B's composer — invisible to
+    // the host's emptiness proof, exactly the content the finding says an
+    // older action's late commit must not discard.
+    fireEvent.change(screen.getByLabelText("Type your message"), { target: { value: "unsent draft in the newer pane" } });
+    // Release A's held derivation: A's record commits LAST with the OLDER
+    // stamp. Pre-fix: B closed, attach stolen. Post-fix: A loses the
+    // supersede, self-closes as the empty duplicate, B keeps the seat.
+    // (Clock-spy note: the mocked clock advances 1ms per Date.now() call,
+    // so the 2s record-prune window measures call count here — currently
+    // bounded; no polling loops call Date.now in these paths.)
+    act(() => openGate.release!());
+    await act(async () => { await aOpenPromise; });
+    await waitFor(() => expect(probeRef.api!.sessions.map((s) => s.paneId)).toEqual([b]));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(b));
+    // Single-composer dependency: the window is closed in this scenario, so
+    // the seat's composer is the only mounted one — getByLabelText throws
+    // loudly if that ever changes (a test invariant, not a product guarantee).
+    expect(screen.getByLabelText("Type your message")).toHaveValue("unsent draft in the newer pane");
+  } finally {
+    clockSpy.mockRestore();
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});
+
+// Pinning cell (plan amendment 8): two UNGATED opens at the same route, B
+// entered after A — B (the newer initiating action) closes A (older,
+// provably empty) and takes the seat. Pins the owner-ratified D4b
+// explicit-vs-explicit commit-order supersede under the new strictly-newer
+// comparison — insurance against regressing it (the typed-draft residual
+// for overlapping explicit opens stands, owner-ratified). Control
+// objectives: AU-2/AU-3, CC6.1.
+it("IT-CONSOLE-POPOVER-072 [AU-2/AU-3/CC6.1]: a NEWER open still supersedes an older empty attach — newest-initiating-action-wins keeps the ratified D4b shape", async () => {
+  let clock = 1_700_000_100_000;
+  const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => (clock += 1));
+  try {
+    renderHost({ withSeat: true, mountedRouteSessionId: "rr-pin" });
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+    await openSession("first open");
+    const a = sessionIdOf(0);
+    await openSession("second open");
+    // B (newer) supersedes A (older, provably empty): A closes, B takes the
+    // seat — so exactly one session remains and it is NOT the first one.
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    const b = probeRef.api!.sessions[0].paneId;
+    expect(b).not.toBe(a);
+    await waitFor(() => expect(probeRef.api?.sessions.map((s) => s.paneId)).toEqual([b]));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(b));
+  } finally {
+    clockSpy.mockRestore();
+  }
+});
+
+// CodeRabbit PR#396 (architecture, trivial — verified): a RETIRED attach
+// entry must not veto an admitted older open. If the incumbent pane's
+// removal and the older record's descriptor admission land in ONE commit,
+// the cleanup effect only QUEUES deletion of the incumbent's stamp while
+// the committed-open loop still reads it through the ref mirror — the
+// retired stamp makes the older record a "loser", it self-closes as an
+// empty duplicate, and the handoff is lost (no retry; the seat empties).
+// The fix: an incumbent or selection only vetoes while its pane is LIVE
+// (and, for selections, its rrId still matches the route) — a dead
+// incumbent is no incumbent. Control objectives: CC6.1 (fail-closed
+// honesty — the dedup never discards an admitted pane on a retired
+// stamp), AU-2/AU-3 (the handoff follows the operator's actions).
+it("IT-CONSOLE-POPOVER-073 [CC6.1/AU-2/AU-3]: a retired attach entry cannot veto an admitted older open — the close-and-release handoff survives", async () => {
+  let clock = 1_700_000_200_000;
+  const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => (clock += 1));
+  try {
+    renderHost({ withSeat: true, mountedRouteSessionId: "rr-retired" });
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+    // Open A (the OLDER entry stamp): its derivation is HELD.
+    openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+    const aOpenPromise = probeRef.api!.openSession("Investigate case rr-retired");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    // Open B (NEWER): commits and attaches at the seat.
+    openGate.hold = undefined;
+    await act(async () => {
+      void probeRef.api!.openSession("Investigate case rr-retired");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const b = sessionIdOf(0);
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(b));
+    // Close B and release A together: when both updates batch into ONE
+    // commit, the committed-open loop reads B's RETIRED stamp (the cleanup
+    // only queued its deletion). Pre-fix the stamp vetoes A, A self-closes,
+    // and the handoff is lost (zero sessions, empty seat).
+    await act(async () => {
+      probeRef.api!.closeSession(b);
+      openGate.release!();
+      await aOpenPromise;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    // Post-fix: A's admission survives the retired entry; A attaches at
+    // the seat (a live successor, not a discarded duplicate).
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    const a = probeRef.api!.sessions[0].paneId;
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(a));
+  } finally {
+    clockSpy.mockRestore();
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
 });

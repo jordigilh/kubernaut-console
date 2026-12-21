@@ -132,10 +132,13 @@ export function useInvestigationRouteBridgeState(ownerScope?: { source: string; 
   }, []);
   /**
    * #392 round-2 (r4994031548): armed → requested demotion on route
-   * departure. Idempotent: only a SAME-rrId ARMED intent demotes (token and
-   * ownerScope preserved so the settle's re-arm on return keeps the
-   * ref-claim coherent); every other shape returns prev, so effect re-runs
-   * churn nothing.
+   * departure — and #394 §7: on BOTH loading legs of the page's settle
+   * effect (the workspace read or the case read returning to flight on a
+   * same-route revalidation; an armed verdict is only valid while the read
+   * that armed it stays settled). Idempotent: only a SAME-rrId ARMED intent
+   * demotes (token and ownerScope preserved so the settle's re-arm on
+   * return keeps the ref-claim coherent); every other shape returns prev,
+   * so effect re-runs churn nothing.
    */
   const resetWorkspaceOpen = useCallback((rrId: string) => {
     setPendingWorkspaceOpen((prev) => (
