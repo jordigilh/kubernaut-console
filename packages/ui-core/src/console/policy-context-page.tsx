@@ -136,7 +136,7 @@ export function PolicyContextScreen({ route, access, navigate, readPolicyContext
   const data = current.data;
   const hubPath = formatConsoleRoute("governance.policies");
 
-  return <div className="kn-console-policy-context" data-read-state={current.status}>
+  return <div className="kn-console-screen kn-console-policy-context" data-read-state={current.status}>
     <header><h1>Policy context</h1><p>Read-only two-engine policy context, supplied by the policy-context read — not editable engine configuration.</p></header>
     <p><a href={hubPath} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(hubPath); } }}>Back to policies</a></p>
     <ReadStatePanel
