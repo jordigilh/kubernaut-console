@@ -490,16 +490,23 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(replay.status(), "the handback turn must be accepted by the active session").toBe(200);
       // The turn must COMPLETE (CodeRabbit round 4): `finished()` resolves
       // only when the SSE stream ends, and the completed body is then
-      // readable — assert it carries no JSON-RPC error frame (the A2A
-      // client surfaces protocol errors inside the stream, so an HTTP 200
-      // alone proves nothing). A dropped or errored turn fails here.
+      // readable. Round 5: a body-read failure must FAIL the cell (no
+      // .catch-to-empty), an empty stream must FAIL, and a SUCCESS signal
+      // is required — a JSON-RPC result frame (isJsonRpcResponse: jsonrpc
+      // 2.0 with a result field; the A2A client's own success shape) must
+      // be present before the error-surface check runs.
       await Promise.race([
         replay.finished(),
         new Promise((_, reject) =>
           setTimeout(() => reject(new Error("the replay turn's stream never completed — the handback did not succeed")), 180_000),
         ),
       ]);
-      const replayBody = await replay.text().catch(() => "");
+      const replayBody = await replay.text();
+      expect(replayBody.length, "the completed replay stream must be non-empty").toBeGreaterThan(0);
+      expect(
+        replayBody,
+        "the replay turn must carry a JSON-RPC result frame (a successful turn), not just the absence of errors",
+      ).toMatch(/"jsonrpc"\s*:\s*"2\.0"[^}]*"result"/);
       expect(replayBody, "the replay turn must carry no JSON-RPC error frame").not.toMatch(/"error"\s*:\s*\{/);
       await expect
         .poll(async () => {
