@@ -755,3 +755,40 @@ test.describe("long-label and truncation behavior", () => {
     }
   }
 });
+
+test.describe("governance route reflow and control theming", () => {
+  for (const theme of ["light", "dark"] as const) {
+    // #354 PR 4: the governance family's screens and — uniquely — the
+    // audit query controls that render OUTSIDE the .kn-console-screen
+    // section. Control objectives: WCAG 1.4.3 / FedRAMP AC-6 + AC-12
+    // presentation adjuncts (the paired-token treatment must resolve on
+    // BOTH canvases; the UA palette would be unreadable on dark), WCAG
+    // 1.4.10 reflow at phone width.
+    test(`E2E-CONSOLE-175-041: ${theme} 320px governance routes reflow and theme the out-of-section audit controls`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await page.goto("/audit");
+      if (theme === "dark") await page.getByRole("button", { name: "Switch to dark theme" }).click();
+      const input = page.getByLabel("Query by correlation ID");
+      const button = page.getByRole("button", { name: "Read lifecycle" });
+      await expect(input).toBeVisible();
+      // The out-of-section controls carry audit-screen.css's treatment:
+      // 44px targets and the paired-theme token colors, not UA defaults.
+      await expect(input).toHaveCSS("min-height", "44px");
+      await expect(button).toHaveCSS("min-height", "44px");
+      await expect(button).toHaveCSS(
+        "color",
+        theme === "dark" ? "rgb(232, 240, 249)" : "rgb(23, 43, 58)",
+      );
+      await expect(input).toHaveCSS(
+        "background-color",
+        theme === "dark" ? "rgb(24, 35, 52)" : "rgb(255, 255, 255)",
+      );
+      await noDocumentOverflow(page);
+      for (const path of ["/policies", "/policies/context", "/policies/scope"]) {
+        await page.goto(path);
+        await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+        await noDocumentOverflow(page);
+      }
+    });
+  }
+});

@@ -34,12 +34,14 @@ describe("governance family paired-theme tokens (#354)", () => {
     // The .kn-console-card vocabulary mounts on the hub, the context
     // engine cards and (PR 5) the administration grid — one unscoped
     // definition in policies-page.css; the other sheets must not
-    // re-declare it (drift guard).
+    // re-declare it in ANY form (drift guard; regex catches newline,
+    // compound and grouped re-declarations the literal missed).
     expect(policiesHub).toMatch(
       /\.kn-console-card\s*\{[^}]*background: var\(--kn-surface, #fff\);[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);[^}]*border-radius: 9px;/,
     );
-    expect(policyContext).not.toContain(".kn-console-card {");
-    expect(policiesScope).not.toContain(".kn-console-card {");
+    for (const sheet of [policyContext, policiesScope, auditScreen]) {
+      expect(sheet).not.toMatch(/\.kn-console-card[\s,{:]/);
+    }
   });
 });
 

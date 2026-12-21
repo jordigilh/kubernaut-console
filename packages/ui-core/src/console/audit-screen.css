@@ -38,6 +38,13 @@
   min-height: 44px;
   padding: 8px 10px;
 }
+/* The correlation-ID input sits inside the 0.875rem label; the control
+   itself keeps the page size (the in-section shell controls render at
+   page size — one control vocabulary, review r(PR4)-6). */
+.kn-audit-query input { font-size: 1rem; }
+/* The load-more button follows the section as a sibling in the route
+   root (no grid gap there); it owns its spacing (review r(PR4)-1). */
+.kn-audit-load-more { margin: 0.75rem 0 0; }
 
 /* The continuation error keeps the #381 error-marker treatment (red-edge
    surface, both themes carry their own err tokens) — an audit continuity
