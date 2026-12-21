@@ -1,0 +1,328 @@
+// Live adapter for the kubernaut#2903 session-transcript catch-up read
+// (frozen contract; OpenAPI spec api/apifrontend/openapi/apifrontend-v1.yaml
+// at the pinned commit is the single source of truth — vendored at
+// packages/ui-core/oas/apifrontend-v1.yaml, pin.json records kubernaut
+// c84b591c7).
+//
+// GET /api/v1/console/sessions/{sessionID}/events?after&tail
+// — read-only (AU-9), same-origin through the console reverse proxy, Bearer
+// token when the host supplies one (oauth2-proxy mode injects headers
+// instead). The adapter maps the typed, sanitized SessionTranscriptPage onto
+// the #402 resync seam and fails closed on every ambiguity (#402 plan §4):
+// a malformed body, an unknown state, an inconsistent state/completeness
+// pairing, or a structurally invalid event never becomes transcript content,
+// and a 404 that is not the contract's state-only JSON is reported as
+// unavailable rather than "session not found".
+//
+// The 503 outcome carries mayRetryWithSmallerTail: true — a HEURISTIC, not a
+// contract fact (the envelope cannot discriminate response-budget rejection
+// from an unwired source or a fail-closed authorization check), so the
+// orchestrator may attempt at most one bounded smaller-tail retry (plan D1).
+
+import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
+
+// Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
+// contract (oas/apifrontend-v1.yaml).
+const SESSION_EVENTS_PATH = "/api/v1/console/sessions/{sessionID}/events" satisfies ConsoleGetPath;
+
+/** One sanitized transcript event; payload stays opaque (unknown kind ⇒ text rendering). */
+export interface SessionTranscriptEvent {
+  /** Opaque deterministic composite (spec: never parsed, never substituted). */
+  messageId: string;
+  /** The invocation (turn) this event belongs to. */
+  invocationId: string;
+  author: string;
+  /** RFC3339 UTC exactly as received (the dedupe/stitch identity is never rebuilt client-side). */
+  time: string;
+  /** Parsed epoch ms — orderability validation plus the stitch ordering input (time ascending, messageId tie-break). */
+  timeMs: number;
+  /** Open kind string; documented values message/reasoning/tool_call/tool_result/decision. */
+  kind: string;
+  /** Always-present degraded text rendering. */
+  text: string;
+  /** Typed payload per kind; rendered structurally where recognized, text otherwise. */
+  payload?: unknown;
+}
+
+export type SessionTranscriptReadStatus =
+  | "ready"
+  | "empty"
+  | "partial"
+  | "stale"
+  | "unavailable"
+  | "forbidden"
+  | "missing";
+
+export interface SessionTranscriptRead {
+  status: SessionTranscriptReadStatus;
+  /** Honest note text; accompanies every non-ready state. */
+  message?: string;
+  /** Present on ready (and partial/stale when events survive validation). */
+  events?: SessionTranscriptEvent[];
+  /** Present on ready — drives the incomplete-history note when truncated. */
+  completeness?: "complete" | "truncated";
+  /** Echoed session ID for the orchestrator's exact-key verification. */
+  sessionId?: string;
+  /**
+   * Heuristic (never a contract fact): true only on HTTP 503. The orchestrator
+   * may retry once with a smaller tail, then must render the honest note.
+   */
+  mayRetryWithSmallerTail?: boolean;
+}
+
+export interface SessionTranscriptAdapter {
+  /** One bounded as-of read for an exact session ID. */
+  read(sessionId: string, options?: { after?: string; tail?: number; signal?: AbortSignal }): Promise<SessionTranscriptRead>;
+}
+
+export interface SessionTranscriptAdapterOptions {
+  /** Host auth boundary; an empty token omits the Authorization header. */
+  getToken?: () => Promise<string> | string;
+  fetchImpl?: typeof fetch;
+  /** Default "" — same-origin reverse proxy path. */
+  baseUrl?: string;
+  /**
+   * Total budget for one read, default 10s. Bounded since the generated
+   * client consumes non-ok bodies before the adapter sees the status: a
+   * stalled body must resolve as an honest timeout, never an open-ended
+   * wait (the whole-stack budget invariant the other adapters keep).
+   */
+  timeoutMs?: number;
+}
+
+/** Snake_case contract page (SessionTranscriptPage; allowlisted fields only). */
+interface ApiSessionTranscriptPage {
+  state?: unknown; session_id?: unknown; message?: unknown; completeness?: unknown;
+  events?: unknown;
+}
+
+/** Snake_case contract event (SessionEvent). */
+interface ApiSessionEvent {
+  message_id?: unknown; invocation_id?: unknown; author?: unknown; time?: unknown;
+  kind?: unknown; text?: unknown; payload?: unknown;
+}
+
+// Frozen-contract state vocabulary (kubernaut#2903, ConsoleReadState /
+// SessionTranscriptPage). 200 pages carry success | empty; partial | stale are
+// documented never-emitted for this read and map to the incomplete-note
+// statuses rather than success; the envelope-only states arrive with their
+// HTTP status (401/403 forbidden, 404 not_found, 503 unavailable).
+const STATE_MAP: Record<string, SessionTranscriptReadStatus> = {
+  success: "ready",
+  empty: "empty",
+  partial: "partial",
+  stale: "stale",
+  unavailable: "unavailable",
+  forbidden: "forbidden",
+  not_found: "missing",
+  missing: "missing",
+};
+
+const string = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
+
+function unavailable(message: string, mayRetryWithSmallerTail = false): SessionTranscriptRead {
+  return mayRetryWithSmallerTail ? { status: "unavailable", message, mayRetryWithSmallerTail: true } : { status: "unavailable", message };
+}
+
+/**
+ * Map one contract event; throws on a structurally invalid event. The
+ * #402 plan's D5 third case — the ONLY per-event failure mode — is structural
+ * invalidity: a missing required field, an unparseable/unorderable time, or a
+ * duplicate message_id within one response (only reachable by contract
+ * violation, which is exactly why it fails the whole read visibly rather
+ * than dedupes). An unknown-but-valid message_id is NOT a failure: it is the
+ * new content the read exists to fetch.
+ */
+function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTranscriptEvent {
+  const messageId = string(api.message_id);
+  const invocationId = string(api.invocation_id);
+  const author = string(api.author);
+  const time = string(api.time);
+  const kind = string(api.kind);
+  if (!messageId || !invocationId || !author || !time || !kind) throw new Error("malformed event");
+  if (typeof api.text !== "string") throw new Error("malformed event");
+  const timeMs = Date.parse(time);
+  if (!Number.isFinite(timeMs)) throw new Error("malformed event");
+  if (seenMessageIds.has(messageId)) throw new Error("duplicate message_id");
+  seenMessageIds.add(messageId);
+  return {
+    messageId,
+    invocationId,
+    author,
+    time,
+    timeMs,
+    kind,
+    text: api.text,
+    payload: api.payload,
+  };
+}
+
+function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
+  const state = string(body.state);
+  const status = state !== undefined ? STATE_MAP[state] : undefined;
+  if (status === undefined) return unavailable("The session transcript read returned an unknown state.");
+  // State-only outcomes (contract): no events accompany them, and they keep
+  // their honest label rather than fail shape validation.
+  if (status === "forbidden" || status === "unavailable" || status === "missing") {
+    return {
+      status,
+      message: string(body.message)
+        ?? (status === "forbidden" ? "The wired capability source does not include session transcript read access."
+          : status === "missing" ? "No session resolves for this session ID in scope."
+            : "The session transcript read is unavailable."),
+    };
+  }
+  // partial | stale: documented never-emitted for this read; if emitted
+  // anyway they map to the incomplete-note statuses, never silently to
+  // success (plan D7 / round-1 finding 6). Events still validate when present.
+  const completeness = string(body.completeness);
+  if (completeness !== "complete" && completeness !== "truncated") {
+    return unavailable("The session transcript read returned an invalid completeness.");
+  }
+  const sessionId = string(body.session_id);
+  if (!Array.isArray(body.events) || !sessionId) return unavailable("The session transcript read returned a malformed page.");
+  const seenMessageIds = new Set<string>();
+  let events: SessionTranscriptEvent[];
+  try {
+    events = body.events.map((event) => mapEvent(event as ApiSessionEvent, seenMessageIds));
+  } catch {
+    return unavailable("The session transcript read returned a malformed event.");
+  }
+  // The #402 plan's malformed-page discrimination: the contract allows
+  // success-with-events and empty-with-zero-events-after-the-floor. Any other
+  // state/event-count pairing — including empty + truncated (nothing
+  // satisfying the floor was cut, so the pairing is inconsistent) — is a
+  // malformed page and fails the whole read closed.
+  if (status === "empty") {
+    if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: "No new events since the last viewed message." };
+    return unavailable("The session transcript read returned a malformed page.");
+  }
+  if (events.length === 0) return unavailable("The session transcript read returned a malformed page.");
+  return { status, sessionId, completeness, events, message: status === "ready" ? undefined : "The session transcript read returned an incomplete page." };
+}
+
+/** Distinguish the contract's state-only 404 envelope from an undeployed endpoint. */
+function mapNotFound(body: unknown): SessionTranscriptRead {
+  // Frozen contract: the shared ConsoleStateEnvelope carries state
+  // "not_found" — any other 404 body means the endpoint is not this read.
+  if (string((body as ApiSessionTranscriptPage | undefined)?.state) === "not_found") {
+    return { status: "missing", message: "No session resolves for this session ID in scope." };
+  }
+  return unavailable("The session transcript read is not available in this deployment.");
+}
+
+/** Default bound for one session transcript read (mirror of the other adapters). */
+const DEFAULT_TRANSCRIPT_TIMEOUT_MS = 10_000;
+
+export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: SessionTranscriptAdapterOptions = {}): SessionTranscriptAdapter {
+  const client = createConsoleApiClient({ fetchImpl, baseUrl });
+  const budget = Math.max(1, timeoutMs ?? DEFAULT_TRANSCRIPT_TIMEOUT_MS);
+  return {
+    async read(sessionId, options = {}) {
+      // Generated, schema-typed query surface (SI-10): the contract composes
+      // tail-first-then-after (the tail window selects the most recent N,
+      // then the inclusive after floor applies inside that window); the
+      // client omits nothing and never sends an empty value. Keys serialize
+      // in the spec's declared parameter order (after, then tail).
+      const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= 1 && options.tail <= 500 ? options.tail : 200;
+      const query: ConsoleGetQuery<typeof SESSION_EVENTS_PATH> = options?.after ? { after: options.after, tail } : { tail };
+      // One deadline across token acquisition, the whole generated-client
+      // call (transport plus the client's non-ok body consumption) AND the
+      // success-body read: a stalled token provider, a stalled error body or
+      // a stalled 200 body all resolve as the honest timeout — the total
+      // budget the timeoutMs option promises. The caller's abort signal is
+      // forwarded to the transport.
+      const controller = new AbortController();
+      const signal = options?.signal;
+      const onOuterAbort = () => controller.abort();
+      if (signal) {
+        if (signal.aborted) {
+          return unavailable("The session transcript read was aborted before it started.");
+        }
+        signal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      // Unique deadline sentinel: a token is an arbitrary string, so the
+      // race must never confuse a literal token value with deadline
+      // completion (a getToken() that resolves to the string "timeout" is a
+      // Bearer token, not the deadline firing).
+      const TIMEBOX = Symbol("session-transcript-deadline");
+      const deadline = new Promise<typeof TIMEBOX>((resolve) => {
+        timeoutId = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+          resolve(TIMEBOX);
+        }, budget);
+      });
+      try {
+        const headers: Record<string, string> = { Accept: "application/json" };
+        // Token acquisition sits inside the fail-closed boundary: a rejecting
+        // provider never escapes read() as an unhandled rejection (kept as
+        // the honest forbidden state), and a stalling one falls to the
+        // deadline rather than hanging the read.
+        let token = "";
+        if (getToken) {
+          try {
+            const acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+            if (acquired === TIMEBOX || timedOut) {
+              return unavailable("The session transcript read timed out.");
+            }
+            token = acquired;
+          } catch {
+            if (timedOut) return unavailable("The session transcript read timed out.");
+            return { status: "forbidden", message: "Authentication is required for the session transcript read." };
+          }
+        }
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const read = await Promise.race([
+          consoleApiGet(client, SESSION_EVENTS_PATH, {
+            params: { path: { sessionID: sessionId }, query },
+            headers,
+            credentials: "same-origin",
+            signal: controller.signal,
+          }),
+          deadline,
+        ]);
+        if (read === TIMEBOX || timedOut) {
+          return unavailable("The session transcript read timed out.");
+        }
+        const { response, errorBody } = read;
+        if (response.status === 404) return mapNotFound(errorBody);
+        if (response.status === 403) return { status: "forbidden", message: "The wired capability source does not include session transcript read access." };
+        if (response.status === 401) return { status: "forbidden", message: "Authentication is required for the session transcript read." };
+        if (response.status === 400) {
+          const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
+          const detail = string(problem?.detail) ?? string(problem?.title);
+          return unavailable(detail ? `The session transcript read rejected the request: ${detail}` : "The session transcript read rejected the request.");
+        }
+        // 503 is ambiguous (source unwired, authorization fail-closed, or
+        // response budget): the heuristic flag is the most the wire
+        // justifies, and the orchestrator's one bounded smaller-tail retry
+        // is the honest maximum (plan D1, round-1 finding 5).
+        if (response.status === 503) return unavailable("The session transcript read is unavailable.", true);
+        if (!response.ok) return unavailable(`The session transcript read is unavailable (HTTP ${response.status}).`);
+        let body: unknown;
+        try {
+          // The success-body read stays inside the deadline: a 200 whose
+          // body stalls resolves as the honest timeout, never an open-ended
+          // wait; a body that arrives but is not JSON keeps the honest
+          // non-JSON state.
+          body = await Promise.race([response.json(), deadline]);
+        } catch {
+          if (timedOut) return unavailable("The session transcript read timed out.");
+          return unavailable("The session transcript read returned a non-JSON response.");
+        }
+        if (body === "timeout" || timedOut) {
+          return unavailable("The session transcript read timed out.");
+        }
+        return mapPage(body as ApiSessionTranscriptPage);
+      } catch {
+        return unavailable("The session transcript read could not be reached.");
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+        if (signal) signal.removeEventListener("abort", onOuterAbort);
+      }
+    },
+  };
+}

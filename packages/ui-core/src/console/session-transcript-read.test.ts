@@ -1,0 +1,244 @@
+import { describe, expect, it, vi } from "vitest";
+import { createSessionTranscriptAdapter, type SessionTranscriptRead } from "./session-transcript-read";
+
+// UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
+// pinned per cell. Wire shapes reproduce the vendored spec
+// (oas/apifrontend-v1.yaml @ kubernaut c84b591c7) — a fixture that
+// hand-rolls a shape the spec contradicts is a failing cell.
+
+const apiEvent = {
+  message_id: "mid-1",
+  invocation_id: "inv-1",
+  author: "user",
+  time: "2026-12-21T10:00:00Z",
+  kind: "message",
+  text: "Recorded assistant turn",
+  payload: { approval_ref: "rar-1" },
+};
+
+const apiPage = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  state: "success",
+  session_id: "sess-1",
+  completeness: "complete",
+  events: [apiEvent],
+  ...overrides,
+});
+
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+function adapterWith(fetchImpl: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>, getToken?: () => string) {
+  return createSessionTranscriptAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken });
+}
+
+async function readWith(fetchImpl: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>): Promise<SessionTranscriptRead> {
+  const adapter = adapterWith(fetchImpl);
+  return adapter.read("sess-1");
+}
+
+describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", () => {
+  it("maps a success page onto the sanitized event seam (AC-8: wire types from the generated contract only)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("ready");
+    expect(result.completeness).toBe("complete");
+    expect(result.sessionId).toBe("sess-1");
+    expect(result.events?.[0]).toMatchObject({
+      messageId: "mid-1",
+      invocationId: "inv-1",
+      author: "user",
+      time: "2026-12-21T10:00:00Z",
+      timeMs: Date.parse("2026-12-21T10:00:00Z"),
+      kind: "message",
+      text: "Recorded assistant turn",
+    });
+    expect(result.events?.[0]?.payload).toEqual({ approval_ref: "rar-1" });
+  });
+
+  it("sends the tail-first-then-after composition the contract pins (SI-10: canonical param order, never an empty value)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const adapter = adapterWith(fetchImpl);
+    await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z", tail: 100 });
+    const url = fetchImpl.mock.calls[0][0] as string;
+    expect(url).toContain("tail=100");
+    expect(url).toContain("after=2026-12-21T09%3A00%3A00Z");
+    // after precedes tail in the query string (canonical ordering).
+    expect(url.indexOf("after=")).toBeLessThan(url.indexOf("tail="));
+  });
+
+  it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const adapter = adapterWith(fetchImpl);
+    await adapter.read("sess-1", { tail: 501 });
+    expect((fetchImpl.mock.calls[0][0] as string)).toContain("tail=200");
+    await adapter.read("sess-1", { tail: 0 });
+    expect((fetchImpl.mock.calls[1][0] as string)).toContain("tail=200");
+  });
+
+  it("composes the path segment for the exact session ID and attaches a Bearer token (AC-6)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const adapter = adapterWith(fetchImpl, () => "token-1");
+    await adapter.read("sess-1");
+    expect((fetchImpl.mock.calls[0][0] as string)).toContain("/api/v1/console/sessions/sess-1/events");
+    expect((fetchImpl.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
+  });
+});
+
+describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadState × completeness × status has an outcome (AC-2, round-1 finding 3/6)", () => {
+  it("200 empty + zero events + complete renders zero-delta, never an empty transcript stand-in", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "empty", events: [] })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("empty");
+    expect(result.events).toBeUndefined();
+  });
+
+  it("success with zero events is a malformed page ⇒ whole-read unavailable (AC-2: never empty-but-successful)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ events: [] })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("empty with one event is a malformed page ⇒ whole-read unavailable", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "empty" })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("empty + truncated is an inconsistent pairing ⇒ whole-read unavailable (round-3 nit: nothing satisfying the floor was cut)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "empty", events: [], completeness: "truncated" })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("completeness absent or outside {complete, truncated} ⇒ whole-read unavailable (AC-3 depends on this validation)", async () => {
+    const absent = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ completeness: undefined })));
+    expect((await readWith(absent)).status).toBe("unavailable");
+    const invalid = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ completeness: "partial" })));
+    expect((await readWith(invalid)).status).toBe("unavailable");
+  });
+
+  it("partial and stale, if emitted despite the never-emitted note, map to the incomplete statuses, never silently to success (round-1 finding 6)", async () => {
+    const partial = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "partial" })));
+    const partialResult = await readWith(partial);
+    expect(partialResult.status).toBe("partial");
+    expect(partialResult.completeness).toBe("complete");
+    const stale = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "stale" })));
+    expect((await readWith(stale)).status).toBe("stale");
+  });
+
+  it("an unknown state ⇒ unavailable (audit-adapter:162 precedent)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "loading" })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("state-only envelopes keep their honest labels: 403 forbidden, 404 not_found ⇒ missing, 503 unavailable with the heuristic retry flag (AC-2, AC-7)", async () => {
+    const forbidden = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "forbidden", message: "SAR denial" }, 403));
+    const forbiddenResult = await readWith(forbidden);
+    expect(forbiddenResult.status).toBe("forbidden");
+    expect(forbiddenResult.message).toContain("session transcript read access");
+
+    const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "not_found" }, 404));
+    expect((await readWith(missing)).status).toBe("missing");
+
+    const budget = vi.fn(async (_url: string, _init?: RequestInit) => new Response("server overload", { status: 503 }));
+    const budgetResult = await readWith(budget);
+    expect(budgetResult.status).toBe("unavailable");
+    expect(budgetResult.mayRetryWithSmallerTail).toBe(true);
+  });
+
+  it("a non-envelope 404 is an undeployed endpoint, not a missing session (audit-adapter:208-216 pattern)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ detail: "no route" }, 404));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+    expect(result.mayRetryWithSmallerTail).toBeUndefined();
+  });
+
+  it("401 maps to forbidden (audit-adapter:296 precedent; round-3 N4)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ detail: "unauthenticated" }, 401));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("forbidden");
+  });
+
+  it("a 400 problem+json carries the honest rejection detail; a rejecting token provider stays a forbidden, never an unhandled rejection", async () => {
+    const bad = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ detail: "duplicated query parameter" }, 400));
+    const badResult = await readWith(bad);
+    expect(badResult.status).toBe("unavailable");
+    expect(badResult.message).toContain("duplicated query parameter");
+
+    const rejectingToken = vi.fn(async () => Promise.reject(new Error("no token")));
+    const adapter = createSessionTranscriptAdapter({ fetchImpl: rejectingToken as unknown as typeof fetch, getToken: () => { throw new Error("idp down"); } });
+    const result = await adapter.read("sess-1");
+    expect(result.status).toBe("forbidden");
+  });
+
+  it("a non-JSON success body is the honest non-JSON state, never records (AC-6 fail-closed)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response("<html>proxy error</html>", { status: 200, headers: { "content-type": "text/html" } }));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+  });
+});
+
+describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third case is the only per-event failure (AC-6)", () => {
+  it("a duplicate message_id within one response fails the whole read visibly (only reachable by contract violation — which is why it fails rather than dedupes)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [apiEvent, { ...apiEvent, time: "2026-12-21T10:01:00Z" }],
+    })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("a missing required field fails the whole read, never a row drop", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, invocation_id: undefined }],
+    })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("an unparseable time fails the whole read (orderability is load-bearing for the seam marker)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, time: "not-a-timestamp" }],
+    })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+  });
+
+  it("an unknown-but-valid message_id and kind are NOT failures — they are the new content the read exists to fetch (D5: append is the point)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, message_id: "brand-new", kind: "future_kind", payload: undefined }],
+    })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("ready");
+    expect(result.events?.[0]?.messageId).toBe("brand-new");
+    expect(result.events?.[0]?.kind).toBe("future_kind");
+    expect(result.events?.[0]?.payload).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-402-004: one-deadline budget — a stalled token, error body or success body all resolve as the honest timeout", () => {
+  it("a stalled success body resolves within the budget (whole-stack budget invariant)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"state":"suc'));
+          // Never closes: the body stalls.
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } }));
+    const adapter = createSessionTranscriptAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: 20 });
+    const result = await adapter.read("sess-1");
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("timed out");
+  });
+
+  it("an already-aborted outer signal never starts the read", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const adapter = adapterWith(fetchImpl);
+    const controller = new AbortController();
+    controller.abort();
+    const result = await adapter.read("sess-1", { signal: controller.signal });
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("aborted");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
