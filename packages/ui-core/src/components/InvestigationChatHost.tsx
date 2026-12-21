@@ -30,6 +30,7 @@ import {
 } from "../lib/investigation-pane-registry";
 import { ChatPopover } from "./ChatPopover";
 import { ChatSurfaceModeContext } from "./chat-surface-mode";
+import type { PendingWorkspaceOpen } from "./chat-surface-route-bridge";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   isDecisionPhase,
@@ -117,6 +118,24 @@ export interface InvestigationChatHostProps {
    */
   onNavigateToInvestigation?: (sessionId: string) => void;
   /**
+   * #389 strand 1: the armed per-case workspace-open intent (the
+   * investigations list's "Chat" action, settled by the workspace read).
+   * The provider-side consumption effect below consumes it — an armed
+   * intent at its own route opens a session (attaching at the panel seat)
+   * unless an existing session already presents there.
+   */
+  pendingWorkspaceOpen?: PendingWorkspaceOpen | null;
+  /** #389 strand 1: consumption callback (token-guarded clear). */
+  onConsumeWorkspaceOpen?: (token: number) => void;
+  /**
+   * #392 CodeRabbit round-2 (r4994031548): route-departure demotion —
+   * the host calls this with the intent's rrId when the mounted route
+   * departs, returning an ARMED intent to `requested` so the returning
+   * operator's fresh workspace read re-authorizes (re-arms) before any
+   * open. An armed verdict never survives a route departure.
+   */
+  onResetWorkspaceOpen?: (rrId: string) => void;
+  /**
    * PRESENTER SEAM (#377): the presenter components. Absent until the
    * ChatContainer wiring lands — a session without a presenter seam
    * presents its disabled notice (dead-but-tested).
@@ -129,11 +148,28 @@ export interface InvestigationChatHostProps {
 const DEGRADED_STORAGE_NOTICE = "Browser storage is unavailable: this conversation is not being saved and will not restore on reload.";
 const PRESENTER_UNWIRED_NOTICE = "This conversation surface is not wired to the presenter yet.";
 
+/**
+ * #394 §8: a pendingRouteAttach entry — the pane attached at a route plus
+ * the IDENTITY of the initiating action (its entry-time intent stamp and
+ * the monotonic open-entry sequence), so the committed-open supersede can
+ * compare INITIATING actions, never commit order: strictly newer wins
+ * (recordedAt, tiebroken by entrySeq; a same-ms/same-seq tie keeps the
+ * incumbent — the routeSelection tie rule made honest).
+ */
+interface RouteAttachEntry {
+  paneId: string;
+  recordedAt: number;
+  entrySeq: number;
+}
+
 export function InvestigationChatHostProvider({
   scope,
   maxSessions = null,
   mountedRouteSessionId = null,
   onNavigateToInvestigation,
+  pendingWorkspaceOpen = null,
+  onConsumeWorkspaceOpen,
+  onResetWorkspaceOpen,
   presenter,
   children,
 }: InvestigationChatHostProps) {
@@ -185,13 +221,21 @@ export function InvestigationChatHostProvider({
   // close / rrId report). The provider remount (the #373 lifecycle binding
   // in KubernautChat) is the clearer of last resort; paneIds are monotonic,
   // so a stale record can never alias a newer session.
-  const [pendingRouteAttach, setPendingRouteAttach] = useState<Record<string, string>>({});
+  // #394 §8: entries carry the initiating action's identity
+  // ({paneId, recordedAt, entrySeq} — see RouteAttachEntry) so the D4b
+  // supersede is newest-INITIATING-action-wins, never commit-order-wins.
+  const [pendingRouteAttach, setPendingRouteAttach] = useState<Record<string, RouteAttachEntry>>({});
   // CodeRabbit round-11 (Minor, verified): an EXPLICIT "Open panel →"
   // selection, keyed by rrId — rule 5 re-attaches THE session the operator
   // chose, even when a newer session shares its rrId (the default
   // newest-match resolution stays the rule for ordinary workspace opens).
   // Entries clear when the session closes or its rrId stops matching.
-  const [routeSelection, setRouteSelection] = useState<Record<string, string>>({});
+  // #389 strand 3 (PR#376 r4987842526): entries carry a TIMESTAMP — a LATER
+  // workspace open for the same route supersedes the selection (the
+  // committed-open effect clears strictly-older entries), so an explicit
+  // selection never resurrects a stale session over the operator's latest
+  // open. A same-millisecond tie keeps the selection (operator-latest-intent).
+  const [routeSelection, setRouteSelection] = useState<Record<string, { paneId: string; recordedAt: number }>>({});
   const popoverWindowRef = useRef(popoverWindow);
   useEffect(() => { popoverWindowRef.current = popoverWindow; }, [popoverWindow]);
   const [announcement, setAnnouncement] = useState<string | null>(null);
@@ -218,7 +262,7 @@ export function InvestigationChatHostProvider({
     // the by-rrId resolution while its session is unresolved (round-8
     // MAJOR: an older session that already resolved the route's rrId must
     // not re-present over the fresh open).
-    const attachedPaneId = pendingRouteAttach[mountedRouteSessionId];
+    const attachedPaneId = pendingRouteAttach[mountedRouteSessionId]?.paneId;
     if (
       attachedPaneId !== undefined
       && descriptors.some((d) => d.paneId === attachedPaneId)
@@ -234,7 +278,7 @@ export function InvestigationChatHostProvider({
     // CodeRabbit round-11: an explicit "Open panel →" selection wins next —
     // guarded on the session being live AND its rrId matching this route
     // (cross-case safe; the entry clears on close or rrId drift).
-    const explicit = routeSelection[mountedRouteSessionId];
+    const explicit = routeSelection[mountedRouteSessionId]?.paneId;
     if (
       explicit !== undefined
       && descriptors.some((d) => d.paneId === explicit)
@@ -447,16 +491,26 @@ export function InvestigationChatHostProvider({
   // binding in KubernautChat) is the clearer of last resort. Returning
   // the previous object keeps the state identity stable (no churn on
   // unrelated handle reports).
+  // #394 §8 (execution-risk pin): this effect is declared BEFORE the
+  // ref-mirror effects and the committed-open effect — deliberate. Its
+  // queued deletions flush on the NEXT commit, so the committed-open
+  // loop's incumbent/selection reads may briefly hold entries this
+  // cleanup has already queued for deletion; traced consistent (a record
+  // old enough to lose to a stale entry also loses to the live one, and
+  // provablyEmpty re-verifies liveness). Do not reorder these effects.
   useEffect(() => {
     setPendingRouteAttach((prev) => {
       let changed = false;
-      const next: Record<string, string> = {};
-      for (const [routeId, paneId] of Object.entries(prev)) {
-        if (!descriptors.some((d) => d.paneId === paneId) || handles[paneId]?.rrId !== undefined) {
+      const next: Record<string, RouteAttachEntry> = {};
+      // #394 §8: entries clear regardless of age — a closed/mismatched
+      // pane's attach entry is stale by definition (destructure .paneId
+      // only; the recordedAt/entrySeq stamps never gate THIS cleanup).
+      for (const [routeId, entry] of Object.entries(prev)) {
+        if (!descriptors.some((d) => d.paneId === entry.paneId) || handles[entry.paneId]?.rrId !== undefined) {
           changed = true;
           continue;
         }
-        next[routeId] = paneId;
+        next[routeId] = entry;
       }
       return changed ? next : prev;
     });
@@ -466,13 +520,13 @@ export function InvestigationChatHostProvider({
     // changed).
     setRouteSelection((prev) => {
       let changed = false;
-      const next: Record<string, string> = {};
-      for (const [rrId, paneId] of Object.entries(prev)) {
-        if (!descriptors.some((d) => d.paneId === paneId) || handles[paneId]?.rrId !== rrId) {
+      const next: Record<string, { paneId: string; recordedAt: number }> = {};
+      for (const [rrId, selection] of Object.entries(prev)) {
+        if (!descriptors.some((d) => d.paneId === selection.paneId) || handles[selection.paneId]?.rrId !== rrId) {
           changed = true;
           continue;
         }
-        next[rrId] = paneId;
+        next[rrId] = selection;
       }
       return changed ? next : prev;
     });
@@ -659,17 +713,35 @@ export function InvestigationChatHostProvider({
   // #373 cutover (plan v6): opens awaiting the COMMITTED descriptor. The
   // resolve tick can run before React commits (carried semantics), so the
   // window claim / seat attach is processed by the committed-open effect.
-  const pendingOpenRef = useRef<{ paneId: string; rawAtOpen: string | null; recordedAt: number }[]>([]);
+  const pendingOpenRef = useRef<{ paneId: string; rawAtOpen: string | null; recordedAt: number; entrySeq: number; enqueuedAt: number }[]>([]);
   // #373 cutover (plan v6, D4b): last-wins supersede — a repeat workspace
   // open replaces the attach record; the superseded session CLOSES (not
   // strands) when it is provably an empty duplicate: no rrId, no phase,
   // not streaming. Close goes through a ref (closeSession is declared
   // below openSession; the dep array cannot reference it).
   const closeSessionRef = useRef<(paneId: string) => void>(() => {});
+  // #394 §8: the monotonic open-entry sequence — stamped at openSession
+  // ENTRY beside recordedAtOpen, carried on the pendingOpen record AND the
+  // attach entries. Two opens entering in one clock tick get equal
+  // recordedAt stamps; strictly-newer is the LEXICOGRAPHIC comparison
+  // (recordedAt >, OR == AND entrySeq >), so the newer entry never strands
+  // as a same-ms duplicate of the incumbent (a strand path the tie-keeps-
+  // incumbent rule alone would open). The routeSelection comparison stays
+  // recordedAt-only: an operator click has no seq; a tie keeps the
+  // selection (operator-latest-intent).
+  const openEntrySeqRef = useRef(0);
   // #373 cutover (plan v6): ref mirror of pendingRouteAttach for
   // effect-time reads (the supersede check).
-  const pendingRouteAttachRef = useRef<Record<string, string>>({});
+  const pendingRouteAttachRef = useRef<Record<string, RouteAttachEntry>>({});
   useEffect(() => { pendingRouteAttachRef.current = pendingRouteAttach; }, [pendingRouteAttach]);
+  // #394 §8 (plan amendment 2): ref mirror of routeSelection for the same
+  // effect-time reads — the committed-open supersede gates the attach write
+  // on the route's SELECTION stamp too, so an older open can never steal
+  // the seat from a NEWER explicit "Open panel →" selection through the
+  // :248 attach preference (openPanel deletes the attach entry when the
+  // pane's rrId is resolved, so the incumbent alone could not protect it).
+  const routeSelectionRef = useRef<Record<string, { paneId: string; recordedAt: number }>>({});
+  useEffect(() => { routeSelectionRef.current = routeSelection; }, [routeSelection]);
   // New-session entry (parity with openNewPane, minus the FAB): Rev 1 opens
   // sessions from the Investigations list/workspace (#373 cutover) through
   // this context seam. Atomic against interleaved opens: the registry and
@@ -686,6 +758,16 @@ export function InvestigationChatHostProvider({
     // recovery paths.
     openTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const rawAtOpen = rawMountedRouteRef.current;
+    // #389 strand 3: the open's INTENT timestamp — captured at ENTRY beside
+    // rawAtOpen (not at the post-await push), so the committed-open
+    // routeSelection supersede compares the operator's action ORDER, never
+    // the derivation latency (a selection clicked mid-derivation is NEWER
+    // intent and must survive this open's commit).
+    const recordedAtOpen = Date.now();
+    // #394 §8 (plan amendment 4): the monotonic ENTRY sequence, stamped
+    // beside recordedAtOpen so same-tick opens stay strictly ordered.
+    openEntrySeqRef.current += 1;
+    const entrySeqOpen = openEntrySeqRef.current;
     // CodeRabbit #382 (delta round): a fenced surface admits nothing. The
     // TOKEN is checked (bumped synchronously at sign-out) — the state-mirrored
     // ref only catches up after the commit, so a sign-out landing mid-open
@@ -754,7 +836,14 @@ export function InvestigationChatHostProvider({
     // authoritative for the SYNCHRONOUS refusal path. #373 cutover (plan
     // v6): the window claim / seat attach is processed by the
     // committed-open effect below, once the descriptor is observable.
-    pendingOpenRef.current.push({ paneId, rawAtOpen, recordedAt: Date.now() });
+    // #394 latent-Minor fix (architecture review): the prune window starts
+    // at ENQUEUE — a slow key derivation (>2s) must not make the record dead
+    // on arrival at the committed-open effect, dropping the only handoff
+    // that attaches an ADMITTED session to the seat. recordedAt stays the
+    // ENTRY-time intent stamp (the routeSelection supersede compares action
+    // order, never derivation latency); enqueuedAt bounds the record's
+    // post-derivation lifetime, matching the merge-base behavior.
+    pendingOpenRef.current.push({ paneId, rawAtOpen, recordedAt: recordedAtOpen, entrySeq: entrySeqOpen, enqueuedAt: Date.now() });
     return new Promise<boolean>((resolve) => {
       setTimeout(() => {
         resolve(surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId));
@@ -874,67 +963,140 @@ export function InvestigationChatHostProvider({
   // route that changed between open and commit claims nothing (the window
   // never opens over a mounted route); the session stays backgrounded with
   // the rule-3/10 recovery paths. Refused opens never admit a descriptor;
-  // their records prune after a bounded window. Control objectives:
-  // WCAG 4.1.3 (named focus target), AU-2/AU-3 (supersede close runs the
-  // serialized discard path).
+  // their records prune after a bounded window (measured from open ENTRY —
+  // #389: recordedAt is the entry-time intent stamp, so the window bounds
+  // total record lifetime including derivation latency). Control
+  // objectives: WCAG 4.1.3 (named focus target), AU-2/AU-3 (supersede close
+  // runs the serialized discard path).
   useEffect(() => {
     const now = Date.now();
-    const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number }[] = [];
+    const remaining: { paneId: string; rawAtOpen: string | null; recordedAt: number; entrySeq: number; enqueuedAt: number }[] = [];
     let attachChanged = false;
     // Round-9/10 NIT: same-tick double-open — the ref mirror lags this loop's
     // own setPendingRouteAttach calls, so a later record's supersede check
     // must prefer the loop-local justAttached map (the FRESHEST attach)
     // over the ref's stale entry; ref-first would make the map dead code
     // and strand the middle empty duplicate.
-    const justAttached: Record<string, string> = {};
+    const justAttached: Record<string, RouteAttachEntry> = {};
+    // #394 §8 (plan amendment 3): the emptiness proof, extracted so BOTH the
+    // winner's close of the superseded incumbent and the loser's SELF-close
+    // run the SAME honest-dedup guard. Provably empty = live descriptor, no
+    // rrId, no phase, not streaming, no agent text, never restored, no
+    // user-sent content (round-6/7 MAJORs). Closing is the honest dedup: an
+    // empty fresh conversation for the same case has no transcript to lose
+    // and no live RR to abandon; keeping it would strand it invisible while
+    // rule 10 counts it live (no Rev 1 recovery path). Residual
+    // (owner-ratified D4b, plan §9 of #389's plan, scoped by #394 §8 to
+    // OVERLAPPING EXPLICIT opens): a typed-unsent DRAFT in the superseded
+    // composer is not visible to the host and is discarded with the
+    // session — auto-vs-explicit ordering is what this slice corrects.
+    const provablyEmpty = (paneId: string) =>
+      surfaceStateRef.current.descriptors.some((d) => d.paneId === paneId)
+      && handlesRef.current[paneId]?.rrId === undefined
+      && handlesRef.current[paneId]?.phase === undefined
+      && handlesRef.current[paneId]?.streaming !== true
+      && !handlesRef.current[paneId]?.lastAgentText
+      && handlesRef.current[paneId]?.restored !== true
+      && handlesRef.current[paneId]?.hasUserContent !== true;
     for (const record of pendingOpenRef.current) {
       const admitted = descriptors.some((d) => d.paneId === record.paneId);
       if (!admitted) {
-        if (now - record.recordedAt < 2_000) remaining.push(record);
+        // #394 latent-Minor fix: measured from ENQUEUE, not open entry — an
+        // admitted-but-slow-derived session keeps its handoff (the 2s window
+        // bounds post-derivation descriptor-visibility lag, as at the merge
+        // base; refused opens still prune at the same bound).
+        if (now - record.enqueuedAt < 2_000) remaining.push(record);
         continue;
       }
       if (surfaceFencedRef.current) continue;
       if (record.rawAtOpen !== null && rawMountedRouteRef.current === record.rawAtOpen) {
         const routeId = record.rawAtOpen;
-        // D4b last-wins supersede: close the empty duplicate the record
-        // replaces (honest dedup — an empty fresh conversation for the
-        // same case has no transcript to lose and no live RR to abandon;
-        // keeping it would strand it invisible while rule 10 counts it
-        // live). The full emptiness proof lives in the guard below.
-        // D4b last-wins: a repeat open at the same route replaces the
-        // record (per-route keying — round-8 MINOR — keeps other routes'
-        // unresolved sessions attachable on return). The superseded
-        // session CLOSES when it is PROVABLY an empty duplicate — no
-        // rrId, no phase, not streaming, no agent text, never restored,
-        // no user-sent content (round-6/7 MAJORs). Closing is the honest
-        // dedup: an empty fresh conversation for the same case has no
-        // transcript to lose and no live RR to abandon; keeping it would
-        // strand it invisible while rule 10 counts it live (no Rev 1
-        // recovery path). Residual (owner-ratified D4b, plan §9): a
-        // typed-unsent DRAFT in the superseded composer is not visible to
-        // the host and is discarded with the session.
-        const prev = justAttached[record.rawAtOpen] ?? pendingRouteAttachRef.current[record.rawAtOpen];
-        if (
-          prev !== undefined
-          && prev !== record.paneId
-          // Round-10: a STALE entry whose session is gone must fail the
-          // guard (the vacuous optional chains below all pass for a dead
-          // pane id, closing nothing while the real predecessor strands).
-          // A LIVE descriptor whose handle has not reported YET is
-          // provably empty (nothing has mounted) and remains closable.
-          && surfaceStateRef.current.descriptors.some((d) => d.paneId === prev)
-          && handlesRef.current[prev]?.rrId === undefined
-          && handlesRef.current[prev]?.phase === undefined
-          && handlesRef.current[prev]?.streaming !== true
-          && !handlesRef.current[prev]?.lastAgentText
-          && handlesRef.current[prev]?.restored !== true
-          && handlesRef.current[prev]?.hasUserContent !== true
-        ) {
-          closeSessionRef.current(prev);
+        // #394 §8: newest-INITIATING-action-wins supersede (was D4b
+        // last-COMMIT-wins). The incumbent attach and the route's explicit
+        // selection both carry action stamps; this record may take the seat
+        // only when it is STRICTLY newer than BOTH — a same-millisecond
+        // tie on the attach falls to the entrySeq tiebreak (two opens in
+        // one tick stay ordered), while a tie against the SELECTION keeps
+        // the selection (an operator click has no seq; pre-fix code
+        // violated its own documented tie rule here — :992 kept the
+        // selection on ties while the attach write still dethroned it via
+        // the :248 preference; the fix makes the tie rule honest).
+        const incumbent = justAttached[routeId] ?? pendingRouteAttachRef.current[routeId];
+        // CodeRabbit PR#396 (trivial, verified — cell POPOVER-073): a
+        // RETIRED entry must not veto. The cleanup effect only QUEUES the
+        // deletion of a dead pane's attach entry; in the same commit, the
+        // ref mirror still serves its stamp. An incumbent therefore vetoes
+        // only while its pane is LIVE — a dead incumbent is no incumbent
+        // (pre-fix, its stale stamp made the older record a "loser" that
+        // self-closed, losing the handoff with no retry). A LIVE but
+        // rrId-RESOLVED incumbent still vetoes: its pane owns the case
+        // by-rrId (newest-match), and an older duplicate must not steal
+        // the seat back through the attach preference.
+        const incumbentLive = incumbent !== undefined
+          && surfaceStateRef.current.descriptors.some((d) => d.paneId === incumbent.paneId);
+        const newerThanAttach = !incumbentLive
+          || record.recordedAt > incumbent.recordedAt
+          || (record.recordedAt === incumbent.recordedAt && record.entrySeq > incumbent.entrySeq);
+        // The selection vetoes under the SAME liveness discipline the
+        // mountedPaneId resolution applies (live pane, rrId still matching
+        // the route) — a retired selection (pane closed or rrId drifted,
+        // its deletion merely queued) cannot veto an admitted open either.
+        const selection = routeSelectionRef.current[routeId];
+        const selectionLive = selection !== undefined
+          && surfaceStateRef.current.descriptors.some((d) => d.paneId === selection.paneId)
+          && handlesRef.current[selection.paneId]?.rrId === routeId;
+        const newerThanSelection = !selectionLive || record.recordedAt > selection.recordedAt;
+        if (!newerThanAttach || !newerThanSelection) {
+          // LOSER (plan amendments 3 and 10): an older record's commit
+          // attaches NOTHING — it does not close the newer pane, does not
+          // replace the attach, and skips the routeSelection supersede
+          // TOGETHER with the attach write (one gate, never two — a split
+          // could clear a newer selection while skipping the write). The
+          // loser's own pane self-closes when it passes the SAME emptiness
+          // proof (the dishonesty the old D4b comments named: a stranded
+          // empty duplicate rule 10 counts live); otherwise it stays
+          // backgrounded with the rule-3/10 recovery paths. Never close the
+          // pane an incumbent attach or explicit selection still presents.
+          if (
+            record.paneId !== incumbent?.paneId
+            && record.paneId !== selection?.paneId
+            && provablyEmpty(record.paneId)
+          ) {
+            closeSessionRef.current(record.paneId);
+          }
+          continue;
         }
-        setPendingRouteAttach((prevMap) => ({ ...prevMap, [routeId]: record.paneId }));
-        justAttached[routeId] = record.paneId;
+        // WINNER: close the incumbent only when the record is strictly
+        // newer AND the incumbent is provably an empty duplicate (the
+        // full guard — a typed draft is NOT protected, the owner-ratified
+        // explicit-vs-explicit residual).
+        if (incumbent !== undefined && incumbent.paneId !== record.paneId && provablyEmpty(incumbent.paneId)) {
+          closeSessionRef.current(incumbent.paneId);
+        }
+        const entry: RouteAttachEntry = { paneId: record.paneId, recordedAt: record.recordedAt, entrySeq: record.entrySeq };
+        setPendingRouteAttach((prevMap) => ({ ...prevMap, [routeId]: entry }));
+        justAttached[routeId] = entry;
         attachChanged = true;
+        // #389 strand 3 (PR#376 r4987842526): the later workspace open is the
+        // operator's LATEST intent for this route — it supersedes the route's
+        // earlier explicit "Open panel →" selection (the symmetric twin of
+        // openPanel's pendingRouteAttach supersede in openPanel below). STRICTLY older
+        // only: an openPanel clicked while THIS open was still uncommitted is
+        // newer intent and survives; a same-millisecond tie keeps the
+        // selection. Control objectives: AU-2/AU-3 — the presented
+        // conversation matches the operator's latest action.
+        setRouteSelection((prev) => {
+          // #394 §8 (fresh-eyes NIT): a record reaching here is a WINNER —
+          // strictly newer than the selection (the :1022 gate) — so the tie
+          // arm of this >= is dead by construction; the tie was resolved one
+          // gate earlier, in the record's favor. Kept defensive in case the
+          // winner gate ever changes.
+          const selection = prev[routeId];
+          if (selection === undefined || selection.recordedAt >= record.recordedAt) return prev;
+          const next = { ...prev };
+          delete next[routeId];
+          return next;
+        });
       } else if (record.rawAtOpen === null && rawMountedRouteRef.current === null) {
         // CodeRabbit round-11 (Minor, verified): ONLY a LIST open (captured
         // route-less at entry) may claim the window. A WORKSPACE open whose
@@ -947,6 +1109,133 @@ export function InvestigationChatHostProvider({
     pendingOpenRef.current = remaining;
     if (attachChanged) applyFocus("panel-composer", openTriggerRef.current);
   }, [descriptors, applyTransition, applyFocus]);
+
+  // ---- #389 strand 1: the pending workspace-open intent's PROVIDER-side
+  // consumption (plan §3.3). Declared after the ref-sync effect and the
+  // cleanup effect (rawMountedRouteRef fresh; the attach-entry re-verify
+  // below — not declaration order — is the stale-entry mechanism).
+  // DROP/DEFER/HOLD/PROCEED per the ratified table:
+  //  DROP — a handle resolved to the intent's rrId, or the route carries a
+  //    LIVE unresolved attach: the EXISTING session presents at the seat
+  //    (never a double-open; AU-2/AU-3 attribution follows the operator's
+  //    navigation).
+  //  DEFER — any live descriptor's handle is still rrId-unresolved
+  //    (route-match required): a bounded window ending at the first rrId
+  //    report. The one-shot patience timer (armedAt + 15s) re-evaluates for
+  //    the genuinely case-less session that never reports; it reads the REF
+  //    MIRRORS (never a stale closure) and may only DROP or PROCEED — a
+  //    HOLD landing leaves the intent armed.
+  //  HOLD — the route left: keep armed, schedule nothing (the
+  //    mountedRouteSessionId dep flip re-evaluates on the next arrival).
+  //  PROCEED — openSession(`Investigate case ${rrId}`); the committed-open
+  //    machinery attaches at the panel seat. Exactly-once through the
+  //    token-keyed ref claim (StrictMode double-invocation safe).
+  const consumedIntentTokenRef = useRef<number | null>(null);
+  const unresolvedPaneIds = useMemo(
+    () => descriptors.filter((d) => handles[d.paneId]?.rrId === undefined).map((d) => d.paneId).join("\0"),
+    [descriptors, handles],
+  );
+  // #392 CodeRabbit round-2 (r4994031548 + arch stale-approval): route
+  // departure DEMOTES an armed intent back to requested. A DEDICATED effect
+  // keyed on the committed route (the consumption effect cannot tell why it
+  // re-ran — its unresolved-set dep flips on any session's rrId report, so
+  // HOLD there must not double as the departure signal). Idempotent bridge
+  // setter: re-runs churn nothing. The mount-time case (host mounting
+  // while its route report lags one commit — the child's report is a child
+  // effect) can spuriously demote an on-route armed intent; that is the
+  // fail-safe side of the route-report-lag tension (a stale open before
+  // demotion is the alternative) and the settle re-arms from the next
+  // verified read. The settle
+  // effect re-arms from the next verified workspace read on return; the
+  // patience timer's own HOLD landing cannot fire a stale open after
+  // demotion (the consumption effect early-returns on status !== "armed").
+  useEffect(() => {
+    if (pendingWorkspaceOpen === null) return;
+    if (pendingWorkspaceOpen.status !== "armed") return;
+    if (pendingWorkspaceOpen.rrId === mountedRouteSessionId) return;
+    onResetWorkspaceOpen?.(pendingWorkspaceOpen.rrId);
+  }, [mountedRouteSessionId, pendingWorkspaceOpen, onResetWorkspaceOpen]);
+
+  useEffect(() => {
+    if (pendingWorkspaceOpen === null || pendingWorkspaceOpen.status !== "armed") return;
+    const intent = pendingWorkspaceOpen;
+    // The token ref-claim guards EVERY path (not just PROCEED): with a
+    // cleared bridge the prop flips to null and the re-run is a no-op, but
+    // a re-run against a still-armed prop (deps flipping after the
+    // consumption's own openSession admitted a descriptor) must never
+    // consume twice.
+    if (consumedIntentTokenRef.current === intent.token) return;
+    const consume = () => onConsumeWorkspaceOpen?.(intent.token);
+    // #394 §8: entries are {paneId, recordedAt, entrySeq} — the consumption
+    // re-verify reads entry.paneId (the stamps never gate the liveness
+    // proof: a live unresolved attach presents at the seat whatever action
+    // attached it).
+    const attachIsLive = (entry: RouteAttachEntry | undefined) => entry !== undefined
+      && surfaceStateRef.current.descriptors.some((d) => d.paneId === entry.paneId)
+      && handlesRef.current[entry.paneId]?.rrId === undefined;
+    // #392 CodeRabbit arch finding: bind consumption to the authenticated
+    // lifecycle that REQUESTED the intent. The bridge slot survives a keyed
+    // provider replacement (principal/session/source swap without a
+    // sign-out event), so verify the intent's ownerScope stamp against THIS
+    // provider's scope BEFORE the route-match HOLD — a foreign or unstamped
+    // intent is consumed-and-dropped (fail closed; never lingers armed for
+    // a successor to re-evaluate, never opens).
+    const ownerScopeMatches = scope !== undefined
+      && intent.ownerScope !== null
+      && intent.ownerScope.source === scope.source
+      && intent.ownerScope.principal === scope.principal
+      && intent.ownerScope.session === scope.session;
+    if (!ownerScopeMatches) {
+      consumedIntentTokenRef.current = intent.token;
+      consume(); // DROP: provenance mismatch — never a predecessor's open.
+      // (Declared BEFORE the initialPrepared guard below — provenance is
+      // knowable without restoration, so a foreign intent never lingers
+      // armed through the restoration window for a successor to
+      // re-evaluate; fresh-eyes round-2.)
+      return;
+    }
+    // #392 CodeRabbit round-2 (r4994031540): wait for initial restoration —
+    // an intent arming while scope-key derivation is in flight must not open
+    // a fresh session before the restored same-case descriptor is admitted
+    // (a duplicate). The DROP branch then sees the restored descriptor; a
+    // restored-but-rrId-unreported session rides DEFER until its rrId
+    // reports. No deadlock: every live-host path sets initialPrepared true
+    // (cancelled paths are post-unmount only).
+    if (!initialPrepared) return;
+    if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD — a one-commit transient: the dedicated demotion effect below flips the intent to requested in this same commit
+    if (surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === intent.rrId)) {
+      consumedIntentTokenRef.current = intent.token;
+      consume(); // DROP: an existing session already owns this case
+      return;
+    }
+    if (attachIsLive(pendingRouteAttachRef.current[intent.rrId])) {
+      consumedIntentTokenRef.current = intent.token;
+      consume(); // DROP: the route's own unresolved attach presents at the seat
+      return;
+    }
+    if (surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === undefined)) {
+      // DEFER: one-shot patience timer; the callback reads the ref mirrors.
+      const timer = window.setTimeout(() => {
+        if (consumedIntentTokenRef.current === intent.token) return;
+        if (rawMountedRouteRef.current !== intent.rrId) return; // HOLD — a one-commit transient: the dedicated demotion effect below flips the intent to requested in this same commit landing: leave armed
+        const resolvedNow = surfaceStateRef.current.descriptors.some((d) => handlesRef.current[d.paneId]?.rrId === intent.rrId);
+        const attachLiveNow = attachIsLive(pendingRouteAttachRef.current[intent.rrId]);
+        consumedIntentTokenRef.current = intent.token;
+        consume();
+        if (resolvedNow || attachLiveNow) return; // DROP at fire
+        void openSession(`Investigate case ${intent.rrId}`); // PROCEED at fire
+      }, Math.max(0, (intent.armedAt ?? Date.now()) + 15_000 - Date.now()));
+      return () => window.clearTimeout(timer);
+    }
+    // PROCEED — the entry ref-claim already returned on a consumed token;
+    // consumed here BEFORE the side effect (StrictMode re-runs setup before
+    // the state update flushes; the idempotent transition alone cannot
+    // dedupe the effect body).
+    consumedIntentTokenRef.current = intent.token;
+    consume();
+    void openSession(`Investigate case ${intent.rrId}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the table's inputs: the intent prop, the committed route, and the unresolved-set identity (flips on rrId reports); refs cover the rest
+  }, [pendingWorkspaceOpen, mountedRouteSessionId, unresolvedPaneIds, openSession, onConsumeWorkspaceOpen, initialPrepared]);
 
   // Per-session projections (parity: isolation): projected from each
   // session's OWN handle only.
@@ -970,6 +1259,25 @@ export function InvestigationChatHostProvider({
     () => projectLiveCounts(sessionInputs, popoverWindow.sessionId),
     [sessionInputs, popoverWindow.sessionId],
   );
+
+  // #389 strand 1: the mounted route whose UNRESOLVED attach currently
+  // presents at the seat — the live-at-route gate's second disjunct (plan
+  // §3.4b). A session attached at the route presents at the seat precisely
+  // while its rrId is unresolved; without this field a terminal workspace
+  // would replace a LIVE session's seat with the read-only history view
+  // during the lag window (rule 11 violation). Deliberately CONSERVATIVE
+  // vs the plan's `presentedPaneId === pendingRouteAttach[route]` wording:
+  // keyed on the attach entry being live-and-unresolved for the MOUNTED
+  // route (suppression of the terminal branch in more shapes, never
+  // fewer — a dead-pane entry cannot hold the panel branch open).
+  const unresolvedSeatAttachRoute = useMemo(() => {
+    if (mountedRouteSessionId === null) return null;
+    const attached = pendingRouteAttach[mountedRouteSessionId]?.paneId;
+    if (attached === undefined) return null;
+    if (!descriptors.some((d) => d.paneId === attached)) return null;
+    if (handles[attached]?.rrId !== undefined) return null;
+    return mountedRouteSessionId;
+  }, [mountedRouteSessionId, pendingRouteAttach, descriptors, handles]);
 
   // Rule 13 (F13): sign-out closes the window together with its session —
   // no orphan input, no orphan window. The page-wide auth lifecycle
@@ -1018,7 +1326,7 @@ export function InvestigationChatHostProvider({
     // The same rrId's pending workspace-open attach is SUPERSEDED: the
     // openPanel is the operator's LATEST intent for that route.
     if (rrId !== undefined) {
-      setRouteSelection((prev) => ({ ...prev, [rrId]: paneId }));
+      setRouteSelection((prev) => ({ ...prev, [rrId]: { paneId, recordedAt: Date.now() } }));
       setPendingRouteAttach((prev) => {
         if (rrId in prev) {
           const next = { ...prev };
@@ -1045,7 +1353,9 @@ export function InvestigationChatHostProvider({
     liveCount: liveCounts.liveCount,
     sessions: snippets,
     presentedPaneId: surfaceFenced ? null : presentedPaneId,
-  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId]);
+    /** #389: the route whose unresolved attach presents at the seat (or null). */
+    unresolvedSeatAttachRoute,
+  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute]);
 
   const popoverSession = popoverWindow.sessionId !== null
     ? snippets.find((s) => s.paneId === popoverWindow.sessionId) ?? null
@@ -1172,6 +1482,12 @@ export interface InvestigationChatHostValue {
    * presents). The panel's rule-5 close control keys on it.
    */
   presentedPaneId: string | null;
+  /**
+   * #389 strand 1: the mounted route whose UNRESOLVED workspace-open
+   * attach currently presents at the seat (null when none) — the
+   * live-at-route gate's second disjunct (plan §3.4b).
+   */
+  unresolvedSeatAttachRoute: string | null;
 }
 const InvestigationChatHostContext = React.createContext<InvestigationChatHostValue | null>(null);
 // eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with ChatContainer (same reason as useChatConversationSnapshot)

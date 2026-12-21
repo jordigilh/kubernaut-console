@@ -10,7 +10,7 @@
 // workspace outcomes withhold all session data.
 
 import { describe, expect, it, vi } from "vitest";
-import { createInvestigationsRead, INVESTIGATIONS_CASES_PATH } from "./investigations-read";
+import { createInvestigationsRead, INVESTIGATIONS_CASES_PATH, isTerminalRemediationPhase } from "./investigations-read";
 
 function jsonResponse(status: number, body: unknown) {
   return { status, ok: status >= 200 && status < 300, json: async () => body };
@@ -750,5 +750,38 @@ describe("UT-CONSOLE-199-INV: envelope, evidence and degradation arms", () => {
     const aborted = await abortRejecting.readList();
     expect(aborted.status).toBe("unavailable");
     expect(aborted.message).toContain("timed out");
+  });
+});
+
+// #389 strand 1: the SERVER-vocabulary terminal predicate (plan §3.4a).
+// Control objectives: AC-12 (a terminal case never auto-opens an
+// investigation), AU-2/AU-3 (terminality attribution matches the server
+// record).
+describe("isTerminalRemediationPhase (#389 — server vocabulary, distinct from the chat-session vocabulary)", () => {
+  it("marks every finished phase terminal — including the two isTerminalPhase misses (TimedOut, Skipped)", () => {
+    for (const phase of ["Completed", "Failed", "TimedOut", "Skipped", "Cancelled"]) {
+      expect(isTerminalRemediationPhase(phase)).toBe(true);
+    }
+  });
+
+  it("keeps in-flight and cancelling phases NON-terminal; `Cancelling` is not `Cancelled`", () => {
+    for (const phase of ["Pending", "Processing", "Analyzing", "AwaitingApproval", "Executing", "Verifying", "Blocked", "Cancelling"]) {
+      expect(isTerminalRemediationPhase(phase)).toBe(false);
+    }
+  });
+
+  it("absent phase is NOT terminal (the phase-unknown rule — the backend answers an open attempt honestly)", () => {
+    expect(isTerminalRemediationPhase(undefined)).toBe(false);
+    expect(isTerminalRemediationPhase(null)).toBe(false);
+  });
+
+  it("trims the workspace read's unvalidated free-text phase; chat-session vocabulary never leaks in as terminal", () => {
+    expect(isTerminalRemediationPhase("  Completed  ")).toBe(true);
+    expect(isTerminalRemediationPhase(" TimedOut ")).toBe(true);
+    // The chat-session vocabulary (isTerminalPhase's) must not accidentally
+    // qualify: `timed_out` and `complete` are NOT server phases.
+    expect(isTerminalRemediationPhase("timed_out")).toBe(false);
+    expect(isTerminalRemediationPhase("complete")).toBe(false);
+    expect(isTerminalRemediationPhase("completed")).toBe(false);
   });
 });

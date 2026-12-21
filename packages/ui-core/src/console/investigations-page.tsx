@@ -37,12 +37,22 @@ import { FixtureInvestigations } from "./fixture-investigations";
 import { subscribeAuthLifecycleNotifications } from "../lib/auth-notifications";
 import {
   bindingQualifiesRoute,
+  useChatSurface,
   type QualifiedConversationBinding,
   type WorkspaceConversationHost,
 } from "../components/chat-surface";
 import { ChatSurfacePanelSeat, useInvestigationChatHost } from "../components/InvestigationChatHost";
+import { useInvestigationRouteBridge } from "../components/chat-surface-route-bridge";
+import {
+  deriveChatHistoryScopeKeys,
+  discoverDrawerByRrId,
+  readChatHistoryDrawer,
+  type ChatHistoryScope,
+  type HistorySnapshotMessage,
+} from "../lib/chat-history-store";
 import {
   INVESTIGATIONS_UPSTREAM_ISSUE,
+  isTerminalRemediationPhase,
   validCaseReference,
   type InvestigationCaseRead,
   type InvestigationCaseRow,
@@ -70,6 +80,15 @@ export interface InvestigationsPageProps {
   readInvestigations?: InvestigationsReadService;
   /** #238: host-owned qualified per-case conversation binding; absent ⇒ the honest note. */
   conversation?: WorkspaceConversationHost;
+  /**
+   * #392 CodeRabbit round-2 (r4994031555): true when `navigate` is the
+   * host's SPA navigator; false when the renderer fell back to
+   * browserInvestigationsNavigate (a full document navigation that would
+   * discard the bridge's in-memory intent). The Chat action records its
+   * workspace-open intent ONLY when spaNavigate — without SPA navigation it
+   * stays pure navigation (fail closed, no auto-open, no storage writes).
+   */
+  spaNavigate?: boolean;
 }
 
 // The request key is a discriminated shape, not an overloaded string: a
@@ -96,8 +115,16 @@ interface ListState {
 }
 
 type CaseState = { request: { kind: "case"; caseId: string }; read: InvestigationCaseRead | null; workspace: InvestigationWorkspaceRead | null };
-/** #236: the workspace route reads only the relationship for the exact rrId. */
-type WorkspaceState = { request: { kind: "workspace"; rrId: string }; read: InvestigationWorkspaceRead | null };
+/**
+ * #236 (amended by the CodeRabbit 6432007237 round): the workspace route reads
+ * the relationship AND the case record for the exact rrId. The case read carries
+ * the RemediationRequest lifecycle (overallPhase) — the SOLE authority for
+ * remediation-terminal decisions; the workspace read's phase is the
+ * InvestigationSession phase (display-only, never a terminal input).
+ * caseRead === null means the case read is IN FLIGHT (distinct from a settled
+ * forbidden/unavailable read, which is phase-unknown → non-terminal).
+ */
+type WorkspaceState = { request: { kind: "workspace"; rrId: string }; read: InvestigationWorkspaceRead | null; caseRead: InvestigationCaseRead | null };
 type LiveState = ListState | CaseState | WorkspaceState | null;
 
 function caseRoute(caseId: string): string {
@@ -160,7 +187,7 @@ function NewInvestigationAffordance() {
   );
 }
 
-export function InvestigationsPage({ route, navigate, readInvestigations, conversation }: InvestigationsPageProps) {
+export function InvestigationsPage({ route, navigate, readInvestigations, conversation, spaNavigate = false }: InvestigationsPageProps) {
   const isCase = route.screenId === "investigations.case";
   const caseId = isCase ? route.params.caseId : undefined;
   const isWorkspace = route.screenId === "investigations.workspace";
@@ -169,6 +196,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
   // Explicit retry for the unavailable state: a nonce refetch, never an
   // automatic replay.
   const [retryNonce, setRetryNonce] = useState(0);
+  const routeBridge = useInvestigationRouteBridge();
 
   // Cross-tab sign-out fence and principal-change refetch (see the
   // subscription effect below).
@@ -218,15 +246,24 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
         }
       });
     } else if (isWorkspace) {
-      // #236: the workspace route reads only the relationship for the exact
-      // requested rrId — the case read is a separate screen, never a
-      // prerequisite or an implicit join here.
+      // #236 (amended by CodeRabbit 6432007237): the workspace route reads the
+      // relationship AND the case record for the exact requested rrId — the
+      // case read's lifecycle.overallPhase is the RemediationRequest phase, the
+      // sole authority for remediation-terminal decisions (the workspace read's
+      // phase is the InvestigationSession phase, display-only).
       const request = { kind: "workspace" as const, rrId: rrId ?? "" };
       const apply = (read: InvestigationWorkspaceRead | null) => {
         if (!cancelled && !signedOut.current) {
           setLive((previous) => isWorkspaceState(previous) && previous.request.rrId === (rrId ?? "")
             ? { ...previous, read }
-            : { request, read });
+            : { request, read, caseRead: null });
+        }
+      };
+      const applyCase = (caseRead: InvestigationCaseRead | null) => {
+        if (!cancelled && !signedOut.current) {
+          setLive((previous) => isWorkspaceState(previous) && previous.request.rrId === (rrId ?? "")
+            ? { ...previous, caseRead }
+            : previous);
         }
       };
       apply(null);
@@ -234,6 +271,14 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
         apply(read);
       }).catch(() => {
         apply({ status: "unavailable", message: "The workspace-relationship read failed." });
+      });
+      // Parallel case read; identity-guarded so a late read for a superseded
+      // rrId never writes. A rejection settles as unavailable (phase-unknown,
+      // NOT an eternal in-flight null — the settle effect must never hang).
+      readInvestigations.readCase(rrId ?? "").then((caseRead) => {
+        applyCase(caseRead);
+      }).catch(() => {
+        applyCase({ status: "unavailable", message: "The recorded-case read failed." });
       });
     } else {
       const request = { kind: "list" as const };
@@ -270,7 +315,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
         setLive(isCase
           ? { request: { kind: "case", caseId: caseId ?? "" }, read: denied, workspace: null }
           : isWorkspace
-            ? { request: { kind: "workspace", rrId: rrId ?? "" }, read: denied }
+            ? { request: { kind: "workspace", rrId: rrId ?? "" }, read: denied, caseRead: denied }
             : { request: { kind: "list" }, epoch: listEpoch.current, read: denied, rows: [], hasMore: false, loadingMore: false });
         return;
       }
@@ -287,7 +332,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
       if (isCase) {
         setLive({ request: { kind: "case", caseId: caseId ?? "" }, read: null, workspace: null });
       } else if (isWorkspace) {
-        setLive({ request: { kind: "workspace", rrId: rrId ?? "" }, read: null });
+        setLive({ request: { kind: "workspace", rrId: rrId ?? "" }, read: null, caseRead: null });
       } else {
         // A new list generation: a continuation in flight for the previous
         // epoch must never write its rows after this clear.
@@ -297,6 +342,82 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
       setRetryNonce((nonce) => nonce + 1);
     });
   }, [readInvestigations, isCase, caseId, isWorkspace, rrId]);
+
+  // #389 strand 1 (plan §3.3): the pending workspace-open intent's
+  // AUTHORITATIVE settle — extensional table, evaluated on EVERY read
+  // settlement while the intent is UNCONSUMED (requested OR armed; the
+  // armed → dropped edge covers a revalidate re-settle flipping a verified
+  // non-terminal read to terminal/unverified before consumption). ARM only
+  // on outcome "verified" AND non-terminal AND a qualified binding; every
+  // other settled read DROPS (fail closed — a lingering intent must never
+  // auto-open an investigation the operator no longer wants). Status-level
+  // forbidden/unavailable/missing reads are observable HERE (no
+  // workspace-branch component renders for them). AC-12: the auto-open
+  // fires only on an available, authorized, verified relationship.
+  useEffect(() => {
+    if (!isWorkspace || routeBridge === null || readInvestigations === undefined) return;
+    const intent = routeBridge.pendingWorkspaceOpen;
+    if (intent === null || intent.rrId !== (rrId ?? "")) return; // route-match guard
+    if (!isWorkspaceState(live) || live.request.rrId !== (rrId ?? "")) return;
+    const read = live.read;
+    const caseRead = live.caseRead;
+    // #394 §7 (Minor · security): an armed verdict is only valid while the
+    // read that armed it stays SETTLED. A same-route revalidation (retryNonce
+    // or principal-change refetch) or a route-return request reset returns
+    // the reads to loading while the chat lifecycle stays mounted — EITHER
+    // loading leg (the workspace read, or the case read landing later than
+    // it) demotes armed→requested through the SAME resetWorkspaceOpen
+    // primitive as route departure (r4994031548), never a plain return that
+    // leaves the stale verdict consumable mid-window (patience timer,
+    // unresolved-set flip, rrId report). One combined guard, because the
+    // read-null leg always runs first in a reset (the read effect never
+    // clears the case read alone): the demotion is identical on both legs.
+    // Load-bearing ordering: the demotion flips pendingWorkspaceOpen state
+    // → the host's consumption effect re-runs → its cleanup tears down the
+    // DEFER patience timer → the re-run early-returns on status !==
+    // "armed" — no stale timer fires once the demotion commits. Residual
+    // (one commit, #394 review-gate disposition, cross-ref #395): the
+    // demotion state lands on the NEXT commit, so a patience timer firing
+    // inside that single-commit propagation gap still sees the armed prop —
+    // the same pre-existing shape as the #392 route-departure demotion
+    // (r4994031548); only the deferred generation-check-at-attach redesign
+    // closes it. The re-arm follows when
+    // the fresh read re-settles verified/non-terminal/qualified; the drop
+    // follows otherwise (AC-12). Demotion can only fire on a genuine
+    // `live` reset (the read effect's deps: route params, retryNonce,
+    // service identity, or the auth-notification clear) — the
+    // spurious-demotion cost is one refetch cycle and re-arms, the same
+    // fail-safe direction the :1040-1050 route-report-lag comment already
+    // ratified.
+    // CodeRabbit 6432007237 (BLOCKER guard): the case read must SETTLE before
+    // the table runs — an in-flight null is NOT phase-unknown (treating it so
+    // armed the intent the moment the workspace read landed, firing the
+    // auto-open before the RR phase arrived). Settled forbidden/unavailable/
+    // missing reads below fall to the phase-unknown fail-open (non-terminal).
+    if (read === null || caseRead === null) {
+      if (intent.status === "armed") routeBridge.resetWorkspaceOpen(intent.rrId);
+      return; // a read is still loading — nothing settled yet
+    }
+    const statusSettled = read.status === "ready" || read.status === "partial" || read.status === "stale";
+    // The RR lifecycle phase (CodeRabbit 6432007237): the RemediationRequest's
+    // overall_phase from the case read is the SOLE terminal authority. A
+    // settled-but-withheld case record (partial lacking overallPhase, denied,
+    // unavailable, missing) is phase-unknown → NON-terminal (fail-open to
+    // interactivity; the workspace read still governs AC-12 arming below).
+    const caseSettled = caseRead.status === "ready" || caseRead.status === "partial" || caseRead.status === "stale";
+    const rrPhase = caseSettled ? caseRead.record?.overallPhase : undefined;
+    if (
+      !statusSettled
+      || read.outcome !== "verified"
+      || !read.workspace
+      || isTerminalRemediationPhase(rrPhase)
+      || !bindingQualifiesRoute(conversation?.resolveBinding(intent.rrId), intent.rrId)
+    ) {
+      routeBridge.settleWorkspaceOpen(intent.rrId, "drop");
+      return;
+    }
+    routeBridge.settleWorkspaceOpen(intent.rrId, "arm");
+  }, [isWorkspace, rrId, live, routeBridge, conversation, readInvestigations]);
 
   if (!readInvestigations) {
     // #236: the #171 fixture-fallback amendment (rev 2) covers the list and
@@ -463,7 +584,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
           // state-only envelope closed as unavailable), so the data-bearing
           // statuses are ready/partial/stale only.
           currentWorkspace && currentWorkspace.read && (currentWorkspace.read.status === "ready" || currentWorkspace.read.status === "partial" || currentWorkspace.read.status === "stale") ? (
-            <WorkspaceView read={currentWorkspace.read} caseId={rrId ?? ""} conversation={conversation} />
+            <WorkspaceView read={currentWorkspace.read} caseRead={currentWorkspace.caseRead} caseId={rrId ?? ""} conversation={conversation} />
           ) : null
         ) : isCase ? (
           currentCase && currentCase.read?.record ? (
@@ -491,6 +612,7 @@ export function InvestigationsPage({ route, navigate, readInvestigations, conver
                         <td>
                           <div className="kn-inv-actions">
                             <CaseOpenButton row={row} navigate={navigate} />
+                            <CaseChatButton row={row} navigate={navigate} conversation={conversation} bridge={routeBridge} spaNavigate={spaNavigate} />
                           </div>
                         </td>
                       </tr>
@@ -582,6 +704,39 @@ function CaseOpenButton({ row, navigate }: { row: InvestigationCaseRow; navigate
   return <button type="button" onClick={() => navigate(caseRoute(caseId))}>Open case {caseId}</button>;
 }
 
+/**
+ * #389 strand 1: the per-case "Chat" action (owner spec 2026-12-19) —
+ * navigate to the case's workspace; the workspace read settles a pending
+ * open intent that opens the session at the panel seat. The list-time gates
+ * are a UX filter only (fail closed: unqualified or terminal navigates
+ * WITHOUT a request); the workspace read settles authoritatively
+ * (plan §3.3). AC-12: an open intent exists only for a qualified,
+ * non-terminal row.
+ */
+function CaseChatButton({ row, navigate, conversation, bridge, spaNavigate }: {
+  row: InvestigationCaseRow;
+  navigate: (path: string) => void;
+  conversation?: WorkspaceConversationHost;
+  bridge: ReturnType<typeof useInvestigationRouteBridge>;
+  /** #392 round-2 (r4994031555): an intent survives only SPA navigation. */
+  spaNavigate: boolean;
+}) {
+  const caseId = row.id.trim();
+  if (!validCaseReference(caseId)) return null;
+  const onClick = () => {
+    const qualified = bindingQualifiesRoute(conversation?.resolveBinding(caseId), caseId);
+    const terminal = isTerminalRemediationPhase(row.phase);
+    // Fail closed: only a qualified, non-terminal row on an SPA navigator
+    // records the intent; navigation itself is always offered (the case
+    // record is viewable). Without SPA navigation the fallback is a full
+    // document navigation that discards the bridge's in-memory intent —
+    // recording it would be a promise the destination can never keep.
+    if (qualified && !terminal && spaNavigate) bridge?.requestWorkspaceOpen(caseId);
+    navigate(workspaceRoute(caseId));
+  };
+  return <button type="button" className="kn-inv-chat-action" onClick={onClick}>Chat</button>;
+}
+
 function WorkspaceRelationship({ caseId, workspace, caseStatus, navigate }: {
   caseId: string;
   workspace: InvestigationWorkspaceRead | null;
@@ -617,6 +772,184 @@ function WithheldWorkspaceOutcome({ outcome }: { outcome?: "verified" | "unverif
 }
 
 /**
+ * #389 strand 1: the read-only terminal chat history view (plan §3.4).
+ * Renders the saved transcript for a case from the CURRENT verified
+ * session's drawers — never a session (no owner, no MCP session, no
+ * sends; follow-ups are AF-managed behind kubernaut#2884). Three-way
+ * honest lookup: a matching drawer ⇒ the transcript; no match ⇒ the
+ * no-history note; a denied/unavailable storage read ⇒ the degraded
+ * notice (never the no-history note). The async lookup applies its result
+ * only when it still mounts (the live seat wins races — the parent stops
+ * rendering this view the moment a session presents at the route).
+ */
+function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: ChatHistoryScope }) {
+  const surface = useChatSurface();
+  const [state, setState] = useState<
+    | { status: "loading" }
+    | { status: "none" }
+    | { status: "unavailable" }
+    | { status: "restored"; messages: HistorySnapshotMessage[] }
+  >({ status: "loading" });
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      // CC6.1 (post-impl review finding 5): the `localStorage` PROPERTY
+      // access itself can throw where storage is blocked — guard the whole
+      // lookup so the view shows the honest unavailable notice instead of
+      // sticking on "Loading chat history…" forever.
+      try {
+        // #392 CodeRabbit Major (r4993674295): search BOTH persistence
+        // partitions — the chat OWNER's scope (surface.historyScope, the
+        // partition the owner's store writes; the standalone deployment
+        // pins its source to the configured backendUrl "") first, then the
+        // workspace binding's scope (whose source is window.location.origin
+        // in standalone — a DIFFERENT partition because key derivation
+        // hashes the literal source). Owner-first preserves the writer's
+        // drawers; the binding-scope pass preserves drawers written under
+        // the legacy/aligned identity. Identical triples collapse to one
+        // pass. Missing surface or field (the view can render outside a
+        // ChatSurfaceContext host) falls back to the binding scope only.
+        const ownerScope = surface?.historyScope;
+        const partitions: ChatHistoryScope[] = ownerScope !== undefined
+          && (ownerScope.source !== scope.source || ownerScope.principal !== scope.principal || ownerScope.session !== scope.session)
+          ? [ownerScope, scope]
+          : [scope];
+        // #392 round-2 (arch cross-partition-newest): the globally-NEWEST
+        // verified candidate across BOTH partitions renders (the label says
+        // "the most recent saved conversation that referenced this case" —
+        // owner-first ordering could show an older transcript when the
+        // binding partition holds a newer one). Ties keep the OWNER
+        // partition (first, strict >). A partition's "unavailable" (denied
+        // enumeration/read, OR its OWN session sentinel — the sentinel is
+        // per-partition by construction, so a fenced owner partition says
+        // nothing about the binding partition) no longer short-circuits the
+        // other partition: record it, continue, and the view degrades only
+        // when NO partition produced a verified transcript (a denied
+        // partition can never prove "no history" — CC6.1 fail-closed).
+        let bestRestored: { savedAt: number; messages: HistorySnapshotMessage[] } | null = null;
+        let sawUnavailable = false;
+        for (const partition of partitions) {
+          const scopeKeys = await deriveChatHistoryScopeKeys(partition);
+          if (cancelled) return;
+          if (!scopeKeys) {
+            // Derivation unavailable — record and try the next partition
+            // (the other scope may derive fine); degrades only if nothing
+            // verified anywhere.
+            sawUnavailable = true;
+            continue;
+          }
+          // #394 latent-Minor fix (consume-time re-verification): a drawer
+          // discovered by rrId can be REWRITTEN by an active tab before
+          // this read lands — the newer bytes may no longer reference the
+          // case (retention/size cap evicting the only matching message).
+          // Re-verify the rrId against the RESTORED projection at the point
+          // of read and fall back to the NEXT-BEST candidate; a transcript
+          // is never labeled as this case's history unless it still
+          // references it. #392 CodeRabbit Minor (r4993674286): a read
+          // "no-match" (drawer deleted or fenced between discovery and
+          // read) ALSO continues to the next candidate; "unavailable"
+          // stays the immediate degraded result (partition-wide denial —
+          // continuing could not help). Bounded: each pass excludes one
+          // more key, so the loop terminates in no-match at worst.
+          // AC-6/AU-2/AU-3.
+          const excluded = new Set<string>();
+          for (;;) {
+            const found = discoverDrawerByRrId(localStorage, scopeKeys, caseId, Date.now(), excluded);
+            if (cancelled) return;
+            if (found.outcome === "unavailable") {
+              sawUnavailable = true;
+              break; // this partition's storage is denied — next partition
+            }
+            if (found.outcome !== "drawer") break; // partition exhausted
+            const result = readChatHistoryDrawer(localStorage, { ...scopeKeys, snapshot: found.drawer.key });
+            if (cancelled) return;
+            if (result.outcome === "unavailable") {
+              sawUnavailable = true;
+              break; // partition-level denial — next partition
+            }
+            if (result.outcome === "restored" && result.restored.restoredRrIds.has(caseId)) {
+              // #392 round-3 (r4994311326): rank on the READ-TIME savedAt
+              // (the validated snapshot's own value, carried through the
+              // projection) — a concurrent rewrite between discovery and
+              // read changes both the messages AND their savedAt, and the
+              // discovery-time value would mis-rank the rewritten drawer
+              // against the other partition's candidates.
+              if (bestRestored === null || result.restored.savedAt > bestRestored.savedAt) {
+                bestRestored = { savedAt: result.restored.savedAt, messages: result.restored.messages };
+              }
+              // This partition's best verified candidate — continue to the
+              // next partition (its newest may be newer).
+              break;
+            }
+            // Read no-match (deleted/fenced between discovery and read) or
+            // the rrId no longer in the restored projection (concurrent
+            // rewrite) — try the next candidate.
+            excluded.add(found.drawer.key);
+          }
+        }
+        if (cancelled) return;
+        if (bestRestored !== null) setState({ status: "restored", messages: bestRestored.messages });
+        else if (sawUnavailable) setState({ status: "unavailable" });
+        else setState({ status: "none" });
+      } catch {
+        if (!cancelled) setState({ status: "unavailable" });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [scope, caseId, surface?.historyScope]);
+  return (
+    <div className="kn-inv-terminal-history" data-terminal-history={caseId}>
+      <p className="kn-inv-history-note" role="note">
+        This remediation is closed. Chat history is read-only — the most recent saved conversation that referenced this case.
+      </p>
+      {state.status === "loading" && <p className="kn-inv-history-note">Loading chat history…</p>}
+      {state.status === "none" && <p className="kn-inv-history-note">No recorded chat history for this case in this browser session.</p>}
+      {state.status === "unavailable" && (
+        <p className="kn-inv-history-note" role="status">Browser storage is unavailable: the saved chat history for this case cannot be read right now.</p>
+      )}
+      {state.status === "restored" && (
+        <div className="kn-inv-history-transcript" role="region" aria-label="Chat history — read-only">
+          <ol>
+            {state.messages.map((message) => (
+              <li key={message.id} data-role={message.role}>
+                <span className="kn-inv-history-role">{message.role === "user" ? "Operator" : "Agent"}</span>
+                <p>{message.text}</p>
+                {/* #392 CodeRabbit Major (r4993674291): an RCA message can
+                 * carry its result in rca.summary + rca.causalChain with
+                 * EMPTY text — without this branch the saved diagnosis
+                 * renders as an empty Agent entry. Read-only content only:
+                 * no workflow or approval controls (the live presenter owns
+                 * those). WCAG 4.1.2/1.3.1: the findings region is labelled
+                 * and structured. */}
+                {message.role !== "user" && message.rca !== undefined && message.text.length === 0 && (
+                  <div className="kn-inv-history-rca" role="group" aria-label="Root-cause analysis — read-only">
+                    {message.rca.summary.length > 0 && <p className="kn-inv-history-rca-summary">{message.rca.summary}</p>}
+                    {message.rca.causalChain.length > 0 && (
+                      <ol className="kn-inv-history-rca-chain" aria-label="Causal chain">
+                        {message.rca.causalChain.map((step, index) => (
+                          <li key={`${message.id}-rca-${index}`}>{step}</li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      <textarea
+        aria-label="Conversation history — read-only"
+        disabled
+        rows={1}
+        className="kn-inv-history-composer"
+        placeholder="Follow-ups are not available for a closed remediation."
+      />
+    </div>
+  );
+}
+
+/**
  * #238: the gated conversation region inside the verified workspace view.
  * The presenter mounts ONLY when the shared chat surface is ready (D9),
  * the host supplied a qualified binding for this exact case (G5 — never
@@ -624,11 +957,22 @@ function WithheldWorkspaceOutcome({ outcome }: { outcome?: "verified" | "unverif
  * (or is empty), and the server verified this exact rrId's workspace
  * relationship (AC-6). Every other combination fails closed to an
  * honest line — a binding can never present another case's transcript.
+ *
+ * #389 strand 1: a TERMINAL case with NO live session at the route renders
+ * the read-only history view INSTEAD of the panel seat (rule 11 keeps the
+ * composer for LIVE/just-completed sessions; the historical shape is
+ * read-only). The live-at-route gate is `seatPresented.rrId === caseId` OR
+ * `host.unresolvedSeatAttachRoute === caseId` (the attach presents at the
+ * seat while its rrId is unresolved — plan §3.4b).
  */
-function WorkspaceConversationArea({ caseId, verified, conversation }: {
+function WorkspaceConversationArea({ caseId, verified, conversation, phase, rrPhase }: {
   caseId: string;
   verified: boolean;
   conversation?: WorkspaceConversationHost;
+  /** #392/6432007237: the SESSION phase — display-only, never a terminal input. */
+  phase?: string;
+  /** #392/6432007237: the RemediationRequest lifecycle phase — the terminal authority. */
+  rrPhase?: string;
 }) {
   const host = useInvestigationChatHost();
   const binding: QualifiedConversationBinding | undefined = conversation?.resolveBinding(caseId);
@@ -641,17 +985,32 @@ function WorkspaceConversationArea({ caseId, verified, conversation }: {
   // binding gate still applies: no fabricated relationship, no cross-case
   // session.
   const canOpenPanel = verified && bindingQualifiesRoute(binding, caseId);
+  // #389: live-at-route — the presented session is this case's, OR the
+  // route's unresolved attach presents at the seat.
+  const seatPresented = host !== null && host.presentedPaneId !== null
+    ? host.sessions.find((session) => session.paneId === host.presentedPaneId)
+    : undefined;
+  const liveAtRoute = seatPresented !== undefined
+    && (seatPresented.rrId === caseId || host!.unresolvedSeatAttachRoute === caseId);
+  // CodeRabbit 6432007237: remediation-terminal decisions use the RR phase
+  // ONLY (the session phase is not interchangeable — a terminal RR can retain
+  // an Active/Disconnected session, and a completed session does not prove the
+  // remediation finished). Absent → phase-unknown → non-terminal (interactive;
+  // rule 11 keeps the composer; AC-12's arm is settle-gated on the same phase).
+  const terminal = isTerminalRemediationPhase(rrPhase);
   // CodeRabbit round-11 (rule 5): the panel is where session close lives —
   // "Return to case" only dismisses the WINDOW; the word-labelled close here
   // is the REAL discard (abandonment + drawer clear + registry removal
   // through host.closeSession; the ✕ glyph stays reserved for it per the
   // amendment's one-glyph-one-meaning rule).
-  const presentedSession = host !== null && host.presentedPaneId !== null
-    ? host.sessions.find((session) => session.paneId === host.presentedPaneId)
-    : undefined;
+  const presentedSession = seatPresented;
   return (
     <>
-      {canOpenPanel && host ? (
+      {canOpenPanel && host && terminal && !liveAtRoute ? (
+        <div className="kn-inv-workspace-conversation kn-inv-workspace-conversation-terminal">
+          <TerminalChatHistoryView caseId={caseId} scope={{ source: binding!.scope.source, principal: binding!.scope.principal, session: binding!.scope.session }} />
+        </div>
+      ) : canOpenPanel && host ? (
         <div className="kn-inv-workspace-conversation">
           {/* #373 cutover: the panel seat — the host portals the presented
            * session's presenter here while this workspace route is mounted
@@ -700,7 +1059,7 @@ function WorkspaceConversationArea({ caseId, verified, conversation }: {
  * conversation. Unverified/missing/denied outcomes keep their honest
  * withheld states (AC-6).
  */
-function WorkspaceView({ read, caseId, conversation }: { read: InvestigationWorkspaceRead; caseId: string; conversation?: WorkspaceConversationHost }) {
+function WorkspaceView({ read, caseRead, caseId, conversation }: { read: InvestigationWorkspaceRead; caseRead: InvestigationCaseRead | null; caseId: string; conversation?: WorkspaceConversationHost }) {
   if (read.outcome !== "verified" || !read.workspace) {
     // AC-6: unverified/missing withhold all session data; the adapter
     // already fails closed on a withheld outcome carrying workspace data.
@@ -711,16 +1070,24 @@ function WorkspaceView({ read, caseId, conversation }: { read: InvestigationWork
     );
   }
   const workspace = read.workspace;
+  // CodeRabbit 6432007237: the RemediationRequest lifecycle phase from the
+  // case read — the SOLE terminal authority. The session phase above is
+  // display-only (a terminal RR can retain an Active/Disconnected session;
+  // a completed session does not prove the remediation finished). A settled
+  // but withheld case record is phase-unknown → non-terminal.
+  const caseSettled = caseRead !== null && (caseRead.status === "ready" || caseRead.status === "partial" || caseRead.status === "stale");
+  const rrPhase = caseSettled ? caseRead.record?.overallPhase : undefined;
   return (
     <div className="kn-inv-workspace-view" data-workspace-verified="true">
       <p>RR ID: {caseId}</p>
       <p>Workspace session: {workspace.sessionName}</p>
       <p>Session phase: {workspace.phase && workspace.phase.trim() ? workspace.phase : "Not yet recorded"}</p>
+      <p>Remediation phase: {rrPhase && rrPhase.trim() ? rrPhase : "Not yet recorded"}</p>
       {workspace.createdAt && <p>Session created: {workspace.createdAt}</p>}
       <p>Verification method: {read.method}</p>
       <section className="kn-inv-scope" aria-label="Conversation status">
         <h3>Conversation</h3>
-        <WorkspaceConversationArea caseId={caseId} verified={read.outcome === "verified"} conversation={conversation} />
+        <WorkspaceConversationArea caseId={caseId} verified={read.outcome === "verified"} conversation={conversation} phase={workspace.phase} rrPhase={rrPhase} />
       </section>
     </div>
   );

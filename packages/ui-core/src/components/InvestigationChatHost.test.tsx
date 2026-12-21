@@ -188,6 +188,9 @@ function hostTree(props?: {
   maxSessions?: number;
   mountedRouteSessionId?: string | null;
   withSeat?: boolean;
+  pendingWorkspaceOpen?: { rrId: string; token: number; status: "requested" | "armed"; armedAt?: number; ownerScope: { source: string; principal: string; session: string } | null } | null;
+  onConsumeWorkspaceOpen?: (token: number) => void;
+  onResetWorkspaceOpen?: (rrId: string) => void;
 }) {
   return (
     <InvestigationChatHostProvider
@@ -195,6 +198,9 @@ function hostTree(props?: {
       maxSessions={props?.maxSessions ?? null}
       mountedRouteSessionId={props?.mountedRouteSessionId ?? null}
       presenter={presenter}
+      pendingWorkspaceOpen={props?.pendingWorkspaceOpen ?? null}
+      onConsumeWorkspaceOpen={props?.onConsumeWorkspaceOpen}
+      onResetWorkspaceOpen={props?.onResetWorkspaceOpen}
     >
       <main>console screen beneath the surface</main>
       {props?.withSeat ? <ChatSurfacePanelSeat /> : null}
@@ -208,6 +214,9 @@ function renderHost(props?: {
   maxSessions?: number;
   mountedRouteSessionId?: string | null;
   withSeat?: boolean;
+  pendingWorkspaceOpen?: { rrId: string; token: number; status: "requested" | "armed"; armedAt?: number; ownerScope: { source: string; principal: string; session: string } | null } | null;
+  onConsumeWorkspaceOpen?: (token: number) => void;
+  onResetWorkspaceOpen?: (rrId: string) => void;
 }) {
   return render(
     <InvestigationChatHostProvider
@@ -215,6 +224,9 @@ function renderHost(props?: {
       maxSessions={props?.maxSessions ?? null}
       mountedRouteSessionId={props?.mountedRouteSessionId ?? null}
       presenter={presenter}
+      pendingWorkspaceOpen={props?.pendingWorkspaceOpen ?? null}
+      onConsumeWorkspaceOpen={props?.onConsumeWorkspaceOpen}
+      onResetWorkspaceOpen={props?.onResetWorkspaceOpen}
     >
       <main>console screen beneath the surface</main>
       {props?.withSeat ? <ChatSurfacePanelSeat /> : null}
@@ -1862,6 +1874,593 @@ it("IT-CONSOLE-POPOVER-057 [R7]: a mid-open navigation to a non-investigation sc
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(document.querySelector('textarea[aria-label="Type your message"]')).toBeNull();
   } finally {
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});
+
+// #389 strand 3 (CodeRabbit PR#376 r4987842526, receipted to #389): an
+// explicit "Open panel →" selection must NOT survive a LATER workspace open
+// for the same route — the open is the operator's latest intent for that
+// route. When the newer session resolves the same rrId, the NEWEST session
+// presents (by-rrId newest-match), never the stale explicit selection.
+// AU-2/AU-3: the panel presents the conversation the operator actually
+// started last — attribution of the presented audit trail stays honest.
+it("IT-CONSOLE-POPOVER-058 [AU-2/AU-3]: a later workspace open supersedes the route's earlier explicit Open panel selection", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-shared" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  // A: opened at the route, then resolves the shared rrId (presents at seat).
+  await openSession("older session");
+  const older = sessionIdOf(0);
+  act(() => bump(older, { rrId: "rr-shared" }));
+  // The operator pops A out and explicitly re-attaches it via "Open panel →"
+  // (the round-11 selection — cell 056's behavior).
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId={null} presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  act(() => probeRef.api!.popOut(older));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  // CodeRabbit #391 (Minor, deterministic clock): the selection stamp and
+  // the newer open's entry stamp could land in the same millisecond, and
+  // the tie-keeps-selection rule would then present `older` — a flaky
+  // failure of the cell's final assertion. Pin the selection's stamp to a
+  // fixed EARLY instant so the later open's entry is STRICTLY newer.
+  const selectionClock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 60_000);
+  act(() => probeRef.api!.openPanel(older));
+  selectionClock.mockRestore();
+  rerender(
+    <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-shared" presenter={presenter}>
+      <main>console screen beneath the surface</main>
+      <ChatSurfacePanelSeat />
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(older));
+  // The operator now opens a NEW session for the same case at the same
+  // workspace (the later intent). When B resolves the SAME rrId, the newest
+  // session must present — not A's stale explicit selection.
+  await openSession("newer session");
+  const newer = sessionIdOf(1);
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  act(() => bump(newer, { rrId: "rr-shared" }));
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(newer));
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).not.toBe(older);
+});
+
+// #389 strand 3: the supersede guard — an "Open panel →" selection stamped
+// AFTER a workspace open's ENTRY (the operator clicked it while the open was
+// still uncommitted) is the operator's LATEST intent and SURVIVES the open's
+// late commit (strictly-older clearing only; a same-millisecond tie keeps
+// the selection). AU-2/AU-3: the presented conversation follows the
+// operator's latest action, never derivation latency.
+it("IT-CONSOLE-POPOVER-059 [AU-2/AU-3]: an Open panel selection stamped after an open's entry survives that open's commit", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-guard" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  try {
+    await openSession("older session");
+    const older = sessionIdOf(0);
+    act(() => bump(older, { rrId: "rr-guard" }));
+    // Start a workspace open for the same route; its derivation is HELD, so
+    // the record is uncommitted (entry timestamp T1 < the openPanel click).
+    openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+    // CodeRabbit PR#396 (inline): retain the open's promise so the release
+    // leg can AWAIT the released open completing (inside act) before
+    // asserting — never assert while its key derivation is still pending.
+    const heldOpenPromise = probeRef.api!.openSession("Investigate case rr-guard");
+    await act(async () => { await Promise.resolve(); });
+    // While the open is held: leave the route, pop the older session out,
+    // and click "Open panel →" for it (stamp T2 > T1), then return.
+    rerender(
+      <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId={null} presenter={presenter}>
+        <main>console screen beneath the surface</main>
+        <Probe />
+      </InvestigationChatHostProvider>,
+    );
+    act(() => probeRef.api!.popOut(older));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    act(() => probeRef.api!.openPanel(older));
+    rerender(
+      <InvestigationChatHostProvider scope={SCOPE} mountedRouteSessionId="rr-guard" presenter={presenter}>
+        <main>console screen beneath the surface</main>
+        <ChatSurfacePanelSeat />
+        <Probe />
+      </InvestigationChatHostProvider>,
+    );
+    // Release the held open: its committed-open attach must NOT clear the
+    // NEWER explicit selection (the #394 §8 routeSelection gate — an older
+    // record losing the supersede attaches nothing). The losing open's own
+    // pane is a provably-empty duplicate: it SELF-CLOSES (the #394 §8
+    // amendment-3 loser path — honest dedup instead of a rule-10-stranded
+    // invisible session), so exactly the selected session remains and the
+    // EXPLICIT selection presents — the operator's latest intent.
+    await act(async () => {
+      openGate.release!();
+      await heldOpenPromise;
+    });
+    expect(probeRef.api?.sessions.length).toBe(1);
+    expect(probeRef.api?.sessions[0].paneId).toBe(older);
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(older));
+  } finally {
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// #389 strand 1: the pending workspace-open intent's provider-side
+// consumption (plan §3.3 DROP/DEFER/HOLD/PROCEED). Control objectives:
+// AC-12 (auto-open only on an available, authorized session), AU-2/AU-3
+// (the opened conversation follows the operator's navigation).
+// ---------------------------------------------------------------------------
+
+it("IT-CONSOLE-POPOVER-060 [AC-12/AU-2/AU-3]: an armed intent at its own route opens exactly one session at the panel seat", async () => {
+  const consumed: number[] = [];
+  const { rerender } = renderHost({
+    withSeat: true,
+    mountedRouteSessionId: "rr-intent",
+    pendingWorkspaceOpen: { rrId: "rr-intent", token: 1, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  });
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  // The opened session attaches at the seat (the committed-open machinery).
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(0)));
+  expect(consumed).toEqual([1]);
+  // Exactly one open — the consumption ran once.
+  expect(probeRef.api?.sessions.length).toBe(1);
+  rerender(hostTree({ withSeat: true, mountedRouteSessionId: "rr-intent" }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+});
+
+it("IT-CONSOLE-POPOVER-061 [AC-12]: an armed intent DROPS when a session already owns the case — never a double-open", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-owned" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  // An existing session for this case: opened at the route, then resolved.
+  await openSession("Investigate case rr-owned");
+  const existing = sessionIdOf(0);
+  act(() => bump(existing, { rrId: "rr-owned" }));
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(existing));
+  // A later armed intent for the SAME case must DROP — the existing session
+  // presents at the seat, never a double-open.
+  const consumed: number[] = [];
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-owned",
+    pendingWorkspaceOpen: { rrId: "rr-owned", token: 2, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  }));
+  await waitFor(() => expect(consumed).toEqual([2]));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(existing);
+});
+
+it("IT-CONSOLE-POPOVER-062 [AC-12]: an armed intent DROPS when the route carries a LIVE unresolved attach", async () => {
+  const consumed: number[] = [];
+  const consume = (token: number) => { consumed.push(token); };
+  const intent = (token: number) => ({ rrId: "rr-attach", token, status: "armed" as const, armedAt: Date.now(), ownerScope: SCOPE });
+  const { rerender } = renderHost({
+    withSeat: true,
+    mountedRouteSessionId: "rr-attach",
+    pendingWorkspaceOpen: intent(3),
+    onConsumeWorkspaceOpen: consume,
+  });
+  // The first intent PROCEEDS — one session, attaching at the seat, still
+  // rrId-unresolved (nothing has reported a handle rrId).
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  const attached = sessionIdOf(0);
+  expect(consumed).toEqual([3]);
+  // A second armed intent against the now-attached route must DROP — the
+  // existing session presents at the seat, never a double-open.
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-attach",
+    pendingWorkspaceOpen: intent(4),
+    onConsumeWorkspaceOpen: consume,
+  }));
+  await waitFor(() => expect(consumed).toEqual([3, 4]));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(attached);
+});
+
+it("IT-CONSOLE-POPOVER-063 [AC-12]: an armed intent DEFERS on an unresolved session elsewhere, then PROCEEDS at the patience bound", async () => {
+  // Phase 1: a case-less session opened route-less claims the window — its
+  // handle stays rrId-unresolved forever (the case-less Q&A shape).
+  const { rerender } = renderHost({ mountedRouteSessionId: null });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("just asking a question");
+  const unresolved = sessionIdOf(0);
+  expect(fakeState.handles[unresolved]?.rrId ?? undefined).toBeUndefined();
+  // Phase 2: arm an intent for another case whose route now mounts. The
+  // unresolved handle forces DEFER; armedAt far in the past makes the
+  // one-shot patience timer fire ~immediately → PROCEED opens at the seat.
+  const consumed: number[] = [];
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-other",
+    pendingWorkspaceOpen: { rrId: "rr-other", token: 6, status: "armed", armedAt: Date.now() - 60_000, ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  }));
+  await waitFor(() => expect(consumed).toEqual([6]));
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(1));
+});
+
+it("IT-CONSOLE-POPOVER-064 [AC-12]: an armed intent whose route is NOT mounted HOLDS — nothing opens until arrival", async () => {
+  const consumed: number[] = [];
+  renderHost({
+    mountedRouteSessionId: null,
+    pendingWorkspaceOpen: { rrId: "rr-held", token: 7, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(consumed).toEqual([]);
+  expect(probeRef.api?.sessions.length).toBe(0);
+});
+
+it("IT-CONSOLE-POPOVER-066 [AC-12]: a DEFERRED intent whose unresolved session closes mid-defer re-evaluates the table — never silently consumed", async () => {
+  // Phase 1: a case-less session opened route-less (unresolved, unattached).
+  const { rerender } = renderHost({ mountedRouteSessionId: null });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  await openSession("just asking a question");
+  const unresolved = sessionIdOf(0);
+  // Phase 2: arm an intent at another case's route — DEFER (unresolved
+  // handle exists; armedAt NOW so the 15s patience has NOT elapsed).
+  const consumed: number[] = [];
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-middefer",
+    pendingWorkspaceOpen: { rrId: "rr-middefer", token: 9, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  // Still deferred: nothing consumed, nothing opened.
+  expect(consumed).toEqual([]);
+  expect(probeRef.api?.sessions.length).toBe(1);
+  // Phase 3: the unresolved session CLOSES mid-defer — the unresolved-set
+  // dep flips, the table re-evaluates, and with no DROP condition and no
+  // unresolved handle left, PROCEED opens exactly one session at the seat.
+  act(() => probeRef.api!.closeSession(unresolved));
+  await waitFor(() => expect(consumed).toEqual([9]));
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(0));
+});
+
+it("IT-CONSOLE-POPOVER-065 [AU-2/AU-3]: StrictMode double-invocation opens exactly once (the token ref-claim)", async () => {
+  const consumed: number[] = [];
+  render(
+    <React.StrictMode>
+      <InvestigationChatHostProvider
+        scope={SCOPE}
+        mountedRouteSessionId="rr-strict"
+        presenter={presenter}
+        pendingWorkspaceOpen={{ rrId: "rr-strict", token: 8, status: "armed", armedAt: Date.now(), ownerScope: SCOPE }}
+        onConsumeWorkspaceOpen={(token) => { consumed.push(token); }}
+      >
+        <main>console screen beneath the surface</main>
+        <ChatSurfacePanelSeat />
+        <Probe />
+      </InvestigationChatHostProvider>
+    </React.StrictMode>,
+  );
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+  expect(consumed).toEqual([8]);
+});
+
+// #394 latent-Minor fix (architecture review): a slow key derivation must
+// not lose the committed-open handoff. The open's prune window starts at
+// ENQUEUE (post-derivation), not at open ENTRY — an ADMITTED session whose
+// derivation consumed more than the 2s descriptor-visibility window still
+// attaches at the seat. Pre-fix, the entry-stamped record was dead on
+// arrival whenever an unrelated descriptor commit ran the effect in the
+// pre-commit window (a production-only interleaving — React batching
+// closes it under this harness, so this cell is a regression PIN of the
+// attach contract, not a RED-discriminating cell; the fix removes the race
+// by construction). AU-2/AU-3: the panel presents the conversation the
+// operator opened.
+it("IT-CONSOLE-POPOVER-067 [AU-2/AU-3]: an open whose derivation exceeds the 2s window still attaches at the seat", async () => {
+  const { rerender } = renderHost({ withSeat: true, mountedRouteSessionId: "rr-slow" });
+  await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+  try {
+    // Hold the open's key derivation; start the open (uncommitted).
+    openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+    await act(async () => {
+      void probeRef.api!.openSession("Investigate case rr-slow");
+    });
+    // Derivation outlasts the window: advance the clock past 2s from ENTRY.
+    const entryClock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_000);
+    act(() => openGate.release!());
+    // The descriptor admits; the committed-open effect must STILL attach the
+    // record (window measured from enqueue — now ≈ entry+3000) and present
+    // the new session at the seat, never drop the handoff.
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(0)));
+    entryClock.mockRestore();
+    // The route's attach entry stands (rule 3 recovery shape): a rerender at
+    // the route keeps presenting the attached session.
+    rerender(hostTree({ withSeat: true, mountedRouteSessionId: "rr-slow" }));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(sessionIdOf(0)));
+  } finally {
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});
+
+// #392 CodeRabbit arch finding (r4993674295 companion): consumption binds to
+// the authenticated lifecycle that REQUESTED the intent. The bridge slot
+// survives a keyed provider replacement (principal/session/source swap
+// without a sign-out event) — a successor owner must never consume a
+// predecessor's armed intent. AC-12.
+it("IT-CONSOLE-POPOVER-068 [AC-12]: an intent stamped with a DIFFERENT owner scope is consumed-and-dropped — never opened by a successor owner", async () => {
+  const consumed: number[] = [];
+  renderHost({
+    withSeat: true,
+    mountedRouteSessionId: "rr-foreign",
+    pendingWorkspaceOpen: {
+      rrId: "rr-foreign", token: 11, status: "armed", armedAt: Date.now(),
+      // Stamped by a DIFFERENT owner (the predecessor's scope).
+      ownerScope: { source: "https://af-surface.example", principal: "issuer\u0000jane", session: "sess-surface-b" },
+    },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  });
+  // Dropped at consumption (token claimed, intent cleared) — never opened.
+  await waitFor(() => expect(consumed).toEqual([11]));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(probeRef.api?.sessions.length).toBe(0);
+});
+
+// #392 CodeRabbit round-2 (r4994031540): consumption waits for INITIAL
+// RESTORATION. An intent armed while scope-key derivation is in flight must
+// not open a fresh session before the restored same-case descriptor is
+// admitted — the DROP branch then reuses the restored session (its rrId
+// reports through the DEFER window). Pre-fix: two sessions for one case.
+// AC-12/AU-2/AU-3.
+it("IT-CONSOLE-POPOVER-069 [AC-12/AU-2/AU-3]: an intent armed during restoration waits, then reuses the restored session — exactly one session", async () => {
+  const consumed: number[] = [];
+  // A SAVED drawer for this case exists: restoration will admit a same-case
+  // session once derivation resolves (the duplicate scenario's premise).
+  await seedDrawer(SCOPE, "rr-restore");
+  // Hold the INITIAL RESTORATION's scope-key derivation (restoreGate gates
+  // deriveChatHistoryScopeKeys — the restore path; openSession's own key
+  // derivation stays fast so a wrong early PROCEED admits immediately).
+  restoreGate.hold = new Promise<void>((resolve) => { restoreGate.release = resolve; });
+  const { rerender } = renderHost({
+    withSeat: true,
+    mountedRouteSessionId: "rr-restore",
+    pendingWorkspaceOpen: { rrId: "rr-restore", token: 21, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+  });
+  try {
+    // While derivation is held, the intent must NOT open anything.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    expect(probeRef.api?.sessions.length).toBe(0);
+    // Derivation resolves: restoration commits, then consumption runs and
+    // DEFERs on the restored-but-unreported session (never a second open).
+    act(() => restoreGate.release!());
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    // The restored session's rrId reports: the intent DROPs (the existing
+    // session owns the case) — consumed, and still exactly one session.
+    act(() => bump(sessionIdOf(0), { rrId: "rr-restore" }));
+    await waitFor(() => expect(consumed).toEqual([21]));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    expect(probeRef.api?.sessions.length).toBe(1);
+    rerender(hostTree({ withSeat: true, mountedRouteSessionId: "rr-restore" }));
+    expect(probeRef.api?.sessions.length).toBe(1);
+  } finally {
+    restoreGate.hold = undefined;
+    restoreGate.release = undefined;
+  }
+});
+
+// #392 CodeRabbit round-2 (r4994031548 + arch stale-approval): route
+// departure DEMOTES an armed intent. A dedicated route-keyed effect calls
+// onResetWorkspaceOpen for any armed intent whose rrId is not the mounted
+// route — an armed verdict never survives a departure to fire on return
+// before the fresh workspace read re-authorizes it. AC-12.
+it("IT-CONSOLE-POPOVER-070 [AC-12]: route departure demotes the armed intent to requested — it never re-fires on arrival without re-authorization", async () => {
+  const consumed: number[] = [];
+  const resets: string[] = [];
+  const { rerender } = renderHost({
+    withSeat: true,
+    mountedRouteSessionId: "rr-depart",
+    pendingWorkspaceOpen: { rrId: "rr-depart", token: 22, status: "armed", armedAt: Date.now() - 60_000, ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+    onResetWorkspaceOpen: (rrId) => { resets.push(rrId); },
+  });
+  // At its own route it opens (expired patience ⇒ PROCEED) — no reset.
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+  expect(resets).toEqual([]);
+  // A NEW intent armed at another case, then the route departs: the
+  // dedicated effect demotes it the moment the route flips.
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-elsewhere",
+    pendingWorkspaceOpen: { rrId: "rr-depart2", token: 23, status: "armed", armedAt: Date.now() - 60_000, ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+    onResetWorkspaceOpen: (rrId) => { resets.push(rrId); },
+  }));
+  await waitFor(() => expect(resets).toEqual(["rr-depart2"]));
+  // Demoted (requested) intents never open — even well past the old bound.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+  expect(probeRef.api?.sessions.length).toBe(1);
+  expect(consumed).toEqual([22]);
+  // Resolve the first session's rrId so it no longer blocks the return leg
+  // through the DEFER branch (the unresolved-descriptor deferral).
+  act(() => bump(sessionIdOf(0), { rrId: "rr-depart" }));
+  // The RETURN leg (#392 round-2 synthesis row 6): the settle re-arms the
+  // SAME token (fresh armedAt) once the returning operator's workspace read
+  // re-authorizes it — and only then does it open: exactly one more session,
+  // consumed exactly once.
+  rerender(hostTree({
+    withSeat: true,
+    mountedRouteSessionId: "rr-depart2",
+    pendingWorkspaceOpen: { rrId: "rr-depart2", token: 23, status: "armed", armedAt: Date.now(), ownerScope: SCOPE },
+    onConsumeWorkspaceOpen: (token) => { consumed.push(token); },
+    onResetWorkspaceOpen: (rrId) => { resets.push(rrId); },
+  }));
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  await waitFor(() => expect(consumed).toEqual([22, 23]));
+  expect(resets).toEqual(["rr-depart2"]);
+});
+
+// ---------------------------------------------------------------------------
+// #394 §8 (Minor · reliability): reverse-order attach discards a newer pane's
+// unsent draft. After the host claims a list intent, the workspace's explicit
+// Open-in-panel action can attach FIRST; when the older automatic open's
+// commit lands afterward, the D4b supersede loop closed the NEWER unresolved
+// pane and replaced its attachment — the emptiness check protects
+// sent/restored content but not a typed draft. The fix: newest-initiating-
+// action-wins — the supersede closes/replaces only when the committing
+// record is STRICTLY newer than the incumbent attach (recordedAt, tiebroken
+// by the open's entrySeq); an OLDER record's commit attaches nothing,
+// self-closes its own provably-empty pane, and leaves the newer pane's
+// draft intact. (Cell ID note: the plan of record names this cell
+// POPOVER-068/069; those IDs were already taken on main, so this slice uses
+// the next free IDs, 071/072.)
+// ---------------------------------------------------------------------------
+
+// RED cell (plan amendment 8, entry-order shape): open A's key derivation is
+// HELD at the module openGate (A consumes the held promise); open B flows
+// normally (B commits, attaches at the seat); the operator types an unsent
+// draft into B's composer; releasing A's held promise makes A's record
+// commit LAST with the OLDER entry stamp. Pre-fix: A's commit closed B
+// (empty by the guard — a typed draft is not protected) and stole the
+// attach. Post-fix: B survives and presents at the seat with its draft
+// intact; A self-closes as the empty duplicate. Control objectives:
+// AU-2/AU-3 (the presented conversation follows the operator's latest
+// action), CC6.1 (fail-closed honesty of the dedup).
+it("IT-CONSOLE-POPOVER-071 [AU-2/AU-3/CC6.1]: an OLDER open committing after a newer attach loses — the newer pane keeps its unsent draft; the older empty pane self-closes", async () => {
+  // Deterministic entry stamps (the 059 cell's clock pattern): A's entry
+  // stamp precedes B's even on a fast machine; a same-millisecond tie falls
+  // to the entrySeq tiebreak, which also orders A older.
+  let clock = 1_700_000_000_000;
+  const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => (clock += 1));
+  try {
+    renderHost({ withSeat: true, mountedRouteSessionId: "rr-attach" });
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+    // Open A (the older automatic open): its derivation is HELD, so its
+    // record stays uncommitted (entry stamp T_A, captured at entry).
+    openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+    const aOpenPromise = probeRef.api!.openSession("Investigate case rr-attach");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    // Ungate so open B flows normally (each openSession reads openGate.hold
+    // at derive time — A keeps waiting on the promise it already consumed).
+    // B commits FIRST and attaches at the seat: the operator's latest action
+    // at this route.
+    openGate.hold = undefined;
+    await act(async () => {
+      void probeRef.api!.openSession("Investigate case rr-attach");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    const b = sessionIdOf(0);
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(b));
+    // The operator types an UNSENT draft into B's composer — invisible to
+    // the host's emptiness proof, exactly the content the finding says an
+    // older action's late commit must not discard.
+    fireEvent.change(screen.getByLabelText("Type your message"), { target: { value: "unsent draft in the newer pane" } });
+    // Release A's held derivation: A's record commits LAST with the OLDER
+    // stamp. Pre-fix: B closed, attach stolen. Post-fix: A loses the
+    // supersede, self-closes as the empty duplicate, B keeps the seat.
+    // (Clock-spy note: the mocked clock advances 1ms per Date.now() call,
+    // so the 2s record-prune window measures call count here — currently
+    // bounded; no polling loops call Date.now in these paths.)
+    act(() => openGate.release!());
+    await act(async () => { await aOpenPromise; });
+    await waitFor(() => expect(probeRef.api!.sessions.map((s) => s.paneId)).toEqual([b]));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(b));
+    // Single-composer dependency: the window is closed in this scenario, so
+    // the seat's composer is the only mounted one — getByLabelText throws
+    // loudly if that ever changes (a test invariant, not a product guarantee).
+    expect(screen.getByLabelText("Type your message")).toHaveValue("unsent draft in the newer pane");
+  } finally {
+    clockSpy.mockRestore();
+    openGate.hold = undefined;
+    openGate.release = undefined;
+  }
+});
+
+// Pinning cell (plan amendment 8): two UNGATED opens at the same route, B
+// entered after A — B (the newer initiating action) closes A (older,
+// provably empty) and takes the seat. Pins the owner-ratified D4b
+// explicit-vs-explicit commit-order supersede under the new strictly-newer
+// comparison — insurance against regressing it (the typed-draft residual
+// for overlapping explicit opens stands, owner-ratified). Control
+// objectives: AU-2/AU-3, CC6.1.
+it("IT-CONSOLE-POPOVER-072 [AU-2/AU-3/CC6.1]: a NEWER open still supersedes an older empty attach — newest-initiating-action-wins keeps the ratified D4b shape", async () => {
+  let clock = 1_700_000_100_000;
+  const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => (clock += 1));
+  try {
+    renderHost({ withSeat: true, mountedRouteSessionId: "rr-pin" });
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+    await openSession("first open");
+    const a = sessionIdOf(0);
+    await openSession("second open");
+    // B (newer) supersedes A (older, provably empty): A closes, B takes the
+    // seat — so exactly one session remains and it is NOT the first one.
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    const b = probeRef.api!.sessions[0].paneId;
+    expect(b).not.toBe(a);
+    await waitFor(() => expect(probeRef.api?.sessions.map((s) => s.paneId)).toEqual([b]));
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(b));
+  } finally {
+    clockSpy.mockRestore();
+  }
+});
+
+// CodeRabbit PR#396 (architecture, trivial — verified): a RETIRED attach
+// entry must not veto an admitted older open. If the incumbent pane's
+// removal and the older record's descriptor admission land in ONE commit,
+// the cleanup effect only QUEUES deletion of the incumbent's stamp while
+// the committed-open loop still reads it through the ref mirror — the
+// retired stamp makes the older record a "loser", it self-closes as an
+// empty duplicate, and the handoff is lost (no retry; the seat empties).
+// The fix: an incumbent or selection only vetoes while its pane is LIVE
+// (and, for selections, its rrId still matches the route) — a dead
+// incumbent is no incumbent. Control objectives: CC6.1 (fail-closed
+// honesty — the dedup never discards an admitted pane on a retired
+// stamp), AU-2/AU-3 (the handoff follows the operator's actions).
+it("IT-CONSOLE-POPOVER-073 [CC6.1/AU-2/AU-3]: a retired attach entry cannot veto an admitted older open — the close-and-release handoff survives", async () => {
+  let clock = 1_700_000_200_000;
+  const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => (clock += 1));
+  try {
+    renderHost({ withSeat: true, mountedRouteSessionId: "rr-retired" });
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-prepared")).toBe("true"));
+    // Open A (the OLDER entry stamp): its derivation is HELD.
+    openGate.hold = new Promise<void>((resolve) => { openGate.release = resolve; });
+    const aOpenPromise = probeRef.api!.openSession("Investigate case rr-retired");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    // Open B (NEWER): commits and attaches at the seat.
+    openGate.hold = undefined;
+    await act(async () => {
+      void probeRef.api!.openSession("Investigate case rr-retired");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const b = sessionIdOf(0);
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(b));
+    // Close B and release A together: when both updates batch into ONE
+    // commit, the committed-open loop reads B's RETIRED stamp (the cleanup
+    // only queued its deletion). Pre-fix the stamp vetoes A, A self-closes,
+    // and the handoff is lost (zero sessions, empty seat).
+    await act(async () => {
+      probeRef.api!.closeSession(b);
+      openGate.release!();
+      await aOpenPromise;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    // Post-fix: A's admission survives the retired entry; A attaches at
+    // the seat (a live successor, not a discarded duplicate).
+    await waitFor(() => expect(probeRef.api?.sessions.length).toBe(1));
+    const a = probeRef.api!.sessions[0].paneId;
+    await waitFor(() => expect(document.querySelector(".kn-surface-owners")?.getAttribute("data-presented")).toBe(a));
+  } finally {
+    clockSpy.mockRestore();
     openGate.hold = undefined;
     openGate.release = undefined;
   }
