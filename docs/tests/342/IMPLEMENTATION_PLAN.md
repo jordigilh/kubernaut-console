@@ -51,7 +51,7 @@ excludes tests and already uses a newer lib), which is what the issue reports.
 |---|---|---|
 | D1 | Fix at source; no suppression baseline | Gate-with-baseline (option B) keeps the debt; owner chose A+. All fixes are behavior-neutral type-level corrections. |
 | D2 | findLast family (26 errors, 3 files) fixed by bumping ui-core `tsconfig.json` `target` to `"ES2023"` | **Spiked**: 244 → 218 errors, zero new. The runtime already requires `findLast`/`findLastIndex` unconditionally; ES2023 is a browser-baseline claim the shipped code already makes. No code churn at 13 call sites. |
-| D3 | fixture-scope: introduce a `FixtureViewProps` type with `scope: string; topology: Topology; initialScreen: FixtureScopeScreen; status: ReadStatus; access: readonly NavigationId[]` required; the remaining optional props (`embedded?`, `onNavigate?`, `data?`, `variant?`, `message?`, `onRetry?`) carry over as in the current signature | One root cause collapses all 35. `FixtureView` is module-internal with exactly one caller; the exported `FixtureScope` keeps the public optional-props API and applies the defaults, so no caller changes. |
+| D3 | fixture-scope: tighten `FixtureView`'s prop type (required `scope: string; topology: Topology; initialScreen: FixtureScopeScreen; status: ReadStatus; access: readonly NavigationId[]`); the remaining optional props (`embedded?`, `onNavigate?`, `data?`, `variant?`, `message?`, `onRetry?`) carry over as in the current signature | One root cause collapses all 35. Implemented as an inlined `Omit<…> & {…}` intersection in the signature (no named alias). `FixtureView` is module-internal with exactly one caller; the exported `FixtureScope` keeps the public optional-props API and applies the defaults, so no caller changes. |
 | D4 | useChat: `history?.onPeerKept?.()` (useChat.ts:1435), `history?.onDegraded?.()` (:1437), `history?.onPeerKeptReset?.()` (:1439) | `discard` can only equal `"skipped-peer"`/`"skipped-unreadable"`/`"removed"` when `history` is defined (it comes from `history?.store…`), so the optional chains are behavior-identical. The sites at :464/:484 live in `rekeyStoreAfterRotation` where `history` is a required parameter — not touched. |
 | D5 | approvals-session/scoped-mcp-client: narrow `ScopedMcpClientOptions.onServerDispatchError` param to `Exclude<McpResult["error"], undefined>` | The only invocation (`scoped-mcp-client.ts:272-273`) is guarded by `dispatchOutcome.genuine &&` — never undefined. Narrowing makes the declared type truthful; `ApprovalsSessionOptions`'s callback (approvals-session.ts:110, one param, no `info`) is then assignable, clearing the TS2322. Verify no other implementor breaks (producers of callbacks with wider params remain assignable — contravariance-safe). |
 | D6 | clusters-read: extract `isConsoleWireState(value: string): value is ConsoleWireState` type predicate; keep the same WIRE_STATES rejection set | Behavior-identical narrowing; the guard becomes a predicate TS can use. |
@@ -101,7 +101,9 @@ gate holds by construction, verified by probe P3.
 
 ## 6. Control-objective note
 
-No new runtime cells land, so no new control-objective pins (FedRAMP AU-2/AU-3,
+No new runtime cells land as part of the debt fix itself (superseded in §9 by
+the owner-directed coverage decision, which added the two tri-state cells),
+so no new control-objective pins (FedRAMP AU-2/AU-3,
 AC-12, SOC2 CC6.1, ASVS V4/V5.1, WCAG) are introduced by this PR. The guard
 itself is tooling (CI integrity), aligned with the SA-11-style build gates
 already in ci.yml. Changed source lines sit in files covered by existing
@@ -156,9 +158,21 @@ suites; coverage ≥90/90 verified on the changed files by probe P3.
 
 - **Implementation receipts (2026-12-20):**
   - All 9 files + tsconfig + gate implemented on `fix/342-dts-strict-debt`.
-  - P3: `tsc -b` (ui-core) = **173 errors / 15 files, all `*.test.*`** — exactly
-    the §4 arithmetic; the 9 touched files drop to zero; no file gains errors.
-  - P3: ui-core vitest full run **2883 passed / 2 skipped**; overall coverage
+  - Post-implementation adversarial review, round 1 (fresh-context subagent,
+  2026-12-20): verdict sound, zero Major findings; all hunks line-traced
+  type-only, cells verified discriminating (misrouting fails them), gate
+  mechanics confirmed. Minors applied to this plan: §9 P3 receipt corrected to
+  175/15 (the two new cells' partial store mocks add 2 TS2345s to an
+  already-baseline-error file — zero new-error FILE gate holds), D3 wording
+  aligned with the inlined intersection, §6 no-new-cells claim annotated as
+  superseded by the §9 owner decision.
+  - P3: `tsc -b` (ui-core) = **175 errors / 15 files, all `*.test.*`** (173
+    baseline test-file debt + 2 from the new cells' partial store mocks,
+    pattern-identical to cell -021's pre-existing TS2345) — the 9 touched
+    source files drop to zero; no file gains errors, so the zero-new-error-FILE
+    gate holds; the §4 arithmetic applies to the pre-cells tree.
+  - P3: ui-core vitest full run **2885 passed / 2 skipped** (2883 pre-cells + the
+    two owner-directed cells); overall coverage
     93.42% statements / 90.46% branches. eslint 0 errors (5 pre-existing
     warnings on untouched effect lines, pattern-consistent with the host).
     `verify:declarations` green; `verify:oas` green (declarations reproduce
