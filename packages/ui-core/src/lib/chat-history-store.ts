@@ -283,6 +283,12 @@ export interface RestoredChatHistory {
   /** rrIds present only in restored (not live-observed) content — D10. */
   restoredRrIds: Set<string>;
   /**
+   * #402 (D5): "bridge" when the save carried ≥1 serverMessageId (exact-key
+   * stitching mode with a serverTime floor); undefined on pre-#402 snapshots
+   * (pre-change rr_id+phase mode).
+   */
+  stitchingProvenance?: "bridge";
+  /**
    * #340 M-6: rr_ids whose investigation had a cancellation REQUESTED on
    * page abandonment (kubernaut#2370 contract; best-effort delivery, server
    * is the source of truth). Presentation honesty only — a restored
@@ -1457,6 +1463,10 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     interruptedAtSave: snapshot.interruptedAtSave,
     restoredRrIds,
     abandonmentCancelledRrIds,
+    // #402 (D5): the stitching-mode provenance — "bridge" only when the save
+    // carried >=1 bridge id (the stamping invariant). Absent on every
+    // pre-#402 snapshot: pre-change mode.
+    stitchingProvenance: snapshot.stitchingProvenance,
   };
 }
 

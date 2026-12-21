@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
+import { createSessionTranscriptAdapter, type SessionTranscriptEvent } from "../console/session-transcript-read";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import {
@@ -548,10 +549,40 @@ function rekeyStoreAfterRotation(
   });
 }
 
+/**
+ * #402 (D7): the resync outcome — drives the honest notes rendered beside
+ * the restored conversation. `recorded` is the pre-change labeled append
+ * (overlap possible); `truncated` is the incomplete-history note.
+ */
+export type ResyncOutcome =
+  | { kind: "none" }
+  | { kind: "applied" }
+  | { kind: "recorded" }
+  | { kind: "truncated" }
+  | { kind: "unavailable"; message: string }
+  | { kind: "failed"; message: string };
+
+const RESYNC_TAIL_DEFAULT = 200;
+const RESYNC_TAIL_RETRY = 100;
+const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";
+const RESYNC_UNAVAILABLE_TEXT = "The recorded progress for this conversation could not be loaded.";
+const RESYNC_STAMPED_NO_FLOOR = "This conversation's saved history is marked for exact resync but carries no server timestamp — progress was not merged.";
+
+/** #402 (D4): project one validated transcript event onto a ChatMessage. */
+function projectTranscriptEvent(event: SessionTranscriptEvent, nextId: () => string): ChatMessage {
+  return {
+    id: nextId(),
+    role: event.author === "user" ? "user" : "agent",
+    text: event.text,
+    timestamp: Date.now(),
+    serverMessageId: event.messageId,
+    serverTime: event.time,
+  };
+}
+
 export function useChatWithSession(session: PageChatSession, history?: ChatHistoryIntegration) {
   const authCtx = useContext(AuthContext);
-  const configCtx = useContext(ConfigContext);
-  if (!session || !session.storage ||
+  const configCtx = useContext(ConfigContext);  if (!session || !session.storage ||
     typeof session.storage.getItem !== "function" || typeof session.storage.setItem !== "function" ||
     typeof session.storage.removeItem !== "function" || typeof session.rotateContext !== "function" ||
     typeof session.clearConversation !== "function") {
@@ -1127,7 +1158,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // time; it is the only `after` floor the resync may ever send (D3).
       if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.length > 0) {
         const stamp: Partial<ChatMessage> = { serverMessageId: event.metadata.message_id };
-        if (typeof event.timestamp === "string" && event.timestamp.length > 0) stamp.serverTime = event.timestamp;
+        if (typeof event.status?.timestamp === "string" && event.status.timestamp.length > 0) stamp.serverTime = event.status.timestamp;
         update(stamp);
       }
 
@@ -1673,6 +1704,116 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     return true;
   }, [session, history, storage]);
 
+  // #402 (D2): the catch-up resync — ONE bounded as-of read per owner mount,
+  // fired only when a validated snapshot was hydrated, between the
+  // conversation reseed and first user interaction. Never overlaps a stream
+  // (armed panes are live, not restored); the commit is a SINGLE atomic
+  // setMessages (D6) fenced through the existing lifecycle/conversation
+  // pipeline at commit time; a failed resync leaves the projection and the
+  // persisted snapshot byte-identical.
+  const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
+  const resyncSettledRef = useRef(false);
+  useEffect(() => {
+    if (!restored || !contextIdRef.current) return;
+    if (resyncSettledRef.current) return;
+    const controller = new AbortController();
+    let settled = false;
+    // Commit fences: the generation and lifecycle captured at fire time must
+    // still hold when the (possibly delayed) result commits — a sign-out or
+    // rotation mid-read fences the whole result away (the D8/D9 discipline).
+    const conversationGeneration = conversationGenerationRef.current;
+    const lifecycleCurrent = () => authCtx?.lifecycle?.isCurrent() ?? true;
+    (async () => {
+      // #402 (D5): mode by snapshot provenance — stamped ⇒ exact (a
+      // serverTime floor always exists by the stamping invariant; the
+      // defensive no-floor case fails visibly per the §4 N1 cell), unstamped
+      // ⇒ pre-change (labeled recorded append, no floor, no dedupe — the
+      // spec's SessionEvent carries no rr_id/phase to key a merge).
+      const exact = restored.stitchingProvenance === "bridge";
+      let after: string | undefined;
+      if (exact) {
+        let floor: string | undefined;
+        for (const m of restored.messages) {
+          if (m.serverTime && (floor === undefined || m.serverTime > floor)) floor = m.serverTime;
+        }
+        if (!floor) {
+          settled = true;
+          resyncSettledRef.current = true;
+          setResyncOutcome({ kind: "failed", message: RESYNC_STAMPED_NO_FLOOR });
+          return;
+        }
+        after = floor;
+      }
+      const baseUrl = configCtx?.backendUrl ?? "";
+      const transport = configCtx?.fetchFn;
+      // The generated client only issues string URLs (same-origin reverse
+      // proxy path); the host's narrow FetchFn delegates through the
+      // standard-fetch shape the adapter's options type expects.
+      const adapter = createSessionTranscriptAdapter({
+        baseUrl,
+        ...(transport ? { fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => transport(String(input), init) } : {}),
+      });
+      let result = await adapter.read(contextIdRef.current!, { after, tail: RESYNC_TAIL_DEFAULT, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      // AC-7: the ambiguous 503 degrades to exactly ONE bounded smaller-tail
+      // retry (heuristic), then to the honest note.
+      if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
+        result = await adapter.read(contextIdRef.current!, { after, tail: Math.max(RESYNC_TAIL_RETRY, 25), signal: controller.signal });
+        if (controller.signal.aborted) return;
+      }
+      settled = true;
+      resyncSettledRef.current = true;
+      if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration) return;
+      if (result.status === "forbidden" || result.status === "missing" || result.status === "unavailable") {
+        setResyncOutcome({ kind: "unavailable", message: result.message ?? RESYNC_UNAVAILABLE_TEXT });
+        return;
+      }
+      if (result.status === "partial" || result.status === "stale") {
+        setResyncOutcome({ kind: "truncated" });
+        return;
+      }
+      if (result.status === "empty") {
+        setResyncOutcome({ kind: "applied" });
+        return;
+      }
+      if (result.status !== "ready" || !result.events) {
+        setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
+        return;
+      }
+      // D5 ordering: parsed time ascending, messageId tie-break (the spec
+      // does not guarantee in-page ordering; the seam marker needs a
+      // well-defined boundary).
+      const ordered = [...result.events].sort(
+        (a, b) => a.timeMs - b.timeMs || (a.messageId < b.messageId ? -1 : a.messageId > b.messageId ? 1 : 0),
+      );
+      setMessages((prev) => {
+        // Precedence stream > snapshot > tail: events whose key the snapshot
+        // already holds were stream-received — the snapshot copy stays, only
+        // unknown keys append. Pre-change snapshots hold no keys, so the
+        // whole tail appends (labeled recorded append).
+        const seen = new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined));
+        const unknown = ordered.filter((ev) => !seen.has(ev.messageId));
+        if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
+        let out = prev;
+        for (const ev of unknown) out = mergeServerKeyedMessage(out, projectTranscriptEvent(ev, nextId));
+        // The seam marker labels the boundary (D7): recorded content, stored
+        // form — never a stream-parity claim.
+        const marker: ChatMessage = { id: nextId(), role: "agent", text: RESYNC_MARKER_TEXT, timestamp: Date.now(), resyncMarker: true };
+        const firstIdx = out.findIndex((m) => m.serverMessageId === unknown[0]!.messageId);
+        return firstIdx === -1 ? out : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
+      });
+      setResyncOutcome(exact
+        ? (result.completeness === "truncated" ? { kind: "truncated" } : { kind: "applied" })
+        : { kind: "recorded" });
+    })();
+    return () => {
+      if (!settled) controller.abort();
+    };
+    // Fires once per owner mount on the restored snapshot; the settled ref
+    // and the commit fences carry the currency discipline (D2/D6).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restored]);
+
   return {
     messages,
     setMessages,
@@ -1706,5 +1847,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     restoredInterrupted: restored?.interruptedAtSave ?? false,
     /** #167: true when a validated snapshot was hydrated for this owner. */
     restoredFromHistory: restored !== null,
+    /** #402 (D2/D5/D7): the resync outcome — drives the honest notes. */
+    resyncOutcome,
   };
 }

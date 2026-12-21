@@ -1,0 +1,197 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import React from "react";
+import * as Chat from "./ChatContainer";
+import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
+
+// IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
+// objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
+// defects: incremental partial persist (finding 4), the client-clock floor
+// (D3), the zero-ids duplication path (round-2 N1), and the ambiguous-503
+// dead end (finding 5).
+
+vi.mock("../lib/a2a-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/a2a-client")>(),
+  buildStreamRequest: vi.fn((text: string, contextId?: string) => ({
+    jsonrpc: "2.0" as const, id: "test", method: "message/stream", params: { message: { text, contextId } },
+  })),
+  streamA2A: vi.fn(),
+}));
+vi.mock("../lib/a2a-status-client", () => ({ subscribeRRStatus: vi.fn() }));
+vi.mock("../lib/mcp-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/mcp-client")>(),
+  callMcpTool: vi.fn(),
+}));
+
+const ScopedOwner = Chat.ScopedChatOwnerProvider;
+const CONVERSATION = "44444444-4444-4444-8444-444444444444";
+const SCOPE: ChatHistoryScope = { source: "https://af.example", principal: "issuer\u0000jane", session: "sess-a" };
+
+interface SeedInput {
+  messages?: unknown[];
+  stitchingProvenance?: "bridge";
+  draft?: string;
+}
+
+async function seedSnapshot(input: SeedInput = {}) {
+  const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!derived) throw new Error("key derivation unavailable in test environment");
+  const { snapshot } = derived;
+  localStorage.setItem(snapshot, JSON.stringify({
+    version: 1,
+    conversationId: CONVERSATION,
+    savedAt: Date.now(),
+    messages: input.messages ?? [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
+      { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: "fixture/rr-1", phase: "decision" },
+    ],
+    draft: input.draft ?? "",
+    phase: null,
+    interruptedAtSave: false,
+    ...(input.stitchingProvenance ? { stitchingProvenance: input.stitchingProvenance } : {}),
+  }));
+  return { snapshot };
+}
+
+const apiEvent = (overrides: Record<string, unknown> = {}) => ({
+  message_id: "mid-tail-1",
+  invocation_id: "inv-1",
+  author: "model",
+  time: "2026-12-21T10:00:00Z",
+  kind: "message",
+  text: "Recorded tail turn",
+  ...overrides,
+});
+
+const apiPage = (overrides: Record<string, unknown> = {}) => ({
+  state: "success",
+  session_id: CONVERSATION,
+  completeness: "complete",
+  events: [apiEvent()],
+  ...overrides,
+});
+
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+
+beforeEach(() => {
+  sessionStorage.clear();
+  localStorage.clear();
+  Element.prototype.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+  fetchMock = vi.fn(async () => jsonResponse(apiPage()));
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => { vi.unstubAllGlobals(); cleanup(); });
+
+it("IT-CONSOLE-402-011: a restored snapshot triggers exactly one resync read whose unknown events merge behind the seam marker (AC-1)", async () => {
+  await seedSnapshot();
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Recorded tail turn")).toBeInTheDocument());
+  expect(screen.getByText(/Recorded progress since this conversation was last viewed/i)).toBeInTheDocument();
+  // Exactly one bounded read — the snapshot content itself is untouched.
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Investigation summary")).toBeInTheDocument();
+  const url = fetchMock.mock.calls[0]![0];
+  expect(url).toContain(`/api/v1/console/sessions/${CONVERSATION}/events`);
+  expect(url).toContain("tail=200");
+  // Pre-change snapshot: no client-clock floor crosses the wire (D3).
+  expect(url).not.toContain("after=");
+});
+
+it("IT-CONSOLE-402-012: exact mode sends the stored server-time floor (never a client clock) and skips known keys", async () => {
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+      { id: "m2", role: "agent", text: "Live-received turn", timestamp: 2, serverMessageId: "mid-2", serverTime: "2026-12-21T09:45:00Z" },
+    ],
+  });
+  // The tail returns one KNOWN event (already stream-received — the snapshot
+  // copy must win) and one unknown event.
+  fetchMock.mockImplementation(async () => jsonResponse(apiPage({
+    events: [
+      apiEvent({ message_id: "mid-2", text: "tail copy must not win" }),
+      apiEvent({ message_id: "mid-3", time: "2026-12-21T10:05:00Z", text: "genuinely new turn" }),
+    ],
+  })));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("genuinely new turn")).toBeInTheDocument());
+  const url = fetchMock.mock.calls[0]![0];
+  // The floor is the LAST stored server time — an inclusive boundary.
+  expect(url).toContain("after=2026-12-21T09%3A45%3A00Z");
+  // Stream > snapshot > tail: the known key keeps its snapshot copy.
+  expect(screen.getByText("Live-received turn")).toBeInTheDocument();
+  expect(screen.queryByText("tail copy must not win")).not.toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idempotent, no marker (AC-1)", async () => {
+  await seedSnapshot();
+  fetchMock.mockImplementation(async () => jsonResponse(apiPage({ state: "empty", events: [], completeness: "complete" })));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  expect(screen.getByText("Investigation summary")).toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-014: unavailable/not_found/failed reads leave the transcript byte-identical — nothing appended, composer usable (AC-2, finding 4)", async () => {
+  await seedSnapshot();
+  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable" }, 503));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  await act(async () => { await Promise.resolve(); });
+  // The ambiguous 503 degraded to exactly ONE bounded smaller-tail retry.
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect((fetchMock.mock.calls[1]![0] as string)).toContain("tail=100");
+  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  expect(screen.getByText("Investigation summary")).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-015: a stamped snapshot without a usable floor fails visibly — no read, nothing merged (the round-2 N1 defensive cell)", async () => {
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [{ id: "m1", role: "user", text: "no server times here", timestamp: 1 }],
+  });
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("no server times here")).toBeInTheDocument());
+  await act(async () => { await Promise.resolve(); });
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — no commit (D6 async-lifecycle fence)", async () => {
+  await seedSnapshot();
+  let resolveRead: ((r: Response) => void) | undefined;
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+  // Sign out while the read is in flight (the identity-loss fence — D8/D9
+  // discipline: the tombstone sweep invalidates the lifecycle), wait for the
+  // sweep to land, then resolve the stale read.
+  fireEvent.click(screen.getByRole("link", { name: /sign out/i }));
+  await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
+  await act(async () => { resolveRead!(jsonResponse(apiPage())); await Promise.resolve(); });
+  expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-017: resynced content persists through the next snapshot save — the round-trip with the allowlist extension (D6)", async () => {
+  await seedSnapshot();
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Recorded tail turn")).toBeInTheDocument());
+  // The persist effect fires on the message change; the snapshot on disk now
+  // carries the merged content, the marker, and — because the resynced
+  // messages carry bridge ids — the provenance stamp (mode escalates).
+  await act(async () => { await Promise.resolve(); });
+  const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  const raw = localStorage.getItem(derived!.snapshot)!;
+  const persisted = JSON.parse(raw) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+  expect(persisted.stitchingProvenance).toBe("bridge");
+  expect(persisted.messages.some((m) => m.serverMessageId === "mid-tail-1")).toBe(true);
+  expect(persisted.messages.some((m) => m.resyncMarker === true)).toBe(true);
+});

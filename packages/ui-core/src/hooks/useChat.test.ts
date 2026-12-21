@@ -3185,8 +3185,7 @@ describe("useChat #402 keyed merge (D4)", () => {
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
-        status: { state: "working" },
-        timestamp: "2026-12-21T10:00:00Z",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
         metadata: { type: "status", message_id: "mid-live-1" },
       });
       options.onComplete();
@@ -3203,8 +3202,7 @@ describe("useChat #402 keyed merge (D4)", () => {
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
-        status: { state: "working" },
-        timestamp: "2026-12-21T10:01:00Z",
+        status: { state: "working", timestamp: "2026-12-21T10:01:00Z" },
         metadata: { type: "output", message_id: "mid-tail-1" },
       });
       options.onComplete();
