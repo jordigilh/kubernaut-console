@@ -43,6 +43,10 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
+  /* The form sits inside the tabpanel inside the read panel — NOT a direct
+   * grid child of the screen section, so the shell gap never reaches it.
+   * The bottom margin is load-bearing spacing against the table below. */
+  margin-bottom: 0.75rem;
 }
 
 .kn-workflows-page .kn-workflows-filters label {

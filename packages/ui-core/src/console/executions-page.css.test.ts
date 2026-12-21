@@ -33,6 +33,11 @@ describe("executions family paired-theme tokens (#354)", () => {
     expect(executionsRules).toMatch(
       /\.kn-exec-loaded-note,[^}]*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*border-left: 3px solid var\(--kn-primary, #087f8c\);/,
     );
+    // The notes keep a bottom margin: they sit in normal flow inside the
+    // dimension sections, where the shell's grid gap never reaches them.
+    expect(executionsRules).toMatch(
+      /\.kn-exec-loaded-note,[^}]*\{[^}]*margin: 0 0 0\.75rem;/,
+    );
   });
 
   it("keeps every painted property on the --kn-* tokens", () => {
@@ -46,9 +51,11 @@ describe("executions family paired-theme tokens (#354)", () => {
 });
 
 describe("executions family composition (#354 / #381)", () => {
-  it("lays the filter forms out as the mock's tool rows", () => {
+  it("lays the filter forms out as the mock's tool rows, with their own spacing", () => {
+    // Both forms are nested inside their dimension sections — the shell's
+    // grid gap never reaches them, so the bottom margin is load-bearing.
     expect(executionsRules).toMatch(
-      /\.kn-executions-filter\s*\{[^}]*display: flex;[^}]*gap: 0\.75rem;/,
+      /\.kn-executions-filter\s*\{[^}]*display: flex;[^}]*margin-bottom: 0\.75rem;/,
     );
     expect(executionsRules).toMatch(
       /\.kn-executions-filter label\s*\{[^}]*flex-direction: column;/,
@@ -69,9 +76,21 @@ describe("executions family composition (#354 / #381)", () => {
     // list/detail root, the verification view, the history detail — carries
     // rules in this sheet (the build tier proves the bundle side).
     expect(executionsRules).toMatch(
-      /\.kn-executions-live \.kn-executions-live-block > p\s*\{[^}]*color: var\(--kn-muted, #526575\);/,
+      /\.kn-executions-live \.kn-foundation-read p\[role="note"\],\s*\n\.kn-history-detail \.kn-foundation-read p\[role="note"\]\s*\{[^}]*color: var\(--kn-muted, #526575\);/,
     );
     expect(executionsRules).toMatch(/\.kn-history-detail(?=[{,:.\s>+~)#])/);
+  });
+
+  it("gives both dimensions' annotation lines one vocabulary", () => {
+    // The live block's and the history section's not-ready/scoped/window
+    // lines render with the same note treatment; the #381 amber warnings
+    // are explicitly excluded (they carry the stronger treatment).
+    expect(executionsRules).toMatch(
+      /\.kn-executions-live-block > p,\s*\n\.kn-history-section > p:not\(\.kn-history-warning\),/,
+    );
+    expect(executionsRules).toMatch(
+      /\.kn-exec-scope \.kn-exec-scope\s*\{[^}]*border: 0;[^}]*padding: 0;/,
+    );
   });
 
   it("keeps the hands off the #381 history markers owned by foundation.css", () => {

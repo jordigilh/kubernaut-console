@@ -200,8 +200,8 @@
  * background) scopes to thead th ONLY — tbody th cells are data-bearing
  * row identifiers (workflows/executions/investigations use
  * th[scope=row]), not header chips. Per-screen stylesheets may override
- * (workflows-page.css already ships its own cell rules and wins the
- * later cascade). */
+ * with their own cell rules (they tie on specificity and win the later
+ * cascade). */
 .kn-console-screen table { border-collapse: collapse; width: 100%; }
 .kn-console-screen th,
 .kn-console-screen td {

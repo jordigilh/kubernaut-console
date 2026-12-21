@@ -31,6 +31,11 @@ describe("workflows screens completion (#356)", () => {
     expect(workflowsRules).toMatch(
       /\.kn-workflows-page table\s*\{[^}]*min-width: 720px;/,
     );
+    // The filters form is nested inside the tabpanel (not a grid child), so
+    // its bottom margin is load-bearing spacing, not a shell-gap duplicate.
+    expect(workflowsRules).toMatch(
+      /\.kn-workflows-page \.kn-workflows-filters\s*\{[^}]*margin-bottom: 0\.75rem;/,
+    );
   });
 
   it("renders the detail definition sections as the mock's stacked cards", () => {
