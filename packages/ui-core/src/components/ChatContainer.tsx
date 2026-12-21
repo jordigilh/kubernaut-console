@@ -113,7 +113,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -1732,6 +1732,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: (history?.degraded ?? false) || rekeyDegraded, peerKept,
+    /** #402 (D7): the resync outcome — drives the honest notes. */
+    resyncOutcome,
     pendingWorkflowSelection,
     // R18-4: owner-held in-flight approval decisions by RAR.
     pendingApprovalDecisionRars,
@@ -2108,6 +2110,7 @@ export function ChatPresenter() {
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
+    resyncOutcome,
     followupArmed, followupBlocked, followupPreparing, followupRestoredNotice,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
@@ -2241,6 +2244,17 @@ export function ChatPresenter() {
             if (msg.role === "user") {
               return <UserBubble key={msg.id} text={msg.text} timestamp={msg.timestamp} />;
             }
+            // #402 (D7): the resync seam marker renders as a distinct,
+            // labeled boundary — recorded content, stored form, never a
+            // stream-parity claim (announced text, not color-only: WCAG
+            // 1.3.1).
+            if (msg.resyncMarker === true) {
+              return (
+                <div key={msg.id} className="kn-resync-marker" role="note" style={{ padding: "0.25rem 1rem" }}>
+                  <p style={{ margin: 0 }}>{msg.text}</p>
+                </div>
+              );
+            }
             // CodeRabbit 4962342070: read the optional name into a local and
             // use a direct truthiness check before calling has() — the
             // Boolean(...)/optional-chain form does not narrow for the right
@@ -2326,6 +2340,34 @@ export function ChatPresenter() {
           <div className="kn-approval-denied-card">
             <strong>Draft restored from this browser</strong>
             <p>An unsent draft was restored. It is not sent automatically.</p>
+          </div>
+        </div>
+      )}
+      {/* #402 (D7): the resync honest notes — every unreachable or
+       * unrecoverable state renders its note; the chat is never shown as an
+       * empty-but-successful transcript, and the composer stays usable in
+       * every state. */}
+      {(resyncOutcome?.kind === "unavailable" || resyncOutcome?.kind === "failed") && (
+        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+          <div className="kn-approval-denied-card">
+            <strong>Recorded progress unavailable</strong>
+            <p>{resyncOutcome.message}</p>
+          </div>
+        </div>
+      )}
+      {resyncOutcome?.kind === "truncated" && (
+        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+          <div className="kn-approval-denied-card">
+            <strong>Recorded progress incomplete</strong>
+            <p>Some earlier progress since this conversation was last viewed is not shown: the recorded window reached its size limit.</p>
+          </div>
+        </div>
+      )}
+      {resyncOutcome?.kind === "recorded" && (
+        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+          <div className="kn-approval-denied-card">
+            <strong>Recorded progress added</strong>
+            <p>Progress recorded on the server was added below. This conversation predates exact merge keys, so content may repeat what is already shown above.</p>
           </div>
         </div>
       )}

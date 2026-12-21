@@ -321,8 +321,16 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
 
     // An unload of the restored read-only page must not re-send either.
+    // #402 amendment: the ONE bounded resync read (GET .../sessions/.../events)
+    // is the catch-up read the owner-ratified plan permits on restore — it is
+    // not a handback, resend or status subscription; the unload itself must
+    // still add nothing.
+    const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.length).toBe(beforeUnload);
+    for (const [url] of fetchMock.mock.calls as [string, RequestInit][]) {
+      expect(String(url)).toContain("/api/v1/console/sessions/");
+    }
   });
 
   it("IT-CONSOLE-340-019 [M-6, AC-12]: a scoped owner records the cancellation request inside the snapshot when the abandonment cancellation fires on unload", async () => {
@@ -338,7 +346,11 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
 
     pagehide();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // #402 amendment: the resync read (GET .../sessions/.../events) may have
+    // fired on restore; the unload must contribute exactly ONE call — the
+    // cancellation request — and nothing else.
+    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => !String(url).includes("/api/v1/console/sessions/"));
+    expect(cancellationCalls).toHaveLength(1);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
     expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);
     // The rest of the flushed snapshot is intact — the record appends to the

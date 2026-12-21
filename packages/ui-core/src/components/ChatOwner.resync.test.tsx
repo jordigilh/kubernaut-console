@@ -148,6 +148,8 @@ it("IT-CONSOLE-402-014: unavailable/not_found/failed reads leave the transcript 
   expect((fetchMock.mock.calls[1]![0] as string)).toContain("tail=100");
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
+  // AC-2: the honest note renders — never an empty-but-successful chat.
+  expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
 });
 
@@ -194,4 +196,29 @@ it("IT-CONSOLE-402-017: resynced content persists through the next snapshot save
   expect(persisted.stitchingProvenance).toBe("bridge");
   expect(persisted.messages.some((m) => m.serverMessageId === "mid-tail-1")).toBe(true);
   expect(persisted.messages.some((m) => m.resyncMarker === true)).toBe(true);
+});
+
+it("IT-CONSOLE-402-018: truncated completeness renders the incomplete-history note (AC-3)", async () => {
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+    ],
+  });
+  fetchMock.mockImplementation(async () => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: [apiEvent({ message_id: "mid-9", text: "tail turn past the window" })],
+  })));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("tail turn past the window")).toBeInTheDocument());
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  expect(screen.getByText(/recorded window reached its size limit/i)).toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-019: pre-change recorded append renders the overlap-possible note (D7, plan-amended pre-change mode)", async () => {
+  await seedSnapshot();
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Recorded tail turn")).toBeInTheDocument());
+  expect(screen.getByText("Recorded progress added")).toBeInTheDocument();
+  expect(screen.getByText(/may repeat what is already shown above/i)).toBeInTheDocument();
 });
