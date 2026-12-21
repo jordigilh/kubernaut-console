@@ -13,6 +13,7 @@ import { createPolicyScopeRead } from "../console/policy-scope-read";
 import { createPolicyContextRead } from "../console/policy-context-read";
 import { parseConsoleRoute, formatConsoleRoute } from "../console/routes";
 import type { Topology } from "../console/registry";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import "../console/foundation.css";
 import "../styles/approval-console.css";
 
@@ -21,6 +22,15 @@ const topologyParam = params.get("topology");
 const topology: Topology = topologyParam === "fleet" || topologyParam === "local" ? topologyParam : "unknown";
 const theme = params.get("theme") === "dark" ? "dark" : "light";
 const current = params.get("current") === "overview" ? "overview" : "approvals";
+
+// #271 CodeRabbit F3: the crash fallback is only reachable through a render
+// throw, so the fixture renders it on demand. Both shapes mirror production:
+// `crash` replaces the document (standalone App.tsx mounts the boundary around
+// the console) and `crash&inShell=1` replaces a route slot inside the shell
+// (ConsoleApp.tsx mounts it inside .kn-console-route).
+function CrashFixture(): never {
+  throw new Error("fixture crash");
+}
 
 export function ReadStatesFixture() {
   const [status, setStatus] = useState<ReadStatus>("ready");
@@ -56,7 +66,7 @@ function viewForScreen(screenId: string): string {
   // instead of a wrong view.
   return "not-mounted";
 }
-function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "policy-context" | "policies-hub" }) {
+function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "policy-context" | "policies-hub" | "not-mounted" }) {
   const cluster = params.get("cluster") ?? undefined;
   const resourceId = params.get("resourceId");
   // A malformed resourceId (empty, ".", "..") fails closed to not-found —
@@ -108,7 +118,27 @@ function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "poli
 }
 
 createRoot(document.getElementById("root")!).render(
-  params.get("view") === "routing" ? <FixtureConsole topology={topologyParam === null ? "fleet" : topology} theme={theme} /> : params.get("view") === "read-states" ? <ReadStatesFixture /> : params.get("view") === "approvals" ? <FixtureApprovalWorkspace initialRequestId={params.get("requestId") ?? undefined} /> : params.get("view") === "resources" ? <LiveReadView screen="resources" /> : params.get("view") === "policy-scope" ? <LiveReadView screen="policy-scope" /> : params.get("view") === "policy-context" ? <LiveReadView screen="policy-context" /> : params.get("view") === "policies-hub" ? <LiveReadView screen="policies-hub" /> : (
+  params.get("view") === "crash" ? (
+    params.get("inShell") === "1" ? (
+      <ConsoleShell
+        access={["approvals", "investigations", "overview", "workflows", "resources", "clusters", "policies", "administration"]}
+        topology={topology}
+        current={current}
+        hrefs={{ approvals: "#approvals" }}
+        theme={theme}
+      >
+        <div className="kn-console-route">
+          <ErrorBoundary>
+            <CrashFixture />
+          </ErrorBoundary>
+        </div>
+      </ConsoleShell>
+    ) : (
+      <ErrorBoundary>
+        <CrashFixture />
+      </ErrorBoundary>
+    )
+  ) : params.get("view") === "routing" ? <FixtureConsole topology={topologyParam === null ? "fleet" : topology} theme={theme} /> : params.get("view") === "read-states" ? <ReadStatesFixture /> : params.get("view") === "approvals" ? <FixtureApprovalWorkspace initialRequestId={params.get("requestId") ?? undefined} /> : params.get("view") === "resources" ? <LiveReadView screen="resources" /> : params.get("view") === "policy-scope" ? <LiveReadView screen="policy-scope" /> : params.get("view") === "policy-context" ? <LiveReadView screen="policy-context" /> : params.get("view") === "policies-hub" ? <LiveReadView screen="policies-hub" /> : (
     <ConsoleShell
       access={["approvals", "investigations", "overview", "workflows", "resources", "clusters", "policies", "administration"]}
       topology={topology}

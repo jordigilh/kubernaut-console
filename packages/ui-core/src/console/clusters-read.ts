@@ -87,9 +87,13 @@ type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable
 
 const WIRE_STATES: readonly ConsoleWireState[] = ["success", "empty", "partial", "stale", "unavailable", "forbidden", "not_found"];
 
+function isConsoleWireState(value: string): value is ConsoleWireState {
+  return WIRE_STATES.includes(value as ConsoleWireState);
+}
+
 function parseEnvelope(body: unknown): ParsedEnvelope | null {
   if (!isRecord(body)) return null;
-  if (typeof body.state !== "string" || !WIRE_STATES.includes(body.state as ConsoleWireState)) return null;
+  if (typeof body.state !== "string" || !isConsoleWireState(body.state)) return null;
   if (typeof body.source !== "string" || body.source.trim() === "") return null;
   if (typeof body.observed_at !== "string" || !RFC3339_PATTERN.test(body.observed_at)) return null;
   // The schema carries complete|partial; the registry snapshot is

@@ -1,4 +1,3 @@
-import { Card, CardBody, CardHeader, CardTitle, Content, ContentVariants, Divider, Label, List, ListItem } from "@patternfly/react-core";
 import type { RCAData } from "../hooks/useChat";
 
 interface Props {
@@ -90,49 +89,51 @@ export function RCACard({ rca }: Props) {
     : null;
 
   return (
-    <Card data-testid="severity-accent" isCompact>
-      <CardHeader>
-        <CardTitle>
-          Root Cause Analysis{" "}
-          <Label color={severityColor} isCompact>
-            {rca.severity}
-          </Label>
-        </CardTitle>
-      </CardHeader>
-      <CardBody>
-        <Content component={ContentVariants.p}>
+    <div className="kn-card" data-testid="severity-accent" data-severity={severityColor}>
+      <div className="kn-card-title">
+        Root Cause Analysis{" "}
+        <span className={`kn-badge kn-badge--${severityColor}`}>
+          {rca.severity}
+        </span>
+      </div>
+      <div className="kn-card-body">
+        <p>
           {hasExplicitChain ? rca.summary : (parsed?.intro || rca.summary)}
-        </Content>
+        </p>
 
         {chainSteps.length > 0 && (
           <>
-            <Content component={ContentVariants.small}>Causal chain:</Content>
-            <List component="ol" data-testid="causal-chain" style={{ maxHeight: "180px", overflowY: "auto" }}>
+            <small>Causal chain:</small>
+            {/* #373 cutover (axe scrollable-region-focusable, serious): the
+             * chain scrolls at its 180px cap in the narrower popover body
+             * (the dock pane never overflowed it) — a scrollable region
+             * needs keyboard access (WCAG 2.1.1): tabindex 0 + a name. */}
+            <ol className="kn-scrollable-list" data-testid="causal-chain" tabIndex={0} aria-label="Causal chain" style={{ maxHeight: "180px", overflowY: "auto" }}>
               {chainSteps.map((entry, idx) => {
                 const { label, text } = parseCausalEntry(entry);
                 return (
-                  <ListItem key={idx}>
+                  <li key={idx}>
                     {label && <strong>{label} </strong>}
                     {text}
-                  </ListItem>
+                  </li>
                 );
               })}
-            </List>
+            </ol>
           </>
         )}
 
         {parsed?.conclusion && (
-          <Content component={ContentVariants.p}>
+          <p>
             <strong>{parsed.conclusion}</strong>
-          </Content>
+          </p>
         )}
 
-        <Divider />
+        <hr className="kn-divider" />
 
-        <Content component={ContentVariants.small} data-testid="rca-metadata">
+        <small data-testid="rca-metadata">
           Target: {rca.target} | Confidence: {confidence} | Tool calls: {toolCalls} | LLM Turns: {llmTurns}{tokenUsage}
-        </Content>
-      </CardBody>
-    </Card>
+        </small>
+      </div>
+    </div>
   );
 }

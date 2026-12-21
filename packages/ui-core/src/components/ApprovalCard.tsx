@@ -1,10 +1,4 @@
 import { useState, useEffect } from "react";
-import {
-  Card, CardBody, CardHeader, CardTitle,
-  Button, Content, ContentVariants, Divider,
-  Flex, FlexItem, Label, List, ListItem,
-  TextInput,
-} from "@patternfly/react-core";
 import type { ApprovalRequest, ApprovalResolution } from "../hooks/useChat";
 import {
   formatConfidenceLevel,
@@ -12,12 +6,34 @@ import {
   type ApprovalConfidenceBreakdown,
 } from "../lib/approval-review";
 
+/**
+ * Follow-up to CodeRabbit 4973276697 (approval sibling): the acceptance
+ * signal the OWNER's decision handlers return. `false` = refused — nothing
+ * was dispatched or recorded (missing/stale reviewed-content binding,
+ * definitive pre-execution rejection), so the card releases its local
+ * `submitted` latch and the operator can decide again. `true` = recorded.
+ * `undefined` = no signal / unknown outcome: in-flight guard, stale-fence
+ * discard, or a transport failure where the approve MAY have recorded
+ * server-side (synthesized -1, 5xx, the -32000 tool-isError wrap except a
+ * permission-denied prefix, JSON-RPC -32603) — the latch is kept so a
+ * re-enabled button cannot re-fire it.
+ */
+export type ApprovalAcceptance = boolean | undefined | Promise<boolean | undefined>;
+
 interface Props {
   request: ApprovalRequest;
   resolution?: ApprovalResolution;
-  onApprove: (reason: string) => void;
-  onDecline: (reason: string) => void;
+  onApprove: (reason: string) => ApprovalAcceptance;
+  onDecline: (reason: string) => ApprovalAcceptance;
   userName?: string;
+  /**
+   * R18-4 (CodeRabbit 4956070405): the OWNER reports a decision for THIS
+   * RAR still in flight. The card's local `submitted` latch resets on a
+   * minimize→restore presenter remount — this owner-held signal is what
+   * actually prevents a duplicate (possibly opposite) kubernaut_approve.
+   * While pending, BOTH Approve and Decline are disabled.
+   */
+  decisionPending?: boolean;
   /**
    * Distinct RCA/workflow confidences per the kubernaut #2586 / console #180
    * contract. When present it REPLACES the legacy single-confidence labels;
@@ -41,7 +57,7 @@ function formatTimeRemaining(ms: number): string {
   return `${Math.ceil(ms / 1000)}s remaining`;
 }
 
-export function ApprovalCard({ request, resolution, onApprove, onDecline, userName, confidenceBreakdown }: Props) {
+export function ApprovalCard({ request, resolution, onApprove, onDecline, userName, confidenceBreakdown, decisionPending }: Props) {
   const [timeRemaining, setTimeRemaining] = useState<number>(() => {
     return new Date(request.requiredBy).getTime() - Date.now();
   });
@@ -56,6 +72,38 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // 2026-08-10 (kubernaut #2061/#2064 decline-path re-validation).
   const [reason, setReason] = useState(() => `Reviewed by ${userName || "operator"}`);
 
+  // Follow-up to CodeRabbit 4973276697 (approval sibling): latch
+  // optimistically (double-submit guard alongside the owner-held
+  // decisionPending), then release on an explicit refusal (`false`) or a
+  // handler rejection. `undefined` (in-flight guard, stale-fence discard,
+  // unknown-outcome transport failure) keeps the latch. A handler
+  // REJECTION releases deliberately: the real owner cannot throw from the
+  // dispatch itself (McpClient converts every failure — including
+  // malformed post-dispatch envelopes, CodeRabbit 4981715904 — into a
+  // result), so a rejection here is a wiring bug — a re-enabled card
+  // surfaces it via
+  // the owner's guards instead of dead-ending behind a stuck latch.
+  const submitDecision = (dispatch: (reason: string) => ApprovalAcceptance) => {
+    if (decisionPending) return;
+    setSubmitted(true);
+    // 4982606515: releasing the latch must recalculate the deadline FIRST
+    // — while submitted, the countdown interval is paused, so timeRemaining
+    // holds a stale positive value and an EXPIRED request would briefly
+    // re-enable both buttons until the next tick.
+    const releaseLatch = () => {
+      setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
+      setSubmitted(false);
+    };
+    // Promise.resolve().then(...) — NOT Promise.resolve(dispatch(reason)) —
+    // so a SYNCHRONOUS throw from the handler lands in the rejection
+    // handler instead of propagating out of the click and stranding the
+    // latch (round-5 review).
+    Promise.resolve().then(() => dispatch(reason)).then(
+      (accepted) => { if (accepted === false) releaseLatch(); },
+      () => releaseLatch(),
+    );
+  };
+
   useEffect(() => {
     if (submitted || resolution) return;
     const interval = setInterval(() => {
@@ -66,145 +114,133 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
 
   const isExpired = timeRemaining <= 0;
   const isResolved = !!resolution;
-  const isDisabled = isResolved || isExpired || submitted;
+  // R18-4: decisionPending (owner-held, RAR-scoped) disables BOTH buttons —
+  // it survives the minimize→restore remount that resets the local
+  // `submitted` latch above.
+  const isDisabled = isResolved || isExpired || submitted || decisionPending;
   const confidenceColor = CONFIDENCE_COLORS[request.confidenceLevel] ?? "grey";
   const confidencePercent = `${Math.round(request.confidence * 100)}%`;
 
   return (
-    <Card isCompact>
-      <CardHeader>
-        <CardTitle>
-          <Flex spaceItems={{ default: "spaceItemsSm" }} alignItems={{ default: "alignItemsCenter" }}>
-            <FlexItem>Approval Required</FlexItem>
-            {confidenceBreakdown ? (
-              <>
-                <FlexItem>
-                  <Label
-                    color={CONFIDENCE_COLORS[formatConfidenceLevel(confidenceBreakdown.level)] ?? "grey"}
-                    isCompact
-                    title="Qualifies workflow-selection confidence"
-                  >
-                    {formatConfidenceLevel(confidenceBreakdown.level)}<span className="kn-approval-visually-hidden"> (workflow selection)</span>
-                  </Label>
-                </FlexItem>
-                <FlexItem>
-                  <Label color="grey" isCompact>RCA: {formatConfidenceScore(confidenceBreakdown.rcaConfidence)}</Label>
-                </FlexItem>
-                <FlexItem>
-                  <Label color="grey" isCompact>Workflow: {formatConfidenceScore(confidenceBreakdown.workflowConfidence)}</Label>
-                </FlexItem>
-              </>
-            ) : (
-              <>
-                <FlexItem>
-                  <Label color={confidenceColor} isCompact>{request.confidenceLevel}</Label>
-                </FlexItem>
-                <FlexItem>
-                  <Label color="grey" isCompact>{confidencePercent}</Label>
-                </FlexItem>
-              </>
-            )}
-          </Flex>
-        </CardTitle>
-      </CardHeader>
-      <CardBody>
-        <Content component={ContentVariants.p}>{request.reason}</Content>
+    <div className="kn-card">
+      <div className="kn-card-title">
+        <span>Approval Required</span>
+        {confidenceBreakdown ? (
+          <>
+            <span>
+              <span
+                className={`kn-badge kn-badge--${CONFIDENCE_COLORS[formatConfidenceLevel(confidenceBreakdown.level)] ?? "grey"}`}
+                title="Qualifies workflow-selection confidence"
+              >
+                {formatConfidenceLevel(confidenceBreakdown.level)}<span className="kn-approval-visually-hidden"> (workflow selection)</span>
+              </span>
+            </span>
+            <span>
+              <span className="kn-badge kn-badge--grey">RCA: {formatConfidenceScore(confidenceBreakdown.rcaConfidence)}</span>
+            </span>
+            <span>
+              <span className="kn-badge kn-badge--grey">Workflow: {formatConfidenceScore(confidenceBreakdown.workflowConfidence)}</span>
+            </span>
+          </>
+        ) : (
+          <>
+            <span>
+              <span className={`kn-badge kn-badge--${confidenceColor}`}>{request.confidenceLevel}</span>
+            </span>
+            <span>
+              <span className="kn-badge kn-badge--grey">{confidencePercent}</span>
+            </span>
+          </>
+        )}
+      </div>
+      <div className="kn-card-body">
+        <p>{request.reason}</p>
 
         {request.investigationSummary && (
-          <Content component={ContentVariants.blockquote}>
+          <blockquote>
             {request.investigationSummary}
-          </Content>
+          </blockquote>
         )}
 
         {Array.isArray(request.evidenceCollected) && request.evidenceCollected.length > 0 && (
           <>
-            <Content component={ContentVariants.small}>Evidence:</Content>
-            <List isPlain>
+            <small>Evidence:</small>
+            <ul className="kn-plain-list">
               {request.evidenceCollected.map((item, idx) => (
-                <ListItem key={idx}>{item}</ListItem>
+                <li key={idx}>{item}</li>
               ))}
-            </List>
+            </ul>
           </>
         )}
 
         {request.policyEvaluation && (
           <>
-            <Content component={ContentVariants.small}>
+            <small>
               Policy: {request.policyEvaluation.policyName}
-            </Content>
+            </small>
             {request.policyEvaluation.matchedRules && request.policyEvaluation.matchedRules.length > 0 && (
-              <Flex spaceItems={{ default: "spaceItemsXs" }}>
+              <div className="kn-row">
                 {request.policyEvaluation.matchedRules.map((rule, idx) => (
-                  <FlexItem key={idx}>
-                    <Label color="yellow" isCompact>{rule}</Label>
-                  </FlexItem>
+                  <span key={idx} className="kn-badge kn-badge--yellow">{rule}</span>
                 ))}
-              </Flex>
+              </div>
             )}
           </>
         )}
 
-        <Divider />
+        <hr className="kn-divider" />
 
-        <Flex
-          spaceItems={{ default: "spaceItemsSm" }}
-          alignItems={{ default: "alignItemsCenter" }}
-          style={{ marginTop: "var(--pf-t--global--spacer--sm)", marginBottom: "var(--pf-t--global--spacer--md)" }}
-        >
+        <div className="kn-row kn-row--approval-meta">
           {!isResolved && !submitted && (
-            <FlexItem>
-              <Label
+            <span>
+              <span
                 data-testid="approval-countdown"
-                color={isExpired ? "red" : "grey"}
-                isCompact
+                className={`kn-badge kn-badge--${isExpired ? "red" : "grey"}`}
               >
                 {formatTimeRemaining(timeRemaining)}
-              </Label>
-            </FlexItem>
+              </span>
+            </span>
           )}
           {isResolved && (
-            <FlexItem align={{ default: "alignRight" }}>
-              <Content component={ContentVariants.small}>
+            <span className="kn-push-end">
+              <small>
                 {resolution.decision} by {resolution.decidedBy}
-              </Content>
-            </FlexItem>
+              </small>
+            </span>
           )}
-        </Flex>
+        </div>
 
         {!isResolved && (
-          <TextInput
+          <input
             id="approval-reason"
+            className="kn-text-input"
             value={reason}
-            onChange={(_e, val) => setReason(val)}
-            isDisabled={isDisabled}
+            onChange={(e) => setReason(e.target.value)}
+            disabled={isDisabled}
             aria-label="Reason"
             placeholder="Reason for decision"
           />
         )}
 
-        <Flex spaceItems={{ default: "spaceItemsMd" }} style={{ marginTop: "var(--pf-t--global--spacer--md)" }}>
-          <FlexItem grow={{ default: "grow" }}>
-            <Button
-              variant="primary"
-              isBlock
-              onClick={() => { setSubmitted(true); onApprove(reason); }}
-              isDisabled={isDisabled}
-            >
-              Approve
-            </Button>
-          </FlexItem>
-          <FlexItem grow={{ default: "grow" }}>
-            <Button
-              variant="secondary"
-              isBlock
-              onClick={() => { setSubmitted(true); onDecline(reason); }}
-              isDisabled={isDisabled}
-            >
-              Decline
-            </Button>
-          </FlexItem>
-        </Flex>
-      </CardBody>
-    </Card>
+        <div className="kn-row--actions kn-row--approval-actions">
+          <button
+            type="button"
+            className="kn-btn kn-btn--primary kn-btn--block"
+            onClick={() => submitDecision(onApprove)}
+            disabled={isDisabled}
+          >
+            Approve
+          </button>
+          <button
+            type="button"
+            className="kn-btn kn-btn--secondary kn-btn--block"
+            onClick={() => submitDecision(onDecline)}
+            disabled={isDisabled}
+          >
+            Decline
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

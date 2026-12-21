@@ -39,7 +39,7 @@ const { mockKubernautChat, MockApprovalsSessionManager, wiringOptions } = vi.hoi
   return {
     mockKubernautChat: vi.fn((_props: KubernautChatProps) => null),
     MockApprovalsSessionManager,
-    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, policyContext: undefined as unknown, investigations: undefined as unknown, executions: undefined as unknown },
+    wiringOptions: { audit: undefined as unknown, clusters: undefined as unknown, workflows: undefined as unknown, resources: undefined as unknown, policyScope: undefined as unknown, policyContext: undefined as unknown, investigations: undefined as unknown, executions: undefined as unknown, executionHistory: undefined as unknown },
   };
 });
 
@@ -53,6 +53,10 @@ vi.mock("@kubernaut/ui-core", async () => {
   return {
   AuthContext: createContext(null),
   KubernautChat: mockKubernautChat,
+  // #373 cutover: the route-bridge and host hooks ConsoleApp consumes.
+  // Both fail closed to null here (no chat host in these chat-gate tests).
+  useInvestigationRouteBridge: () => null,
+  useInvestigationChatHost: () => null,
   ErrorBoundary: ({ children }: { children: ReactNode }) => children,
   ApprovalsSessionManager: MockApprovalsSessionManager,
   createSingleFlightAuthProvider: (provider: unknown) => provider,
@@ -118,16 +122,27 @@ vi.mock("@kubernaut/ui-core", async () => {
       readVerification: async () => ({ status: "unavailable" as const }),
     };
   },
+  // #381: the execution-history read service is the same pass-through no-op
+  // mock (reads fail closed; no live data is expected here).
+  createExecutionHistoryReadService: (options: unknown) => {
+    wiringOptions.executionHistory = options;
+    return {
+      readHistory: async () => ({ status: "unavailable" as const }),
+      readHistoryExecution: async () => ({ status: "unavailable" as const }),
+    };
+  },
   // Console #169: minimal production-router mocks so these chat-gate tests
   // stay focused on App's auth/storage behavior.
   consoleScreenRenderers: {},
+  // #358: ConsoleApp resolves route labels through screenHeadings; the
+  // retired /chat short-circuit went with the route (ADR-014).
+  screenHeadings: {},
   ConsoleShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ConsoleRouteNotFound: () => null,
   NotLiveReadyScreen: () => null,
   // #238: the conversation-surface seam the ConsoleApp slot consumes;
   // pass-through stand-ins keep these chat-gate tests focused on App.
   useChatSurface: () => null,
-  slotSuppressesPresenter: () => false,
   // #113: the Workflows catalog renderer must exist for ConsoleApp's import.
   WorkflowsPage: () => null,
   formatConsoleRoute: () => "/chat",

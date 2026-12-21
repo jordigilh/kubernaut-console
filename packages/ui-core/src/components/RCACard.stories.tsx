@@ -3,7 +3,7 @@ import { RCACard } from "./RCACard";
 
 const meta: Meta<typeof RCACard> = {
   component: RCACard,
-  decorators: [(Story) => <div style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
+  decorators: [(Story) => <div className="kn-chat" style={{ maxWidth: 700, padding: 16 }}><Story /></div>],
 };
 export default meta;
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { McpClient, isPermissionDeniedError } from "./mcp-client";
+import { McpClient, callMcpTool, isPermissionDeniedError } from "./mcp-client";
 
 function mockSuccessResponse(result: unknown = { content: [{ type: "text", text: "ok" }] }) {
   return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), {
@@ -32,6 +32,140 @@ describe("callMcpTool", () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  // #358 (ADR-014 §7.1, review round-2 finding 6): eager AF session cleanup
+  // — dispose() fires a best-effort keepalive DELETE /mcp carrying the held
+  // Mcp-Session-Id so AF SDK sessions are reclaimed immediately instead of
+  // leaking until SessionIdleTimeout. M-7 (AC-12/AU-2): a STALE lifecycle
+  // never sends; a rejected DELETE is non-fatal; idempotent on double
+  // dispose; no session id means no request.
+  describe("dispose(): eager DELETE /mcp session cleanup", () => {
+    it("UT-CONSOLE-MCP-050: fires the keepalive DELETE with the held session id on a current lifecycle", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(mockResponseWithSessionHeader("sess-abc"));
+      globalThis.fetch = fetchMock;
+      const activeClient = new McpClient();
+      await activeClient.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      fetchMock.mockClear();
+      activeClient.dispose();
+      const deleteCalls = fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith("/mcp") && (init as RequestInit).method === "DELETE");
+      expect(deleteCalls).toHaveLength(1);
+      expect((deleteCalls[0][1] as RequestInit).headers).toMatchObject({ "Mcp-Session-Id": "sess-abc" });
+      expect((deleteCalls[0][1] as RequestInit).keepalive).toBe(true);
+      expect((deleteCalls[0][1] as RequestInit).credentials).toBe("same-origin");
+    });
+
+    it("UT-CONSOLE-MCP-051: never sends the DELETE from a stale (signed-out) lifecycle — M-7 fencing (AC-12)", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(mockResponseWithSessionHeader("sess-stale"));
+      globalThis.fetch = fetchMock;
+      let current = true;
+      const lifecycle = { generation: 1, isCurrent: () => current };
+      const fencedClient = new McpClient({ lifecycle });
+      // A live call learns the session id while the lifecycle is current…
+      await fencedClient.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      fetchMock.mockClear();
+      // …then sign-out fences the lifecycle (M-7): a stale identity never
+      // issues the DELETE.
+      current = false;
+      fencedClient.dispose();
+      expect(fetchMock.mock.calls.filter(([url, init]) => (init as RequestInit | undefined)?.method === "DELETE")).toHaveLength(0);
+    });
+
+    it("UT-CONSOLE-MCP-052: double dispose is idempotent and a missing session id sends nothing", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(mockResponseWithSessionHeader("sess-once"));
+      globalThis.fetch = fetchMock;
+      const onceClient = new McpClient();
+      await onceClient.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      onceClient.dispose();
+      onceClient.dispose();
+      const deleteCalls = fetchMock.mock.calls.filter(([url, init]) => (init as RequestInit | undefined)?.method === "DELETE");
+      expect(deleteCalls).toHaveLength(1);
+
+      // No session id held (call failed before one arrived): no request.
+      const fetchMock2 = vi.fn().mockResolvedValue(new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "boom" } }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      globalThis.fetch = fetchMock2;
+      const bareClient = new McpClient();
+      await bareClient.callTool("kubernaut_cancel", { rr_id: "rr-2" });
+      bareClient.dispose();
+      expect(fetchMock2.mock.calls.filter(([url, init]) => (init as RequestInit | undefined)?.method === "DELETE")).toHaveLength(0);
+    });
+
+    // #358 (review round-2 coverage plan): a pane closing DURING the
+    // initialize settle window must not mark a dead session initialized —
+    // the post-settle isCurrent() check returns stale and the next call
+    // re-initializes. Business case: the pane-close abandonment path
+    // (ADR-014 §3) can land inside a fresh pane's first tool call.
+    it("UT-CONSOLE-MCP-053: dispose during the initialize settle window yields stale, and the session is never marked initialized", async () => {
+      vi.useFakeTimers();
+      try {
+        const fetchMock = vi.fn().mockResolvedValue(mockResponseWithSessionHeader("sess-settle"));
+        globalThis.fetch = fetchMock;
+        const client = new McpClient();
+        const pending = client.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+        // Let the initialize + notifications/initialized round-trips settle.
+        await vi.advanceTimersByTimeAsync(20);
+        // The pane closes mid-settle (dispose: DELETE + abort + cleared
+        // state) — the 300ms timer is still pending.
+        client.dispose();
+        await vi.advanceTimersByTimeAsync(300);
+        await expect(pending).resolves.toMatchObject({ stale: true });
+        // No tools/call was ever dispatched against the dead session.
+        const toolCalls = fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith("/mcp") && (init as RequestInit | undefined)?.method !== "DELETE");
+        expect(toolCalls).toHaveLength(2); // initialize + notifications/initialized only
+      } finally {
+        vi.useRealTimers();
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    // #358 (review round-2 coverage plan): mid-flight teardown — a request
+    // still pending when the pane closes must surface as STALE (a lifecycle
+    // fact), never as a fabricated network error. Both the rejected-fetch
+    // and the late-successful-response variants.
+    it("UT-CONSOLE-MCP-054: a request rejected after dispose resolves stale, not as a network error", async () => {
+      let rejectFetch!: (error: Error) => void;
+      const fetchMock = vi.fn().mockImplementation(() => new Promise<Response>((_resolve, reject) => { rejectFetch = reject; }));
+      globalThis.fetch = fetchMock;
+      const client = new McpClient();
+      const pending = client.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      // Drain microtasks until the request has actually fired (the fetch
+      // call sits behind a couple of awaits inside callTool). Bounded so a
+      // future early-return refactor fails THIS assertion pointedly instead
+      // of spinning to the test timeout.
+      for (let i = 0; i < 1000 && typeof rejectFetch !== "function"; i += 1) await Promise.resolve();
+      expect(typeof rejectFetch).toBe("function");
+      client.dispose();
+      rejectFetch(new TypeError("Failed to fetch"));
+      await expect(pending).resolves.toMatchObject({ stale: true });
+    });
+
+    it("UT-CONSOLE-MCP-055: a response arriving after dispose resolves stale — the dead session observes nothing", async () => {
+      let resolveFetch!: (response: Response) => void;
+      const fetchMock = vi.fn().mockImplementation(() => new Promise<Response>((resolve) => { resolveFetch = resolve; }));
+      globalThis.fetch = fetchMock;
+      const client = new McpClient();
+      const pending = client.callTool("kubernaut_cancel", { rr_id: "rr-1" });
+      for (let i = 0; i < 1000 && typeof resolveFetch !== "function"; i += 1) await Promise.resolve();
+      expect(typeof resolveFetch).toBe("function");
+      client.dispose();
+      resolveFetch(mockResponseWithSessionHeader("sess-late"));
+      await expect(pending).resolves.toMatchObject({ stale: true });
+    });
+
+    it("UT-CONSOLE-MCP-056: callMcpTool routes through the caller-provided client (the production ChatContainer wiring)", async () => {
+      // Production passes options.client (mcpOptions) — the compatibility
+      // default (a fresh throwaway client per call) must never be used there.
+      const seen: string[] = [];
+      const stubClient = {
+        callTool: async (name: string) => {
+          seen.push(name);
+          return { result: { ok: true } };
+        },
+      } as unknown as McpClient;
+      const result = await callMcpTool("kubernaut_cancel", { rr_id: "rr-1" }, { client: stubClient });
+      expect(result.result).toEqual({ ok: true });
+      expect(seen).toEqual(["kubernaut_cancel"]);
+    });
   });
 
   it("Console #168: does not repeat a state-changing tool after a session error", async () => {
@@ -613,5 +747,102 @@ describe("isPermissionDeniedError", () => {
 
   it("UT-CONSOLE-MCP-014 [console#57]: returns false when error is undefined", () => {
     expect(isPermissionDeniedError(undefined)).toBe(false);
+  });
+});
+
+describe("malformed post-dispatch envelopes (CodeRabbit 4981715904, PR #385)", () => {
+  const originalFetch = globalThis.fetch;
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. A malformed
+  // response to a decision that was ALREADY SENT must resolve to the
+  // unknown-outcome error (code -1) — it must never REJECT the caller (the
+  // owner's finally clears the pending guard and the card's latch releases
+  // on a possibly-recorded decision) and never masquerade as a success.
+  const malformedCells: Array<{ label: string; body: string; expect: "unknown" | "isErrorWrap" | "serverError" | "auth"; branch?: string }> = [
+    { label: "null body", body: "null", expect: "unknown", branch: "not an object envelope" },
+    { label: "array envelope", body: "[]", expect: "unknown", branch: "not an object envelope" },
+    { label: "empty object envelope", body: "{}", expect: "unknown", branch: "no result member" },
+    { label: "non-object result", body: '{"jsonrpc":"2.0","id":1,"result":"text"}', expect: "unknown", branch: "no result member" },
+    { label: "error member is a string", body: '{"jsonrpc":"2.0","id":1,"error":"denied"}', expect: "unknown", branch: "invalid error member" },
+    { label: "error member without numeric code", body: '{"jsonrpc":"2.0","id":1,"error":{"code":"x","message":"denied"}}', expect: "unknown", branch: "invalid error member" },
+    { label: "result and error members both present (r4982606535)", body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad params"},"result":{"content":[{"type":"text","text":"recorded"}]}}', expect: "unknown", branch: "result and error members both present" },
+    { label: "auth rejection with a result member — malformed wins, auth path not taken", body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Unauthenticated"},"result":{}}', expect: "unknown", branch: "result and error members both present" },
+    { label: "auth rejection with result null (Go serialization) — the auth path still fires", body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"access_denied"},"result":null}', expect: "auth" },
+    { label: "result null alongside a real error (Go error serialization)", body: '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"invalid input: reviewed content is stale: x"},"result":null}', expect: "serverError" },
+    { label: "array result member (r4982606538)", body: '{"jsonrpc":"2.0","id":1,"result":[]}', expect: "unknown", branch: "array result member" },
+    { label: "non-boolean isError member (r4982606553)", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":"false","content":[{"type":"text","text":"permission denied: role lacks access"}]}}', expect: "unknown", branch: "non-boolean isError member" },
+    { label: "isError with non-array content", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":42}}', expect: "isErrorWrap" },
+    { label: "isError content text is a coercible-looking object (r4982044419)", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"text":{"toString":null}}]}}', expect: "unknown", branch: "invalid isError content item" },
+    { label: "isError content item without a text property (spec-legal non-text item)", body: '{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"image","data":"aa","mimeType":"image/png"},{"type":"text","text":"boom"}]}}', expect: "isErrorWrap" },
+  ];
+
+  for (const cell of malformedCells) {
+    it(`UT-CONSOLE-MCP-057 (4981715904): resolves — never rejects, never succeeds — for ${cell.label}`, async () => {
+      // Initialize must SUCCEED; the malformed body is served only to the
+      // tools/call response — the finding is about a decision that was
+      // ALREADY SENT (post-dispatch), so the approve dispatch itself is
+      // pinned in the fetch sequence.
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(mockSuccessResponse())
+        .mockResolvedValueOnce(mockSuccessResponse())
+        .mockImplementation(() => Promise.resolve(
+          new Response(cell.body, { status: 200, headers: { "Content-Type": "application/json" } }),
+        ));
+      globalThis.fetch = fetchMock;
+      const client = new McpClient();
+      // Must RESOLVE (a rejection would release the card's latch on an
+      // unknown post-dispatch outcome).
+      const result = await client.callTool("kubernaut_approve", { rar_name: "ns/rar", decision: "Approved", reason: "r", review_token: "v1" });
+      const methods = fetchMock.mock.calls.map((call) => JSON.parse((call[1] as RequestInit).body as string).method);
+      expect(methods).toEqual(["initialize", "notifications/initialized", "tools/call"]);
+      if (cell.expect === "unknown") {
+        expect(result.result).toBeUndefined();
+        expect(result.error).toBeDefined();
+        expect(result.error!.code).toBe(-1);
+        // Pin WHICH branch fired so a regression rerouting the body to a
+        // different malformed arm cannot pass silently.
+        expect(result.error!.message).toContain(cell.branch);
+      } else if (cell.expect === "serverError") {
+        // The Go error serialization: a real server error passes through
+        // verbatim (a binding-denial marker on a SERVER code must stay
+        // matchable — r4982044419's gate excludes only synthesized -1).
+        expect(result.result).toBeUndefined();
+        expect(result.error).toBeDefined();
+        expect(result.error!.code).toBe(-32000);
+        expect(result.error!.message).toContain("reviewed content is stale");
+      } else if (cell.expect === "auth") {
+        // The Go serialization with result null does NOT demote the auth
+        // path: the authentication-rejection flow still fires.
+        expect(result.authenticationRequired).toBe(true);
+        expect(result.error).toBeDefined();
+        expect(result.error!.code).toBe(-32002);
+      } else {
+        // The isError wrap shape survives (content defended, not
+        // destroyed) and still classifies as an unknown outcome upstream.
+        expect(result.error).toBeDefined();
+        expect(result.error!.code).toBe(-32000);
+      }
+      client.dispose();
+    });
+  }
+
+  it("UT-CONSOLE-MCP-058 (4981715904): the Go-style \"error\": null success serialization stays a success", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockSuccessResponse())
+      .mockResolvedValueOnce(mockSuccessResponse())
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, error: null, result: { content: [{ type: "text", text: "recorded" }] } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ));
+    globalThis.fetch = fetchMock;
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_approve", { rar_name: "ns/rar", decision: "Approved", reason: "r", review_token: "v1" });
+    expect(result.error).toBeUndefined();
+    expect(result.result).toBeDefined();
+    client.dispose();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
   });
 });

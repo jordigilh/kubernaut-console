@@ -15,7 +15,10 @@
  * the outbound streamA2A/subscribeRRStatus calls end-to-end.
  */
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import React, { useEffect, useRef } from "react";
 import { KubernautChat } from "./KubernautChat";
+import { useChatSurface } from "./chat-surface";
+import { useInvestigationChatHost } from "./InvestigationChatHost";
 import { AuthenticationUnavailableError } from "../providers/auth";
 import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
@@ -37,6 +40,29 @@ vi.mock("../lib/a2a-status-client", () => ({
 
 const mockStreamA2A = vi.mocked(streamA2A);
 const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
+
+/**
+ * #358 Rev 1 (#373 cutover): a children-mode console stand-in — renders
+ * the D9 phase surfaces for every non-ready phase (so the auth-error and
+ * retry assertions keep their children-less DOM shape) and opens ONE
+ * session through the host seam once ready. The composer surfaces in the
+ * popover; the FAB-era "New investigation"/"Start investigation" two-click
+ * open is retired with the dock composition.
+ */
+function ConsoleStandIn() {
+  const surface = useChatSurface();
+  const host = useInvestigationChatHost();
+  const opened = useRef(false);
+  useEffect(() => {
+    if (surface?.phase === "ready" && host && !opened.current) {
+      opened.current = true;
+      void host.openSession("");
+    }
+  });
+  return surface !== null && surface.phase !== "ready"
+    ? <surface.Surface phase={surface.phase} error={surface.error} onRetry={surface.retry} />
+    : null;
+}
 
 beforeAll(() => {
   Element.prototype.scrollTo = vi.fn();
@@ -93,13 +119,14 @@ describe("KubernautChat Integration", () => {
     const authProvider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("t"), getUser };
     const config: KubernautConfig = { backendUrl: "https://kubernaut.example.com" };
 
-    render(<KubernautChat authProvider={authProvider} config={config} />);
+    render(<KubernautChat authProvider={authProvider} config={config}><ConsoleStandIn /></KubernautChat>);
 
     const retry = await screen.findByRole("button", { name: "Retry" });
     expect(screen.getByText("Authentication Error")).toBeInTheDocument();
     expect(screen.getByText(/backend down/)).toBeInTheDocument();
 
     fireEvent.click(retry);
+    // #358: the ready state is the dock — open a pane to reach the composer.
     expect(await screen.findByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
     expect(getUser).toHaveBeenCalledTimes(2);
   });
@@ -112,7 +139,7 @@ describe("KubernautChat Integration", () => {
     const authProvider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("t"), getUser };
     const config: KubernautConfig = { backendUrl: "https://kubernaut.example.com" };
 
-    render(<KubernautChat authProvider={authProvider} config={config} />);
+    render(<KubernautChat authProvider={authProvider} config={config}><ConsoleStandIn /></KubernautChat>);
     await screen.findByRole("textbox", { name: /type your message/i });
     // Wait for the mount-time verification rounds to settle, then snapshot.
     await act(async () => { await vi.advanceTimersByTimeAsync(50); });
@@ -130,7 +157,8 @@ describe("KubernautChat Integration", () => {
     await waitFor(() => {
       const chat = screen.queryByRole("textbox", { name: /type your message/i });
       const authError = screen.queryByText("Authentication Error");
-      expect(chat !== null || authError !== null).toBe(true);
+      const prepared = document.querySelector('.kn-surface-owners[data-prepared="true"]');
+      expect(chat !== null || authError !== null || prepared !== null).toBe(true);
     });
   });
 
@@ -139,7 +167,7 @@ describe("KubernautChat Integration", () => {
     const authProvider: KubernautAuthProvider = { getToken: vi.fn().mockResolvedValue("t"), getUser };
     const config: KubernautConfig = { backendUrl: "https://kubernaut.example.com" };
 
-    render(<KubernautChat authProvider={authProvider} config={config} />);
+    render(<KubernautChat authProvider={authProvider} config={config}><ConsoleStandIn /></KubernautChat>);
 
     expect(await screen.findByText("Authentication Error")).toBeInTheDocument();
     expect(screen.getByText("Unable to verify authentication. Retry.")).toBeInTheDocument();
@@ -154,7 +182,7 @@ describe("KubernautChat Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<KubernautChat authProvider={authProvider} config={config} />);
+    render(<KubernautChat authProvider={authProvider} config={config}><ConsoleStandIn /></KubernautChat>);
 
     const input = await screen.findByRole("textbox", { name: /type your message/i });
     await act(async () => {
@@ -187,7 +215,9 @@ describe("KubernautChat Integration", () => {
       <KubernautChat
         authProvider={makeAuthProvider("page-memory-token")}
         config={{ backendUrl: "https://kubernaut.example.com" }}
-      />,
+      >
+        <ConsoleStandIn />
+      </KubernautChat>,
     );
 
     const input = await screen.findByRole("textbox", { name: /type your message/i });
@@ -239,7 +269,7 @@ describe("KubernautChat Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<KubernautChat authProvider={authProvider} config={config} />);
+    render(<KubernautChat authProvider={authProvider} config={config}><ConsoleStandIn /></KubernautChat>);
 
     const input = await screen.findByRole("textbox", { name: /type your message/i });
     await act(async () => {

@@ -9,7 +9,9 @@
 
 import type { NavigationId, ScreenId } from "./registry";
 
-export type ConsoleScreenId = ScreenId | "chat";
+// #358 (ADR-014): "chat" was removed from this union with the retired
+// /chat destination — the dock is the chat surface on every screen.
+export type ConsoleScreenId = ScreenId;
 
 export interface ConsoleRoute {
   screenId: ConsoleScreenId;
@@ -31,14 +33,13 @@ const P = (screenId: ConsoleScreenId, path: string): RoutePattern => ({
 // Order matters only for readability; matching below sorts by specificity
 // (more segments first, then more literal segments first) so `/approvals`
 // never shadows `/approvals/review/:requestId`.
-// N05: /overview is the post-login landing route and the chat has its own
-// destination at /chat (the route switch PR for decision N05; composition
-// shipped in PR #282). The pre-N05 /overview path is retired exactly the way
-// #233 retired /policies/approval: no alias, no redirect — exact-match
-// fail-closed routing hard-404s it so every path keeps one deterministic
-// meaning (design-and-navigation.md: one canonical set of destinations).
+// #358 (ADR-014): the /chat destination is RETIRED with the single-chat
+// page — the investigation dock is the console's chat surface on every
+// screen. Retired exactly the way #233 retired /policies/approval: no
+// alias, no redirect — exact-match fail-closed routing hard-404s it so
+// every path keeps one deterministic meaning (design-and-navigation.md:
+// one canonical set of destinations).
 const patterns: readonly RoutePattern[] = [
-  P("chat", "/chat"),
   P("overview", "/"),
   P("approvals.inbox", "/approvals"),
   P("approvals.review", "/approvals/review/:requestId"),
@@ -49,6 +50,13 @@ const patterns: readonly RoutePattern[] = [
   P("workflows.detail", "/workflows/:workflowId"),
   P("workflows.executions", "/executions"),
   P("executions.detail", "/executions/:executionId"),
+  // #381: the audit-reconstructed execution-history detail — a qualified
+  // sibling of the live detail route, never merged with it (the same screen
+  // family, distinct path and distinct evidence). The query keys carry the
+  // row's qualified address (correlationId/clusterId/namespace) so the
+  // bounded DS scan resolves exactly the listed row, never a cross-
+  // namespace namesake.
+  P("executions.history", "/executions/:executionId/history"),
   // #322: the verification surface is execution-keyed, mirroring the served
   // read (GET /api/v1/console/executions/{executionID}/verification — the
   // delivered kubernaut#2766 contract resolves the chain execution →
@@ -232,6 +240,7 @@ export function sectionForScreen(screenId: ConsoleScreenId): NavigationId | unde
     case "workflows.executions":
     case "executions.detail":
     case "outcomes.verification":
+    case "executions.history":
       return "workflows";
     case "resources.detail":
       return "resources";

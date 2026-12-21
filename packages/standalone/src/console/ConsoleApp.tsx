@@ -24,10 +24,11 @@ import {
   sectionForScreen,
   sectionScreens,
   useConsoleRoute,
+  useInvestigationChatHost,
+  useInvestigationRouteBridge,
   plainClick,
   ApprovalsPage,
   ApprovalReviewPage,
-  slotSuppressesPresenter,
   useChatSurface,
   type ApprovalsSessionSnapshot,
   type AuditLifecycleAdapter,
@@ -48,7 +49,7 @@ import {
 } from "@kubernaut/ui-core";
 import { currentDeploymentTopology } from "./deployment-topology";
 import type { InvestigationsReadService } from "@kubernaut/ui-core";
-import type { ExecutionsReadService } from "@kubernaut/ui-core";
+import type { ExecutionsReadService, ExecutionHistoryReadService } from "@kubernaut/ui-core";
 
 /**
  * Presentation visibility only — never authorization (N03). The per-user
@@ -87,6 +88,7 @@ export function ConsoleApp({
   approvals,
   investigationsRead,
   executionsRead,
+  executionHistoryRead,
   workspaceConversation,
 }: {
   /** Host-supplied chat node (plain slot form); absent in children-composition hosts (#238). */
@@ -113,6 +115,8 @@ export function ConsoleApp({
   investigationsRead?: InvestigationsReadService;
   /** Host-supplied live executions reads (#319); absent ⇒ the honest not-live-ready state. */
   executionsRead?: ExecutionsReadService;
+  /** #381: host-supplied audit-reconstructed execution-history reads; absent ⇒ the history dimension's own not-live-ready note (the live block renders normally). */
+  executionHistoryRead?: ExecutionHistoryReadService;
   /** #238: host-owned qualified per-case conversation binding contract; absent ⇒ honest note. */
   workspaceConversation?: WorkspaceConversationHost;
 }) {
@@ -122,7 +126,26 @@ export function ConsoleApp({
   const previousPath = useRef<string | null>(null);
   const currentPath = `${location.pathname}${location.search}`;
 
-  const isChat = route?.screenId === "chat";
+  // #373 cutover (plan v6): the investigation route bridge — the console
+  // reports the mounted workspace rrId (SYNCHRONOUSLY route-derived: the
+  // raw id is known at mount, never gated on the async workspace read) and
+  // registers the rrId→workspace navigator the chat-surface host calls for
+  // "Open panel →" (rule 5: the host never routes itself). Both no-op
+  // outside KubernautChat (the pre-verification render, #163).
+  const routeBridge = useInvestigationRouteBridge();
+  const workspaceRrIdForBridge = route !== null && route.screenId === "investigations.workspace" ? route.params.rrId ?? null : null;
+  useEffect(() => {
+    routeBridge?.reportMountedInvestigation(workspaceRrIdForBridge);
+  }, [routeBridge, workspaceRrIdForBridge]);
+  useEffect(() => {
+    if (!routeBridge) return;
+    routeBridge.registerNavigator((rrId) => navigate(formatConsoleRoute("investigations.workspace", { rrId })));
+  }, [routeBridge, navigate]);
+
+  // #373 cutover (ADR-014 Rev 1 rule 10): the nav live-count projection —
+  // "Investigations · N live" — from the chat-surface registry. Null host
+  // (pre-verification) renders no count.
+  const chatHost = useInvestigationChatHost();
 
   // Final-render focus: after a route change, move focus to the route
   // content so keyboard and screen-reader users land on the new screen
@@ -132,18 +155,14 @@ export function ConsoleApp({
   // synchronously-rendered screen, fighting the browser's native scroll
   // restoration, which is the sole owner of the return position (#169 AC
   // "scroll"; the push-direction reveal is owned by navigate() scrolling to
-  // top). The chat route is the documented exception, kept deliberately and
-  // NOT merely preserved from the pre-slice shell: its arrival geometry —
-  // the composer revealed on route entry under 200%-zoom emulation — is
-  // pinned by E2E-CONSOLE-175-011, which fails with preventScroll: true on
-  // this route (verified in the #169 slice): the native reveal of the tall
-  // route container is what brings the composer into the viewport.
+  // top). #358 (ADR-014): the retired /chat route's documented exception
+  // went with the route — the dock owns the composer now.
   useEffect(() => {
     if (previousPath.current !== null && previousPath.current !== currentPath) {
-      routeContent.current?.focus({ preventScroll: !isChat });
+      routeContent.current?.focus({ preventScroll: true });
     }
     previousPath.current = currentPath;
-  }, [currentPath, isChat]);
+  }, [currentPath]);
 
   const section = route ? sectionForScreen(route.screenId) : undefined;
   // #249 (resolving the CodeRabbit major from #246): the cross-screen
@@ -186,33 +205,22 @@ export function ConsoleApp({
   // shows while unverified.
   const isLanding = route?.screenId === "overview";
 
-  // #238: the conversation slot — the plain chat-node form first (today's
-  // behavior for stub-slot hosts), then the surface-context form for
-  // children-composition hosts. Non-ready phases render the chat's own
-  // extracted D9 phase surfaces; exactly one presenter may ever be
-  // mounted, because the slot's read-free superset can only suppress
-  // more than the workspace (zero presenters on an anomaly, never two).
+  // #238 + #358 (ADR-014): the conversation slot keeps ONLY the D9 phase
+  // surfaces (loading/auth-error/access-*) for non-ready phases — the dock
+  // owns the ready-phase presenter on every screen; the retired /chat
+  // destination took the inline presenter with it (no dual mode).
   const chatSurface = useChatSurface();
   // #249 layer 2: an unverified session withdraws the workspace
-  // conversation binding like every other host-injected live source. The
-  // binding is ALSO withdrawn whenever a plain chat node owns the slot
-  // (review MINOR-1): a host passing both a node AND children composition
-  // must never get a second presenter in the workspace region — the region
-  // fails closed and the node stays the single conversation surface.
+  // conversation binding like every other host-injected live source.
   const liveWorkspaceConversation = chat == null && authVerified ? workspaceConversation : undefined;
   const workspaceRrId = route !== null && route.screenId === "investigations.workspace" ? route.params.rrId : undefined;
   const workspaceBinding = workspaceRrId !== undefined && liveWorkspaceConversation
     ? liveWorkspaceConversation.resolveBinding(workspaceRrId)
     : undefined;
-  const slotSuppressed = chat == null && chatSurface !== null
-    ? slotSuppressesPresenter({ rrId: workspaceRrId, surface: chatSurface, binding: workspaceBinding })
-    : false;
   const slotContent = chat != null
     ? chat
-    : chatSurface !== null && !slotSuppressed
-      ? (chatSurface.phase === "ready" && chatSurface.Presenter
-        ? <chatSurface.Presenter />
-        : <chatSurface.Surface phase={chatSurface.phase} error={chatSurface.error} onRetry={chatSurface.retry} />)
+    : chatSurface !== null && chatSurface.phase !== "ready"
+      ? <chatSurface.Surface phase={chatSurface.phase} error={chatSurface.error} onRetry={chatSurface.retry} />
       : null;
   // Content presence — the session-surface branch applies only when the
   // slot has nothing at all to render: no chat node (or null) AND no host
@@ -224,9 +232,7 @@ export function ConsoleApp({
   // route change announces the destination rather than a generic label.
   const routeLabel = route === null
     ? "Console route not found"
-    : isChat
-      ? "Console chat"
-      : screenHeadings[route.screenId] ?? "Console screen";
+    : screenHeadings[route.screenId] ?? "Console screen";
 
   return (
     <ConsoleShell
@@ -237,23 +243,12 @@ export function ConsoleApp({
       theme={theme}
       productionLinks
       onNavigate={navigate}
+      navLiveCounts={chatHost && chatHost.liveCount > 0 ? { investigations: chatHost.liveCount } : undefined}
       headerActions={
         <>
-          {/* Host-level affordance: N05 gives the chat its own /chat
-              destination, so the shell header keeps a visible return path to
-              the mounted chat — reachable in one interaction from any route. */}
-          <a
-            href={formatConsoleRoute("chat")}
-            aria-label="Chat"
-            onClick={(event) => {
-              if (plainClick(event)) {
-                event.preventDefault();
-                navigate(formatConsoleRoute("chat"));
-              }
-            }}
-          >
-            Chat
-          </a>
+          {/* #358 (ADR-014): the retired /chat header link went with the
+              single-chat page — the dock overlays every screen, so the chat
+              surface is reachable on any route without a header return path. */}
           <button
             type="button"
             className="kn-console-theme-toggle"
@@ -272,21 +267,22 @@ export function ConsoleApp({
         aria-label={routeLabel}
         className="kn-console-route"
       >
-        {/* The chat stays mounted; hiding a view is not cancellation (O02).
-            #238: only the presenter is route-scoped — it moves between this
-            slot and the workspace conversation region; the shared owner above
-            is never disposed and the move is render-only. */}
-        <div className="kn-console-chat" hidden={isChat ? undefined : true}>
-          <ErrorBoundary>{slotContent}</ErrorBoundary>
-        </div>
+        {/* #358 (ADR-014): the D9 slot renders only non-ready phase
+            surfaces; the dock overlays every screen in ready. */}
+        {slotContent !== null && (
+          <div className="kn-console-chat">
+            <ErrorBoundary>{slotContent}</ErrorBoundary>
+          </div>
+        )}
         {route === null ? (
           <ConsoleRouteNotFound />
-        ) : (isChat || isLanding) && !slotHasContent ? (
+        ) : isLanding && !slotHasContent ? (
           // #163/N05: the chat mounts only after App-level verification; a
-          // signed-out visitor on the landing route or the chat's own /chat
-          // destination still gets the session surface with its sign-in path
-          // instead of a blank console — and never the Overview with data
-          // before the session is verified.
+          // signed-out visitor on the landing route still gets the session
+          // surface with its sign-in path instead of a blank console — and
+          // never the Overview with data before the session is verified.
+          // #358: the retired /chat destination went with the single-chat
+          // page; the landing route keeps this honest surface.
           (approvals && <LiveApprovalsSessionState approvals={approvals} />)
         ) : (
           // Purpose-built screens registered in consoleScreenRenderers render
@@ -296,7 +292,7 @@ export function ConsoleApp({
           // until the host wires the live kubernaut#2750 read. The #163
           // approvals screens route through the live approvals session; the
           // #171 investigations screens read through the host-supplied reads.
-          !isChat && (approvals && isApprovalsRoute(route.screenId)
+          (approvals && isApprovalsRoute(route.screenId)
             ? <LiveApprovalsRoute route={route} navigate={navigate} approvals={approvals} />
             : // #167/#173: remount every live screen on a session-generation
               // change (re-auth, principal or sid rotation, fence): cached
@@ -320,7 +316,9 @@ export function ConsoleApp({
                   readAccessContext: authVerified ? readAccessContext : undefined,
                 },
                 investigations: investigationsRead ? { read: investigationsRead, onNavigate: navigate, conversation: liveWorkspaceConversation } : undefined,
-                executions: authVerified && executionsRead ? { read: executionsRead, onNavigate: navigate } : undefined,
+                executions: authVerified && (executionsRead || executionHistoryRead)
+                  ? { read: authVerified ? executionsRead : undefined, readHistory: authVerified ? executionHistoryRead : undefined, onNavigate: navigate }
+                  : undefined,
                 // #171 Overview (composition design): the recorded-work tile
                 // consumes the same host investigations service the
                 // /investigations screens use — including its service-level
@@ -397,9 +395,10 @@ function LiveApprovalsSessionState({ approvals }: { approvals: ApprovalsSessionP
       <h1>Kubernaut console</h1>
       <p>{snapshot.message}</p>
       <p>Sign in to continue; no data from a previous session is shown.</p>
-      <button type="button" onClick={approvals.retryFence}>Re-verify</button>
-      {"\u00a0"}
-      <a href="/oauth2/sign_in">Sign in</a>
+      <p className="kn-console-screen-actions">
+        <button type="button" onClick={approvals.retryFence}>Re-verify</button>
+        <a href="/oauth2/sign_in">Sign in</a>
+      </p>
     </section>
   );
 }
@@ -460,9 +459,10 @@ function LiveApprovalsRoute({
           The approvals session is fenced until it is re-verified. Your place is preserved;
           no approval data from the previous session is shown.
         </p>
-        <button type="button" onClick={approvals.retryFence}>Re-verify</button>
-        {"\u00a0"}
-        <a href="/oauth2/sign_in">Sign in</a>
+        <p className="kn-console-screen-actions">
+          <button type="button" onClick={approvals.retryFence}>Re-verify</button>
+          <a href="/oauth2/sign_in">Sign in</a>
+        </p>
       </section>
     );
   }

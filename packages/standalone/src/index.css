@@ -1,8 +1,27 @@
-@import "@patternfly/react-core/dist/styles/base.css";
+@import "@kubernaut/ui-core/styles/document-base.css";
 @import "@kubernaut/ui-core/styles/kubernaut-chat.css";
 @import "@kubernaut/ui-core/styles/approval-console.css";
 @import "@kubernaut/ui-core/styles/console-foundation.css";
 @import "@kubernaut/ui-core/styles/workflows-page.css";
+@import "@kubernaut/ui-core/styles/executions-page.css";
+@import "@kubernaut/ui-core/styles/investigations-page.css";
+@import "@kubernaut/ui-core/styles/policies-page.css";
+@import "@kubernaut/ui-core/styles/policy-context-page.css";
+@import "@kubernaut/ui-core/styles/policies-scope-page.css";
+@import "@kubernaut/ui-core/styles/audit-screen.css";
+@import "@kubernaut/ui-core/styles/overview-page.css";
+/* #358 Rev 1 / #370: the investigation chat surface (panel attach seat +
+ * single popover window). Dead-but-shipped until the #373 cutover mounts
+ * the host; the standalone consumes ui-core dist JS, so this entry's
+ * @import chain is the only shipping path for authored CSS (#355). */
+@import "@kubernaut/ui-core/styles/investigation-chat-surface.css";
+/* #355: the ui-core authored stylesheets for screens whose live pages render
+ * the fixture-backed views (clusters.list/detail via clusters-page, the
+ * investigations case view via investigations-page). CSS imported from the
+ * ui-core JS never reaches this bundle -- the standalone consumes dist JS --
+ * so the only shipping path is this entry's @import chain. */
+@import "@kubernaut/ui-core/styles/fixture-investigations.css";
+@import "@kubernaut/ui-core/styles/fixture-scope-visual.css";
 
 /* Console #169 production shell composition. */
 .kn-foundation-header-actions { margin-left: auto; }

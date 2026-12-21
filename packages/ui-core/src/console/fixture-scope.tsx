@@ -18,7 +18,7 @@ function ResourceFields({ item }: { item: ScopeResource }) {
   return <><p>Resource ID: {item.id}</p><p>Kind: {item.kind}</p><p>API version: {item.apiVersion}</p><p>Name: {item.name}</p><p>Namespace: {item.namespace ?? "Not applicable — cluster-scoped"}</p><p>Cluster: {item.cluster}</p><p>Resource managed label: {item.resourceLabel || "Unknown"}</p><p>Namespace managed label: {item.namespace === null ? "Not applicable — cluster-scoped" : item.namespaceLabel || "Unknown"}</p><p>Effective scope: {item.effectiveScope}</p><p>Scope provenance: {item.reason || "Unknown"}</p></>;
 }
 
-function FixtureView({ scope, topology, initialScreen, status, access, embedded, onNavigate, data = scopeFixtures, variant = "fixture", message, onRetry }: Omit<FixtureScopeProps, "onNavigate" | "data" | "variant" | "message"> & { onNavigate?: (screen: FixtureScopeScreen) => void; data?: ScopeFixtureData; variant?: ScopeVariant; message?: string; onRetry?: () => void }) {
+function FixtureView({ scope, topology, initialScreen, status, access, embedded, onNavigate, data = scopeFixtures, variant = "fixture", message, onRetry }: Omit<FixtureScopeProps, "onNavigate" | "data" | "variant" | "message"> & { scope: string; topology: Topology; initialScreen: FixtureScopeScreen; status: ReadStatus; access: readonly NavigationId[]; onNavigate?: (screen: FixtureScopeScreen) => void; data?: ScopeFixtureData; variant?: ScopeVariant; message?: string }) {
   const [view, setView] = useState(initialScreen);
   // Optional navigation seam (#112): when a host routes the fixture screens
   // (production Clusters page), internal view buttons delegate to the host

@@ -1,29 +1,25 @@
 /* eslint-disable react-refresh/only-export-components -- #238: this module is the conversation-surface SEAM (context + types + predicates + boundary + the one extracted component); the mixed exports are the module's contract, not a fast-refresh violation. */
-// #238: the conversation-surface seam between the host-mounted chat
-// (KubernautChat's owner) and the investigations.workspace presentation.
-// The owner (one McpClient, one stream, one draft) stays mounted
-// at host level; only the ChatPresenter is route-scoped and may move
-// between the /chat slot and the workspace conversation region
-// (chat-parity-inventory.md F7). This module is the contract that makes
-// that move honest and fail-closed:
+// #238 + #358 (ADR-014 Rev 1, post-#373-cutover TARGET state): the
+// conversation-surface seam between the host-mounted chat and the console.
+// The investigation panel + single popover are the console's single
+// conversation surface: these phase/D9 surfaces are the host-slot
+// contract, NO presenter moves between a slot and a workspace region
+// (rule 7 — the retired single-chat page took the route with it), and
+// the workspace opens a fresh session through useInvestigationChatHost.
 //
-// - ChatSurfaceContext exposes the chat's lifecycle phase, its
-//   presenter (only while the chat itself is ready — the workspace
-//   conversation must never present through an unverified chat, D9),
-//   the phase surfaces (extracted verbatim from KubernautChat so the
-//   slot and every consumer render the same D9 DOM), and the live
-//   conversation identity the presentation gate consumes.
+// - ChatSurfaceContext exposes the chat's lifecycle phase and the phase
+//   surfaces (extracted verbatim from KubernautChat so the slot and every
+//   consumer render the same D9 DOM). It exposes NO presenter and NO
+//   conversation identity (the legacy fields retired with the cutover).
 // - QualifiedConversationBinding is the host-owned gate contract
 //   (#168/#184): the console never fabricates qualification — a host
 //   that has not qualified its per-case scope source supplies nothing,
 //   and the workspace keeps its #236 honest not-live-ready note.
-// - The two predicates are deliberately asymmetric (loop-3 review): the
-//   slot cannot see the workspace read outcome, so it consumes the
-//   read-free superset and can only suppress more than the workspace —
-//   anomalous states fail toward ZERO presenters, never two.
 
-import { Component, createContext, useContext, useMemo, type ReactNode } from "react";
-import { ChatPresenter, useChatConversationSnapshot } from "./ChatContainer";
+import { Component, createContext, useContext, type ReactNode } from "react";
+// #373 cutover: the ChatContainer import is RETIRED with the legacy
+// presenter-swap seam — chat-surface no longer references the presenter
+// component (the host consumes it through chat-surface-chat-container-wiring).
 
 /** The chat host's lifecycle phases (KubernautChat's own gate, D9). */
 export type ChatSurfacePhase = "loading" | "auth-error" | "access-denied" | "access-error" | "ready";
@@ -49,16 +45,28 @@ export interface ChatConversationIdentity {
 
 export interface ChatSurfaceValue {
   phase: ChatSurfacePhase;
-  /** Present only while the chat itself is ready; mounting it requires an owner context above. */
-  Presenter?: typeof ChatPresenter;
   /** The D9 phase surfaces; render via ChatSurface with phase/error/retry. */
   Surface: typeof ChatSurface;
   /** Auth-error text for the Surface (auth-error phase). */
   error?: string | null;
   /** The chat host's own retry action (auth-error phase). */
   retry?: () => void;
-  /** Present only in the ready phase (populated by the bridge inside the owner provider). */
-  conversation?: ChatConversationIdentity;
+  /**
+   * #392 CodeRabbit Major: the chat OWNER's persistence scope — the exact
+   * drawer partition the owner's history store writes ({source, principal,
+   * session}; source is the configured backendUrl, which the standalone
+   * deployment pins to ""). The terminal history view needs it because the
+   * qualified workspace binding's scope uses a DIFFERENT source
+   * (window.location.origin in standalone) and key derivation hashes the
+   * literal source. Absent when no verified owner exists (or outside a
+   * ChatSurfaceContext host) — consumers must fall back to their own scope
+   * and fail closed.
+   */
+  historyScope?: { source: string; principal: string; session: string };
+  // #373 cutover (2026-12-18): `Presenter` and `conversation` are RETIRED
+  // with the legacy presenter-swap seam — ADR-014 Rev 1 rule 7: the
+  // investigation panel seat and the provider-internal popover own the
+  // single presenter; the surface carries only the D9 phase contract.
 }
 
 export const ChatSurfaceContext = createContext<ChatSurfaceValue | null>(null);
@@ -215,60 +223,29 @@ export function bindingQualifiesRoute(binding: QualifiedConversationBinding | un
  *   history itself is never cleared by this rule.
  * - A missing conversation identity (non-ready edges, undefined) never
  *   qualifies — fail-closed.
+ *
+ * #373 cutover (2026-12-18): RETIRED with the legacy presenter-swap seam.
+ * The single-presenter discipline (ADR-014 Rev 1 rule 7) replaced the
+ * slot-vs-workspace mount decision: the panel seat / popover own
+ * presentation, and the cross-case protection moved into the host's
+ * pendingRouteAttach guard (another case's transcript never presents under
+ * this case's chrome). Kept as the retirement record for
+ * `workspacePresentsConversation` / `slotSuppressesPresenter` /
+ * `ChatOwnerSurfaceBridge`, deleted below with the cutover.
  */
-export function matchesLiveConversation(bindingRrId: string, conversation: ChatConversationIdentity | undefined): boolean {
-  if (!conversation) return false;
-  // Defensive: a hand-rolled context shape without the lineage array is
-  // treated as having no case content (qualifies nothing either way
-  // truthfully) rather than throwing during render.
-  const lineage = Array.isArray(conversation.rrIds) ? conversation.rrIds : [];
-  return lineage.every((rrId) => rrId === bindingRrId);
-}
-
-/**
- * The full mount condition for the workspace conversation region.
- * Consumed by WorkspaceView ONLY — mounting the presenter is the
- * workspace's decision alone (zero-or-one presenters, never two).
- */
-export function workspacePresentsConversation(input: {
-  rrId: string;
-  verified: boolean;
-  surface: ChatSurfaceValue | null;
-  binding: QualifiedConversationBinding | undefined;
-}): boolean {
-  const { rrId, verified, surface, binding } = input;
-  return verified
-    && surface !== null
-    && surface.phase === "ready"
-    && Boolean(surface.Presenter)
-    && bindingQualifiesRoute(binding, rrId)
-    && matchesLiveConversation(binding!.rrId, surface.conversation);
-}
-
-/**
- * The read-free superset the console slot consumes (loop-3 MAJOR-2):
- * the slot cannot see the workspace read outcome, so it suppresses on
- * every condition it CAN see — route, surface and binding. When it
- * suppresses, the workspace may still fail the verified read and show
- * its honest note: zero presenters is the only possible divergence
- * direction, and mounting stays WorkspaceView's decision.
- */
-export function slotSuppressesPresenter(input: {
-  rrId: string | undefined;
-  surface: ChatSurfaceValue | null;
-  binding: QualifiedConversationBinding | undefined;
-}): boolean {
-  const { rrId, surface, binding } = input;
-  return rrId !== undefined
-    && surface !== null
-    && surface.phase === "ready"
-    && Boolean(surface.Presenter)
-    && bindingQualifiesRoute(binding, rrId)
-    && matchesLiveConversation(binding!.rrId, surface.conversation);
-}
 
 // ---------------------------------------------------------------------------
-// Boundary and bridge
+// Legacy seam exports — RETIRED by the #373 cutover (2026-12-18).
+//
+// `workspacePresentsConversation`, `slotSuppressesPresenter`,
+// `ChatOwnerSurfaceBridge` and `matchesLiveConversation` (above) died under
+// ADR-014 Rev 1 rule 7's single-presenter discipline: the panel seat and
+// the provider-internal popover own presentation, the ChatSurfaceValue
+// carries no Presenter/conversation, and nothing new may consume them.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Boundary
 // ---------------------------------------------------------------------------
 
 interface ChatOwnerBoundaryProps {
@@ -290,6 +267,14 @@ interface ChatOwnerBoundaryProps {
  * cannot loop) plus a degraded surface: the slot shows the error
  * surface instead of a presenter with a dead owner, and the console
  * screens re-mount fresh and fail closed through their normal reads.
+ * Round 15 A3 (review 6374708954): in the TARGET state presenter
+ * crashes are contained ONE LEVEL LOWER — each dock pane wraps its
+ * presenter in PanePresenterBoundary inside the owner provider, so this
+ * boundary is the backstop for PROVIDER-layer crashes only; a single
+ * pane's presenter failure no longer replaces the whole dock. CURRENT
+ * state (pre-cutover): the legacy host mounts a single presenter under
+ * this boundary, so it still backstops presenter crashes too until the
+ * dock layer lands.
  */
 export class ChatOwnerBoundary extends Component<ChatOwnerBoundaryProps, { failed: boolean }> {
   state = { failed: false };
@@ -329,25 +314,10 @@ export class ChatOwnerBoundary extends Component<ChatOwnerBoundaryProps, { faile
 }
 
 /**
- * The population point of the conversation identity (loop-3 MINOR-1):
- * KubernautChat renders the owner provider and cannot read the owner
- * context itself — only a component INSIDE the provider can. The value
- * is memoized on [phase, rrId, empty] with stable Presenter/Surface
- * refs, so owner re-renders (draft keystrokes) never re-render surface
- * consumers (the repo's identity-stability discipline).
+ * The population point of the conversation identity (loop-3 MINOR-1) —
+ * RETIRED by the #373 cutover (2026-12-18) with the rest of the legacy
+ * presenter-swap seam: the ChatSurfaceValue no longer carries
+ * `conversation`, and the single-presenter discipline (rule 7) removed the
+ * slot-vs-workspace mount decision this bridge served. Nothing replaces
+ * it; nothing new may consume the retired shape.
  */
-export function ChatOwnerSurfaceBridge({ base, children }: { base: ChatSurfaceValue; children: ReactNode }) {
-  const ownerConversation = useChatConversationSnapshot();
-  const rrId = ownerConversation?.rrId;
-  const empty = ownerConversation?.empty ?? false;
-  // The lineage array is rebuilt per owner render; the memo keys on its
-  // serialized form so unrelated owner re-renders keep the context value
-  // identity-stable (draft keystrokes never re-render surface consumers).
-  const lineageKey = ownerConversation?.rrIds.join("\u0000") ?? "";
-  const value = useMemo<ChatSurfaceValue>(
-    () => ({ ...base, conversation: { rrId, empty, rrIds: ownerConversation?.rrIds ?? [] } }),
-    // eslint-disable-next-line react-hooks/preserve-manual-memoization -- memo keyed on the identity-relevant scalars only
-    [base, rrId, empty, lineageKey],
-  );
-  return <ChatSurfaceContext.Provider value={value}>{children}</ChatSurfaceContext.Provider>;
-}

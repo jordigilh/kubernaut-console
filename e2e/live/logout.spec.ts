@@ -1,5 +1,27 @@
 import { test, expect } from "@playwright/test";
 
+/**
+ * #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
+ * Investigations list — the Rev 1 replacement for the dropped FAB. Live
+ * lanes keep the real recorded-investigation reads (no network stub).
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.goto("/investigations");
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  // The fresh case-less session claims the floating chat window (rule 2);
+  // at viewport widths of 699px or less the popover degrades to the
+  // bottom sheet — the composer is the visible surface in both. Never wait
+  // for a hidden composer.
+  await page.locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle").first().waitFor({ state: "visible" });
+  // #358 (kept): the welcome state mounts with kn-fade-in; axe sampling
+  // the animation mid-flight composites translucent text against the
+  // backdrop and reports phantom contrast failures. Wait for mount
+  // animations to finish.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+  // #358 (kept): reset focus so any traversal that follows starts from the
+  // document's first tabbable.
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+}
 test.describe("Authenticated Console logout", () => {
   test("shows identity and requires a fresh IdP login after logout", async ({ page }) => {
     const previousText = "issue-139-private-transcript";
@@ -14,8 +36,10 @@ test.describe("Authenticated Console logout", () => {
       sessionStorage.setItem("kubernaut-console-context", "issue-139-old-context");
     }, { previousText });
 
-    await page.goto("/chat");
-    // #190 (page-memory chat): a fresh page owner never adopts legacy
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+// #190 (page-memory chat): a fresh page owner never adopts legacy
     // sessionStorage transcripts, so the private message must NOT render
     // even before logout — privacy holds from mount, not just after.
     await expect(page.getByText(previousText)).not.toBeVisible();

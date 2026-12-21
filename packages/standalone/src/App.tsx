@@ -1,4 +1,4 @@
-import { KubernautChat, ErrorBoundary, AuthContext, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService, createExecutionsReadService } from "@kubernaut/ui-core";
+import { KubernautChat, ErrorBoundary, AuthContext, createAuditLifecycleAdapter, createClustersRead, createManagedResourcesRead, createPolicyScopeRead, createPolicyContextRead, createWorkflowsRead, createInvestigationsReadService, fenceInvestigationsReadService, createExecutionsReadService, createExecutionHistoryReadService } from "@kubernaut/ui-core";
 import {
   ApprovalsSessionManager,
   createSingleFlightAuthProvider,
@@ -91,6 +91,15 @@ const investigationsRead = fenceInvestigationsReadService(createInvestigationsRe
 // fallback; the session gates are the shared layer-2 withdrawal and
 // generation remount in ConsoleApp.
 const executionsRead = createExecutionsReadService({ getToken: () => authProvider.getToken() });
+
+// #381 (kubernaut#2833, delivered at pin 008641737, now at pin 44c62c813): the audit-reconstructed
+// execution-history family reads through the same console REST seam and
+// auth boundary (GET /api/v1/console/execution-history and its detail read).
+// Gated by the DISTINCT kubernaut_list/get_workflow_execution_history
+// capability SARs — a live executions grant does not open it and vice
+// versa — so installs without the grant fail closed forbidden inside the
+// history dimension while the live block renders normally.
+const executionHistoryRead = createExecutionHistoryReadService({ getToken: () => authProvider.getToken() });
 
 // Populated by /runtime-config.js, a same-origin script tag (see index.html)
 // served either by the deploying chart's nginx ConfigMap -- kubernaut-operator
@@ -221,6 +230,7 @@ function App() {
         readAccessContext={readAccessContext}
         investigationsRead={investigationsRead}
         executionsRead={executionsRead}
+        executionHistoryRead={executionHistoryRead}
         approvals={{
           snapshot,
           retry: () => session.retry(),

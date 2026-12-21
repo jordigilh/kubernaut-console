@@ -5,6 +5,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# scripts/validate-nginx-configs.sh scratch dirs (removed on exit)
+.nginx-validate.*
 lerna-debug.log*
 
 node_modules
@@ -42,5 +45,8 @@ coverage*/
 __pycache__/
 .openchamber/
 .zvec-grep/
+<<<<<<< HEAD
 .opencodereview/
+=======
+>>>>>>> origin/main
 tsconfig.tsbuildinfo

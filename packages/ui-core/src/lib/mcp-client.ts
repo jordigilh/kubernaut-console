@@ -198,16 +198,91 @@ export class McpClient {
       } catch {
         return { error: { code: -1, message: text ? `MCP response: ${text.slice(0, 200)}` : "Invalid JSON response from MCP endpoint" } };
       }
-      if (body.error) {
+      if (!this.isCurrent()) return staleResult();
+      // CodeRabbit 4981715904 (PR #385): a malformed post-dispatch
+      // envelope must normalize to the unknown-outcome error (-1) — it
+      // must never REJECT the caller (the owner's finally clears the
+      // pending guard and the card's latch releases on a possibly-recorded
+      // decision) and never masquerade as a success. The validation below
+      // is the wire-contract check the ChatContainer whitelist relies on:
+      // body.error (when present) always carries a numeric code and a
+      // string message; a well-formed tools/call result is an object. It
+      // applies to initialize responses too (fail-closed: a spec-violating
+      // bridge never gets a session). NOTE: no blanket catch here — after
+      // this validation every dereference below is safe, so the only
+      // remaining throws are WIRED-CALLBACK failures
+      // (onAuthenticationRequired / onBackendIncarnation), which must
+      // PROPAGATE: they are wiring bugs the card's rejection handler
+      // surfaces (4981715904: "preserve the intended release for wiring
+      // failures").
+      const malformed = (detail: string) => ({
+        error: { code: -1, message: `Malformed MCP response (${detail}): ${text.slice(0, 120)}` },
+      });
+      if (body === null || typeof body !== "object" || Array.isArray(body)) {
+        return malformed("not an object envelope");
+      }
+      if (body.error !== undefined && body.error !== null) {
+        // "error": null is the common Go/JSON-RPC success serialization —
+        // treat it as absent, not malformed.
+        if (typeof body.error !== "object" || typeof body.error.code !== "number" || typeof body.error.message !== "string") {
+          return malformed("invalid error member");
+        }
+        // 4982606535: an envelope carrying BOTH a result and a non-null
+        // error is contradictory — it cannot establish whether the tool
+        // executed, so it normalizes to the unknown outcome instead of
+        // letting a whitelist code release the card. ("result": null
+        // alongside a real error is the Go error serialization — tolerated
+        // like error: null on the success side.)
+        if (body.result !== undefined && body.result !== null) {
+          return malformed("result and error members both present");
+        }
         if (isMcpAuthenticationRejection(body.error)) {
           return this.authenticationRejection(body.error);
         }
         return { error: body.error };
       }
-      if (body.result && typeof body.result === "object" && (body.result as Record<string, unknown>).isError) {
-        const content = (body.result as { content?: Array<{ text?: string }> }).content;
-        const msg = content?.map(c => c.text).filter(Boolean).join("; ") || "Tool call failed";
-        return { error: { code: -32000, message: msg } };
+      // 4982606538: an ARRAY result is never a valid tools/call or
+      // initialize result — it must not masquerade as success.
+      if (body.result === undefined || body.result === null || typeof body.result !== "object") {
+        return malformed("no result member");
+      }
+      if (Array.isArray(body.result)) {
+        return malformed("array result member");
+      }
+      const isError = (body.result as Record<string, unknown>).isError;
+      // 4982606553: isError must be absent or Boolean — a truthy
+      // non-boolean ("false" as a string) must not enter the error wrap
+      // and hand a permission-denied prefix to the release whitelist.
+      if (isError !== undefined && typeof isError !== "boolean") {
+        return malformed("non-boolean isError member");
+      }
+      if (isError === true) {
+        // 4981715904 follow-up (r4982044419): validate each content item's
+        // text BEFORE any coercion — String() on an object whose
+        // toString is null THROWS, which rejected the caller and released
+        // the card's latch on a possibly-recorded approve. An item that
+        // DECLARES a text must carry a string (anything else is a
+        // malformed envelope → unknown-outcome -1); items WITHOUT a text
+        // property are legal non-text AnnotatedContent members
+        // (image/audio/resource per the MCP spec) and are skipped.
+        const content = (body.result as { content?: unknown }).content;
+        let msg = "";
+        if (Array.isArray(content)) {
+          const parts: string[] = [];
+          for (const c of content) {
+            if (typeof c !== "object" || c === null) {
+              return malformed("invalid isError content item");
+            }
+            const text = (c as { text?: unknown }).text;
+            if (text === undefined) continue;
+            if (typeof text !== "string") {
+              return malformed("invalid isError content item");
+            }
+            if (text) parts.push(text);
+          }
+          msg = parts.join("; ");
+        }
+        return { error: { code: -32000, message: msg || "Tool call failed" } };
       }
       return { result: body.result };
     } finally {
@@ -293,6 +368,29 @@ export class McpClient {
 
   dispose(): void {
     if (this.disposed) return;
+    // #358 (ADR-014 §7, review finding 6): eager AF session cleanup on pane
+    // close — a best-effort, fire-and-forget DELETE /mcp with the held
+    // Mcp-Session-Id so AF sessions are reclaimed immediately instead of
+    // leaking until SessionIdleTimeout. Only a CURRENT lifecycle sends (a
+    // sign-out/sid-rotation teardown must never issue a stale-identity
+    // request, M-7); failure is non-fatal and the idle timeout remains the
+    // backstop. No bearer token is attached: disposal cannot await
+    // getToken, and the oauth2-proxy cookie path (same-origin credentials)
+    // carries the request in bearer-less deployments.
+    const lifecycleCurrent = this.options.lifecycle?.isCurrent() ?? true;
+    const sessionId = this.mcpSessionId;
+    const baseUrl = this.options.baseUrl || "";
+    const fetchFn = this.options.fetchFn ?? fetch;
+    if (sessionId && lifecycleCurrent) {
+      try {
+        void fetchFn(`${baseUrl}/mcp`, {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "Mcp-Session-Id": sessionId },
+          keepalive: true,
+        }).catch(() => { /* best-effort; idle timeout covers */ });
+      } catch { /* best-effort; idle timeout covers */ }
+    }
     this.disposed = true;
     this.lifecycleAbort.abort();
     this.sessionInitialized = false;

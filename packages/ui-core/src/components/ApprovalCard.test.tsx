@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ApprovalCard } from "./ApprovalCard";
 import type { ApprovalRequest, ApprovalResolution } from "../hooks/useChat";
@@ -230,7 +230,7 @@ describe("AC-6: ApprovalCard component", () => {
     // the level qualifies workflow selection, never RCA confidence
     const levelLabel = screen.getByTitle("Qualifies workflow-selection confidence");
     expect(levelLabel).toHaveTextContent("High");
-    expect(levelLabel.className).toContain("pf-m-green");
+    expect(levelLabel.className).toContain("kn-badge--green");
     // legacy unlabeled confidence labels are replaced, not supplemented
     expect(screen.queryByText("72%")).not.toBeInTheDocument();
     expect(screen.queryByText("Medium")).not.toBeInTheDocument();
@@ -286,9 +286,118 @@ describe("AC-6: ApprovalCard component", () => {
 
     const levelLabel = screen.getByTitle("Qualifies workflow-selection confidence");
     expect(levelLabel).toHaveTextContent("Unrecognized");
-    // unmapped level renders without a borrowed severity color class (grey is PatternFly's default)
-    for (const severity of ["pf-m-green", "pf-m-red", "pf-m-orange", "pf-m-yellow"]) {
+    // unmapped level renders without a borrowed severity color class (grey is the neutral default)
+    for (const severity of ["kn-badge--green", "kn-badge--red", "kn-badge--orange", "kn-badge--yellow"]) {
       expect(levelLabel.className).not.toContain(severity);
     }
+  });
+
+  // Control objectives: FedRAMP AU-2/AU-3, OWASP ASVS V4.1.1. Follow-up to
+  // CodeRabbit 4973276697 (approval sibling): an owner REFUSAL (missing or
+  // stale reviewed-content binding, backend rejection — nothing dispatched)
+  // returns false and must release the card's `submitted` latch so the
+  // operator can decide again; `undefined` (in-flight guard / stale-fence
+  // discard where the approve may have recorded server-side) keeps it, and
+  // a handler REJECTION releases it.
+  it("UT-CONSOLE-APPROVAL-017: a refused decision releases the submitted latch — a keep-latch resolution keeps it", async () => {
+    // Refused: Approve resolves false → the card stays decidable.
+    const refuseApprove = vi.fn(() => Promise.resolve(false));
+    const refused = render(
+      <ApprovalCard request={baseRequest} onApprove={refuseApprove} onDecline={vi.fn()} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    expect(refuseApprove).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    refused.unmount();
+
+    // Handler resolves undefined — the union's "keep the latch" member.
+    // The real owner's undefined means an in-flight guard or a
+    // stale-fence discard (the approve may have recorded server-side);
+    // this cell exercises only the card-side release/keep semantics for
+    // that value, whatever its producer.
+    const keepLatchDecline = vi.fn(() => undefined);
+    render(
+      <ApprovalCard request={baseRequest} onApprove={vi.fn()} onDecline={keepLatchDecline} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline" })); });
+    expect(keepLatchDecline).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+  });
+
+  // 4973276697 sibling, handler-rejection release: a transport error must
+  // not dead-end the card either.
+  it("UT-CONSOLE-APPROVAL-018: a rejected decision handler releases the submitted latch", async () => {
+    // Rejected after the call (async handler).
+    const rejector = vi.fn(() => Promise.reject(new Error("transport")));
+    const asyncReject = render(
+      <ApprovalCard request={baseRequest} onApprove={rejector} onDecline={vi.fn()} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    expect(rejector).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    asyncReject.unmount();
+
+    // Thrown synchronously (round-5: the throw must land in the rejection
+    // handler, not propagate out of the click and strand the latch).
+    const thrower = vi.fn(() => { throw new Error("sync wiring bug"); });
+    render(
+      <ApprovalCard request={baseRequest} onApprove={thrower} onDecline={vi.fn()} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    expect(thrower).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+  });
+
+  // CodeRabbit 4982606515 (PR #385): while a decision is pending, the
+  // countdown interval is paused — releasing the latch must RECALCULATE
+  // the deadline first, so an expired request never briefly re-enables
+  // both buttons. Control objectives: WCAG 4.1.2, FedRAMP AU-2/AU-3.
+  it("UT-CONSOLE-APPROVAL-019: an expired-while-pending refusal keeps both buttons disabled — an unexpired one stays retryable", async () => {
+    // Leg 1 (resolve-false leg, expired): the handler stays pending past
+    // requiredBy, then refuses.
+    let resolveHandler: ((v: false) => void) | undefined;
+    const expiring = { ...baseRequest, requiredBy: new Date(Date.now() + 3_600_000).toISOString() };
+    const first = render(
+      <ApprovalCard request={expiring} onApprove={() => new Promise<boolean>((resolve) => { resolveHandler = resolve; })} onDecline={vi.fn()} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    // The deadline passes while the decision is pending (the countdown
+    // interval is paused by `submitted`).
+    await act(async () => { vi.advanceTimersByTime(7_200_000); });
+    await act(async () => { resolveHandler?.(false); await Promise.resolve(); });
+    // Recalculated on release: the request is expired — still disabled.
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    first.unmount();
+
+    // Leg 2 (rejection leg, expired): same shape, handler rejects. (The
+    // 5s rejection timer fires during the FIRST 7.2M advance — the second
+    // advance is a microtask flush, not a wait.)
+    const rejecting = { ...baseRequest, requiredBy: new Date(Date.now() + 3_600_000).toISOString() };
+    const second = render(
+      <ApprovalCard request={rejecting} onApprove={() => new Promise<boolean>((_, reject) => { setTimeout(() => reject(new Error("late transport")), 5_000); })} onDecline={vi.fn()} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    await act(async () => { vi.advanceTimersByTime(7_200_000); });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    second.unmount();
+
+    // Leg 3 (unexpired refusal — retryable): the recalculated deadline is
+    // still in the future, so the release re-enables both buttons.
+    const live = { ...baseRequest, requiredBy: new Date(Date.now() + 3_600_000).toISOString() };
+    render(
+      <ApprovalCard request={live} onApprove={vi.fn(() => Promise.resolve(false))} onDecline={vi.fn(() => Promise.resolve(false))} userName="admin" />,
+    );
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve" })); });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
   });
 });

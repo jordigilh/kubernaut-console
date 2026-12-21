@@ -1,5 +1,44 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+/**
+ * #373 cutover (ADR-014 Rev 1 rule 1): sessions open from the
+ * Investigations list — the Rev 1 replacement for the dropped FAB. The
+ * live list read is stubbed at the network layer so the list screen (the
+ * entry's home) renders; the synthetic fixture-fallback path carries no
+ * live affordance.
+ */
+async function openInvestigationPane(page: import("@playwright/test").Page) {
+  await page.route(/\/api\/v1\/console\/remediation-cases(\?.*)?$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        state: "success",
+        source: "remediation-request",
+        observed_at: new Date().toISOString(),
+        completeness: "complete",
+        cases: [{ id: "rr-e2e-a", name: "rr-e2e-a", namespace: "kubernaut-system", phase: "Analyzing", target: "Deployment/api-server", alert: { signal_name: "HighErrorRate", severity: "warning" } }],
+        paging: { limit: 50, has_more: false },
+      }),
+    });
+  });
+  await page.goto("/investigations");
+  await page.getByRole("button", { name: /new investigation/i }).first().click();
+  // The fresh case-less session claims the floating chat window (rule 2);
+  // at viewport widths of 699px or less the popover degrades to the
+  // bottom sheet — the composer is the visible surface in both. Never wait
+  // for a hidden composer.
+  await page.locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle").first().waitFor({ state: "visible" });
+  // #358 (kept): the welcome state mounts with kn-fade-in; axe sampling
+  // the animation mid-flight composites translucent text against the
+  // backdrop and reports phantom contrast failures. Wait for mount
+  // animations to finish.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+  // #358 (kept): reset focus so any traversal that follows starts from the
+  // document's first tabbable (the click's button stays mounted, but the
+  // discipline is cheap and keeps parity with the retired flow).
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+}
 // E2E-CONSOLE-169-NAV: the remaining #169 NAV-01–05 browser-tier evidence the
 // existing production specs do not already pin (see docs/tests/169/EVIDENCE.md
 // for the full per-case mapping). The lane is the mocked production lane: the
@@ -138,8 +177,13 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
       .poll(async () => page.evaluate(() => window.scrollY), { timeout: 5_000 })
       .toBe(0);
     // The heading the operator reads first is on screen (below the shell
-    // header, inside the first fold at this width).
-    const heading = await page.getByRole("heading", { name: "Approvals", level: 1 }).boundingBox();
+    // header, inside the first fold at this width). Wait for stable
+    // visibility first — the route remounts on its session fence, and a
+    // mid-remount query returns a detached (null) box.
+    const headingLocator = page.getByRole("heading", { name: "Approvals", level: 1 });
+    await expect(headingLocator).toBeVisible();
+    const heading = await headingLocator.boundingBox();
+    expect(heading).not.toBeNull();
     expect(heading!.y).toBeGreaterThanOrEqual(0);
     expect(heading!.y).toBeLessThan(300);
   });
@@ -172,16 +216,19 @@ test.describe("NAV-03: console-initiated navigation starts at the top; Back/Forw
     await expect(page.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
   });
 
-  test("a grown (96px) draft at 320 keeps every focused link visible above the fixed composer and below the sticky header", async ({ page }) => {
+  test("a grown (96px) draft at the narrowest pane-visible width keeps every focused link above the composer and below the header", async ({ page }) => {
     const viewportHeight = 844;
-    // NAV-03's exact geometry clause: "Full focused links remain visible
-    // above fixed composer/below sticky header, including 96px draft at
-    // 320". The draft is grown for real (textarea auto-grow), the traversal
-    // is keyboard-only, and every focused stop must fit between the sticky
-    // shell header and the grown composer (AC-12).
-    await page.setViewportSize({ width: 320, height: viewportHeight });
-    await page.goto("/chat");
-    const composer = page.getByRole("textbox", { name: /type your message/i });
+    // NAV-03's geometry clause ran at 320px against the retired /chat
+    // composer. ADR-014 §4 supersedes it: at ≤699px the dock pane
+    // collapses to the entry strip, so the narrowest width where the
+    // composer exists is 700px — the draft-geometry cell runs there. The
+    // phone-width focus contract (pane hidden, console reachable) is
+    // covered by the a11y-device-matrix phone re-scopes.
+    await page.setViewportSize({ width: 700, height: viewportHeight });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await openInvestigationPane(page);
+const composer = page.getByRole("textbox", { name: /type your message/i });
     await expect(composer).toBeVisible();
     await composer.fill(
       Array.from({ length: 8 }, (_, index) => `line ${index + 1}: a deliberately grown qualification draft`).join("\n"),
@@ -287,9 +334,13 @@ test.describe("NAV-05: navigating and opening an existing record invokes no oper
     await page.getByRole("link", { name: "Workflows" }).first().click();
     await expect(page.getByText(`Loaded workflow versions: ${tallRecords.length}`)).toBeVisible();
 
-    // A live presenter is mounted and hidden through the whole journey —
-    // one shell, no second presenter or transport (O01/O02).
-    await expect(page.locator(".kn-console-chat[hidden] textarea")).toBeAttached();
+    // #358 (ADR-014 Rev 1, #373 cutover): the retired hidden-slot chat took
+    // its always-mounted composer with it. With no session opened, the
+    // chat-surface host mounts NO presenter and NO transport (O01/O02: the
+    // host itself stays mounted — its only projections are the rule-10 nav
+    // count and the Investigations-list entry, both invisible at zero
+    // sessions); the journey must still issue only declared reads.
+    await expect(page.locator(".kn-chat")).toHaveCount(0);
 
     expect(requests.length).toBeGreaterThan(0);
     for (const { path, pagePath, mcpFrame } of requests) {

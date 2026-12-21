@@ -57,6 +57,38 @@ export function validCaseReference(id: string): boolean {
 /** Canonical remediation phases (OpenAPI enum on both the summary and the lifecycle). */
 const PHASES: readonly string[] = ["Pending", "Processing", "Analyzing", "AwaitingApproval", "Executing", "Verifying", "Blocked", "Cancelling", "Completed", "Failed", "TimedOut", "Skipped", "Cancelled"];
 
+/**
+ * #389 strand 1: the SERVER-vocabulary terminal predicate for the
+ * REMEDIATION REQUEST lifecycle (the case read's `lifecycle.overall_phase`,
+ * validated against the canonical PHASES enum). `isTerminalPhase`
+ * (lib/chat-surface-state.ts) matches the lowercase CHAT-session vocabulary
+ * (`complete`/`completed`/`failed`/`timed_out`/...) — `"TimedOut"` lowercased
+ * is `timedout`, not `timed_out`, and `Skipped` matches nothing there.
+ *
+ * CodeRabbit 6432007237 (input-contract correction): do NOT feed this the
+ * workspace read's `phase` — that field is the INVESTIGATION SESSION phase
+ * (free text; Active/Disconnected/...), which does not establish whether the
+ * RemediationRequest has finished. The RR lifecycle phase is the sole
+ * terminal authority; the session phase is display-only.
+ *
+ * Everything else — including absent (`undefined`) — is NOT terminal (the
+ * phase-unknown rule, plan §3.3): the backend answers an open attempt
+ * honestly.
+ */
+export function isTerminalRemediationPhase(phase: string | undefined | null): boolean {
+  if (typeof phase !== "string") return false;
+  switch (phase.trim()) {
+    case "Completed":
+    case "Failed":
+    case "TimedOut":
+    case "Skipped":
+    case "Cancelled":
+      return true;
+    default:
+      return false;
+  }
+}
+
 export interface InvestigationAlertSummary {
   signalName: string;
   severity?: string;

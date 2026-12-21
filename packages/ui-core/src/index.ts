@@ -21,17 +21,15 @@ export { BackendContractUnavailableError, CONSOLE_CONTRACT_PATH, isValidBackendI
 // #294 (ADR-011): the public `ChatContainer` standalone entry point was
 // removed with the deprecated standalone chat path; the conversation surface
 // is the shared owner/presenter pair mounted by KubernautChat.
-// #238: the conversation-surface seam (context, phases, gate contract, predicates, boundary, bridge).
+// #238 + #358 (fresh-eyes round 5): the conversation-surface seam (context,
+// phases, gate contract, boundary). The presenter-swap predicates and the
+// bridge went with the retired single-chat page (ADR-014).
 export {
   ChatSurface,
   ChatSurfaceContext,
   ChatOwnerBoundary,
-  ChatOwnerSurfaceBridge,
   bindingQualifiesRoute,
-  matchesLiveConversation,
-  slotSuppressesPresenter,
   useChatSurface,
-  workspacePresentsConversation,
 } from "./components/chat-surface";
 export type {
   ChatConversationIdentity,
@@ -40,11 +38,34 @@ export type {
   QualifiedConversationBinding,
   WorkspaceConversationHost,
 } from "./components/chat-surface";
+// #373 cutover (ADR-014 Rev 1): the host seam lands in the barrel — the
+// provider/seat/types the #382 wiring module deliberately withheld "until
+// #373 lands the provider/seat/types together". The retired
+// InvestigationDockProvider/useInvestigationDock exports and the legacy
+// presenter-swap predicates (matchesLiveConversation & co.) went with the
+// dock composition.
+export {
+  InvestigationChatHostProvider,
+  ChatSurfacePanelSeat,
+  useInvestigationChatHost,
+} from "./components/InvestigationChatHost";
+export type { InvestigationChatHostProps, InvestigationChatHostValue, SessionDescriptor } from "./components/InvestigationChatHost";
+export { chatContainerPresenter } from "./components/chat-surface-chat-container-wiring";
+export type { ChatSurfacePresenterComponents } from "./components/chat-surface-presenter-seam";
+// #373 cutover: the investigation route bridge — the upward seam between
+// the routed console (ConsoleApp) and the chat-surface host mount point.
+export {
+  InvestigationRouteBridgeProvider,
+  useInvestigationRouteBridge,
+  useInvestigationRouteBridgeState,
+} from "./components/chat-surface-route-bridge";
+export type { InvestigationRouteBridge } from "./components/chat-surface-route-bridge";
 export { ErrorBoundary } from "./components/ErrorBoundary";
 export { AgentBubble } from "./components/AgentBubble";
 export { UserBubble } from "./components/UserBubble";
 export { WorkflowCards } from "./components/WorkflowCards";
 export { ApprovalCard } from "./components/ApprovalCard";
+export type { ApprovalAcceptance } from "./components/ApprovalCard";
 export { ApprovalConsole } from "./components/ApprovalConsole";
 export { ApprovalDecisionConfirmation } from "./components/ApprovalDecisionConfirmation";
 export { ApprovalReadStatePanel } from "./components/ApprovalReadState";
@@ -81,8 +102,10 @@ export { FixtureWorkflows } from "./console/fixture-workflows";
 export type { FixtureWorkflowsProps, FixtureWorkflowScreen } from "./console/fixture-workflows";
 // #319: production Executions screens + live executions family reads
 // (the post-#315 adapter unfreeze's first candidate).
-export { ExecutionsPage, VerificationPage } from "./console/executions-page";
-export type { ExecutionsPageProps, VerificationPageProps } from "./console/executions-page";
+export { ExecutionsPage, ExecutionHistoryDetailPage, VerificationPage } from "./console/executions-page";
+export type { ExecutionsPageProps, ExecutionHistoryDetailPageProps, VerificationPageProps } from "./console/executions-page";
+export { createExecutionHistoryRead, createExecutionHistoryReadService, EXECUTION_HISTORY_LIST_PATH } from "./console/execution-history-read";
+export type { ExecutionHistoryReadFactoryOptions, ExecutionHistoryReadService, HistoryListRequest, HistoryDetailScope, ExecutionHistoryListRead, ExecutionHistoryDetailRead, ExecutionHistoryRow, ExecutionHistoryWindow, ExecutionHistoryVerification, ExecutionHistoryWorkflowRef, ExecutionHistoryTarget, ExecutionHistoryPhaseStep, ExecutionHistoryFailure, ExecutionHistoryRowError, ExecutionHistoryLifecycle, ExecutionHistoryApplication, ExecutionHistoryAssessment, ExecutionHistoryComponentScore, ExecutionHistoryHash, ExecutionHistorySignal } from "./console/execution-history-read";
 export { createExecutionsRead, createExecutionsReadService, EXECUTIONS_LIST_PATH, validExecutionReference } from "./console/executions-read";
 export type { ExecutionsReadFactoryOptions, ExecutionsReadService, ExecutionListRead, ExecutionRead, ExecutionRow, ExecutionRecord, ExecutionWorkflowRef, ExecutionTarget, ExecutionFailure, ExecutionVerificationRead, ExecutionVerificationRecord, ExecutionVerificationLifecycle, ExecutionApplication, ExecutionAssessment, ExecutionComponentScore, ExecutionHashComponent, ExecutionEffectiveness, VerificationTargetRef } from "./console/executions-read";
 // #113: production-route Workflows catalog presentation reading the

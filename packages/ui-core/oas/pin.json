@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "773b4c9579d29c33e03fa3576bce09447732951f",
-  "branch": "main (merge of PR #2829 — OAS tightening with the 7 accepted console#315 review findings — on top of PR #2826)",
-  "upstream": "kubernaut PRs #2826 + #2829 merged 2026-12-12; single vendoring covering the ratified D1-D3 contract and the tightened schemas (AuditLifecycleCursor bare-decimal tokens, has_more-requires-next_cursor, exactly-one-engine, required workflow record on the detail 200, hub-omit wording, JsonRpc additionalProperties, 429 header optional)",
-  "fetched": "2026-12-12",
-  "spec_sha256": "e304150181b07d13aebe110b25d3498fcba3d1fc737f5dfe8cc777cdca5e5252",
+  "commit": "44c62c8133cda105f92f476aa8fc0e8eb91a6df7",
+  "branch": "main (merge of PR #2879 — docs(oas): execution-history wording, Fixes kubernaut#2874 — on top of #2842's executionId-keyed query + row-qualified effectiveness scores, which landed after the #2837 pin)",
+  "upstream": "kubernaut PR #2879 merged 2026-12-18; description-only delta vs the previous pin (008641737): 77 lines inside description blocks — the execution-history list/detail route descriptions, the detail 200 response, ConsoleExecutionHistoryVerification, ConsoleExecutionHistoryDetail and the shared ConsoleExecutionEffectiveness now state that observed_at rides the envelope and that the effectiveness dimension carries the #2842 row-qualified score riding the DS reconstruction row (per-case missing_fields marker when absent); no schema, example, or response-shape changes (4135 -> 4152 lines).",
+  "fetched": "2026-12-19",
+  "spec_sha256": "1010643ef01139c8af043b231484e08b6510c4b5f33c232985302e4e00afb4a5",
   "openapi-typescript": "7.13.0"
 }

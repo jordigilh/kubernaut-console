@@ -1,43 +1,58 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import React, { useContext } from "react";
+import React, { useContext, useEffect } from "react";
 import { AuthContext, AuthenticationRequiredError } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import type { KubernautAuthProvider, KubernautUser } from "../providers/auth";
 import type { KubernautConfig } from "../providers/config";
+import { useChatSurface } from "./chat-surface";
+import { useInvestigationRouteBridge } from "./chat-surface-route-bridge";
 
-vi.mock("./ChatContainer", () => {
-  function MockChatPresenter() {
-    const auth = useContext(AuthContext);
-    const config = useContext(ConfigContext);
-    return React.createElement("div", { "data-testid": "chat-container" },
-      React.createElement("span", { "data-testid": "ctx-user" }, auth?.user?.name ?? "none"),
-      React.createElement("span", { "data-testid": "ctx-loading" }, String(auth?.isLoading ?? "null")),
-      React.createElement("span", { "data-testid": "ctx-error" }, auth?.error ?? "no-error"),
-      React.createElement("span", { "data-testid": "ctx-has-provider" }, auth?.provider ? "yes" : "no"),
-      React.createElement("span", { "data-testid": "ctx-backend-url" }, config?.backendUrl ?? "none"),
-      React.createElement("span", { "data-testid": "ctx-has-fetch" }, config?.fetchFn ? "yes" : "no"),
-      React.createElement("button", { "data-testid": "simulate-backend-change", onClick: () => auth?.lifecycle?.observeBackendIncarnation?.("replacement-incarnation") }, "simulate backend change"),
-    );
-  }
-
-  function MockPageLifetimeChatOwnerProvider({ children }: { children: React.ReactNode }) {
-    return React.createElement(React.Fragment, null, children);
-  }
-
-  function MockScopedChatOwnerProvider({ children }: { children: React.ReactNode }) {
-    return React.createElement(React.Fragment, null, children);
-  }
-
-  return {
-    ChatContainer: MockChatPresenter,
-    ChatPresenter: MockChatPresenter,
-    PageLifetimeChatOwnerProvider: MockPageLifetimeChatOwnerProvider,
-    ScopedChatOwnerProvider: MockScopedChatOwnerProvider,
-  };
-});
+// #358 (ADR-014): the dock replaced the single-chat page. This suite pins
+// KubernautChat's provider/lifecycle wiring, NOT the dock internals (those
+// have their own IT suites) — so InvestigationChatHost is a pass-through that
+// renders a marker plus the console children under the same providers.
+vi.mock("./InvestigationChatHost", () => ({
+  InvestigationChatHostProvider: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement("div", { "data-testid": "chat-surface-host" }, children ?? null),
+  useInvestigationChatHost: () => null,
+    ChatSurfacePanelSeat: () => React.createElement("div", { "data-testid": "panel-seat" }),
+}));
 
 import { KubernautChat } from "./KubernautChat";
+
+/**
+ * The console-children probe: consumes the contexts the host provides and
+ * renders the same testids the old in-slot presenter mock exposed, so the
+ * context-propagation and lifecycle assertions carry over unchanged.
+ */
+function ContextProbe() {
+  const auth = useContext(AuthContext);
+  const config = useContext(ConfigContext);
+  // A faithful console-children slot: renders the host surface for every
+  // non-ready phase (the D9 discipline — never a blank space).
+  const surface = useChatSurface();
+  return (
+    <div data-testid="console-children">
+      {surface && surface.phase !== "ready" ? (
+        <surface.Surface phase={surface.phase} error={surface.error} onRetry={surface.retry} />
+      ) : null}
+      <span data-testid="ctx-user">{auth?.user?.name ?? "none"}</span>
+      <span data-testid="ctx-loading">{String(auth?.isLoading ?? "null")}</span>
+      <span data-testid="ctx-error">{auth?.error ?? "no-error"}</span>
+      <span data-testid="ctx-has-provider">{auth?.provider ? "yes" : "no"}</span>
+      <span data-testid="ctx-backend-url">{config?.backendUrl ?? "none"}</span>
+      <span data-testid="ctx-has-fetch">{config?.fetchFn ? "yes" : "no"}</span>
+      <button
+        type="button"
+        data-testid="simulate-backend-change"
+        onClick={() => auth?.lifecycle?.observeBackendIncarnation?.("replacement-incarnation")}
+      >
+        simulate backend change
+      </button>
+    </div>
+  );
+}
 
 function makeMockAuthProvider(overrides?: Partial<KubernautAuthProvider>): KubernautAuthProvider {
   return {
@@ -62,23 +77,46 @@ function makeMockConfig(overrides?: Partial<KubernautConfig>): KubernautConfig {
 class TestBroadcastChannel {
   static instances: TestBroadcastChannel[] = [];
   onmessage: ((event: MessageEvent) => void) | null = null;
+  /** #392 CodeRabbit round-2 (r4994031545): close() is honored — closed
+   * channels receive nothing, and emit delivers name-wide to every OPEN
+   * instance (a real BroadcastChannel delivers to all subscribers of the
+   * name; unicast-to-self made the mock deliver through channels the
+   * production code had already closed, letting regressions pass). */
+  closed = false;
 
   constructor(readonly name: string) {
     TestBroadcastChannel.instances.push(this);
   }
 
   postMessage(_message: unknown): void {}
-  close(): void {}
+  close(): void {
+    this.closed = true;
+    this.onmessage = null;
+    // Prune so activeAuthChannel's first-open selection never lands on a
+    // stale closed instance.
+    TestBroadcastChannel.instances = TestBroadcastChannel.instances.filter((c) => c !== this);
+  }
 
+  /** emit simulates CROSS-TAB ARRIVAL, not postMessage: a real channel
+   * never delivers to the sending object, but the test's captured instance
+   * stands in for another tab's channel — self-delivery is the point. */
   emit(data: unknown): void {
+    if (this.closed) return;
     this.onmessage?.({ data } as MessageEvent);
+    // Name-wide delivery: every other OPEN instance of the same channel
+    // name receives the message, as in production.
+    for (const candidate of TestBroadcastChannel.instances) {
+      if (candidate !== this && !candidate.closed && candidate.name === this.name) {
+        candidate.onmessage?.({ data } as MessageEvent);
+      }
+    }
   }
 }
 
 async function activeAuthChannel(): Promise<TestBroadcastChannel> {
   let channel: TestBroadcastChannel | undefined;
   await waitFor(() => {
-    channel = TestBroadcastChannel.instances.find((candidate) => candidate.onmessage);
+    channel = TestBroadcastChannel.instances.find((candidate) => candidate.onmessage && !candidate.closed);
     expect(channel).toBeDefined();
   });
   return channel!;
@@ -106,10 +144,12 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig()}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
     await waitFor(() => {
-      expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+      expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
     });
   });
 
@@ -118,7 +158,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig({ backendUrl: "https://my-backend.test/api" })}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
     await waitFor(() => {
       expect(screen.getByTestId("ctx-backend-url")).toHaveTextContent("https://my-backend.test/api");
@@ -130,7 +172,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig()}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
 
     await waitFor(() => {
@@ -173,6 +217,9 @@ describe("KubernautChat", () => {
     // pre-navigation fence now clears the #167 scoped conversation
     // history (identity-loss sweep), while the retired keys are untouched.
     sessionStorage.setItem("kubernaut-console-messages", "residual legacy data");
+    // Round 15 A1: the v1 literal is a LEGACY namespace entry
+    // (pre-upgrade leftover) — the sweep still enumerates the legacy
+    // prefix per ADR-014's migration boundary.
     localStorage.setItem("kubernaut-console-history-v1:fixture/scope", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ id: "m", role: "user", text: "private", timestamp: 1 }], phase: "complete", draft: "" }));
     const redirect = vi.fn();
     const realWindow = window;
@@ -202,8 +249,10 @@ describe("KubernautChat", () => {
     vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
     const provider = makeMockAuthProvider();
 
-    render(<KubernautChat authProvider={provider} config={makeMockConfig()} />);
-    await screen.findByTestId("chat-container");
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
     expect(provider.getUser).toHaveBeenCalledOnce();
 
     (await activeAuthChannel()).emit({
@@ -216,7 +265,7 @@ describe("KubernautChat", () => {
     });
 
     await waitFor(() => expect(provider.getUser).toHaveBeenCalledTimes(2));
-    expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
   });
 
   it("IT-CONSOLE-170-012: a changed verified principal fences the old owner before reauthentication", async () => {
@@ -228,7 +277,9 @@ describe("KubernautChat", () => {
         .mockResolvedValue({ name: "New", email: "new@example.com", initials: "NE", principalKey: "test:new" }),
     });
 
-    render(<KubernautChat authProvider={provider} config={makeMockConfig()} />);
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
     await waitFor(() => expect(screen.getByTestId("ctx-user")).toHaveTextContent("Old"));
 
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed" });
@@ -241,6 +292,7 @@ describe("KubernautChat", () => {
   it("IT-CONSOLE-168-035: changed host identity from a cross-tab notification fences, clears, and redirects", async () => {
     vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
     sessionStorage.setItem("kubernaut-console-messages", "residual successor data");
+    // Round 15 A1: v1 literal = LEGACY namespace entry (pre-upgrade leftover).
     localStorage.setItem("kubernaut-console-history-v1:fixture/scope", JSON.stringify({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ id: "m", role: "user", text: "private", timestamp: 1 }], phase: "complete", draft: "" }));
     const redirect = vi.fn();
     const realWindow = window;
@@ -258,8 +310,10 @@ describe("KubernautChat", () => {
         .mockRejectedValueOnce(new AuthenticationRequiredError()),
     });
 
-    render(<KubernautChat authProvider={provider} config={makeMockConfig()} />);
-    await screen.findByTestId("chat-container");
+    render(<KubernautChat authProvider={provider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed", sid: "untrusted" });
 
     await waitFor(() => expect(redirect).toHaveBeenCalledWith("/oauth2/sign_in"));
@@ -281,12 +335,16 @@ describe("KubernautChat", () => {
     const nextProvider = makeMockAuthProvider({
       getUser: vi.fn().mockResolvedValue({ name: "New", email: "new@example.com", initials: "NE", principalKey: "test:new" }),
     });
-    const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} />);
-    await screen.findByTestId("chat-container");
+    const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
     (await activeAuthChannel()).emit({ type: "kubernaut-console-auth-changed" });
     await waitFor(() => expect(oldProvider.getUser).toHaveBeenCalledTimes(2));
 
-    view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} />);
+    view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
     await waitFor(() => expect(screen.getByTestId("ctx-user")).toHaveTextContent("New"));
     sessionStorage.setItem("kubernaut-console-messages", "successor messages");
     resolveRevalidation({ name: "Old", email: "old@example.com", initials: "OL", principalKey: "test:old" });
@@ -303,10 +361,14 @@ describe("KubernautChat", () => {
     });
     const nextProvider = makeMockAuthProvider();
     const config = makeMockConfig();
-    const view = render(<KubernautChat authProvider={oldProvider} config={config} />);
+    const view = render(<KubernautChat authProvider={oldProvider} config={config} >
+        <ContextProbe />
+      </KubernautChat>);
 
-    view.rerender(<KubernautChat authProvider={nextProvider} config={config} />);
-    await screen.findByTestId("chat-container");
+    view.rerender(<KubernautChat authProvider={nextProvider} config={config} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
     sessionStorage.setItem("kubernaut-console-messages", "successor messages");
     sessionStorage.setItem("kubernaut-console-context", "successor context");
 
@@ -314,20 +376,24 @@ describe("KubernautChat", () => {
 
     expect(sessionStorage.getItem("kubernaut-console-messages")).toBe("successor messages");
     expect(sessionStorage.getItem("kubernaut-console-context")).toBe("successor context");
-    expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
   });
 
   it("IT-CONSOLE-168-002: a replacement source cannot render the previous session while authentication is pending", async () => {
     const authProvider = makeMockAuthProvider();
     const oldConfig = makeMockConfig({ backendUrl: "https://old-source.test" });
     const nextConfig = makeMockConfig({ backendUrl: "https://new-source.test" });
-    const view = render(<KubernautChat authProvider={authProvider} config={oldConfig} />);
-    await screen.findByTestId("chat-container");
+    const view = render(<KubernautChat authProvider={authProvider} config={oldConfig} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
 
     vi.mocked(authProvider.getUser).mockReturnValue(new Promise<KubernautUser>(() => {}));
-    view.rerender(<KubernautChat authProvider={authProvider} config={nextConfig} />);
+    view.rerender(<KubernautChat authProvider={authProvider} config={nextConfig} >
+        <ContextProbe />
+      </KubernautChat>);
 
-    expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toBeInTheDocument();
   });
 
@@ -336,15 +402,19 @@ describe("KubernautChat", () => {
     const nextProvider = makeMockAuthProvider({
       getUser: vi.fn().mockResolvedValue({ name: "Successor", email: "successor@example.com", initials: "SU", principalKey: "test:successor" }),
     });
-    const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} />);
-    await screen.findByTestId("chat-container");
+    const view = render(<KubernautChat authProvider={oldProvider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
+    await screen.findByTestId("chat-surface-host");
 
     // #294 (ADR-011): the successor's conversation state lives on its own
     // page-memory session — the residual legacy keys are never read (the
     // old owner's legacy sweep retired with the legacy path).
     sessionStorage.setItem("kubernaut-console-messages", "old source messages");
     sessionStorage.setItem("kubernaut-console-context", "old source context");
-    view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} />);
+    view.rerender(<KubernautChat authProvider={nextProvider} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>);
 
     await waitFor(() => expect(screen.getByTestId("ctx-user")).toHaveTextContent("Successor"));
     expect(screen.queryByText("old source messages")).not.toBeInTheDocument();
@@ -367,12 +437,14 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig({ requireBackendIncarnation: true })}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
-    await screen.findByTestId("chat-container");
+    await screen.findByTestId("chat-surface-host");
 
     fireEvent.click(screen.getByTestId("simulate-backend-change"));
-    await screen.findByTestId("chat-container");
+    await screen.findByTestId("chat-surface-host");
 
     expect(redirect).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/.well-known/kubernaut-console-contract.json"))).toHaveLength(2);
@@ -389,7 +461,7 @@ describe("KubernautChat", () => {
     );
 
     await waitFor(() => expect(screen.getByText("Backend lifecycle check returned an invalid incarnation")).toBeInTheDocument());
-    expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
   });
 
   it("UT-CONSOLE-KC-005: auth context exposes the authProvider instance", async () => {
@@ -397,7 +469,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig()}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
     await waitFor(() => {
       expect(screen.getByTestId("ctx-has-provider")).toHaveTextContent("yes");
@@ -427,7 +501,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig({ fetchFn: customFetch })}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
 
     await waitFor(() => {
@@ -440,7 +516,9 @@ describe("KubernautChat", () => {
       <KubernautChat
         authProvider={makeMockAuthProvider()}
         config={makeMockConfig()}
-      />,
+      >
+        <ContextProbe />
+      </KubernautChat>,
     );
 
     await waitFor(() => {
@@ -457,11 +535,13 @@ describe("KubernautChat", () => {
       globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
 
       render(
-        <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()} />,
+        <KubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()} >
+        <ContextProbe />
+      </KubernautChat>,
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+        expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
       });
     });
 
@@ -476,7 +556,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Access Denied")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-011 [console#48]: fails closed -- a network error on the access check does not render ChatContainer", async () => {
@@ -490,7 +570,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Unable to Verify Access")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-012 [console#48]: fails closed -- a 5xx from the access check does not render ChatContainer", async () => {
@@ -504,7 +584,7 @@ describe("KubernautChat", () => {
         expect(screen.getByRole("alert")).toBeInTheDocument();
       });
       expect(screen.getByText("Unable to Verify Access")).toBeInTheDocument();
-      expect(screen.queryByTestId("chat-container")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("chat-surface-host")).not.toBeInTheDocument();
     });
 
     it("UT-CONSOLE-KC-013 [console#48]: does not call the access check until getUser() resolves", async () => {
@@ -569,11 +649,13 @@ describe("KubernautChat", () => {
       const { KubernautChat: MockModeKubernautChat } = await import("./KubernautChat");
 
       render(
-        <MockModeKubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()} />,
+        <MockModeKubernautChat authProvider={makeMockAuthProvider()} config={makeMockConfig()} >
+        <ContextProbe />
+      </MockModeKubernautChat>,
       );
 
       await waitFor(() => {
-        expect(screen.getByTestId("chat-container")).toBeInTheDocument();
+        expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument();
       });
       expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -586,7 +668,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
 
   async function seedScopedSnapshot(session: string): Promise<string> {
     const { deriveChatHistoryKeys } = await import("../lib/chat-history-store");
-    const keys = await deriveChatHistoryKeys({ ...SCOPE, session });
+    const keys = await deriveChatHistoryKeys({ ...SCOPE, session }, CONVERSATION);
     if (!keys) throw new Error("derivation unavailable");
     localStorage.setItem(keys.snapshot, JSON.stringify({
       version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
@@ -617,7 +699,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
     const snapshotKey = await seedScopedSnapshot("s1");
     const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userWith("s1")) });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     vi.mocked(provider.getUser).mockRejectedValueOnce(new Error("HTTP 503"));
@@ -631,7 +713,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
     const snapshotKey = await seedScopedSnapshot("s1");
     const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userWith("s1")) });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     vi.mocked(provider.getUser).mockRejectedValueOnce(new AuthenticationRequiredError());
@@ -650,13 +732,13 @@ describe("KubernautChat #167 history lifecycle gating", () => {
       .mockResolvedValue(userWith("s2"));
     const provider = makeMockAuthProvider({ getUser });
     render(<KubernaitChatHarness provider={provider} />);
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
 
     const channel = await activeAuthChannel();
     act(() => channel.emit({ type: "kubernaut-console-auth-changed" }));
     // The rotated session is re-verified and the scoped owner re-renders.
     await waitFor(() => expect(getUser).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(screen.getByTestId("chat-container")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("chat-surface-host")).toBeInTheDocument());
     // auth-session-replaced does not sweep other principals (D9): only the
     // outgoing session's own snapshot is cleaned up (deleted + fenced), so
     // an unscoped successor leaves no orphan behind.
@@ -667,7 +749,7 @@ describe("KubernautChat #167 history lifecycle gating", () => {
 
 async function seedScopedSnapshotFor(scope: { source: string; principal: string; session: string }): Promise<string> {
   const { deriveChatHistoryKeys } = await import("../lib/chat-history-store");
-  const keys = await deriveChatHistoryKeys(scope);
+  const keys = await deriveChatHistoryKeys(scope, "55555555-5555-4555-8555-555555555555");
   if (!keys) throw new Error("derivation unavailable");
   localStorage.setItem(keys.snapshot, JSON.stringify({
     version: 1, conversationId: "55555555-5555-4555-8555-555555555555", savedAt: Date.now(),
@@ -678,5 +760,234 @@ async function seedScopedSnapshotFor(scope: { source: string; principal: string;
 }
 
 function KubernaitChatHarness({ provider }: { provider: KubernautAuthProvider }) {
-  return <KubernautChat authProvider={provider} config={makeMockConfig()} />;
+  return <KubernautChat authProvider={provider} config={makeMockConfig()}><ContextProbe /></KubernautChat>;
 }
+
+// ---------------------------------------------------------------------------
+// #389 strand 1: the pending workspace-open intent's lifecycle at the
+// KubernautChat seam — a later request REPLACES an earlier one, and the
+// sign-out fence CLEARS it through the existing subscription (one channel,
+// one recipient — the bridge hook itself creates no BroadcastChannel).
+// Control objectives: AC-12 (an intent never survives the fence),
+// AU-2/AU-3 (attribution follows the operator's latest request).
+// ---------------------------------------------------------------------------
+const bridgeProbe: { bridge: ReturnType<typeof useInvestigationRouteBridge> } = { bridge: null };
+
+function RetryProbe() {
+  const surface = useChatSurface();
+  return (
+    <button type="button" data-testid="retry-probe" onClick={() => surface?.retry?.()}>
+      retry
+    </button>
+  );
+}
+
+function BridgeProbe() {
+  const bridge = useInvestigationRouteBridge();
+  useEffect(() => { bridgeProbe.bridge = bridge; });
+  return <div data-testid="bridge-probe">{bridge ? "bridge" : "none"}</div>;
+}
+
+describe("KubernautChat #389 pending workspace-open intent lifecycle", () => {
+  const originalFetch = globalThis.fetch;
+  beforeEach(() => {
+    localStorage.clear();
+    vi.stubGlobal("BroadcastChannel", TestBroadcastChannel);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  });
+  afterEach(() => {
+    localStorage.clear();
+    globalThis.fetch = originalFetch;
+    TestBroadcastChannel.instances = [];
+    vi.unstubAllGlobals();
+    bridgeProbe.bridge = null;
+  });
+
+  it("IT-CONSOLE-389-020 [AU-2/AU-3]: a later request REPLACES an earlier intent; sign-out CLEARS it (AC-12)", async () => {
+    const provider = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue({ name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", authSession: "s1" }) });
+    render(
+      <KubernautChat authProvider={provider} config={makeMockConfig()}>
+        <BridgeProbe />
+      </KubernautChat>,
+    );
+    // #392 round-3 CI hardening: wait on the HANDLE itself (the module-level
+    // bridgeProbe.bridge is assigned by an effect; waiting on the probe TEXT
+    // first left a one-tick race where the handle was still null under slow
+    // CI timing — one atomic wait, no two-step observation).
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    // Replace semantics: the single slot holds the LATEST request.
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-a"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-a"));
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-b"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-b"));
+    expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.status).toBe("requested");
+    // The sign-out fence clears the intent through the EXISTING
+    // subscription (KubernautChat's own channel — the bridge creates none).
+    const channel = await activeAuthChannel();
+    act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: "signout-started" }); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
+  });
+  // #392 CodeRabbit Minor (r4993674279): the sign-out fence stays subscribed
+  // for the bridge's FULL lifetime. Pre-fix, the subscription lived inside
+  // the ready-phase-gated effect — once a revalidation detected a session
+  // replacement (the auth-error window), the effect unsubscribed and a
+  // later cross-tab sign-out could not reach clearWorkspaceOpen: the
+  // pre-sign-out intent survived and a retry resumed it. AC-12: an intent
+  // never survives the fence, whatever phase the owner is in.
+  it("IT-CONSOLE-389-021 [AC-12]: a cross-tab sign-out clears a pending intent even after authentication became unavailable", async () => {
+    const userA = { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", authSession: "s1" };
+    let getUserCalls = 0;
+    const provider = makeMockAuthProvider({ getUser: vi.fn(async () => {
+      getUserCalls += 1;
+      if (getUserCalls === 1) return userA;
+      // Call 2: authentication becomes unavailable while the intent is
+      // pending — the owner enters the auth-error window and (pre-fix) its
+      // subscription died with the ready phase. Call 3+: recovered.
+      if (getUserCalls === 2) throw new AuthenticationRequiredError();
+      return userA;
+    }) });
+    render(
+      <KubernautChat authProvider={provider} config={makeMockConfig()}>
+        <BridgeProbe />
+        <RetryProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    // The host/lifecycle readiness signal (the dispatch ref installs only
+    // once the verified lifecycle exists — the 168-suite convention).
+    await screen.findByTestId("chat-surface-host");
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-stale"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-stale"));
+    // A cross-tab auth event triggers revalidation, which finds auth
+    // unavailable and invalidates — the auth-error window opens (the
+    // provider tears down; the bridge context goes with it).
+    const channel = await activeAuthChannel();
+    act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: undefined }); });
+    await waitFor(() => expect(getUserCalls).toBe(2));
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("none"));
+    // The cross-tab SIGN-OUT lands INSIDE the window, delivered through a
+    // FRESH channel captured post-teardown. This is the discriminating
+    // assertion for r4993674279: post-fix the LIFETIME subscription is still
+    // open in the window (activeAuthChannel finds it and delivers);
+    // pre-fix, the ready-phase subscription died with the teardown and NO
+    // open subscriber exists — the helper times out and the cell fails.
+    // (#392 round-2 synthesis row 5: the slot value itself is now cleared
+    // redundantly by invalidateLifecycle, so the channel's existence — not
+    // the slot — is what this cell pins.)
+    const windowChannel = await activeAuthChannel();
+    act(() => { windowChannel.emit({ type: "kubernaut-console-auth-changed", action: "signout-started" }); });
+    // Recovery through the chat's own retry (the D9 auth-error surface's
+    // path — cross-tab revalidation is correctly gated to the ready phase
+    // in BOTH the old and new code, so it cannot be the recovery vehicle).
+    // The remounted bridge shows the slot CLEARED.
+    act(() => { fireEvent.click(screen.getByTestId("retry-probe")); });
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
+    void channel;
+  });
+  // #392 round-2 (arch finding: incarnation/session replacement inherits an
+  // armed intent): EVERY valid lifecycle invalidation clears the pending
+  // workspace-open slot — invalidateLifecycle itself clears it, so the
+  // backend-incarnation restart path (which bypasses the gated effect's
+  // invalidateForGeneration) and the auth-session replacement cannot hand a
+  // predecessor's armed verdict to a successor host with unchanged login
+  // identity. AC-12.
+  it("IT-CONSOLE-389-022 [AC-12]: a lifecycle invalidation without sign-out clears a pending intent — a successor host never inherits it", async () => {
+    const userA = { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", authSession: "s1" };
+    const userB = { ...userA, authSession: "s2" };
+    let getUserCalls = 0;
+    const provider = makeMockAuthProvider({ getUser: vi.fn(async () => {
+      getUserCalls += 1;
+      if (getUserCalls <= 1) return userA;
+      return userB;
+    }) });
+    render(
+      <KubernautChat authProvider={provider} config={makeMockConfig()}>
+        <BridgeProbe />
+        <RetryProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    await screen.findByTestId("chat-surface-host");
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-inherit"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-inherit"));
+    // A cross-tab auth event revalidates: getUser now reports a REPLACED
+    // session (same principal) → invalidate("auth-session-replaced") →
+    // invalidateLifecycle clears the slot AND tears down the provider.
+    const channel = await activeAuthChannel();
+    act(() => { channel.emit({ type: "kubernaut-console-auth-changed", action: undefined }); });
+    await waitFor(() => expect(screen.getByTestId("bridge-probe")).toHaveTextContent("none"));
+    // Recovery through the chat's own retry: the remounted bridge shows the
+    // slot CLEARED — no armed verdict survives into the successor host.
+    act(() => { fireEvent.click(screen.getByTestId("retry-probe")); });
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull());
+  });
+  // #392 round-2 synthesis row 2 (arch inherited-intent): the SOURCE-CHANGE
+  // teardown (provider/backendUrl swap) bypasses invalidateLifecycle — the
+  // layout-effect teardown and the cleanup-pending branch both clear the
+  // slot now, so a successor host with unchanged login identity never
+  // carries out a predecessor's armed request. AC-12.
+  it("IT-CONSOLE-389-023 [AC-12]: a source-change teardown clears a pending intent — the successor host never inherits it", async () => {
+    const userA = { name: "Jane Doe", email: "jane@example.com", initials: "JD", principalKey: "test:jane", authSession: "s1" };
+    const providerA = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userA) });
+    const providerB = makeMockAuthProvider({ getUser: vi.fn().mockResolvedValue(userA) });
+    const { rerender } = render(
+      <KubernautChat authProvider={providerA} config={makeMockConfig()}>
+        <BridgeProbe />
+        <RetryProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    await screen.findByTestId("chat-surface-host");
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-src"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-src"));
+    // The provider instance swaps (same user identity): the source-change
+    // teardown tears down the lifecycle without invalidateLifecycle — the
+    // slot must clear anyway.
+    rerender(
+      <KubernautChat authProvider={providerB} config={makeMockConfig()}>
+        <BridgeProbe />
+        <RetryProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
+  });
+
+  // #392 round-2 synthesis row 2: a lifecycleResetKey change remounts the
+  // host beneath ChatOwnerBoundary without invalidateLifecycle — the bridge
+  // slot lives ABOVE the boundary, so it must clear from KubernautChat or
+  // the remounted host inherits the armed verdict under unchanged identity.
+  it("IT-CONSOLE-389-024 [AC-12]: a lifecycleResetKey remount clears a pending intent", async () => {
+    const provider = makeMockAuthProvider();
+    const { rerender } = render(
+      <KubernautChat authProvider={provider} config={makeMockConfig()} lifecycleResetKey="a">
+        <BridgeProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    await screen.findByTestId("chat-surface-host");
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-reset"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-reset"));
+    rerender(
+      <KubernautChat authProvider={provider} config={makeMockConfig()} lifecycleResetKey="b">
+        <BridgeProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
+    // #392 round-3 (r4994311324): REMOVAL (string -> undefined) resets
+    // ChatOwnerBoundary exactly like a swap — the slot must clear on this
+    // transition too. A new intent is recorded, then the key is REMOVED.
+    act(() => { bridgeProbe.bridge!.requestWorkspaceOpen("rr-removed"); });
+    await waitFor(() => expect(bridgeProbe.bridge!.pendingWorkspaceOpen?.rrId).toBe("rr-removed"));
+    rerender(
+      <KubernautChat authProvider={provider} config={makeMockConfig()}>
+        <BridgeProbe />
+      </KubernautChat>,
+    );
+    await waitFor(() => expect(bridgeProbe.bridge).not.toBeNull());
+    expect(bridgeProbe.bridge!.pendingWorkspaceOpen).toBeNull();
+  });
+});

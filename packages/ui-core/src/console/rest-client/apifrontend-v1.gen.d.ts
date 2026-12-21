@@ -7,14 +7,14 @@
  * known type-safety over-statements of openapi-typescript 7.13 are documented
  * here so no consumer trusts the generated type where the schema is looser:
  *
- * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 2526-2527): the
+ * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 2871-2872): the
  *    schema's `not: { required: [workspace] }` forbids a workspace record on
  *    withheld (unverified/missing) outcomes; openapi-typescript does not
  *    support the JSON-Schema `not` keyword, so the generated type still
  *    permits the combination. Runtime enforcement lives in
  *    investigations-read.ts: a withheld outcome carrying workspace data
  *    fails closed as unavailable (AC-6).
- * 2. BackendIncarnationConditional429 (yaml lines 1432-1434): the schema
+ * 2. BackendIncarnationConditional429 (yaml lines 1777-1779): the schema
  *    marks X-Kubernaut-Backend-Incarnation `required: false` (a
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
@@ -24,6 +24,19 @@
  * overwrites this file wholesale, so any hand override would be silently
  * destroyed by the next regeneration.
  *
+ * Re-audit note (issue #381, pin 008641737, 2026-12-17): the 16 new
+ * ConsoleExecutionHistory* schemas were audited against openapi-typescript
+ * 7.13 and introduce NO new over-statement — they use only constructs the
+ * existing contract already exercises (enum, const — emitted as literal
+ * types, e.g. source: "workflow-execution-history" — additionalProperties:
+ * false, format, pattern, length bounds). The two records above remain the
+ * complete list; their yaml line citations were re-anchored to the new spec.
+ * Re-audit note (issue #386, pin 44c62c813, 2026-12-19): the delta vs the
+ * previous pin is DESCRIPTION-ONLY (77 lines inside description blocks —
+ * observed_at envelope wording and the #2842 row-qualified effectiveness
+ * semantics); no schema, example, or response-shape change, so the two
+ * records above remain the complete list; their line citations were
+ * re-anchored once more.
  * Reassessment of both records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift
@@ -724,6 +737,150 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/console/execution-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List audit-reconstructed execution-history rows
+         * @description Returns the permission-scoped, audit-reconstructed execution-HISTORY
+         *     list projection (Issue #2833 Milestone C, BR-API-021, BR-AUDIT-005
+         *     v2.0). Rows are reconstructed SOLELY from the DataStorage audit
+         *     trail (the DS remediation-history executions query, Milestone B):
+         *     no live CR state is consulted, and deleted WorkflowExecutions
+         *     appear as long as their audit events survive within the effective
+         *     window. This is a deliberate SIBLING of the live executions list —
+         *     never a query-param mode on it: the envelope source const is
+         *     `workflow-execution-history` (the Console renders live and
+         *     reconstructed records as separately qualified dimensions and never
+         *     merges them), and the authorizing capability is distinct.
+         *
+         *     **Window honesty (AU-11)**: the response echoes the effective
+         *     window bounds actually served (the tier 2 window when no
+         *     correlationId is given; no window in correlation mode) and never
+         *     implies a total row count — including the DS `events_truncated`
+         *     retrieval-cap signal: when true, the page was built from the
+         *     newest retained events and must not be read as the complete
+         *     in-window population. Paging is the opaque DS continuation
+         *     cursor.
+         *
+         *     **Per-row honesty**: every row carries a completeness enum and a
+         *     `missing_fields` array listing each dimension that could not
+         *     be reconstructed ("dimension: reason" markers); observed-at
+         *     provenance rides on the envelope (`observed_at` is the
+         *     time-of-reconstruction, CC7.2 — rows carry no `observed_at`
+         *     member). Absent-by-design
+         *     dimensions are marked, never fabricated: `current_spec_hash`
+         *     always reports "requires live assessment", and
+         *     `workflow.action_type` carries its verbatim recorded value
+         *     (WorkflowRef.ActionType) and is marked missing only when no
+         *     contributing event recorded one. Rows without a reconstructable
+         *     execution name cannot be identified by the Console and are skipped
+         *     with the page degrading to completeness partial. The DS
+         *     per-correlation effectiveness score query is never consulted on
+         *     the history lane (#2842): a row-qualified score, when the DS
+         *     reconstruction row carries one, rides the row's verification
+         *     block (cluster-qualified by construction); a withheld or absent
+         *     score carries an explicit `effectiveness` missing_fields marker
+         *     with the per-case reason instead.
+         *
+         *     **Fail-closed**: a contradictory event chain is carried as an
+         *     explicit per-row `error` (the derived dimensions are withheld,
+         *     never best-effort), and a DS reconstruction failure fails the read
+         *     closed state-only unavailable.
+         *
+         *     **Authorization**: the `kubernaut_list_workflow_execution_history`
+         *     capability SAR (FedRAMP AC-6; ASVS V4.1 deny-by-default — the live
+         *     `kubernaut_list_workflow_executions` capability does NOT open this
+         *     route and vice versa); service accounts are rejected.
+         */
+        get: operations["listConsoleWorkflowExecutionHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/console/execution-history/{executionID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one audit-reconstructed execution record with its verification dimensions
+         * @description Returns the exact audit-reconstructed history row for one
+         *     referenced execution: the detail dimensions (workflow snapshot
+         *     reference, target identity, phase trajectory, timestamps,
+         *     duration, sanitized failure) and the separately qualified
+         *     verification dimensions (EA lifecycle, RR application, per-
+         *     component assessment, signal/recovery) travel together on one
+         *     reconstructed row — the reconstruction is a single DS unit, unlike
+         *     the live family whose detail/verification split resolves the K8s
+         *     chain per read (Issue #2833 Milestone C, BR-API-021, BR-AUDIT-005
+         *     v2.0).
+         *
+         *     **Resolution**: the DS reconstruction route exposes no
+         *     execution-id-keyed lookup; the id is resolved against the windowed
+         *     DS list (bounded scan) by exact execution-name match, newest row
+         *     winning when several reconstructions share the name
+         *     (cross-namespace namesakes). An id absent from the effective
+         *     reconstruction window fails closed not_found — never a
+         *     substitution and never a fabricated row. A scan that cannot prove
+         *     absence fails closed unavailable instead (503-family): a truncated
+         *     retrieval, or identity-evidence loss (any in-scope chain skipped
+         *     WFE-family events whose payload could not be accepted — the
+         *     unread events may carry the requested execution). An unscoped,
+         *     partially scoped, or cluster-and-namespace-only match served from
+         *     such a scan carries an explicit `selection` missing_fields marker
+         *     and degrades to partial — the newest-match claim cannot be upheld
+         *     (a same-name, same-cluster, same-namespace reconstruction can exist
+         *     under a different correlation); only a FULLY qualified read
+         *     (correlationId AND clusterId AND namespace) pins the row identity
+         *     and needs no disclosure.
+         *
+         *     **Effectiveness dimension**: rides the DS reconstruction row
+         *     (#2842): a row-qualified score, derived from exactly the row's
+         *     provenance-qualified component evidence, is attached verbatim —
+         *     cluster-qualified by construction, so the #2837 lanes F3/F4
+         *     cross-cluster/window pollution concern is structurally resolved.
+         *     The per-correlation DS score query is NEVER consulted on the
+         *     history lane, so no score-seam failure can degrade this read. A
+         *     withheld or absent score carries an explicit `effectiveness`
+         *     missing_fields marker with the per-case reason (mirrored on the
+         *     detail envelope; an AF defense-in-depth fallback marker fires
+         *     only against a DS deployment that neither attaches nor marks the
+         *     dimension); the LIVE verification read keeps its own
+         *     effectiveness seam. Never a fabricated score.
+         *
+         *     **Per-row honesty**: observed_at is the time-of-reconstruction
+         *     (CC7.2 provenance); every unreconstructed dimension is carried as
+         *     a "dimension: reason" missing_fields marker (current_spec_hash
+         *     always requires live assessment); a contradictory event chain is
+         *     carried verbatim as the row error and degrades the read to state
+         *     partial; the recorded free-text failure message is never surfaced
+         *     (redaction).
+         *
+         *     **Authorization**: the `kubernaut_get_workflow_execution_history`
+         *     capability SAR (FedRAMP AC-6; ASVS V4.1 deny-by-default — the live
+         *     `kubernaut_get_workflow_execution` capability does NOT open this
+         *     route and vice versa); service accounts are rejected.
+         */
+        get: operations["getConsoleWorkflowExecutionHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1380,10 +1537,13 @@ export interface components {
             components: components["schemas"]["ConsoleExecutionAssessmentComponents"];
         };
         /**
-         * @description Separately qualified DataStorage per-correlation effectiveness state
-         *     (DD-017 v2.1). Present only when the DS seam produced a projection;
-         *     a nil-DS deployment surfaces the absence through missing_fields
-         *     instead (nullable DS effectiveness).
+         * @description Separately qualified DataStorage effectiveness state (DD-017
+         *     v2.1). On the live verification read this is the per-correlation
+         *     DS projection (present only when the DS seam produced one; a
+         *     nil-DS deployment surfaces the absence through missing_fields —
+         *     nullable DS effectiveness); on a history reconstruction it is the
+         *     row-qualified score riding the DS reconstruction row (#2842),
+         *     present only when the row carried one.
          */
         ConsoleExecutionEffectiveness: {
             /**
@@ -1441,6 +1601,321 @@ export interface components {
             /** @description Echoes the requested execution id (exact-identity binding) */
             execution_id: string;
             verification: components["schemas"]["ConsoleExecutionVerificationRecord"];
+        };
+        /**
+         * @description The window bounds actually served (AU-11 window honesty): the
+         *     bounds of what was reconstructed, paired with the opaque
+         *     continuation cursor for the rest — never an implied total. In
+         *     correlation mode no window is applied (applied=false, since/until
+         *     omitted).
+         */
+        ConsoleExecutionHistoryWindow: {
+            /** @description Tier 1 window bound as served (Go duration string) */
+            tier1_window: string;
+            /** @description Tier 2 window bound as served (Go duration string) */
+            tier2_window: string;
+            /** @description The window actually applied to the LIST query (the tier 2 window); never applied in correlation mode */
+            effective_window: string;
+            applied: boolean;
+            /**
+             * @description Propagated DS retrieval-cap signal (#2833 review round 1):
+             *     true when the audit-event query reached its retrieval cap —
+             *     the page was built from the newest retained events and must
+             *     not be read as the complete in-window population (AU-11
+             *     paging honesty).
+             */
+            events_truncated: boolean;
+            /**
+             * @description Propagated DS identity-evidence-loss signal (C7 round 2):
+             *     true when any in-scope chain skipped WFE-family events whose
+             *     payload could not be accepted — the unread events may carry an
+             *     execution identity this scan cannot see, so absence claims and
+             *     newest-match selections over the population are uncertain.
+             */
+            identity_loss: boolean;
+            /**
+             * Format: date-time
+             * @description Lower bound (inclusive) of the applied window; absent in correlation mode
+             */
+            since?: string;
+            /**
+             * Format: date-time
+             * @description Upper bound (exclusive) of the applied window; absent in correlation mode
+             */
+            until?: string;
+        };
+        /** @description Honest history paging block echoing the effective page size and the opaque DS continuation; no fabricated total (AU-11) */
+        ConsoleExecutionHistoryPaging: {
+            /** @description Effective page size used by the reconstruction query, including the DS default (50) when the limit parameter was omitted */
+            limit: number;
+            /** @description Opaque server-issued DS continuation; present when more rows exist within the served window */
+            next_cursor?: string;
+            has_more: boolean;
+        };
+        /**
+         * @description Reconstructed workflow snapshot reference. Every member is
+         *     optional and carried verbatim from the audit events; no member is
+         *     fabricated. action_type is carried verbatim when a
+         *     workflowexecution event recorded it (the WFE producer snapshots
+         *     WorkflowRef.ActionType); when no event carried it, the row
+         *     surfaces the per-row missing_fields marker
+         *     ("workflow.action_type: no audit event carries it") instead.
+         */
+        ConsoleExecutionHistoryWorkflowRef: {
+            workflow_id?: string;
+            workflow_name?: string;
+            version?: string;
+            /** @description Recorded workflow action type, verbatim (C7, */
+            action_type?: string;
+        };
+        /** @description Reconstructed target identity; omitted (and marked missing) when no audit event carried it */
+        ConsoleExecutionHistoryTarget: {
+            /** @description Canonical target resource identity (#2658) carried by the WFE/RO events */
+            resource: string;
+            /** @description Cluster provenance of the execution events (fleet scope, Issue */
+            cluster_id?: string;
+        };
+        /** @description One reconstructed phase-trajectory entry, in event order */
+        ConsoleExecutionHistoryPhaseStep: {
+            /** @enum {string} */
+            phase: "Pending" | "Running" | "Cancelling" | "Completed" | "Failed" | "Cancelled";
+            /** @enum {string} */
+            previous_phase?: "Pending" | "Running" | "Cancelling" | "Completed" | "Failed" | "Cancelled";
+            /**
+             * Format: date-time
+             * @description Event timestamp of the phase record
+             */
+            timestamp?: string;
+        };
+        /**
+         * @description Sanitized reconstructed failure projection (DD-CONTRACT-001 v1.3
+         *     classification fields only). The recorded free-text failure message
+         *     is never surfaced — the same redaction rule as the live execution
+         *     read (#2776). was_execution_failure is carried only when the audit
+         *     event recorded it: an unset flag is an unknown, never a fabricated
+         *     false.
+         */
+        ConsoleExecutionHistoryFailure: {
+            /** @enum {string} */
+            reason?: "OOMKilled" | "DeadlineExceeded" | "Forbidden" | "ResourceExhausted" | "ConfigurationError" | "ImagePullBackOff" | "TaskFailed" | "UnsupportedEngine" | "Unknown" | "Deduplicated";
+            failed_task?: string;
+            failed_step?: string;
+            was_execution_failure?: boolean;
+        };
+        /**
+         * @description Explicit contradictory-chain error carried verbatim from the DS
+         *     reconstruction: the row fails closed (derived dimensions withheld
+         *     by DS and never back-filled) instead of a best-effort row.
+         */
+        ConsoleExecutionHistoryRowError: {
+            /** @enum {string} */
+            code: "contradictory-events";
+            detail: string;
+        };
+        /**
+         * @description Reconstructed EffectivenessAssessment lifecycle dimension, verbatim
+         *     EA phase vocabulary. The block is present when ANY lifecycle field
+         *     was recorded; phase is OPTIONAL (C7, #2833): an assessment.completed
+         *     event can survive without the separate phase-transition audit, so a
+         *     block may carry the recorded reason/completion time/validity
+         *     deadline with the phase absent (the row's missing_fields keep the
+         *     missing-phase marker; no phase is inferred).
+         */
+        ConsoleExecutionHistoryLifecycle: {
+            /** @enum {string} */
+            phase?: "Pending" | "WaitingForPropagation" | "Stabilizing" | "Assessing" | "Cancelling" | "Completed" | "Failed" | "Cancelled";
+            /** @enum {string} */
+            assessment_reason?: "Full" | "Partial" | "NoExecution" | "MetricsTimedOut" | "Expired" | "SpecDrift" | "AlertDecayTimeout" | "Unrecoverable";
+            /** Format: date-time */
+            completed_at?: string;
+            /** Format: date-time */
+            validity_deadline?: string;
+        };
+        /** @description Reconstructed RemediationRequest application-state dimension; the CRD-level outcome is carried verbatim */
+        ConsoleExecutionHistoryApplication: {
+            overall_phase?: string;
+            /** @enum {string} */
+            outcome?: "Remediated" | "NoActionRequired" | "ManualReviewRequired" | "VerificationTimedOut" | "Inconclusive" | "DryRun";
+        };
+        /**
+         * @description Reconstructed hash-comparison evidence. The current-spec hash
+         *     requires a live assessment and is NEVER part of a reconstruction:
+         *     it is carried as a per-row missing_fields marker
+         *     ("current_spec_hash: requires live assessment").
+         */
+        ConsoleExecutionHistoryHash: {
+            pre_remediation_spec_hash?: string;
+            post_remediation_spec_hash?: string;
+            hash_match?: boolean;
+        };
+        /**
+         * @description Separately qualified reconstructed assessment dimension;
+         *     per-component scores only, never aggregated. Each component pair
+         *     is present ONLY when a component audit event recorded it — an
+         *     absent component is omitted entirely, never serialized as
+         *     {assessed:false} (a fabricated recorded-false classification).
+         *     A recorded assessed:false serializes verbatim.
+         */
+        ConsoleExecutionHistoryAssessment: {
+            /** @enum {string} */
+            assessment_reason?: "Full" | "Partial" | "NoExecution" | "MetricsTimedOut" | "Expired" | "SpecDrift" | "AlertDecayTimeout" | "Unrecoverable";
+            /**
+             * @description Only recorded component pairs appear; absent components are
+             *     omitted. The hash sub-block appears only when hash evidence
+             *     was recorded — a component-only assessment carries no hash key
+             *     at all (never an empty object).
+             */
+            components: {
+                health?: components["schemas"]["ConsoleExecutionComponentScore"];
+                hash?: components["schemas"]["ConsoleExecutionHistoryHash"];
+                alert?: components["schemas"]["ConsoleExecutionComponentScore"];
+                metrics?: components["schemas"]["ConsoleExecutionComponentScore"];
+            };
+        };
+        /**
+         * @description Reconstructed signal (alert resolution) dimension: the alert
+         *     component's assessed/score pair plus the recorded signal evidence,
+         *     never merged into one status. The assessed/score pair is present
+         *     ONLY when an alert-assessed audit event recorded it — the signal
+         *     evidence (name, resolution, count) derives from independent event
+         *     classes, so a signal dimension without an alert pair carries no
+         *     assessed field at all (never a fabricated {assessed:false}).
+         */
+        ConsoleExecutionHistorySignal: {
+            assessed?: boolean;
+            /** @description Recorded alert component score; absent when the component was not assessed or the recorded value is outside the 0-1 range */
+            score?: number;
+            /** @description Recorded name of the original triggering signal */
+            name?: string;
+            alert_resolved?: boolean;
+            active_count?: number;
+        };
+        /**
+         * @description Separately qualified reconstructed verification dimensions. Every
+         *     dimension is independently sourced and optional: an absent
+         *     dimension is carried on the row's missing_fields, never coerced or
+         *     fabricated. The effectiveness dimension carries the DS
+         *     reconstruction row's row-qualified score (#2842, cluster-qualified
+         *     by construction) when present; a withheld or absent score surfaces
+         *     as an explicit effectiveness missing_fields marker with the
+         *     per-case reason; the live verification record keeps its own
+         *     effectiveness surface.
+         */
+        ConsoleExecutionHistoryVerification: {
+            lifecycle?: components["schemas"]["ConsoleExecutionHistoryLifecycle"];
+            application?: components["schemas"]["ConsoleExecutionHistoryApplication"];
+            assessment?: components["schemas"]["ConsoleExecutionHistoryAssessment"];
+            effectiveness?: components["schemas"]["ConsoleExecutionEffectiveness"];
+            signal?: components["schemas"]["ConsoleExecutionHistorySignal"];
+            recovery?: components["schemas"]["ConsoleExecutionComponentScore"];
+        };
+        /**
+         * @description One sanitized audit-reconstructed execution row mapped onto the
+         *     Console execution vocabulary wherever reconstructable. Every value
+         *     is carried verbatim from the audit events or explicitly omitted:
+         *     missing_fields lists each unreconstructed dimension as a
+         *     "dimension: reason" marker (absent-by-design dimensions included —
+         *     never a fabricated zero value). observed-at provenance rides on
+         *     the envelope (time of reconstruction, CC7.2); correlation_id rides
+         *     along per row.
+         */
+        ConsoleExecutionHistoryRow: {
+            /** @description WorkflowExecution name (the execution identity) as reconstructed from the audit events */
+            id: string;
+            namespace?: string;
+            cluster_id?: string;
+            /** @description Remediation lifecycle correlation key (RemediationRequest name) */
+            correlation_id?: string;
+            workflow?: components["schemas"]["ConsoleExecutionHistoryWorkflowRef"];
+            target?: components["schemas"]["ConsoleExecutionHistoryTarget"];
+            /**
+             * @description Latest reconstructed phase, verbatim CRD vocabulary
+             * @enum {string}
+             */
+            phase?: "Pending" | "Running" | "Cancelling" | "Completed" | "Failed" | "Cancelled";
+            phase_history?: components["schemas"]["ConsoleExecutionHistoryPhaseStep"][];
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            completed_at?: string;
+            /** @description Recorded human-readable execution duration, verbatim */
+            duration?: string;
+            failure?: components["schemas"]["ConsoleExecutionHistoryFailure"];
+            error?: components["schemas"]["ConsoleExecutionHistoryRowError"];
+            verification?: components["schemas"]["ConsoleExecutionHistoryVerification"];
+            /**
+             * @description complete = every recordable dimension was reconstructed from the events present; partial = at least one recordable dimension is missing (listed in missing_fields) or the row carries an error
+             * @enum {string}
+             */
+            completeness: "complete" | "partial";
+            /**
+             * @description Per-dimension absence markers ("dimension: reason"), the
+             *     nil-DS vocabulary precedent carried with its honest reason —
+             *     e.g. "current_spec_hash: requires live assessment",
+             *     "signal_target: no audit event carries it",
+             *     "workflow.action_type: no audit event carries it".
+             */
+            missing_fields?: string[];
+        };
+        /**
+         * @description The audit-reconstructed history list envelope. The source const is
+         *     workflow-execution-history — NEVER workflow-execution: the Console
+         *     renders live and reconstructed records as separately qualified
+         *     dimensions and must never merge them. No freshness block applies:
+         *     a reconstruction is not an observed-now live read; observed_at IS
+         *     the reconstruction time.
+         */
+        ConsoleExecutionHistoryListPage: {
+            state: components["schemas"]["ConsoleReadState"];
+            request_id?: string;
+            message?: string;
+            /** @constant */
+            source: "workflow-execution-history";
+            /**
+             * Format: date-time
+             * @description Time of reconstruction (the DS row provenance, CC7.2)
+             */
+            observed_at: string;
+            /**
+             * @description partial when any served row is partial, carries a row error, or an unidentifiable row was skipped
+             * @enum {string}
+             */
+            completeness: "complete" | "partial";
+            executions: components["schemas"]["ConsoleExecutionHistoryRow"][];
+            window: components["schemas"]["ConsoleExecutionHistoryWindow"];
+            paging: components["schemas"]["ConsoleExecutionHistoryPaging"];
+        };
+        /**
+         * @description The exact reconstructed history read envelope: detail and
+         *     verification dimensions travel together on one reconstructed row.
+         *     state is partial when the reconstruction carries missing
+         *     dimensions or a contradictory-chain row error (#2757 invariant:
+         *     completeness partial appears with state partial). The envelope
+         *     mirrors the row's effectiveness absence marker when no
+         *     row-qualified score was attached (#2842: the per-correlation
+         *     score query is never consulted on this lane, so no score-seam
+         *     failure can degrade the read).
+         */
+        ConsoleExecutionHistoryDetail: {
+            state: components["schemas"]["ConsoleReadState"];
+            request_id?: string;
+            message?: string;
+            /** @constant */
+            source: "workflow-execution-history";
+            /**
+             * Format: date-time
+             * @description Time of reconstruction (the DS row provenance, CC7.2)
+             */
+            observed_at: string;
+            /** @enum {string} */
+            completeness: "complete" | "partial";
+            /** @description Envelope-level absence markers (e.g. effectiveness when the DS score cannot be safely scoped or was not recorded) */
+            missing_fields?: string[];
+            /** @description Echoes the requested execution id (exact-identity binding) */
+            execution_id: string;
+            execution: components["schemas"]["ConsoleExecutionHistoryRow"];
         };
         PolicyThreshold: {
             value: number;
@@ -3066,6 +3541,234 @@ export interface operations {
                 };
             };
             /** @description Execution source unavailable or authorizer failure (fail closed) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleStateEnvelope"];
+                };
+            };
+        };
+    };
+    listConsoleWorkflowExecutionHistory: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Exact-identity reconstruction mode: every execution row for
+                 *     this remediation lifecycle (the CC7.2 reconstruction join key).
+                 *     A lowercase RemediationRequest name (a DNS-1123 subdomain —
+                 *     dot-separated labels); an invalid value is rejected, never
+                 *     broadened to the windowed list.
+                 */
+                correlationId?: string;
+                /**
+                 * @description Tier 1 lookback window bound (Go duration string, default 24h;
+                 *     DS default applies when omitted). Must be smaller than the
+                 *     effective tier2Window (SI-10).
+                 */
+                tier1Window?: string;
+                /**
+                 * @description Tier 2 lookback window — the effective LIST window when no
+                 *     correlationId is given (Go duration string, default 2160h / 90d;
+                 *     DS default applies when omitted).
+                 */
+                tier2Window?: string;
+                /**
+                 * @description Optional fleet-scoping filter (Issue #1802): only audit events
+                 *     recorded on the named cluster contribute to rows. A
+                 *     clusterId-filtered read is cluster-qualified in its audit
+                 *     event.
+                 */
+                clusterId?: string;
+                /** @description Page size (1-200; DS default 50 applies when omitted) */
+                limit?: number;
+                /**
+                 * @description Opaque continuation cursor from a previous page's
+                 *     next_cursor (the DS-issued token). Malformed cursors are
+                 *     rejected with 400 (SI-10). The bound is derived from the
+                 *     maximum token Data Storage can mint: base64url of a JSON
+                 *     payload (identity + sort key + window-bound fields) whose
+                 *     encoder HTML-escapes <, > and & as six-byte sequences. With
+                 *     every identity byte escaped at its storage bound
+                 *     (cluster_id VARCHAR(255), namespace VARCHAR(253),
+                 *     execution_name ≤253, correlation_id maxLength 255) the
+                 *     worst-case token is ≈8328 characters; 16384 accepts every
+                 *     server-issued token while staying a bounded check.
+                 */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /**
+             * @description Audit-reconstructed execution-history rows, newest first. An
+             *     empty first page is state empty only when the reconstruction
+             *     is a confirmed empty population (correlation mode with no
+             *     audit events, or a windowed page with neither identifiable nor
+             *     skipped rows AND no events_truncated retrieval cap — a
+             *     truncated page was built from the newest retained events only
+             *     and cannot confirm an empty population); every other page
+             *     states success — AU-11 never implies a total.
+             */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleExecutionHistoryListPage"];
+                };
+            };
+            /** @description Malformed or unsupported query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Missing or invalid authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description History-list capability denied or service account rejected (a live executions capability does NOT authorize this route) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleStateEnvelope"];
+                };
+            };
+            /** @description DS reconstruction source unavailable or authorizer failure (fail closed) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleStateEnvelope"];
+                };
+            };
+        };
+    };
+    getConsoleWorkflowExecutionHistory: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Optional qualified row address (C5, #4908387197/#4908387205 —
+                 *     use the recorded correlation_id of the listed row): switches
+                 *     the resolution scan to correlation mode, the same UNBOUNDED
+                 *     population the correlation-scoped list served, so a retained
+                 *     row older than the default 90-day list window is still
+                 *     resolvable. Every supplied scope field must match the row
+                 *     exactly; a mismatch is a clean not_found, never a substitution.
+                 *     A supplied-but-empty value is rejected 400 (SI-10).
+                 */
+                correlationId?: string;
+                /**
+                 * @description Optional fleet scoping of the qualified row address: narrows
+                 *     the resolution scan DS-side. With two fleet clusters sharing
+                 *     the same RR+WFE names, a cluster-scoped read addresses that
+                 *     cluster's row specifically; an unscoped read keeps the
+                 *     documented name-only newest-wins rule.
+                 */
+                clusterId?: string;
+                /**
+                 * @description Optional namespace scoping of the qualified row address,
+                 *     matched against the row's recorded namespace (a DNS-1123
+                 *     label). A supplied namespace never matches a row without a
+                 *     recorded namespace (marker rows).
+                 */
+                namespace?: string;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Exact WorkflowExecution name whose reconstruction is read (no
+                 *     partial, latest or first-record resolution). The pattern bounds
+                 *     the character set; bare "." and ".." references never reach the
+                 *     handler — the router normalizes literal dot segments with a 301
+                 *     redirect — while percent-encoded dot segments (%2E) reach the
+                 *     handler and are rejected with 400.
+                 */
+                executionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /**
+             * @description Exact reconstructed execution record (state partial when the
+             *     reconstruction carries missing dimensions or a contradictory-
+             *      chain row error; the row-qualified effectiveness score rides
+             *      the DS reconstruction row when present — otherwise the
+             *      explicit per-case marker is carried instead).
+             */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleExecutionHistoryDetail"];
+                };
+            };
+            /** @description Malformed execution reference or query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Missing or invalid authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description History-get capability denied or service account rejected (a live executions capability does NOT authorize this route) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleStateEnvelope"];
+                };
+            };
+            /**
+             * @description Confirmed absence: the (scoped) scan exhausted the reconstruction
+             *     population with no matching row AND no truncation was observed on
+             *     any scanned page. Never returned when the scan was incomplete —
+             *     see 503.
+             */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleStateEnvelope"];
+                };
+            };
+            /**
+             * @description Incomplete read (absence cannot be proven) or source failure: the
+             *     audit-event retrieval was truncated on any scanned page (the
+             *     unread older events may carry the requested execution), the
+             *     bounded scan's page budget was exhausted before resolution, or
+             *     the DS reconstruction source / authorizer failed (fail closed).
+             */
             503: {
                 headers: {
                     [name: string]: unknown;

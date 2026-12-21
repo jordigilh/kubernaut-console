@@ -85,9 +85,10 @@ describe("WorkflowCards", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
     render(<WorkflowCards options={options} />);
-    fireEvent.click(screen.getByRole("button", { name: "ID: patch-co" }));
+    fireEvent.click(screen.getByRole("button", { name: /copy full workflow ID patch-configuration-v1/i }));
     expect(writeText).toHaveBeenCalledWith("patch-configuration-v1");
-    // stopPropagation: the card's confirm flow must not have opened.
+    // The copy control is a sibling of the toggle (not inside it), so the
+    // copy click cannot open the confirm panel.
     expect(screen.queryByText(/Are you sure you want to proceed\?/)).not.toBeInTheDocument();
   });
 
@@ -139,8 +140,8 @@ describe("WorkflowCards", () => {
 
   it("UT-CONSOLE-WF-013: SI-10 — clicking ruled-out card shows confirmation with reason", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
-    const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    fireEvent.click(card);
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
+    fireEvent.click(toggle);
     expect(screen.getByText(/selfHeal:true will revert/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /proceed anyway/i })).toBeInTheDocument();
   });
@@ -149,8 +150,8 @@ describe("WorkflowCards", () => {
     vi.useFakeTimers();
     const onExecute = vi.fn();
     render(<WorkflowCards options={options} onExecute={onExecute} />);
-    const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    fireEvent.click(card);
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
+    fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: /proceed anyway/i }));
     expect(screen.getByText(/Proceeding in 10s/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /cancel/i })).toBeInTheDocument();
@@ -164,16 +165,30 @@ describe("WorkflowCards", () => {
 
   it("UT-CONSOLE-WF-015: SI-10 — clicking ruled-out card again dismisses confirmation", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
-    const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    fireEvent.click(card);
-    fireEvent.click(card);
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
     expect(screen.queryByRole("button", { name: /proceed anyway/i })).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-WF-016: ruled-out cards are clickable PF6 cards", () => {
+  it("UT-CONSOLE-WF-015b: WCAG 2.1.1 — the ruled-out toggle is a focusable button whose aria-expanded reflects the confirm state", () => {
+    // #271 review: the old PF selectable card supplied keyboard activation;
+    // the replacement must be a real control, not a clickable div. A native
+    // button carries Enter/Space activation by construction; the assertion
+    // pins focusability and the expanded state semantics.
+    render(<WorkflowCards options={options} onExecute={vi.fn()} />);
+    const toggle = screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i });
+    toggle.focus();
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("UT-CONSOLE-WF-016: ruled-out cards are selectable kn- cards", () => {
     render(<WorkflowCards options={options} onExecute={vi.fn()} />);
     const card = screen.getByTestId("workflow-card-patch-configuration-v1");
-    expect(card.className).toContain("pf-m-clickable");
+    expect(card.className).toContain("kn-card--selectable");
   });
 
   // --- Escape hatches (AC-6: structural LLM bypass for operator decisions) ---
@@ -273,7 +288,7 @@ describe("WorkflowCards", () => {
   it("UT-CONSOLE-WF-023: IR-5 — Dismiss button is visually emphasized when recoverySignal='problem_resolved'", () => {
     render(<WorkflowCards options={options} recoverySignal="problem_resolved" onDismiss={vi.fn()} />);
     const dismissBtn = screen.getByRole("button", { name: /no action needed/i });
-    expect(dismissBtn.className).toContain("pf-m-primary");
+    expect(dismissBtn.className).toContain("kn-btn--primary");
   });
 
   // --- Alignment verdict inline findings (SI-4: security findings display) ---
@@ -421,7 +436,7 @@ describe("WorkflowCards", () => {
   it("UT-CONSOLE-WF-037: selectBlocked cancels the ruled-out countdown and blocks the auto-fire at zero", () => {
     const onExecute = vi.fn();
     const { rerender } = render(<WorkflowCards options={options} onExecute={onExecute} />);
-    fireEvent.click(screen.getByTestId("workflow-card-patch-configuration-v1"));
+    fireEvent.click(screen.getByRole("button", { name: /patch-configuration-v1.*ruled out/i }));
     fireEvent.click(screen.getByRole("button", { name: /proceed anyway/i }));
     expect(screen.getByText(/Proceeding in 10s/)).toBeInTheDocument();
 
@@ -430,5 +445,52 @@ describe("WorkflowCards", () => {
 
     act(() => { vi.advanceTimersByTime(15000); });
     expect(onExecute).not.toHaveBeenCalled();
+  });
+
+  // CodeRabbit 4962342099 (round-1, vs 36757bc): while a workflow selection
+  // is PENDING for this card's RR, both escape hatches and the escalation
+  // form submit are disabled/inert — a pending selection owns the decision
+  // window and must not race a kubernaut_complete_no_action dispatch. A
+  // blocked selection alone (selectBlocked, terminal/lost RR) leaves the
+  // escape hatches available per the merge-base contract.
+  // Control objectives: FedRAMP AU-2/AU-3 (one decision record per RR);
+  // WCAG 4.1.2 (the disabled state reflects the real in-flight request).
+  it("UT-CONSOLE-WORKFLOW-SELECTION-PENDING: escape hatches disable during a pending selection and stay enabled when only select-blocked", () => {
+    const onDismiss = vi.fn();
+    const onEscalate = vi.fn();
+
+    // Pending selection: both escape hatches disabled.
+    const pending = render(
+      <WorkflowCards options={[]} onDismiss={onDismiss} onEscalate={onEscalate} selectionPending />,
+    );
+    expect(screen.getByRole("button", { name: "No action needed" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Escalate to team" })).toBeDisabled();
+    pending.unmount();
+
+    // Select-blocked alone (no pending decision): escape hatches available.
+    const blocked = render(
+      <WorkflowCards options={[]} onDismiss={onDismiss} onEscalate={onEscalate} selectBlocked />,
+    );
+    expect(screen.getByRole("button", { name: "No action needed" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Escalate to team" })).toBeEnabled();
+    blocked.unmount();
+
+    // The escalation form opened BEFORE the selection became pending: the
+    // submit button and the Enter handler stay inert while pending
+    // (defense-in-depth — the card-side disable cannot close an open form).
+    const form = render(
+      <WorkflowCards options={[]} onDismiss={onDismiss} onEscalate={onEscalate} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Escalate to team" }));
+    const reasonInput = screen.getByRole("textbox", { name: "Escalation reason" });
+    fireEvent.change(reasonInput, { target: { value: "why not" } });
+    form.rerender(
+      <WorkflowCards options={[]} onDismiss={onDismiss} onEscalate={onEscalate} selectionPending />,
+    );
+    expect(screen.getByRole("button", { name: "Submit escalation" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Submit escalation" }));
+    expect(onEscalate).not.toHaveBeenCalled();
+    fireEvent.keyDown(reasonInput, { key: "Enter" });
+    expect(onEscalate).not.toHaveBeenCalled();
   });
 });

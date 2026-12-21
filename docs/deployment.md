@@ -76,11 +76,30 @@ pnpm install --frozen-lockfile && pnpm build
 # 2. Apply Kind manifests
 kubectl apply -f deploy/kind/oauth2-proxy.yaml
 
-# 3. Copy static files into the running nginx container
-CONSOLE_POD=$(kubectl get pod -n kubernaut-system -l app.kubernetes.io/name=kubernaut-console -o jsonpath='{.items[0].metadata.name}')
-kubectl cp packages/standalone/dist/. kubernaut-system/$CONSOLE_POD:/opt/app-root/src/ -c nginx
+# 3. Wait for the rollout the apply may have triggered: the pod template
+#    carries a content-derived config-revision annotation, so a config
+#    change rolls the deployment. The html volume is an emptyDir — the SPA
+#    copy below MUST target the READY pod, never a terminating one.
+kubectl -n kubernaut-system rollout status deployment/kubernaut-console
 
-# 4. Access the console
+# 4. Copy static files into the running nginx container. The Kind nginx
+#    SERVES from /usr/share/nginx/html, but that mount is read-only; the
+#    same console-html emptyDir is also mounted WRITABLE at
+#    /console-html-inbox for population (a copy into the inbox is served
+#    immediately). The dist/. trailing form copies the directory CONTENTS
+#    (kubectl cp nests the source basename otherwise), and pnpm build
+#    emits packages/standalone/dist — demo-setup.sh and the Makefile use
+#    this same command.
+CONSOLE_POD=$(kubectl get pod -n kubernaut-system -l app.kubernetes.io/name=kubernaut-console --field-selector=status.phase=Running --sort-by=.status.startTime -o jsonpath='{.items[*].metadata.name}' | awk '{print $NF}')
+# (Newest Running pod: the sort is ascending by start time, so the LAST name
+# is the replacement — never the outgoing pod.)
+kubectl cp packages/standalone/dist/. kubernaut-system/$CONSOLE_POD:/console-html-inbox/ -c nginx
+
+#    NOTE: any later config-revision bump, drain or image change replaces
+#    the pod and EMPTIES the console-html emptyDir — re-run this step (the
+#    rollout wait above, then the copy) after every such change.
+
+# 5. Access the console
 open http://localhost:30418
 # Login: e2e-user@kubernaut.ai / password
 ```
@@ -112,7 +131,9 @@ staticClients:
 
 ### Security Headers
 
-The production nginx config (`deploy/nginx.conf`) includes:
+The nginx configuration copies — `deploy/nginx.conf` (standalone) and the
+`deploy/nginx-http.conf` + `deploy/nginx-server.conf` pair mirrored into the
+operator-rendered ConfigMap for cluster installs — include:
 
 ```nginx
 add_header Content-Security-Policy "default-src 'self'; script-src 'self'; ..." always;
@@ -122,6 +143,17 @@ add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
 add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 ```
+
+nginx cancels inherited `add_header` directives in any block that declares
+its own `add_header`, so every location that adds a header (the asset cache
+location, the SPA fallback, `/healthz`) re-declares the full set — otherwise
+asset responses ship without CSP and nosniff (#362). The container build
+asserts this at image build time: the Containerfile's probe wires the
+operator-mirror config, curls the SPA shell, a hashed asset and `/healthz`,
+and fails the build if any response lacks the full six-header set or carries
+more than one Cache-Control. `scripts/validate-nginx-configs.sh` (CI
+`nginx-config` job) extends the same assertions to the standalone and kind
+copies and enforces byte parity of the header lines across all three.
 
 ### Rate Limiting
 

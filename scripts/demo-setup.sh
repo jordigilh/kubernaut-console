@@ -6,7 +6,7 @@ set -euo pipefail
 # Prerequisites:
 #   - Kind cluster with Kubernaut services deployed
 #   - kubernaut-demo-scenarios repo at ../kubernaut-demo-scenarios
-#   - Console built: npm run build
+#   - Console built: pnpm build
 #
 # Usage:
 #   ./scripts/demo-setup.sh
@@ -74,11 +74,16 @@ kubectl rollout status deployment/kubernaut-console -n "$CONSOLE_NS" --timeout=1
 # Step 3: Copy Console static files
 echo ""
 echo "Step 3: Copy Console static files..."
-if [ -d "$PROJECT_DIR/dist" ]; then
-  CONSOLE_POD=$(kubectl get pods -n "$CONSOLE_NS" -l app.kubernetes.io/name=kubernaut-console -o jsonpath='{.items[0].metadata.name}')
-  kubectl cp "$PROJECT_DIR/dist/" "$CONSOLE_NS/$CONSOLE_POD:/usr/share/nginx/html/" -c nginx
+if [ -d "$PROJECT_DIR/packages/standalone/dist" ]; then
+  # Newest Running pod (ascending sort; the last name is the replacement,
+  # never the outgoing one during a rollout).
+  CONSOLE_POD=$(kubectl get pods -n "$CONSOLE_NS" -l app.kubernetes.io/name=kubernaut-console --field-selector=status.phase=Running --sort-by=.status.startTime -o jsonpath='{.items[*].metadata.name}' | awk '{print $NF}')
+  # The serving mount (/usr/share/nginx/html) is read-only; the same
+  # emptyDir is mounted writable at /console-html-inbox. The dist/. form
+  # copies the directory CONTENTS.
+  kubectl cp "$PROJECT_DIR/packages/standalone/dist/." "$CONSOLE_NS/$CONSOLE_POD:/console-html-inbox/" -c nginx
 else
-  echo "WARNING: dist/ not found. Run 'npm run build' first."
+  echo "WARNING: packages/standalone/dist not found. Run 'pnpm build' first."
 fi
 
 # Step 4: Inject crash-loop scenario

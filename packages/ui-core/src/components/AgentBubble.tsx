@@ -1,5 +1,6 @@
 import type { Ref } from "react";
 import type { ChatMessage } from "../hooks/useChat";
+import type { ApprovalAcceptance } from "./ApprovalCard";
 import { ThinkingPanel } from "./ThinkingPanel";
 import { RCACard } from "./RCACard";
 import { AgentCTA } from "./AgentCTA";
@@ -9,20 +10,35 @@ import { VerificationTimer } from "./VerificationTimer";
 import { MarkdownContent } from "./MarkdownContent";
 import { StreamingCursor } from "./StreamingCursor";
 import { TypingIndicator } from "./TypingIndicator";
+import { useChatSurfaceMode } from "./chat-surface-mode";
 
 interface Props {
   message: ChatMessage;
   investigationStartTime?: number;
-  onExecuteWorkflow?: (workflowId: string) => void;
-  onApprove?: (rarName: string, reason: string) => void;
-  onDecline?: (rarName: string, reason: string) => void;
-  onDismiss?: () => void;
-  onEscalate?: (reason: string) => void;
+  onExecuteWorkflow?: (workflowId: string, decisionRrId?: string) => void;
+  /** Follow-up to CodeRabbit 4973276697: the owner decision handlers return
+   * an acceptance signal (`false` = provably nothing recorded — the card
+   * releases its local latch) consumed by ApprovalCard's submitDecision. */
+  onApprove?: (rarName: string, reason: string) => ApprovalAcceptance;
+  onDecline?: (rarName: string, reason: string) => ApprovalAcceptance;
+  onDismiss?: (decisionRrId?: string) => void;
+  onEscalate?: (reason: string, decisionRrId?: string) => void;
   userName?: string;
   recoverySignal?: "problem_resolved" | "alignment_check_failed" | null;
   workflowActionTaken?: boolean;
   /** Workflow selection is impossible against the backend (terminal/lost RR): blocks Execute, not the escape hatches. */
   workflowSelectBlocked?: boolean;
+  /** CodeRabbit #360 round 10 (r4949584032): the rrId a workflow selection
+   * is PENDING for — scoped per-message against the card's TURN-BOUND rrId
+   * (CodeRabbit 4962341992): useChat binds the decision message's rrId from
+   * its own turn's rr events, so the pending/release lifecycle reaches the
+   * card it belongs to and never drifts to a newer investigation's cards. */
+  workflowSelectionPending?: string | null;
+  /** R18-4 (4956070405): the owner holds in-flight approval decisions by
+   * RAR (the card's local `submitted` resets on a minimize→restore
+   * remount); while the owner reports THIS card's decision pending, both
+   * Approve and Decline are disabled. */
+  approvalDecisionPending?: boolean;
   /** Bumped after a failed workflow selection; re-enables the decision card for a retry. */
   workflowResetToken?: number;
   /** console#53: forwarded to ThinkingPanel to gate the raw-thinking content stream. Defaults to true. */
@@ -34,7 +50,7 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
+export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowSelectionPending, approvalDecisionPending, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
   const hasContent = message.text.trim().length > 0;
   const hasThinking = message.thinking && message.thinking.length > 0;
   const hasRCA = !!message.rca;
@@ -62,6 +78,19 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
   const hasRCAFallbackText = rcaFallbackText.length > 0;
   const hasApproval = !!message.approvalRequest;
   const hasAlignmentVerdict = !!message.alignmentVerdict;
+  // CodeRabbit 4962341992 (R18-1): the card's TURN-BOUND RR identity — the
+  // rrId useChat bound from the card's own turn (its stream's rr events
+  // land on the active message). It is never re-resolved from the live
+  // effective RR: a card whose turn observed no RR stays unbound and the
+  // owner-side action guard refuses it, so an earlier card can never borrow
+  // a later turn's RR.
+  const cardRrId = message.rrId;
+  // ADR-014 Rev 1 rule 6 (CodeRabbit #382): decision controls stay on the
+  // PANEL — the popover mount suppresses every decision surface below and
+  // shows the host's "Needs decision" banner + "Open panel →" instead. The
+  // transcript itself renders unchanged.
+  const suppressDecisionControls = useChatSurfaceMode() === "popover";
+  const selectionPendingForThisCard = workflowSelectionPending != null && workflowSelectionPending === cardRrId;
 
   return (
     <div className="kn-agent-row kn-fade-in">
@@ -115,28 +144,41 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           </div>
         )}
 
-        {hasWorkflows && (
+        {hasWorkflows && !suppressDecisionControls && (
           <WorkflowCards
             options={message.workflowOptions!}
-            onExecute={onExecuteWorkflow}
-            onDismiss={onDismiss}
-            onEscalate={onEscalate}
+            onExecute={(workflowId) => onExecuteWorkflow?.(workflowId, cardRrId)}
+            onDismiss={() => onDismiss?.(cardRrId)}
+            onEscalate={(reason) => onEscalate?.(reason, cardRrId)}
             recoverySignal={recoverySignal}
             targetDivergence={message.targetDivergence}
             actionTaken={workflowActionTaken}
             selectBlocked={workflowSelectBlocked}
+            // R18-1: scoped to the card's turn-bound identity (above).
+            selectionPending={selectionPendingForThisCard}
             resetToken={workflowResetToken}
           />
         )}
 
-        {showEscapeHatches && (
+        {showEscapeHatches && !suppressDecisionControls && (
           <WorkflowCards
             options={[]}
-            onDismiss={onDismiss}
-            onEscalate={onEscalate}
+            onDismiss={() => onDismiss?.(cardRrId)}
+            onEscalate={(reason) => onEscalate?.(reason, cardRrId)}
             recoverySignal={recoverySignal}
             targetDivergence={message.targetDivergence}
             actionTaken={workflowActionTaken}
+            // CodeRabbit 4962342059: the escape-hatch path passes the SAME
+            // turn-bound identity as the workflow card, so Dismiss and
+            // Escalate dispatch for the card's own RR and never a newer
+            // investigation's.
+            selectionPending={selectionPendingForThisCard}
+            // 4973276697 (both card shapes): this options-less card is its
+            // OWN WorkflowCards instance — without forwarding the reset
+            // token, the owner's refusal bump never reached it and a
+            // refused Dismiss/Escalate left THIS card latched as
+            // "Executed" until a presenter remount.
+            resetToken={workflowResetToken}
           />
         )}
 
@@ -148,13 +190,18 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           />
         )}
 
-        {hasApproval && (
+        {hasApproval && !suppressDecisionControls && (
           <ApprovalCard
             request={message.approvalRequest!}
             resolution={message.approvalResolution}
-            onApprove={(reason) => onApprove?.(message.approvalRequest!.name, reason)}
-            onDecline={(reason) => onDecline?.(message.approvalRequest!.name, reason)}
+            // No owner handler wired → nothing dispatched → release the
+            // card's latch (NOT `onApprove?.(...) ?? false`, which would
+            // also fire when a wired handler returns the keep-latch
+            // `undefined` — round-4 review).
+            onApprove={onApprove ? (reason) => onApprove(message.approvalRequest!.name, reason) : () => false}
+            onDecline={onDecline ? (reason) => onDecline(message.approvalRequest!.name, reason) : () => false}
             userName={userName}
+            decisionPending={approvalDecisionPending}
           />
         )}
 

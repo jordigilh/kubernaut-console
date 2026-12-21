@@ -4,6 +4,7 @@ import {
   parseConsoleRoute,
   sectionForScreen,
   sectionScreens,
+  type ConsoleScreenId,
 } from "./routes";
 import { screenIds, type NavigationId } from "./registry";
 
@@ -14,14 +15,15 @@ const detailParams: Record<string, Record<string, string>> = {
   "workflows.detail": { workflowId: "wf-demo-01" },
   "executions.detail": { executionId: "we-demo-01" },
   "outcomes.verification": { executionId: "we-demo-01" },
+  "executions.history": { executionId: "we-demo-01" },
   "resources.detail": { resourceId: "res-demo-01" },
   "clusters.detail": { clusterId: "spoke-a" },
   "audit.event": { eventId: "evt-demo-decision" },
 };
 
 describe("UT-CONSOLE-169-001: every screen purpose has a stable production route", () => {
-  it("round-trips all 23 screens through format and parse", () => {
-    expect(screenIds).toHaveLength(23);
+  it("round-trips all 24 screens through format and parse", () => {
+    expect(screenIds).toHaveLength(24);
     for (const screenId of screenIds) {
       const params = detailParams[screenId] ?? {};
       const path = formatConsoleRoute(screenId, params);
@@ -32,10 +34,17 @@ describe("UT-CONSOLE-169-001: every screen purpose has a stable production route
     }
   });
 
-  it("resolves the overview landing at the application root and the chat at /chat (N05)", () => {
+  it("resolves the overview landing at the application root (N05)", () => {
     expect(parseConsoleRoute("/")).toEqual({ screenId: "overview", params: {}, query: {} });
     expect(parseConsoleRoute("")).toEqual({ screenId: "overview", params: {}, query: {} });
-    expect(parseConsoleRoute("/chat")).toEqual({ screenId: "chat", params: {}, query: {} });
+  });
+
+  it("hard-404s the retired /chat route (ADR-014: no silent redirect)", () => {
+    // #358: the single-chat page's /chat destination is gone with the dock
+    // — exact-match fail-closed routing means no alias and no redirect,
+    // exactly like #233's retired /policies/approval and the pre-N05
+    // /overview path; the unknown-route result drives the 404 screen.
+    expect(parseConsoleRoute("/chat")).toBeNull();
   });
 
   it("hard-404s the retired /overview route (N05: no silent redirect)", () => {
@@ -128,8 +137,8 @@ describe("UT-CONSOLE-169-005: format is strict about required references", () =>
     expect(() => formatConsoleRoute("not-a-screen" as never)).toThrow(/No console route/);
   });
 
-  it("formats the chat route at its own /chat destination (N05)", () => {
-    expect(formatConsoleRoute("chat")).toBe("/chat");
+  it("rejects formatting the retired chat screen (ADR-014: the route is gone)", () => {
+    expect(() => formatConsoleRoute("chat" as never)).toThrow(/No console route/);
     expect(formatConsoleRoute("overview")).toBe("/");
   });
 
@@ -210,7 +219,10 @@ describe("UT-CONSOLE-169-007: sections map to canonical screens", () => {
   });
 
   it("maps screens back to their navigation section", () => {
-    expect(sectionForScreen("chat")).toBeUndefined();
+    // #358: "chat" left the union with the retired /chat destination
+    // (hard-404, #233 precedent) — the retired id is cast to pin that it
+    // maps to no section rather than resolving by name.
+    expect(sectionForScreen("chat" as ConsoleScreenId)).toBeUndefined();
     const expected: Record<string, NavigationId> = {
       "overview": "overview",
       "approvals.inbox": "approvals",
@@ -223,6 +235,7 @@ describe("UT-CONSOLE-169-007: sections map to canonical screens", () => {
       "workflows.executions": "workflows",
       "executions.detail": "workflows",
       "outcomes.verification": "workflows",
+      "executions.history": "workflows",
       "resources.list": "resources",
       "resources.detail": "resources",
       "clusters.list": "clusters",

@@ -26,3 +26,35 @@ For an isolated worktree:
   those results from canonical/release indexed search.
 - Do not pass the worktree path to `activate_project` or switch the shared
   canonical checkout to make a lookup work.
+
+## Kubernaut Console Project Conventions
+
+The generic methodology lives in the personal skill
+`kubernaut-development-methodology` (preflight → self-consistent plan →
+adversarial review loops → implement → line-trace + adversarial loops →
+PR + CodeRabbit monitoring). This section supplies the project-specific
+facts it references. Never assume these for other repositories.
+
+- **Plans of record:** committed at `docs/tests/<issue>/IMPLEMENTATION_PLAN.md`;
+  ratification records go on the issue.
+- **Merge discipline:** dead-but-tested layering, no dual mode, no feature
+  flag; the owner merges every PR — never force-push, never resolve CodeRabbit
+  threads without owner authorization.
+- **Do-not-reflag residuals (owner-dispositioned):** the breaking
+  `retargetKeys` contract from #379 (conversation id REQUIRED on key change);
+  the #380 owner-accepted unfenced-deletion residual (receipt:
+  jordigilh/kubernaut-console#379 issuecomment 7824553218).
+- **Test gates:** UT coverage ≥90% changed lines and ≥90% branches; cell ID
+  prefixes `UT-CONSOLE-` / `IT-CONSOLE-` following each file's existing
+  convention; control objectives pinned in test comments — FedRAMP AU-2/AU-3,
+  AC-12, SOC2 CC6.1, OWASP ASVS V4/V5.1, WCAG where a11y cells land; no
+  synthetic coverage tests; the pyramid invariant (tests verify business-level
+  behavior).
+- **Code gates:** eslint 0 errors; `tsc -b` zero new-error files vs the main
+  baseline.
+- **Architecture:** ADR-014 Rev 1 (panel seat + single popover, 14 rules);
+  rule 11 (terminal sessions keep the composer) stands for LIVE /
+  just-completed sessions; the e2e `openInvestigationPane` helper convention.
+- **Memory/search:** Engram MCP preferred over CLI (retry with backoff when
+  degraded per engram#344; Serena is pinned to the canonical checkout — see
+  the worktree section above).

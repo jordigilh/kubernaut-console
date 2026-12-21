@@ -41,7 +41,7 @@ test("E2E-CONSOLE-167-001: scoped reload restores history and draft with zero ne
   await input.fill("Unsent restored draft");
   await page.waitForTimeout(400); // debounce window
   const conversationId = await page.evaluate(() => {
-    const key = Object.keys(localStorage).find((k) => k.startsWith("kubernaut-console-history-v1:"));
+    const key = Object.keys(localStorage).find((k) => k.startsWith("kubernaut-console-history-v2:"));
     return key ? (JSON.parse(String(localStorage.getItem(key))) as { conversationId: string }).conversationId : null;
   });
   expect(conversationId).toMatch(/^[0-9a-f-]{36}$/i);
@@ -101,7 +101,7 @@ test("E2E-CONSOLE-167-003: sign-out sweeps the scoped snapshot before navigation
   await page.waitForTimeout(400);
 
   const namespaceBefore = await page.evaluate(() =>
-    Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v1:")).length,
+    Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v2:")).length,
   );
   expect(namespaceBefore).toBeGreaterThan(0);
 
@@ -109,7 +109,7 @@ test("E2E-CONSOLE-167-003: sign-out sweeps the scoped snapshot before navigation
   await page.waitForURL(/oauth2\/sign_out/);
   const namespaceAfter = await page.evaluate(() => {
     // localStorage survives same-origin navigation to the fulfilled page.
-    return Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v1:")).length;
+    return Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v2:")).length;
   });
   expect(namespaceAfter).toBe(0);
   expect(await page.evaluate(() => localStorage.getItem("kubernaut-console-history-logout"))).not.toBeNull();
@@ -149,7 +149,7 @@ test("E2E-CONSOLE-167-005: a second tab cannot resurrect a swept snapshot after 
   await tabTwo.waitForTimeout(400);
 
   const namespaceCount = (target: typeof page) => target.evaluate(() =>
-    Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v1:")).length,
+    Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v2:")).length,
   );
   expect(await namespaceCount(page)).toBeGreaterThan(0);
 

@@ -22,7 +22,7 @@ echo ""
 
 # Step 1: Check prerequisites
 echo "==> Checking prerequisites..."
-for cmd in kind kubectl helm npm; do
+for cmd in kind kubectl helm pnpm; do
   if ! command -v "$cmd" &>/dev/null; then
     echo "ERROR: $cmd not found. Please install it first."
     exit 1
@@ -73,8 +73,8 @@ fi
 echo ""
 echo "==> Building Console SPA..."
 cd "$PROJECT_DIR"
-npm ci
-npm run build
+pnpm install --frozen-lockfile
+pnpm build
 
 # Step 6: Deploy Console + OAuth2 Proxy
 echo ""
