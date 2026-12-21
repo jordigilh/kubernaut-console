@@ -74,14 +74,26 @@ let laneAuth: LaneAuth | undefined;
 async function resolveLaneAuth(page: Page): Promise<LaneAuth> {
   if (laneAuth) return laneAuth;
   const probe = await page.request.get("/oauth2/userinfo");
+  // Proxy mode requires a VERIFIED envelope, not just a 200 (CodeRabbit
+  // round 2): a dev-server HTML body for /oauth2/userinfo must not select
+  // proxy mode, and a 200-with-garbage is a loud failure rather than a
+  // silent cookie-auth assumption.
   if (probe.ok()) {
-    laneAuth = { mode: "proxy" };
-    return laneAuth;
+    try {
+      const record = (await probe.json()) as Record<string, unknown>;
+      if (record && typeof record.additionalClaims === "object" && record.additionalClaims !== null) {
+        laneAuth = { mode: "proxy" };
+        return laneAuth;
+      }
+    } catch {
+      // fall through to the token lane probe below
+    }
   }
   // Token lane: fetch a Dex token with the same ROPC grant the webServer
   // uses (e2e/live/scripts/dex-token.mjs; env overrides follow
-  // local-auth.setup's LIVE_E2E_DEX_* convention). Undefined overrides
-  // are stripped so dex-token.mjs's DEX_DEFAULTS stay in force. The .mjs
+  // local-auth.setup's LIVE_E2E_DEX_* convention, including the client
+  // credentials the web server itself forwards). Undefined overrides are
+  // stripped so dex-token.mjs's DEX_DEFAULTS stay in force. The .mjs
   // module carries no type declarations — a bare import with the cast on
   // the destructured function keeps the untyped boundary local.
   const dexTokenModule = (await import("./scripts/dex-token.mjs")) as unknown as {
@@ -89,6 +101,8 @@ async function resolveLaneAuth(page: Page): Promise<LaneAuth> {
   };
   const overrides: Record<string, string> = {};
   if (process.env.LIVE_E2E_DEX_URL) overrides.dexUrl = process.env.LIVE_E2E_DEX_URL;
+  if (process.env.LIVE_E2E_DEX_CLIENT_ID) overrides.clientId = process.env.LIVE_E2E_DEX_CLIENT_ID;
+  if (process.env.LIVE_E2E_DEX_CLIENT_SECRET) overrides.clientSecret = process.env.LIVE_E2E_DEX_CLIENT_SECRET;
   if (process.env.LIVE_E2E_DEX_USERNAME) overrides.username = process.env.LIVE_E2E_DEX_USERNAME;
   if (process.env.LIVE_E2E_DEX_PASSWORD) overrides.password = process.env.LIVE_E2E_DEX_PASSWORD;
   const token = await dexTokenModule.fetchDexToken(overrides);
@@ -181,14 +195,26 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
   await spaGoto(page, "/investigations");
   // The list renders one page at a time ("Load more cases" appends rows —
   // investigations-page.tsx); walk the continuation until the target row
-  // appears or no more remain, SPA-only throughout (CodeRabbit driver:108).
+  // appears or no more remain, SPA-only throughout (CodeRabbit round 1).
+  // Round 2 timing: settle the INITIAL page before probing the button
+  // (isVisible() is instantaneous and races the first render), and after
+  // each click wait for the continuation to settle — the button reads
+  // "Loading more…" while in flight and returns to "Load more cases"
+  // (or disappears at exhaustion).
   const row = page.locator("tr", { hasText: rrId });
   const loadMore = page.getByRole("button", { name: "Load more cases" });
-  for (;;) {
-    if (await row.count() > 0) break;
+  await page.locator("tr").first().waitFor({ state: "visible", timeout: 60_000 });
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if ((await row.count()) > 0) break;
     if (!(await loadMore.isVisible().catch(() => false))) break;
     await loadMore.click();
-    await page.waitForTimeout(1_000);
+    await expect
+      .poll(async () => {
+        const visible = await loadMore.isVisible().catch(() => false);
+        if (!visible) return true;
+        return (await loadMore.textContent()) === "Load more cases";
+      }, { timeout: 60_000 })
+      .toBe(true);
   }
   await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1);
   await row.locator("button.kn-inv-chat-action").click();
@@ -382,6 +408,22 @@ export async function cancelAndAwaitTerminal(page: Page, namespace: string, time
 }
 
 /**
+ * Multi-namespace teardown (CodeRabbit round 2): EVERY namespace the cell
+ * can create must get its cleanup attempt even when an earlier one throws
+ * — an RR-A teardown failure must not leave RR-B active for later cells.
+ * All cleanups run (allSettled), then any failures propagate together.
+ */
+export async function teardownAll(page: Page, namespaces: string[]): Promise<void> {
+  const results = await Promise.allSettled(namespaces.map((ns) => cancelAndAwaitTerminal(page, ns)));
+  const failures = results
+    .map((result, i) => (result.status === "rejected" ? `${namespaces[i]}: ${String(result.reason)}` : null))
+    .filter((message): message is string => message !== null);
+  if (failures.length > 0) {
+    throw new Error(`teardown failures: ${failures.join("; ")}`);
+  }
+}
+
+/**
  * The #2749 audit-lifecycle correlation read (frozen OpenAPI path
  * `/api/v1/console/audit/lifecycle?correlation_id=`), fetched through the
  * page's authenticated session — a BACKEND observation (server-authoritative
@@ -417,6 +459,7 @@ export async function fetchSessionIdentity(page: Page): Promise<{
   mode: "proxy" | "token";
   status: number;
   subject?: string;
+  displayName?: string;
   sid?: string;
   claims: Record<string, unknown> | null;
 }> {
@@ -424,26 +467,40 @@ export async function fetchSessionIdentity(page: Page): Promise<{
   if (!userinfo.ok()) {
     return { mode: "token", status: userinfo.status(), claims: null };
   }
-  let record: Record<string, unknown> | null = null;
+  const jsonText = await userinfo.text();
+  let record: Record<string, unknown>;
   try {
-    record = (await userinfo.json()) as Record<string, unknown>;
+    record = JSON.parse(jsonText) as Record<string, unknown>;
   } catch {
-    // A non-JSON body leaves record null; the caller asserts on the pair
-    // (mode, status/subject).
+    // A 200 whose body is not the proxy's JSON envelope is a proxy
+    // misconfiguration, not the token lane — fail loudly (CodeRabbit
+    // round 2) instead of silently skipping the identity assertions.
+    throw new Error(
+      `/oauth2/userinfo returned HTTP ${userinfo.status()} with a non-JSON body — the proxy identity endpoint is misconfigured; refusing to guess the lane mode`,
+    );
   }
   const claims =
     record && typeof record.additionalClaims === "object" && record.additionalClaims !== null
       ? (record.additionalClaims as Record<string, unknown>)
       : null;
-  const name = typeof record?.preferredUsername === "string" ? record.preferredUsername
-    : typeof record?.user === "string" ? record.user
-    : typeof record?.name === "string" ? record.name
+  if (!claims || typeof claims.sub !== "string" || typeof claims.sid !== "string") {
+    throw new Error(
+      `/oauth2/userinfo returned HTTP ${userinfo.status()} without the verified additionalClaims.{sub,sid} envelope ProxyAuthProvider requires; refusing to guess the lane mode`,
+    );
+  }
+  const name = typeof record.preferredUsername === "string" ? record.preferredUsername
+    : typeof record.user === "string" ? record.user
+    : typeof record.name === "string" ? record.name
     : undefined;
   return {
     mode: "proxy",
     status: userinfo.status(),
-    subject: name ?? (typeof claims?.sub === "string" ? claims.sub : undefined),
-    sid: typeof claims?.sid === "string" ? claims.sid : undefined,
+    // The SUBJECT is the verified sub claim; the display name is
+    // annotation-only (CodeRabbit round 2: the subject assertion must
+    // not pass on a display name without a subject claim).
+    subject: claims.sub,
+    displayName: name,
+    sid: claims.sid,
     claims: record,
   };
 }
@@ -610,10 +667,12 @@ export async function dispatchPagehide(page: Page): Promise<void> {
 /**
  * One-shot selective stream drop: aborts the NEXT `/mcp` POST carrying
  * `sessionId` (undefined = any /mcp POST), then removes the route — the
- * pane's sibling transport (different session id) is untouched. Used by
- * M-2 (SSE stream drop mid-turn) and P-2 (session-invalidation reset
- * fencing). Arm it BEFORE the turn whose stream you want to drop — a
- * decision-pending pane issues no further /mcp POSTs to intercept.
+ * pane's sibling transport (different session id) is untouched. NOTE
+ * (CodeRabbit round 2, P-2): an aborted request is a TRANSPORT error,
+ * not a session invalidation — McpClient keeps its session id. For the
+ * reset-path cell use `invalidateNextMcpSession`, which fulfills the
+ * next call with the server's invalid-session rejection so the client
+ * actually re-initializes.
  */
 export async function abortNextMcpCallFor(page: Page, sessionId?: string): Promise<void> {
   await page.route("**/mcp*", async (route) => {
@@ -623,5 +682,28 @@ export async function abortNextMcpCallFor(page: Page, sessionId?: string): Promi
     if (sessionId !== undefined && header !== sessionId) return route.continue();
     await page.unroute("**/mcp*");
     return route.abort("connectionreset");
+  });
+}
+
+/**
+ * Session-INVALIDATION injection (P-2's real subject): fulfills the NEXT
+ * `/mcp` POST carrying `sessionId` with the server's unknown-session
+ * rejection (HTTP 404 + the JSON-RPC error frame AF returns for a session
+ * the bridge no longer knows), then removes the route. Unlike
+ * `abortNextMcpCallFor` this drives McpClient's session-reset path —
+ * the pane must re-initialize (a FRESH Mcp-Session-Id) to recover.
+ */
+export async function invalidateNextMcpSession(page: Page, sessionId: string): Promise<void> {
+  await page.route("**/mcp*", async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.continue();
+    const header = request.headers()["mcp-session-id"];
+    if (header !== sessionId) return route.continue();
+    await page.unroute("**/mcp*");
+    return route.fulfill({
+      status: 404,
+      contentType: "application/json",
+      body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "session not found or already closed" } }),
+    });
   });
 }

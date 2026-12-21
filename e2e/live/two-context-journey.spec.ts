@@ -28,6 +28,7 @@ import {
   openWorkspaceCasePanel,
   presentCaseAtSeatViaList,
   spaGoto,
+  teardownAll,
   waitForRRPhase,
   waitForTerminalRR,
 } from "./chat-surface-driver";
@@ -125,7 +126,7 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
         expect(identity.status).toBe(200);
         expect(identity.subject, "a verified subject claim must exist").toBeTruthy();
         expect(identity.sid, "exactly one proxy session id (sid) shared by every pane").toBeTruthy();
-        test.info().annotations.push({ type: "note", description: `J-1 verified principal: ${identity.subject} (sid ${identity.sid})` });
+        test.info().annotations.push({ type: "note", description: `J-1 verified principal: subject ${identity.subject} (display ${identity.displayName ?? "n/a"}, sid ${identity.sid})` });
       } else {
         const dexUser = process.env.LIVE_E2E_DEX_USERNAME ?? "sre@kubernaut.ai (Dex token lane)";
         test.info().annotations.push({ type: "note", description: `J-1 token lane: no proxy userinfo (status ${identity.status}); verified surface asserted for Dex principal ${dexUser}` });
@@ -307,8 +308,7 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       expect(cancels.per(rrB.name), "RR-B was cancelled explicitly — zero abandonment POSTs").toBe(0);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA);
-      await cancelAndAwaitTerminal(page, nsB);
+      await teardownAll(page, [nsA, nsB]);
     }
   });
 });
