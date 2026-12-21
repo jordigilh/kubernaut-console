@@ -2096,8 +2096,21 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
 }
 
 /** Presentation may unmount while its owning provider remains mounted. */
-export function ChatPresenter() {
-  const owner = useContext(ChatOwnerContext);
+/** #402 (D7): one resync honest note — the shared surface for the
+ * unavailable/failed, truncated and recorded notes (role=status, announced
+ * text per WCAG 1.3.1/4.1.2; the composer stays usable in every state). */
+function ResyncNote({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+      <div className="kn-approval-denied-card">
+        <strong>{title}</strong>
+        <p>{text}</p>
+      </div>
+    </div>
+  );
+}
+
+export function ChatPresenter() {  const owner = useContext(ChatOwnerContext);
   if (!owner) throw new Error("ChatPresenter requires a chat owner provider");
   const {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
@@ -2348,28 +2361,13 @@ export function ChatPresenter() {
        * empty-but-successful transcript, and the composer stays usable in
        * every state. */}
       {(resyncOutcome?.kind === "unavailable" || resyncOutcome?.kind === "failed") && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Recorded progress unavailable</strong>
-            <p>{resyncOutcome.message}</p>
-          </div>
-        </div>
+        <ResyncNote title="Recorded progress unavailable" text={resyncOutcome.message} />
       )}
       {resyncOutcome?.kind === "truncated" && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Recorded progress incomplete</strong>
-            <p>Some earlier progress since this conversation was last viewed is not shown: the recorded window reached its size limit.</p>
-          </div>
-        </div>
+        <ResyncNote title="Recorded progress incomplete" text="Some earlier progress since this conversation was last viewed is not shown: the recorded window reached its size limit." />
       )}
       {resyncOutcome?.kind === "recorded" && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Recorded progress added</strong>
-            <p>Progress recorded on the server was added below. This conversation predates exact merge keys, so content may repeat what is already shown above.</p>
-          </div>
-        </div>
+        <ResyncNote title="Recorded progress added" text="Progress recorded on the server was added below. This conversation predates exact merge keys, so content may repeat what is already shown above." />
       )}
       {historyDegraded && (
         <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>

@@ -582,7 +582,8 @@ function projectTranscriptEvent(event: SessionTranscriptEvent, nextId: () => str
 
 export function useChatWithSession(session: PageChatSession, history?: ChatHistoryIntegration) {
   const authCtx = useContext(AuthContext);
-  const configCtx = useContext(ConfigContext);  if (!session || !session.storage ||
+  const configCtx = useContext(ConfigContext);
+  if (!session || !session.storage ||
     typeof session.storage.getItem !== "function" || typeof session.storage.setItem !== "function" ||
     typeof session.storage.removeItem !== "function" || typeof session.rotateContext !== "function" ||
     typeof session.clearConversation !== "function") {
@@ -1758,7 +1759,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // AC-7: the ambiguous 503 degrades to exactly ONE bounded smaller-tail
       // retry (heuristic), then to the honest note.
       if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
-        result = await adapter.read(contextIdRef.current!, { after, tail: Math.max(RESYNC_TAIL_RETRY, 25), signal: controller.signal });
+        result = await adapter.read(contextIdRef.current!, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
         if (controller.signal.aborted) return;
       }
       settled = true;
