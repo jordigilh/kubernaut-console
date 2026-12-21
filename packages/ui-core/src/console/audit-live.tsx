@@ -220,7 +220,12 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         </section>
       ) : (
         <>
-          <AuditTrailScreen route={{ ...route, query: { ...route.query, correlation: submitted } }} read={read} auditAccess />
+          <AuditTrailScreen
+            route={{ ...route, query: { ...route.query, correlation: submitted } }}
+            read={read}
+            auditAccess
+            trailIncomplete={pagingStopped || boundHit || page?.hasMore === true}
+          />
           {/* #397: the paging note renders outside the hasMore conditional so
               the short-page/bound honesty survives Load-more retirement. */}
           {pagingNote && <p role="alert" className="kn-audit-more-error">{pagingNote}</p>}

@@ -808,8 +808,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setInvestigationCancelled(false);
       // #397 (post-implementation review, wiring finding 3): a LIVE-observed
       // armed pane is live again — end the restored read-only state so the
-      // operational affordances unfence (the follow-up send proves liveness;
-      // kept false only on panes that never went live).
+      // operational affordances unfence. Defense-in-depth: unreachable today
+      // (the A2A send that live-observes the rrId clears the flag first,
+      // below), kept so a future arming path cannot leave the flag latched.
       if (restoredReadOnly) {
         setRestoredReadOnly(false);
         setCurrentPhase(undefined);

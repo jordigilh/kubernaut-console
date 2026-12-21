@@ -117,6 +117,70 @@ describe("UT-CONSOLE-397-022: a read without the Q&A payload columns fails close
   });
 });
 
+describe("UT-CONSOLE-397-020b: trail incompleteness gates the unpaired-answer cause (round-2 synthesis blocker pin)", () => {
+  const events = [followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?" })];
+
+  it("an incomplete trail (ready status, pagingStopped/boundHit shape) renders the unloaded-pages note, never the fabricated session-ended cause", () => {
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess trailIncomplete read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText(/may exist on unloaded pages/)).toBeVisible();
+    expect(screen.queryByText(/session ended before it was delivered/)).not.toBeInTheDocument();
+    cleanup();
+  });
+
+  it("a complete trail keeps the definitive session-ended note", () => {
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText(/session ended before it was delivered/)).toBeVisible();
+    expect(screen.queryByText(/may exist on unloaded pages/)).not.toBeInTheDocument();
+    cleanup();
+  });
+
+  it("a partial-status trail rides the status seam (backward compatibility)", () => {
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "partial", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText(/may exist on unloaded pages/)).toBeVisible();
+    cleanup();
+  });
+});
+
+describe("UT-CONSOLE-397-023b: record-anomaly honesty arms", () => {
+  it("an answer_delivered row with no answer content renders the empty-on-record marker and note", () => {
+    const events = [followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: undefined })];
+    const { container } = render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText(/answer content is empty on the record/)).toBeVisible();
+    expect(container.querySelector('[data-followup-exchange="empty"]')).not.toBeNull();
+    expect(container.querySelector('[data-followup-exchange="answered"]')).toBeNull();
+    cleanup();
+  });
+
+  it("fractional-second timestamps order chronologically (Date.parse, not lexicographic)", () => {
+    // ".500Z" sorts lexicographically BEFORE "Z" of the same second — the
+    // numeric key must keep the true order.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-late", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "q", answer: "second", time: "2026-02-01T10:00:00.500Z" }),
+      followupEvent("evt-early", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "q", answer: "first", time: "2026-02-01T10:00:00.100Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges.map((exchange) => exchange.answer)).toEqual(["first", "second"]);
+  });
+
+  it("multi-session trails never cross-pair a session-less answer (restriction arm)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "session one question", mcpSessionId: "sess-one", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "session two question", mcpSessionId: "sess-two", time: "2026-02-01T10:02:00Z" }),
+      // Session-less answer on a two-session trail: must NOT steal either
+      // query; it degrades honestly (question unknown), and both queries
+      // keep their honest answerNotRecorded entries.
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, mcpSessionId: undefined, answer: "orphan answer", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan = read.exchanges.find((exchange) => exchange.anchorEventId === "evt-a");
+    expect(orphan).toMatchObject({ answer: "orphan answer", question: undefined });
+    const unanswered = read.exchanges.filter((exchange) => exchange.answerNotRecorded);
+    expect(unanswered).toHaveLength(2);
+  });
+});
+
 describe("UT-CONSOLE-397-024: projection-level dedup of re-served event ids (insert-induced re-serve)", () => {
   it("a re-served event id projects exactly one exchange", () => {
     const query = followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?" });

@@ -104,11 +104,18 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
 }
 
 /** Scoped audit list: the lifecycle for one correlation ID, phase-grouped. */
-export function AuditTrailScreen({ route, read, auditAccess = false }: {
+export function AuditTrailScreen({ route, read, auditAccess = false, trailIncomplete = false }: {
   route: ConsoleRoute;
   read?: AuditListRead;
   /** AC-6: false (default) when a wired capability source lacks audit read access. */
   auditAccess?: boolean;
+  /**
+   * #397 (round-2 synthesis): explicit trail incompleteness from the live
+   * container — a pagingStopped/boundHit trail keeps its own ready status
+   * (round-4 pin) yet its un-loaded pages make the transcript incomplete;
+   * the status seam alone cannot express that.
+   */
+  trailIncomplete?: boolean;
 }) {
   const headingId = useId();
   // Loaded-page search/outcome filter (screen-contracts.md governance.audit):
@@ -168,7 +175,7 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
               </section>
             ))}
             {groups.length === 0 && <p>{lifecycle.events.length === 0 ? "No recorded events for this correlation ID." : "No matching loaded events."}</p>}
-            <FollowupTranscriptSection events={lifecycle.events} incomplete={state.status === "partial" || state.status === "stale"} />
+            <FollowupTranscriptSection events={lifecycle.events} incomplete={state.status === "partial" || state.status === "stale" || trailIncomplete} />
           </>
         ) : null}
       </ReadStatePanel>
@@ -209,7 +216,7 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
       <h2>Terminal follow-up Q&amp;A</h2>
       <ul>
         {transcript.exchanges.map((exchange) => (
-          <li key={exchange.anchorEventId} data-followup-exchange={exchange.answerNotRecorded ? "unanswered" : exchange.refused ? "refused" : "answered"}>
+          <li key={exchange.anchorEventId} data-followup-exchange={exchange.answerNotRecorded ? "unanswered" : exchange.refused ? "refused" : exchange.answerEmptyOnRecord ? "empty" : "answered"}>
             <Field label="Question" value={exchange.question} />
             {exchange.answerNotRecorded
               ? <p role="note">{incomplete

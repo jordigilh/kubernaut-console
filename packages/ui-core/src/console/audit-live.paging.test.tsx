@@ -46,7 +46,8 @@ const fullPage = (n: number): AuditLifecyclePageRead => ({
 
 afterEach(() => cleanup());
 
-describe("UT-CONSOLE-397-033: trail paging bound — loop-appropriate honesty", () => {  it("at the 100-page bound loaded events are KEPT, Load-more retires, and the bound note is not the retry-continuation text", async () => {
+describe("UT-CONSOLE-397-033: trail paging bound — loop-appropriate honesty", () => {
+  it("at the 100-page bound loaded events are KEPT, Load-more retires, and the bound note is not the retry-continuation text", async () => {
     let readCount = 0;
     const adapter: AuditLifecycleAdapter = { read: vi.fn(async () => { readCount += 1; return fullPage(readCount); }) };
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);

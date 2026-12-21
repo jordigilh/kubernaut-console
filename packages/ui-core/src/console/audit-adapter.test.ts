@@ -83,6 +83,31 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     expect(read.status).toBe("unavailable");
     expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
   });
+
+  it("a payload-carrying row WITHOUT a followup type fails the page closed (discriminator dropped by a redaction layer)", async () => {
+    // Round-1 store finding 8: a redaction layer dropping the type
+    // discriminator would silently vanish the transcript's exchanges;
+    // the payload-without-type shape is malformed instead.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-notype", question: "what changed?", answer: "scaled to 3" }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
+
+  it("a non-followup row carrying a followup payload column via an unrelated future type is a contract coupling, still fail-closed", async () => {
+    // Deliberate contract coupling (recorded in the plan): the payload
+    // columns are followup-family-only — a future non-followup type
+    // legitimately carrying e.g. requested_rr_id must fail the page here
+    // and be re-classified in the adapter when that type exists.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-future", type: "apifronted.config.reloaded", requested_rr_id: "rr-42" }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
 });
 
 describe("UT-CONSOLE-114-LIVE1: adapter maps the frozen kubernaut#2749 contract", () => {

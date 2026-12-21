@@ -433,7 +433,8 @@ describe("UT-CONSOLE-397-040b: follow-up class disposal mirrors the investigatio
 });
 
 describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest follow-up limitation note", () => {
-  it("a restored terminal conversation with no live rrId explains why follow-up is impossible (#167 residual)", async () => {    // Presenter-surface cell: the owner computes followupRestoredNotice
+  it("a restored terminal conversation with no live rrId explains why follow-up is impossible (#167 residual)", async () => {
+    // Presenter-surface cell: the owner computes followupRestoredNotice
     // (restoredReadOnly ∧ chatPhase complete ∧ no live rrId); the presenter
     // renders it as an alert. The stub owner carries the minimal state.
     const refs = { current: null } as unknown as { current: HTMLElement | null };
