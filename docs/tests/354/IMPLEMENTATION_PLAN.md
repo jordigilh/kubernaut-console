@@ -40,12 +40,12 @@
   baseline, `pnpm build` + `scripts/check-console-screen-styles.py` green
   (the hook contract runs against the BUILT bundle, so every PR that lands
   or graduates CSS must include a full build).
-- Out of scope: `executions.history` (`.kn-history-detail`, pending **#381**)
-  unless the owner folds it in (§5-D); clusters screens (graduated via
+- Out of scope: clusters screens (graduated via
   fixture-scope-visual.css, #355); approvals/chat (carried); the two
   `unbundled` fixture sheets (#355); any behavioral/read-contract change —
-  this is presentation-only work. Markup changes are limited to what §3.2
-  and §5-B/C authorize.
+  this is presentation-only work. Markup changes are limited to §3.2
+  (six `kn-console-screen` class additions). `executions.history` is IN
+  scope via owner ruling (§5-D).
 
 ## 1. Delivery units (phased; one PR per phase — owner confirms order in §5-A)
 
@@ -60,7 +60,8 @@
    and the generic table surface (`.kn-exec-table-scroll`-style wrappers,
    mock `th/td` padding). Lives in `foundation.css` (already bundled; no new
    export entry). Graduates `kn-console-screen` from `pending`.
-2. **PR 2 — workflows family (closes #356).** Completion of
+2. **PR 2 — workflows family (closes #356; folds in executions.history
+   from #381).** Completion of
    `workflows-page.css` (h1/intro, ReadStatePanel card, roomier table cells
    per the mock, search-input theming, detail section cards) plus the new
    `executions-page.css` for `.kn-executions-live` /
@@ -244,25 +245,31 @@ not trigger — no storage/security-boundary/async-state surface is touched).
   `settings-screens.css`; graduate 4 tokens; manifest `notes` cleanup;
   README/design-doc reconciliation.
 
-## 5. Open decisions for the owner (blocking implementation)
+## 5. Owner rulings (2026-12-20, interactive session)
 
-- **A. Phase order / PR granularity.** Proposed: five stacked PRs in the
-  §1 order. Alternative: one PR per family landed independently, or a
-  single consolidated PR (faster to merge; harder to review).
-- **B. Plain-div markup alignment (§3.2).** Add `kn-console-screen` to the
-  six plain-div roots so the shared shell reaches them — or keep markup
-  frozen and duplicate the shell rules per screen (larger, drift-prone).
-- **C. Audit screen hook.** Style via the existing
-  `.kn-console-screen[data-audit-screen]` attribute selectors + `.kn-audit-query`
-  rules (no manifest hook change; the hooks stay `kn-audit-query`) — or add
-  a dedicated class hook (e.g. `kn-audit-screen`) and update the manifest
-  (the #354 note contemplated a proper screen-level hook).
-- **D. `executions.history` (#381).** Fold `.kn-history-detail` into PR 2
-  (it sits in the same file family and shares the table/scope primitives)
-  or leave it pending under #381.
-- **E. Card padding metric.** Mock literal `20px` vs the ratified overview
-  precedent `1rem` (16px). Proposal: `1rem` for consistency with the merged
-  #353 reference implementation, `20px` for literal mock parity.
+- **A. Phase order / PR granularity — CONFIRMED: five stacked PRs in the
+  §1 order.** Dependencies: PRs 2-5 depend on PR 1 (the shared shell
+  provides the primitives they build on); PRs 2-5 are mutually independent
+  and may be opened in parallel once PR 1 merges. Rationale for five over
+  one/two consolidated PRs: each CodeRabbit loop sees a small,
+  quickly-converging diff instead of one ~20-file CSS diff that drives
+  multi-round review loops; each phase also graduates its manifest tokens
+  atomically, so a regression pins to one family.
+- **B. Plain-div markup alignment — CONFIRMED: add `.kn-console-screen`
+  to the six plain-div roots (§3.2).** One additive class per root, zero
+  behavior change; it is the target the shared shell stylesheet needs.
+- **C. Audit screen hook — CONFIRMED: attribute selectors, no manifest
+  change.** Style via `.kn-console-screen[data-audit-screen=…]` plus
+  `.kn-audit-query` rules; the declared hooks stay `kn-audit-query`.
+- **D. `executions.history` — CONFIRMED: fold `.kn-history-detail` into
+  PR 2** (same file family, same table/scope primitives). PR 2 therefore
+  also graduates `executions.history` from `pending` (tracked #381) and
+  notes the graduation on #381.
+- **E. Card padding metric — `1rem` (16px)** matching the merged #353
+  overview reference implementation; the mock is the design reference (it
+  is not being removed), and the production stylesheet stays consistent
+  with the already-ratified overview card. Flagged to the owner as a
+  reversible detail; switch to `20px` only on explicit request.
 
 ## 6. Risks / notes
 
