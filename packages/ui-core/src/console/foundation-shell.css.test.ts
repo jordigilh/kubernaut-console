@@ -44,6 +44,29 @@ describe("console-screen shell paired-theme tokens (#354)", () => {
     );
   });
 
+  it("puts the 44px chip target on links, except inside table cells", () => {
+    // WCAG 2.5.5 / AC-12: the interactive element itself carries the
+    // target height (the #353 overview chip precedent). Table-cell links
+    // stay the mock's plain row links — chips would balloon every row.
+    expect(foundationRules).toMatch(
+      /\.kn-console-screen a\s*\{[^}]*min-height: 44px;[^}]*padding: 8px 10px;[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);[^}]*border-radius: 6px;/,
+    );
+    expect(foundationRules).toMatch(
+      /\.kn-console-screen td a,\s*\n\.kn-console-screen th a\s*\{[^}]*min-height: 0;[^}]*padding: 0;[^}]*border: 0;/,
+    );
+    expect(foundationRules).toMatch(
+      /\.kn-console-screen a:hover\s*\{[^}]*background: var\(--kn-tint, #e4f7f7\);/,
+    );
+  });
+
+  it("renders the fenced session-state action row inline, not as grid rows", () => {
+    // The Re-verify/Sign-in pair shares one flex row; a bare text node
+    // between them would become its own anonymous grid item.
+    expect(foundationRules).toMatch(
+      /\.kn-console-screen-actions\s*\{[^}]*display: flex;/,
+    );
+  });
+
   it("resolves the read panel card through the paired surface/edge tokens", () => {
     // The .card treatment on the panel every screen renders: surface
     // background, hairline edge, 9px radius (mock navigation.html .card).
@@ -56,10 +79,12 @@ describe("console-screen shell paired-theme tokens (#354)", () => {
     // No color-ish declaration in the whole shell stylesheet may bypass the
     // tokens: var() fallbacks are stripped first — their hex is the theme
     // value, not a literal — so the check catches shorthand bypasses
-    // (border: 1px solid #d9e2ee) on any rule, in any theme.
+    // (border: 1px solid #d9e2ee) on any rule, in any theme. The property
+    // list covers every property foundation.css paints with a color-ish
+    // value, including box-shadow/outline (both already tokenized).
     const withoutTokenValues = foundationRules.replace(/var\([^)]*\)/g, "");
     expect(withoutTokenValues).not.toMatch(
-      /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?)\s*:\s*[^;}{]*#/,
+      /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?|box-shadow|outline(?:-color)?|fill|caret-color|accent-color|text-decoration-color)\s*:\s*[^;}{]*#/,
     );
   });
 });
@@ -88,16 +113,44 @@ describe("console-screen shell mock look-and-feel (#354)", () => {
     expect(foundationRules).toMatch(
       /\.kn-console-screen th,\s*\n\.kn-console-screen td\s*\{[^}]*border-bottom: 1px solid var\(--kn-edge, #d9e2ee\);[^}]*padding: 15px 10px;/,
     );
+    // The header treatment scopes to thead th: tbody th cells are
+    // data-bearing row identifiers (th[scope=row]), not header chips.
     expect(foundationRules).toMatch(
-      /\.kn-console-screen th\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*background: var\(--kn-canvas, #f4f7fb\);/,
+      /\.kn-console-screen thead th\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*background: var\(--kn-canvas, #f4f7fb\);/,
     );
   });
 
-  it("lays the screen out as a gapped grid so child margins do not double the spacing", () => {
+  it("renders the intro paragraph as the mock's muted small annotation", () => {
+    expect(foundationRules).toMatch(
+      /\.kn-console-screen header > p,\s*\n\.kn-console-screen > p\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*font-size: 0\.75rem;/,
+    );
+  });
+
+  it("keeps the history divider's designed rhythm against the child margin reset", () => {
+    // #381: the divider is a direct child of the screen section; the > *
+    // margin reset must not collapse its 1.6rem/.4rem breathing.
+    expect(foundationRules).toMatch(
+      /\.kn-console-screen > hr\.kn-history-divider \{ margin: 1\.6rem 0 \.4rem; \}/,
+    );
+  });
+
+  it("lays the screen out as a gapped grid and resets child margins to it", () => {
     expect(foundationRules).toMatch(
       /\.kn-console-screen \{[^}]*display: grid;[^}]*gap: 1rem;/,
     );
     expect(foundationRules).toMatch(/\.kn-console-screen > \* \{ margin: 0; \}/);
+    // The shell's own spacing must not double with per-screen margins on
+    // the section's DIRECT children: the workflows tablist/back-link
+    // bottom margins were removed when the grid landed. The filters form
+    // keeps its margin — it nests inside a tabpanel, out of the grid.
+    const workflows = readFileSync(resolve(process.cwd(), "src/console/workflows-page.css"), "utf8");
+    const workflowsRules = workflows.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(workflowsRules).not.toMatch(
+      /\.kn-workflows-page \.kn-workflows-back\s*\{[^}]*margin-bottom:/,
+    );
+    expect(workflowsRules).not.toMatch(
+      /\.kn-workflows-page \[role="tablist"\]\s*\{[^}]*margin-bottom:/,
+    );
   });
 
   it("styles the shared hook the screen markup mounts", () => {

@@ -4,15 +4,16 @@
    entry. Fixture-wave styles (fixture-workflows.css) are intentionally not
    reused: this page is not the isolated fixture preview. */
 
+/* #354 shell composition: the screen section is a 1rem-gap grid, so the
+ * tablist and back-link no longer carry their own bottom margins (they
+ * would double the shell gap). */
 .kn-workflows-page .kn-workflows-back {
   display: inline-block;
-  margin-bottom: 0.5rem;
 }
 
 .kn-workflows-page [role="tablist"] {
   display: flex;
   gap: 0.25rem;
-  margin-bottom: 0.75rem;
 }
 
 .kn-workflows-page [role="tab"] {

@@ -110,6 +110,14 @@
  * covered by the audit screen's own stylesheet (PR 4). */
 .kn-console-screen { display: grid; gap: 1rem; align-content: start; min-width: 0; }
 .kn-console-screen > * { margin: 0; }
+/* #381 rhythm: the executions history divider is a direct child of the
+ * screen section; restore its designed breathing (the > * reset above is
+ * the same specificity but earlier in the file). */
+.kn-console-screen > hr.kn-history-divider { margin: 1.6rem 0 .4rem; }
+/* The fenced/verifying session-state sections pair the Re-verify button
+ * with the Sign-in link as one inline action row (the raw nbsp text node
+ * would become its own grid row). */
+.kn-console-screen-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 .kn-console-screen h1 {
   font-family: "Red Hat Display", "Red Hat Text", system-ui, sans-serif;
   font-size: 29px;
@@ -135,6 +143,29 @@
   padding: 1rem;
 }
 .kn-console-screen a { color: var(--kn-link, #06636d); overflow-wrap: anywhere; }
+/* Primary-action and navigation links carry the mock's chip treatment —
+ * the #353 overview precedent (.study-queue chip): the interactive
+ * element gets the 44px minimum target, hairline border and radius
+ * (WCAG 2.5.5 / AC-12). Links inside table cells stay the mock's plain
+ * row links (navigation.html td a): chips would balloon every row. */
+.kn-console-screen a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 6px;
+}
+.kn-console-screen a:hover { background: var(--kn-tint, #e4f7f7); }
+.kn-console-screen td a,
+.kn-console-screen th a {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
 .kn-console-screen button,
 .kn-console-screen input,
 .kn-console-screen select,
@@ -148,9 +179,12 @@
   padding: 8px 10px;
 }
 /* The mock's table surface: borderless grid cells with hairline row
- * separators and the canvas-backed header row. Per-screen stylesheets may
- * override (workflows-page.css already ships its own cell rules and wins
- * the later cascade). */
+ * separators. The header treatment (10px/500 muted on the canvas
+ * background) scopes to thead th ONLY — tbody th cells are data-bearing
+ * row identifiers (workflows/executions/investigations use
+ * th[scope=row]), not header chips. Per-screen stylesheets may override
+ * (workflows-page.css already ships its own cell rules and wins the
+ * later cascade). */
 .kn-console-screen table { border-collapse: collapse; width: 100%; }
 .kn-console-screen th,
 .kn-console-screen td {
@@ -159,7 +193,7 @@
   text-align: left;
   vertical-align: top;
 }
-.kn-console-screen th {
+.kn-console-screen thead th {
   font-size: 0.625rem;
   font-weight: 500;
   color: var(--kn-muted, #526575);
