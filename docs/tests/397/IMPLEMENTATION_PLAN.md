@@ -58,7 +58,7 @@ Confidence score: **0.92** (rev 5; all four rounds' findings folded; round-4 rev
 9. `docs/adr/014-owner-per-pane-investigation-dock.md` — Rev 1 rule 11 terminal follow-up semantics; §7 "per (pane, session-class)" amendment.
 10. `docs/tests/397/IMPLEMENTATION_PLAN.md` — this plan (ratified on the issue).
 
-**Upstream companion issue (to file, #114 precedent):** jordigilh/kubernaut — request the #2749 audit-lifecycle read project the `apifronted.followup.*` typed payload columns (redacted, typed) so the console transcript projection can reconstruct Q&A (AU-2/AU-3, CC7.2). Console work proceeds against the future shape with fail-closed degradation until it serves.
+**Upstream companion issue (filed — #114 precedent):** [kubernaut#2899](https://github.com/jordigilh/kubernaut/issues/2899) — request the #2749 audit-lifecycle read project the `apifronted.followup.*` typed payload columns (redacted, typed) so the console transcript projection can reconstruct Q&A (AU-2/AU-3, CC7.2). Console work proceeds against the future shape with fail-closed degradation until it serves.
 
 **Not owned / out of scope:** no KA-side or AF-side changes in this repo's PR; no Rev 2 surfaces; no parameter editing (#3); no reload-safe restoration (#167). The #339 M-matrix skip-marker citation of #397 is **verified** via the #339 ratification thread (§0); the terminal-presentation cells' qualification lands here.
 
