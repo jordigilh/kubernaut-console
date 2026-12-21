@@ -151,7 +151,11 @@ const buildStubOwner = (overrides: Record<string, unknown>) => {
     peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
     followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
     ...overrides,
-  } as never;
+    // OCR round-3 (low 16): `as never` disabled all shape checking of the
+    // stub owner — cast to the owner contract so a renamed or removed
+    // field fails at compile time (a typo'd override key silently
+    // disappears under `as never`).
+  } as unknown as React.ContextType<typeof ChatOwnerContext>;
 };
 
 describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routing", () => {
@@ -231,6 +235,14 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     await driveToTerminal();
     const a2aCalls = mockStreamA2A.mock.calls.length;
     expect(a2aCalls).toBeGreaterThan(0);
+    // OCR round-3 medium: dispatch a SECOND send while the pane is still non-terminal — ensureInitialized is lazy, so a single send cannot discriminate arming; a second send proves the composer stays A2A and the follow-up class never initializes.
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "another question" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(mockStreamA2A.mock.calls.length).toBe(a2aCalls + 1);
     // No follow-up session class ever initialized on a non-terminal pane.
     expect(transport.requests.filter((r) => r.body.method === "initialize")).toHaveLength(0);
   });
@@ -379,8 +391,8 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     await driveToTerminal();
     await act(async () => { statusOpts?.onTerminal?.("Completed"); });
 
-    // 8193 UTF-8 bytes via multi-byte characters (each 'ü' is 2 bytes).
-    const oversize = "ü".repeat(4100) + "x";
+    // 8193 UTF-8 bytes — exactly one over the 8192 budget (4096 two-byte 'ü' + 1 ASCII).
+    const oversize = "ü".repeat(4096) + "x";
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: oversize } });
@@ -582,7 +594,6 @@ describe("UT-CONSOLE-397-040b: follow-up class disposal mirrors the investigatio
     const deletes = transport.requests.filter((r) => r.method === "DELETE");
     expect(deletes).toHaveLength(1);
     expect(deletes[0].headers["Mcp-Session-Id"]).toBe("sess-fu-1");
-    expect(deletes[0].headers["Mcp-Session-Id"]).not.toBe("sess-fu");
   });
 });
 

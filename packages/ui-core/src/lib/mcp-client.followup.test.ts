@@ -234,13 +234,19 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(capturedSignal?.aborted).toBe(true);
     const result = await pending;
     expect(result.stale).toBe(true);
-    // The stale notification left sessionInitialized false — verify via a
-    // FRESH client that the transport path is not globally wedged.
+    // OCR round-3 (medium 21): the fresh client must run a full
+    // initialize + notifications/initialized + tools/call round — proving
+    // the stale notification left sessionInitialized false and the transport
+    // path is not wedged (a wedged initializingPromise would hang or skip
+    // initialize).
     const fresh = new McpClient();
-    const okMock = vi.fn(async () => successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-new"));
+    const okMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-new"));
     globalThis.fetch = okMock as unknown as typeof fetch;
     const again = await fresh.callTool("kubernaut_dummy", {});
     expect(again.result).toBeDefined();
+    const methods = okMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).method);
+    expect(methods).toEqual(["initialize", "notifications/initialized", "tools/call"]);
   });
 
   it("OCR 5de7f164: a 404 body carrying a JSON-RPC error member still triggers the session-expiry reset (typed code must not mask 404)", async () => {
@@ -278,7 +284,7 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
       jsonrpc: "2.0", id: 1, error: { code: -32002, message: "authentication required" },
     }), { status: 400, headers: { "Content-Type": "application/json" } }));
     const authRequired = vi.fn();
-    let current = true;
+    const current = true;
     const client = new McpClient({
       lifecycle: { generation: 1, isCurrent: () => current },
       onAuthenticationRequired: authRequired,

@@ -382,8 +382,7 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   // unrelated randomUUID calls (React keys etc.) between captures cannot
   // inflate the delta — the assertions are act-block-relative.
   const randomUUID = vi.spyOn(crypto, "randomUUID");
-  let rotationsBeforeTerminal = 0;
-  rotationsBeforeTerminal = randomUUID.mock.calls.length;
+  const rotationsBeforeTerminal = randomUUID.mock.calls.length;
   act(() => status!.onTerminal!("Completed"));
   await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
   const rotationsAfterFirstTerminal = randomUUID.mock.calls.length;

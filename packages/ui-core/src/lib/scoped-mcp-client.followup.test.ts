@@ -60,7 +60,7 @@ describe("UT-CONSOLE-397-006: scoped client parity — initializeMeta + non-2xx 
       ));
     }));
     const client = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
-    await client.call("kubernait_dummy", {});
+    await client.call("kubernaut_dummy", {});
     const initRequest = requests.find((request) => request.body.method === "initialize");
     expect(initRequest?.body.params?._meta).toBeUndefined();
   });

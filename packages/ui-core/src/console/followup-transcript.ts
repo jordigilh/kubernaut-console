@@ -6,10 +6,13 @@
 // read surfaces them as the followup family's typed payload columns (the
 // upstream read-extension request, kubernaut#2899). This module is the
 // pure projection: it pairs query/answer/refusal events by
-// (mcp_session_id, rr binding), newest-last, dedups re-served ids, and
-// fails closed — an unpaired question renders the honest "answer not
-// recorded" degradation and a content-less followup event set renders the
-// version-skew note, never fabricated content.
+// mcp_session_id with a chronological-precedence rule (the rr binding is
+// the lifecycle scope itself), dedups re-served ids, and fails closed —
+// an unpaired question renders the honest "no answer recorded"
+// degradation and a content-less followup event set renders the
+// version-skew note, never fabricated content. (OCR round-3:
+// requested_rr_id / bound_principal are persisted and mapped but not read
+// here.)
 //
 // FedRAMP AU-2/AU-3: the Q&A exchange is reconstructable from the audit
 // store (CC7.2 projection parity). AC-6: refusals render as refusals, and
@@ -136,9 +139,16 @@ const byTime = (a: { time: string }, b: { time: string }): number => {
  * which must never leak into a boolean); a single unparseable side keeps
  * the -Infinity key semantics above (sorts first, eligible).
  */
+/**
+ * OCR round-3 (low 12): notAfter(a, b) ⟺ byTime(a, b) <= 0 — the two share the
+ * same comparison ladder (NaN guard, key, padded fraction, string) by
+ * construction. Both-or-neither unparseable equality still returns true
+ * (same instant, eligible).
+ */
 const notAfter = (a: { time: string }, b: { time: string }): boolean => {
   if (isUnparseable(a.time) && isUnparseable(b.time)) {
-    return a.time.localeCompare(b.time) <= 0;
+    const frac = compareFraction(fractionDigits(a.time), fractionDigits(b.time));
+    return frac !== 0 ? frac <= 0 : true;
   }
   const keyDiff = timeKey(a.time) - timeKey(b.time);
   if (keyDiff !== 0) return keyDiff <= 0;

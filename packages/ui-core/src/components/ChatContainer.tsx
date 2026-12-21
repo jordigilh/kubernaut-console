@@ -879,7 +879,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     setInput("");
     if (inputRef.current) inputRef.current.style.height = "auto";
     userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
-    sendMessage(text);
+    // OCR round-3 39595504: same draft-restore contract as the follow-up
+    // branch — a pre-dispatch bail (rate limit/stale lifecycle) must not
+    // silently discard the typed message.
+    void sendMessage(text).then((dispatched) => { if (!dispatched) setInput(text); });
     requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });

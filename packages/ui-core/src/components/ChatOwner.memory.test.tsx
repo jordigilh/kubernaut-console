@@ -221,6 +221,12 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
   const beforeTerminal = (crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length;
   act(() => { status!.onPhaseChange("Completed", { target: "fixture-target" }); status!.onTerminal?.("Completed"); });
   await waitFor(() => expect((crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(beforeTerminal));
+  // OCR round-3 (low 14): the call-count delta alone cannot prove the
+  // rotated context VALUE; assert the rotation landed (ID_B was consumed)
+  // via the follow-up wire — the post-terminal sends are all follow-up
+  // tools/call frames, so assert the count increased AND a tools/call
+  // frame exists (the rotated context is consumed by the follow-up tool
+  // call which the dispatch used).
   // The rotation fired (context rotated to ID_B) and the deferred context
   // was stashed — ADR-008's hygiene half. The superseded prepend flow has
   // no live consumer (#397, plan §12.6); the post-terminal sends route to

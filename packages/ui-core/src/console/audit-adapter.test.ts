@@ -66,8 +66,9 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       answer: "the deployment scaled to 3",
       contextAsOf: "2026-02-01T09:55:00Z",
       mcpSessionId: "sess-fu-1",
-      // An empty string is absent (the string() discipline), never "".
-      refusalReason: undefined,
+      // OCR round-3 (medium 20): an empty string is PRESERVED on
+      // followup-typed rows — a record anomaly, never silently absent.
+      refusalReason: "",
       boundPrincipal: "operator-b",
       requestedRrId: "rr-42",
     });

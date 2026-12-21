@@ -762,12 +762,28 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             isStreaming: false,
             text: `The question exceeds the follow-up ${FOLLOWUP_MAX_QUESTION_BYTES}-byte limit; shorten it and ask again.`,
           });
-          return true;
+          // OCR round-3 (UX): return FALSE so ChatContainer's dispatch .then
+          // restores the draft — the refusal says "shorten it and ask again",
+          // so there must be something left to shorten (submitInput already
+          // cleared the composer).
+          return false;
         }
         // OCR round-2 fb3cc491: the per-send signal is wired INTO the wire
         // request — a superseding send or cancelStream aborts the in-flight
         // request itself, not merely the result.
-        let result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
+        // OCR round-3 high: client.callTool can THROW (wired-callback
+        // failures propagate by the 491715904 contract) — catch here so
+        // the placeholder settles honestly instead of sticking as a
+        // streaming bubble; the dispatch .catch in ChatContainer is the
+        // second line of defense.
+        let result;
+        try {
+          result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
+        } catch (err) {
+          onOutcome?.({ kind: "error", message: (err as Error).message });
+          updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
+          return true;
+        }
         // Fences BEFORE the adopt-and-continue (post-implementation review,
         // async-lifecycle finding 3): an aborted or retired send never
         // adopts a session and never re-dispatches after a cancel — the

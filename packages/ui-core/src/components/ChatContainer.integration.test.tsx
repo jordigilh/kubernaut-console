@@ -769,7 +769,11 @@ describe("Chat Integration", () => {
     // Only one user message should appear
     const userBubbles = screen.getAllByText("First message");
     expect(userBubbles.length).toBe(1);
-    expect(screen.queryByText("Second message")).not.toBeInTheDocument();
+    // OCR round-3 39595504: a rate-limited (pre-dispatch) rejection now
+    // RESTORES the draft instead of silently discarding it — the second
+    // message lives in the composer, never as a chat bubble.
+    expect(screen.queryByText("Second message")).toBeInTheDocument();
+    expect(input).toHaveValue("Second message");
   });
 
   /**
