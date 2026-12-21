@@ -206,7 +206,7 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
   const settled = () =>
     expect
       .poll(async () => {
-        const visible = await loadMore.isVisible().catch(() => false);
+        const visible = await loadMore.isVisible();
         if (!visible) return true; // exhausted
         return !(await loadMore.isDisabled().catch(() => true)); // ready when enabled
       }, { timeout: 60_000 })
@@ -214,9 +214,9 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
   await page.locator("tr").first().waitFor({ state: "visible", timeout: 60_000 });
   for (let attempt = 0; attempt < 50; attempt++) {
     if ((await row.count()) > 0) break;
-    if (!(await loadMore.isVisible().catch(() => false))) break; // exhausted
+    if (!(await loadMore.isVisible())) break; // exhausted — a locator error (strict-mode/detach) propagates loudly
     await settled(); // never click a disabled/in-flight button
-    await loadMore.click().catch(() => {});
+    await loadMore.click().catch(() => {}); // a transient mid-swap detach is retried by the next loop iteration
     await settled(); // the continuation finished (or the list exhausted)
   }
   await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1);
@@ -456,7 +456,9 @@ export async function fetchAuditLifecycle(
  * `additionalClaims.{iss,sub,sid}` for the principal and
  * `preferredUsername|user|name` for the display name. On the TOKEN lane
  * no proxy exists (LiveE2EAuthProvider); the principal is the Dex token
- * subject, and the caller asserts the verified app surface instead.
+ * subject, and the caller asserts the verified app surface (the Overview
+ * level-1 heading — local-auth.setup's #373-cutover verified-only
+ * signal).
  */
 export async function fetchSessionIdentity(page: Page): Promise<{
   mode: "proxy" | "token";
@@ -607,15 +609,87 @@ export function countInvestigationInvokes(page: Page): { count: () => number } {
  * BEFORE the pane whose id you need starts streaming, and read it BEFORE
  * the next pane sends (otherwise it belongs to the sibling).
  */
-export function captureMcpSessionIds(page: Page): { last: () => string | undefined } {
-  let last: string | undefined;
+/**
+ * Captures every `/mcp` POST: its Mcp-Session-Id, a monotonic sequence
+ * number, and the JSON-RPC method name when the postData parses. Fault
+ * and survival assertions consume the SCOPED records (posts()/countFor)
+ * rather than a page-wide "most recent id" — sibling panes' keepalive
+ * traffic interleaves with the read, so an unscoped `last()` equality
+ * check false-fails (CodeRabbit round 7 / synthesis B).
+ */
+export interface McpPostObservation {
+  id: string;
+  at: number;
+  method: string | null;
+}
+
+export function captureMcpSessionIds(page: Page): {
+  last: () => string | undefined;
+  posts: () => McpPostObservation[];
+  countFor: (sessionId: string) => number;
+} {
+  const observations: McpPostObservation[] = [];
   page.on("request", (req) => {
-    if (req.url().includes("/mcp") && req.method() === "POST") {
-      const header = req.headers()["mcp-session-id"];
-      if (header) last = header;
+    if (!req.url().includes("/mcp") || req.method() !== "POST") return;
+    const header = req.headers()["mcp-session-id"];
+    if (!header) return;
+    let method: string | null;
+    try {
+      const body = req.postData();
+      const parsed = body ? (JSON.parse(body) as { method?: unknown }) : null;
+      method = parsed && typeof parsed.method === "string" ? parsed.method : null;
+    } catch {
+      // A non-JSON body (or a parse failure) records no method.
+      method = null;
     }
+    observations.push({ id: header, at: observations.length, method });
   });
-  return { last: () => last };
+  return {
+    last: () => observations.at(-1)?.id,
+    posts: () => [...observations],
+    countFor: (sessionId) => observations.filter((o) => o.id === sessionId).length,
+  };
+}
+
+/**
+ * Parses a COMPLETED SSE wire body into its JSON frames —
+ * sse-reader-tolerant (CodeRabbit round 7 / synthesis A): events are
+ * blank-line separated, each event's `data:` lines are joined with
+ * "\n", `\r` is stripped, and non-JSON frames (keep-alives, comments)
+ * are skipped rather than fatal.
+ */
+export function parseSseFrames(body: string): Array<Record<string, unknown>> {
+  const frames: Array<Record<string, unknown>> = [];
+  for (const event of body.split(/\r?\n\r?\n/)) {
+    const data = event
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => (line[5] === " " ? line.slice(6) : line.slice(5)))
+      .join("\n");
+    if (!data) continue;
+    try {
+      const parsed = JSON.parse(data) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        frames.push(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // Non-JSON frames (keep-alives, comments) are skipped.
+    }
+  }
+  return frames;
+}
+
+/**
+ * The A2A client's own JSON-RPC classification (a2a-client.ts
+ * isJsonRpcResponse), order-robust: presence-based, never key-order or
+ * raw-text matching.
+ */
+export function isJsonRpcResultFrame(frame: Record<string, unknown>): boolean {
+  return frame.jsonrpc === "2.0" && "result" in frame;
+}
+
+export function isJsonRpcErrorFrame(frame: Record<string, unknown>): boolean {
+  return frame.jsonrpc === "2.0" && "error" in frame;
 }
 
 /**
@@ -668,27 +742,6 @@ export async function dispatchPagehide(page: Page): Promise<void> {
 }
 
 /**
- * One-shot selective stream drop: aborts the NEXT `/mcp` POST carrying
- * `sessionId` (undefined = any /mcp POST), then removes the route — the
- * pane's sibling transport (different session id) is untouched. NOTE
- * (CodeRabbit round 2, P-2): an aborted request is a TRANSPORT error,
- * not a session invalidation — McpClient keeps its session id. For the
- * reset-path cell use `invalidateNextMcpSession`, which fulfills the
- * next call with the server's invalid-session rejection so the client
- * actually re-initializes.
- */
-export async function abortNextMcpCallFor(page: Page, sessionId?: string): Promise<void> {
-  await page.route("**/mcp*", async (route) => {
-    const request = route.request();
-    if (request.method() !== "POST") return route.continue();
-    const header = request.headers()["mcp-session-id"];
-    if (sessionId !== undefined && header !== sessionId) return route.continue();
-    await page.unroute("**/mcp*");
-    return route.abort("connectionreset");
-  });
-}
-
-/**
  * Captures the lane's CURRENT backend incarnation (`x-kubernaut-backend-
  * incarnation` response header on /mcp) so fault-injection cells can
  * preserve it: the standalone app enables `requireBackendIncarnation`
@@ -716,14 +769,18 @@ export function captureBackendIncarnation(page: Page): { current: () => string |
  * captureBackendIncarnation) so McpClient's session-reset branch fires —
  * without the header the client fences the whole chat on a backend
  * lifecycle error instead (CodeRabbit round 3). The pane must
- * re-initialize (a FRESH Mcp-Session-Id) to recover.
+ * re-initialize (a FRESH Mcp-Session-Id) to recover. The faulted
+ * request's JSON-RPC method is recorded (`faultedMethod`) so the cell can
+ * annotate whether the injection consumed the approval dispatch or an
+ * approval-card poll — either exercises the reset (one-shot).
  */
 export async function invalidateNextMcpSession(
   page: Page,
   sessionId: string,
   incarnation: string | undefined,
-): Promise<{ fired: () => number }> {
+): Promise<{ fired: () => number; faultedMethod: () => string | null }> {
   let faultHits = 0;
+  let faultedMethod: string | null = null;
   await page.route("**/mcp*", async (route) => {
     const request = route.request();
     if (request.method() !== "POST") return route.continue();
@@ -731,6 +788,13 @@ export async function invalidateNextMcpSession(
     if (header !== sessionId) return route.continue();
     await page.unroute("**/mcp*");
     faultHits += 1;
+    try {
+      const body = request.postData();
+      const parsed = body ? (JSON.parse(body) as { method?: unknown }) : null;
+      faultedMethod = parsed && typeof parsed.method === "string" ? parsed.method : null;
+    } catch {
+      faultedMethod = null;
+    }
     return route.fulfill({
       status: 404,
       contentType: "application/json",
@@ -742,5 +806,5 @@ export async function invalidateNextMcpSession(
   // injection never caused (CodeRabbit round 6): a page-wide
   // fresh-session-id observation alone is not proof the fault hit R's
   // session.
-  return { fired: () => faultHits };
+  return { fired: () => faultHits, faultedMethod: () => faultedMethod };
 }

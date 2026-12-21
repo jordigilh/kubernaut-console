@@ -4,6 +4,8 @@ import {
   REAL_VERIFICATION_TIMEOUT_MS,
   CRASHLOOP_WORKFLOW,
   STATEFULSET_PVC_WORKFLOW,
+  approveIfRequested,
+  assertApprovalGateReachable,
   crashloopInvestigateMessage,
   crashloopTarget,
   clickExecuteWorkflow,
@@ -129,6 +131,11 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
         expect(identity.sid, "exactly one proxy session id (sid) shared by every pane").toBeTruthy();
         test.info().annotations.push({ type: "note", description: `J-1 verified principal: subject ${identity.subject} (display ${identity.displayName ?? "n/a"}, sid ${identity.sid})` });
       } else {
+        // Token lane: assert the VERIFIED app surface — the Overview
+        // level-1 heading is the #373-cutover verified-only signal
+        // (local-auth.setup's own wait); the annotation records the lane
+        // principal.
+        await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible({ timeout: 60_000 });
         const dexUser = process.env.LIVE_E2E_DEX_USERNAME ?? "sre@kubernaut.ai (Dex token lane)";
         test.info().annotations.push({ type: "note", description: `J-1 token lane: no proxy userinfo (status ${identity.status}); verified surface asserted for Dex principal ${dexUser}` });
       }
@@ -184,6 +191,7 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       if (identity.mode === "proxy") {
         test.info().annotations.push({ type: "note", description: `J-1 verified principal: ${identity.subject}` });
       } else {
+        await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible({ timeout: 60_000 });
         test.info().annotations.push({ type: "note", description: "J-1 token lane: verified surface asserted (no proxy userinfo)" });
       }
 
@@ -270,6 +278,15 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       await presentCaseAtSeatViaList(page, rrA.name);
       const invokesBeforeAction = invokes.count();
       await clickExecuteWorkflow(page, CRASHLOOP_WORKFLOW);
+      // Canonical policy auto-approves the high-confidence crashloop class
+      // (the expected path — the mock selector pins it), but the wait
+      // below must survive a lane policy that gates the class
+      // (CodeRabbit round 7 / synthesis H): assertApprovalGateReachable
+      // fails loudly on a denied fetch (the closed RBAC gap) and
+      // approves when a gate exists.
+      if (await assertApprovalGateReachable(page, REAL_VERIFICATION_TIMEOUT_MS)) {
+        await approveIfRequested(page);
+      }
       // RR-A demonstrates EXECUTION progress (the RR phase vocabulary —
       // investigations-read.ts): Executing, Verifying, or Completed — an
       // unchanged decision phase or an unrelated terminal (Failed) does

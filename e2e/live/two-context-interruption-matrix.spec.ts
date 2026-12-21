@@ -3,6 +3,7 @@ import {
   REAL_INVESTIGATION_TIMEOUT_MS,
   REAL_VERIFICATION_TIMEOUT_MS,
   STATEFULSET_PVC_WORKFLOW,
+  approveIfRequested,
   clickExecuteWorkflow,
   crashloopInvestigateMessage,
   crashloopTarget,
@@ -28,10 +29,13 @@ import {
   fetchSessionIdentity,
   invalidateNextMcpSession,
   captureBackendIncarnation,
+  isJsonRpcErrorFrame,
+  isJsonRpcResultFrame,
   isTerminalRRPhase,
   openAdditionalChatEntryPane,
   openCaseRouteHistory,
   openChatEntryPane,
+  parseSseFrames,
   presentCaseAtSeatViaList,
   stopStreamTurn,
   teardownAll,
@@ -241,6 +245,10 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(rrAfterDrop?.name).toBe(rrA.name);
       expect(isTerminalRRPhase(rrAfterDrop?.phase ?? ""), "the stream drop must not terminate the backend RR").toBe(false);
     } finally {
+      // Restore connectivity FIRST (CodeRabbit round 7 / synthesis F): a
+      // mid-window assertion failure must not leave the context offline —
+      // an offline context breaks the teardown's own authenticated POST.
+      await page.context().setOffline(false).catch(() => {});
       stopScreenshots();
       await cancelAndAwaitTerminal(page, nsA());
     }
@@ -301,6 +309,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await expectInvestigationSessionExists(rrA.name);
       await expect(page.locator(".kn-chat-popover textarea").first()).toBeVisible();
     } finally {
+      // Restore connectivity FIRST (CodeRabbit round 7 / synthesis F).
+      await page.context().setOffline(false).catch(() => {});
       stopScreenshots();
       await cancelAndAwaitTerminal(page, nsA());
     }
@@ -503,11 +513,22 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       ]);
       const replayBody = await replay.text();
       expect(replayBody.length, "the completed replay stream must be non-empty").toBeGreaterThan(0);
+      // Parse-based frame checks (CodeRabbit round 7): the SSE wire body is
+      // parsed with sse-reader tolerance (multi-data-line frames, CRLF,
+      // non-JSON keep-alives skipped) and classified with the A2A client's
+      // OWN isJsonRpcResponse logic — key-order independent, top-level
+      // only, so a nested artifact error can never false-fail a successful
+      // handback and a result frame can never be missed by ordering.
+      const replayFrames = parseSseFrames(replayBody);
+      expect(replayFrames.length, "the replay stream must carry parseable JSON frames").toBeGreaterThan(0);
       expect(
-        replayBody,
+        replayFrames.some(isJsonRpcResultFrame),
         "the replay turn must carry a JSON-RPC result frame (a successful turn), not just the absence of errors",
-      ).toMatch(/"jsonrpc"\s*:\s*"2\.0"[^}]*"result"/);
-      expect(replayBody, "the replay turn must carry no JSON-RPC error frame").not.toMatch(/"error"\s*:\s*\{/);
+      ).toBe(true);
+      expect(
+        replayFrames.some(isJsonRpcErrorFrame),
+        "the replay turn must carry no top-level JSON-RPC error frame",
+      ).toBe(false);
       await expect
         .poll(async () => {
           const presented = page.locator(".kn-chat-popover, .kn-chat-panel-seat").first();
@@ -532,6 +553,15 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-7 backend: sign-out with an active owner invalidates the page's owners without abandoning the RR", async ({ page }) => {
+    // Lane gate (CodeRabbit round 7 / synthesis G): the sign-out fencing
+    // this cell asserts exists only on the proxy lane (oauth2-proxy
+    // session + /oauth2/userinfo); the Dex-token lane has no proxy
+    // session to fence, no avatar sign-out flow, and no userinfo 200.
+    const laneProbe = await fetchSessionIdentity(page);
+    test.skip(
+      laneProbe.mode === "token",
+      "M-7 backend asserts the proxy lane's sign-out fencing; the Dex-token lane has no proxy session to fence — skip-allowlisted",
+    );
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m7-backend");
     try {
       await openChatEntryPane(page);
@@ -877,18 +907,29 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // (CodeRabbit round 3): the injected 404 must carry
       // x-kubernaut-backend-incarnation, or McpClient fences the whole
       // chat on a backend-lifecycle error instead of entering the
-      // pane-local session-reset branch. Round 6: the FAULT HIT is
-      // asserted — the injection is scoped to R's session id and
-      // `fired()` proves it matched R's dispatch, so a reset the
-      // injection never caused cannot satisfy the cell.
+      // pane-local session-reset branch. The incarnation is ASSERTED
+      // first (round 7 / synthesis E): a lane that never exposed the
+      // header fails loudly here instead of with a confusing downstream
+      // reset-recovery timeout. Round 6: the FAULT HIT is asserted — the
+      // injection is scoped to R's session id and `fired()` proves it
+      // matched R's transport, so a reset the injection never caused
+      // cannot satisfy the cell.
+      expect(
+        incarnation.current(),
+        "the lane must expose x-kubernaut-backend-incarnation on /mcp responses before the injection is armed",
+      ).toBeTruthy();
       await presentCaseAtSeatViaList(page, rrR.name);
       const fault = await invalidateNextMcpSession(page, paneRSessionId!, incarnation.current());
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await approveButton.click().catch(() => {});
+      await approveIfRequested(page);
       await expect
         .poll(() => fault.fired(), { timeout: 60_000 })
         .toBe(1);
+      test.info().annotations.push({
+        type: "note",
+        description: `P-2 fault consumed a ${fault.faultedMethod() ?? "unknown"} dispatch on R's session (a poll consumption still exercises the reset; one-shot injection)`,
+      });
       await page.waitForTimeout(10_000);
 
       // Sibling Q through R's reset window: same RR, still at its gate,
@@ -898,29 +939,43 @@ test.describe("#339 pane cells (ADR-014)", () => {
       expect(rrQDuringReset?.phase, "pane Q stays decision-pending through pane R's reset").toBe("AwaitingApproval");
 
       // Pane R recovers: the reset path re-establishes its transport (a
-      // FRESH Mcp-Session-Id) and the approval lands — RR-R proceeds to
-      // execution. Re-issue the approval if the card re-arms.
-      await approveButton.click().catch(() => {});
+      // FRESH Mcp-Session-Id — a THIRD session id, since only R and Q
+      // exist) and the approval lands — RR-R proceeds to execution. The
+      // fresh-id assertion is scoped to posts() (round 7 / synthesis B):
+      // a page-wide `last()` equality races sibling keepalive traffic.
+      await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
+      await approveIfRequested(page);
       const rrRRecovered = await waitForRRPhase(
         nsR(),
         (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
         REAL_VERIFICATION_TIMEOUT_MS,
       );
-      expect(sessionIds.last(), "the reset path must have re-initialized R's transport (a fresh session id)").not.toBe(paneRSessionId);
+      await expect
+        .poll(
+          () => sessionIds.posts().some((post) => post.id !== paneRSessionId && post.id !== paneQSessionId),
+          { timeout: 60_000 },
+        )
+        .toBe(true);
       test.info().annotations.push({ type: "note", description: `P-2 pane R recovered via a fresh transport session: RR-R ${rrRRecovered.phase}` });
 
       // Sibling Q's MCP CLIENT survived the reset (CodeRabbit round 3:
       // an unchanged RR does not prove it — dispose changes transport
       // state without cancelling the RR): Q's approval dispatch must
-      // succeed THROUGH Q's captured session and execute Q's RR.
+      // succeed THROUGH Q's captured session (scoped countFor, not
+      // page-wide last()) and execute Q's RR.
       await presentCaseAtSeatViaList(page, rrQ.name);
-      await approveButton.click().catch(() => {});
+      const qDispatchesBefore = sessionIds.countFor(paneQSessionId!);
+      await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
+      await approveIfRequested(page);
       const rrQExecuting = await waitForRRPhase(
         nsQ(),
         (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
         REAL_VERIFICATION_TIMEOUT_MS,
       );
-      expect(sessionIds.last(), "Q's approval must have dispatched through Q's own captured session").toBe(paneQSessionId);
+      expect(
+        sessionIds.countFor(paneQSessionId!),
+        "Q's approval must have dispatched through Q's own captured session",
+      ).toBeGreaterThan(qDispatchesBefore);
       test.info().annotations.push({ type: "note", description: `P-2 sibling Q's client survived: Q's approval dispatched through its own session (RR-Q ${rrQExecuting.phase})` });
     } finally {
       stopScreenshots();
@@ -974,17 +1029,22 @@ test.describe("#339 pane cells (ADR-014)", () => {
 
       // Pane P's client SURVIVES S's disposal: P's approval dispatch
       // through its ESTABLISHED session succeeds and the RR proceeds to
-      // execution.
+      // execution. Scoped countFor (round 7 / synthesis B), not a
+      // page-wide last() equality.
       await presentCaseAtSeatViaList(page, rrP.name);
+      const pDispatchesBefore = sessionIds.countFor(panePSessionId!);
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await approveButton.click().catch(() => {});
+      await approveIfRequested(page);
       const rrPExecuting = await waitForRRPhase(
         nsP(),
         (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
         REAL_VERIFICATION_TIMEOUT_MS,
       );
-      expect(sessionIds.last(), "P's approval must have dispatched through P's own captured session").toBe(panePSessionId);
+      expect(
+        sessionIds.countFor(panePSessionId!),
+        "P's approval must have dispatched through P's own captured session",
+      ).toBeGreaterThan(pDispatchesBefore);
       expect(deletes.per(panePSessionId!), "no DELETE ever touched P's session").toBe(0);
       test.info().annotations.push({ type: "note", description: `P-3 disposal isolation: S's DELETE scoped to its session; P dispatched successfully afterwards (RR-P ${rrPExecuting.phase})` });
     } finally {
