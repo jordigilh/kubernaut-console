@@ -117,10 +117,20 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   const takeQuery = (event: AuditEventRecord): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed query of the same session.
-    const bucket = queries.get(event.mcpSessionId ?? "");
-    const match = bucket?.find((candidate) => !consumedQueries.has(candidate.id));
-    if (match) consumedQueries.add(match.id);
-    return match;
+    // Upstream enforces one active follow-up session per (principal, rr_id)
+    // (mcp_followup.go), so an event carrying NO session id matches the
+    // earliest unconsumed query across buckets — never a false empty.
+    const buckets = event.mcpSessionId === undefined
+      ? [...queries.values()]
+      : [queries.get(event.mcpSessionId ?? "") ?? []];
+    for (const bucket of buckets) {
+      const match = bucket.find((candidate) => !consumedQueries.has(candidate.id));
+      if (match) {
+        consumedQueries.add(match.id);
+        return match;
+      }
+    }
+    return undefined;
   };
 
   for (const event of ordered) {

@@ -290,7 +290,23 @@ the console no longer depends on it after this DD.
 ## References
 
 - [ADR-006: MCP Direct Calls](../adr/006-mcp-direct-calls.md)
-- [Issue #14: MCP error handling on timed-out RRs](https://github.com/jordigilh/kubernaut-console/issues/14)
+- [Issue #14: MCP error handling on timed-out Rs](https://github.com/jordigilh/kubernaut-console/issues/14)
 - Backend source: `pkg/apifrontend/launcher/session_interceptor.go` (line 51-53)
 - Backend source: `pkg/apifrontend/launcher/active_context_registry.go`
 - Backend source: `pkg/apifrontend/session/service.go` (in-memory delegate)
+
+## Supersession note (2026-12-20, kubernaut-console#397)
+
+ADR-014's multi-pane dock and #397's AF-managed terminal follow-up session
+(kubernaut#2884, BR-INTERACTIVE-012) supersede this ADR's **same-pane
+deferred-context continuation flow**. The terminal pane's composer now drives
+`kubernaut_followup_query` over a dedicated follow-up MCP session class —
+never the A2A investigation path — so the `<previous_investigation>` prefix
+has no live consumer: the terminal reset below still runs unchanged
+(deferred context is stashed, the conversation context rotates — session
+hygiene), and `clearHistory` still discards the stash. New investigations
+start via a new pane or the New conversation button. The legacy chat window
+that motivated this design is deprecated; new deployments use the dock UI.
+The live boundary is pinned by `IT-CONSOLE-SESSION-001..004` (re-pinned)
+and `IT-CONSOLE-397-010..014`. Plan of record:
+`docs/tests/397/IMPLEMENTATION_PLAN.md` (§ owner decision, §12.6).

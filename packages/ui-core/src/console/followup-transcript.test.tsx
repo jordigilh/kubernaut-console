@@ -127,6 +127,44 @@ describe("UT-CONSOLE-397-024: projection-level dedup of re-served event ids (ins
       exchanges: [expect.objectContaining({ anchorEventId: "evt-a", answer: "scaled to 3" })],
     });
   });
+
+  it("session lifecycle events (started/disposed) never project as exchanges (all five types in one lifecycle)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-s", FOLLOWUP_EVENT_TYPES.sessionStarted, { time: "2026-02-01T10:00:00Z", mcpSessionId: "sess-fu-1" }),
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", contextAsOf: "2026-02-01T09:55:00Z", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", mcpSessionId: "sess-fu-1", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "live mutation refused", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-d", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read).toEqual({
+      status: "ready",
+      exchanges: [
+        expect.objectContaining({ anchorEventId: "evt-a", answer: "scaled to 3" }),
+        expect.objectContaining({ anchorEventId: "evt-r", refused: true, refusalReason: "live mutation refused" }),
+      ],
+    });
+  });
+
+  it("fallback arms: an answer/refusal carrying no question or session id inherits them from its paired query; a missing refusal_reason falls back to the event reason", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "inherited question?", mcpSessionId: "sess-inherit", time: "2026-02-01T10:01:00Z" }),
+      // The answer carries NEITHER question nor mcp_session_id: both come
+      // from the paired query event.
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, mcpSessionId: undefined, answer: "inherited answer", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "why refused?", mcpSessionId: "sess-inherit", time: "2026-02-01T10:03:00Z" }),
+      // refusal_reason absent on the event: falls back to the generic
+      // reason column (refusalReason ?? event.reason).
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: undefined, mcpSessionId: undefined, refusalReason: undefined, reason: "recorded reason", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read).toEqual({
+      status: "ready",
+      exchanges: [
+        expect.objectContaining({ question: "inherited question?", answer: "inherited answer", mcpSessionId: "sess-inherit" }),
+        expect.objectContaining({ question: "why refused?", refused: true, refusalReason: "recorded reason", mcpSessionId: "sess-inherit" }),
+      ],
+    });
+  });
 });
 
 afterEach(() => cleanup());

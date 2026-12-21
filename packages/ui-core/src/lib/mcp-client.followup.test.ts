@@ -54,7 +54,7 @@ describe("UT-CONSOLE-397-001: initialize emits _meta exactly when initializeMeta
 
   it("emits the follow-up session type and rr_id in params._meta (AC-4 session-to-rr binding)", async () => {
     const fetchMock = vi.fn().mockResolvedValue(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-followup"));
-    globalThis.fetch = fetchMock;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
     const client = new McpClient({
       initializeMeta: { kubernaut_session_type: "followup", kubernaut_followup_context: { rr_id: "rr-42" } },
     });
@@ -68,7 +68,7 @@ describe("UT-CONSOLE-397-001: initialize emits _meta exactly when initializeMeta
 
   it("ordinary sessions keep the initialize params _meta-free (no class leakage)", async () => {
     const fetchMock = vi.fn().mockResolvedValue(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-plain"));
-    globalThis.fetch = fetchMock;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
     const client = new McpClient();
     await client.callTool("kubernait_dummy", {});
     const initBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as { params?: { _meta?: unknown } };
@@ -79,7 +79,7 @@ describe("UT-CONSOLE-397-001: initialize emits _meta exactly when initializeMeta
 describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-and-continue, expiry reset", () => {
   const originalFetch = globalThis.fetch;
   let fetchMock: ReturnType<typeof vi.fn>;
-  beforeEach(() => { fetchMock = vi.fn(); globalThis.fetch = fetchMock; });
+  beforeEach(() => { fetchMock = vi.fn(); globalThis.fetch = fetchMock as unknown as typeof fetch; });
   afterEach(() => { globalThis.fetch = originalFetch; });
 
   it("surfaces the HTTP-400 body's JSON-RPC error (not the generic HTTP line) and parses the carried session id", async () => {
@@ -135,7 +135,7 @@ describe("UT-CONSOLE-397-003: the in-flight reuse variant carries no session id 
 describe("UT-CONSOLE-397-004: typed initialize rejections leave no half-initialized session", () => {
   const originalFetch = globalThis.fetch;
   let fetchMock: ReturnType<typeof vi.fn>;
-  beforeEach(() => { fetchMock = vi.fn(); globalThis.fetch = fetchMock; });
+  beforeEach(() => { fetchMock = vi.fn(); globalThis.fetch = fetchMock as unknown as typeof fetch; });
   afterEach(() => { globalThis.fetch = originalFetch; });
 
   it.each(["followup_unavailable", "not_terminal", "missing_rr_id", "unauthenticated", "sar_denied"])(
@@ -168,7 +168,7 @@ describe("UT-CONSOLE-397-005: non-2xx bodies without a JSON-RPC envelope keep th
 
   it("an HTML/plain-text 503 stays the generic error", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("<html>bad gateway</html>", { status: 503 }));
-    globalThis.fetch = fetchMock;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
     const client = new McpClient();
     const result = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
     expect(result.error).toMatchObject({ code: 503, message: expect.stringMatching(/^HTTP 503/) });

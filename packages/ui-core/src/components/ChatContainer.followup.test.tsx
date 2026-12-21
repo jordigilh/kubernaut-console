@@ -13,8 +13,9 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { ChatPresenter, ChatOwnerContext, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { streamA2A } from "../lib/a2a-client";
+import type { A2AEvent } from "../lib/a2a-types";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool, _resetSession, type McpResult } from "../lib/mcp-client";
 
@@ -52,12 +53,7 @@ const INITIALIZE_RESULT = {
 
 type CapturedRequest = { method: string; body: Record<string, unknown>; headers: Record<string, string> };
 
-type StatusStreamOpts = {
-  onPhaseChange?: (phase: string, metadata: Record<string, unknown>) => void;
-  onTerminal?: (phase: string) => void;
-  onNotFound?: () => void;
-  onReconnecting?: () => void;
-};
+type StatusStreamOpts = Parameters<typeof subscribeRRStatus>[1];
 
 function followupTransport() {
   const requests: CapturedRequest[] = [];
@@ -87,14 +83,14 @@ function followupTransport() {
   };
 }
 
-function emitTerminalInvestigation(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
+function emitTerminalInvestigation(opts: { onEvent?: (event: A2AEvent) => void; onComplete?: () => void }) {
   opts.onEvent?.({
     kind: "status-update",
     taskId: "t1",
     contextId: "ctx-1",
     status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
     metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
-  });
+  } as unknown as A2AEvent);
   opts.onComplete?.();
 }
 
@@ -132,7 +128,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     mockSubscribeStatus.mockReset();
     mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
     statusOpts = undefined;
-    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: StatusStreamOpts) => {
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
       opts.onPhaseChange?.("Investigating", {});
     });
@@ -147,7 +143,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   it("IT-CONSOLE-397-010: a terminal pane send drives exactly one kubernaut_followup_query and zero A2A frames (AC-4)", async () => {
     const transport = followupTransport();
     vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) => {
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });
 
@@ -189,7 +185,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   it("IT-CONSOLE-397-011: a non-terminal pane send stays on the A2A path (regression guard)", async () => {
     const transport = followupTransport();
     vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) => {
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });
 
@@ -204,7 +200,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   it("IT-CONSOLE-397-012: a not-found RR never arms follow-up mode", async () => {
     const transport = followupTransport();
     vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) => {
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });
 
@@ -219,7 +215,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   it("UT-CONSOLE-397-013: an oversize (multi-byte) question is refused locally before any wire frame (SI-10)", async () => {
     const transport = followupTransport();
     vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) => {
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });
 
@@ -240,11 +236,170 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(0);
   });
 
-  it("IT-CONSOLE-397-014: a typed refusal renders verbatim and the composer stays enabled for the next question", async () => {
+  it("UT-CONSOLE-397-040: an in-flight follow-up query is aborted by the next send and its late answer never renders", async () => {
+    const transport = followupTransport();
+    // The first tools/call hangs until the test resolves it.
+    let resolveFirst: ((value: Response) => void) | undefined;
+    const firstCall = new Promise<Response>((resolve) => { resolveFirst = resolve; });
+    const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (body.method === "tools/call" && (body.params as { arguments?: { question?: string } })?.arguments?.question === "slow question") {
+        return firstCall;
+      }
+      return transport.fetchMock(url, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "slow question" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    // A second send supersedes the hanging one (the branch's abortRef
+    // controller aborts it — the pane-close/dispose fence of the same seam).
+    transport.setAnswer({ rr_id: "rr-test-001", answer: "second answer" });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "fast question" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(screen.getByText(/second answer/)).toBeVisible());
+
+    // The first query resolves LATE with its own answer — the abort fence
+    // keeps it out of the transcript entirely.
+    await act(async () => {
+      resolveFirst?.(new Response(JSON.stringify({
+        jsonrpc: "2.0",
+        id: 99,
+        result: { content: [{ type: "text", text: JSON.stringify({ rr_id: "rr-test-001", answer: "late first answer" }) }] },
+      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(screen.queryByText(/late first answer/)).not.toBeInTheDocument();
+    expect(screen.getByText(/second answer/)).toBeVisible();
+  });
+
+  it("IT-CONSOLE-397-041: an authentication rejection (replayed principal) renders forbidden honestly and never reaches A2A (AC-6)", async () => {
+    const transport = followupTransport();
+    const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (body.method === "initialize") {
+        // A different principal replaying the session id: 403.
+        return new Response("{}", { status: 403, headers: { "Content-Type": "application/json" } });
+      }
+      return transport.fetchMock(url, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+    const a2aBefore = mockStreamA2A.mock.calls.length;
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "what changed?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(screen.getByText(/rejected: authentication is required/)).toBeVisible());
+    // Never an A2A fallthrough (AC-4).
+    expect(mockStreamA2A.mock.calls.length).toBe(a2aBefore);
+  });
+});
+
+describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest follow-up limitation note", () => {
+  it("a restored terminal conversation with no live rrId explains why follow-up is impossible (#167 residual)", async () => {
+    // Presenter-surface cell: the owner computes followupRestoredNotice
+    // (restoredReadOnly ∧ chatPhase complete ∧ no live rrId); the presenter
+    // renders it as an alert. The stub owner carries the minimal state.
+    const refs = { current: null } as unknown as { current: HTMLElement | null };
+    const stub = {
+      messages: [], isStreaming: false, error: undefined, connectionStatus: "connected",
+      investigationStartTime: undefined, currentPhase: "complete", investigationEngaged: true,
+      rrId: "fixture/rr-1", effectiveRrId: undefined, statusConnection: "idle", statusMetadata: undefined,
+      bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
+      cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
+      userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
+      scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
+      handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
+      programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
+      cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
+      showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
+      handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
+      canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
+      handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
+      workflowActionTaken: false, pendingWorkflowSelection: null, pendingApprovalDecisionRars: new Set<string>(),
+      workflowResetToken: 0, handleClearHistory: () => {}, confirmClear: () => {}, handleSignOut: () => {},
+      cancelStream: () => {}, restoredReadOnly: true, restoredInterrupted: false, historyDegraded: false,
+      peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
+      followupArmed: false, followupBlocked: undefined,
+      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).",
+    };
+    // The composer itself stays usable (a NEW investigation is the honest
+    // The composer itself stays usable (a NEW investigation is the honest
+    // alternative path): typing enables the send button — the restored note
+    // blocks nothing. (The stub owner's setInput drives a rerender with the
+    // updated input.)
+    const buildOwner = (input: string) => ({ ...(stub as Record<string, unknown>), input } as never);
+    const view = render(
+      <ChatOwnerContext.Provider value={buildOwner("")}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    const note = await screen.findByText(/cannot open one/);
+    expect(note).toBeVisible();
+    expect(note).toHaveTextContent(/live-observed investigation/);
+    fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "start something new" } });
+    view.rerender(
+      <ChatOwnerContext.Provider value={buildOwner("start something new")}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    cleanup();
+  });
+});
+
+describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and the composer stays enabled", () => {
+  let statusOpts: StatusStreamOpts | undefined;
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    _resetSession();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockStreamA2A.mockReset();
+    mockSubscribeStatus.mockReset();
+    mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
+    statusOpts = undefined;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
+      opts.onPhaseChange?.("Investigating", {});
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    cleanup();
+  });
+
+  it("refused:true + refusal_reason renders verbatim (AC-6)", async () => {
     const transport = followupTransport();
     transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "the question is outside the recorded as-of-terminal context" });
     vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) => {
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });
 
@@ -278,7 +433,7 @@ describe("UT-CONSOLE-397-042: the armed follow-up client survives a status recon
     mockSubscribeStatus.mockReset();
     mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
     statusOpts = undefined;
-    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: StatusStreamOpts) => {
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
       opts.onPhaseChange?.("Investigating", {});
     });
@@ -293,7 +448,7 @@ describe("UT-CONSOLE-397-042: the armed follow-up client survives a status recon
   it("a reconnecting blip issues no DELETE /mcp and keeps the session for the next question", async () => {
     const transport = followupTransport();
     vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) => {
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });
 
@@ -313,7 +468,7 @@ describe("UT-CONSOLE-397-042: the armed follow-up client survives a status recon
 
     // The status stream blips reconnecting — the boolean-projected deps must
     // NOT dispose the session.
-    await act(async () => { statusOpts?.onReconnecting?.(); });
+    await act(async () => { statusOpts?.onReconnecting?.(1); });
     await act(async () => { void vi.advanceTimersByTimeAsync(100); });
     expect(transport.requests.filter((r) => r.method === "DELETE")).toHaveLength(0);
 

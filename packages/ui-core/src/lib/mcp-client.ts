@@ -107,7 +107,7 @@ export function parseFollowupQueryResult(result: unknown): FollowupQueryResult |
  */
 export async function nonOkMcpResult(response: Response): Promise<McpResult> {
   const fallback: McpResult = { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
-  let text = "";
+  let text: string;
   try {
     text = await response.text();
   } catch {
