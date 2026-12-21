@@ -514,11 +514,14 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       const replayBody = await replay.text();
       expect(replayBody.length, "the completed replay stream must be non-empty").toBeGreaterThan(0);
       // Parse-based frame checks (CodeRabbit round 7): the SSE wire body is
-      // parsed with sse-reader tolerance (multi-data-line frames, CRLF,
-      // non-JSON keep-alives skipped) and classified with the A2A client's
-      // OWN isJsonRpcResponse logic — key-order independent, top-level
-      // only, so a nested artifact error can never false-fail a successful
-      // handback and a result frame can never be missed by ordering.
+      // parsed by parseSseFrames, which MIRRORS the client's readSSEStream
+      // (sse-reader.ts:88-102) line for line — LF-only frame delimiters,
+      // each data: line parsed separately, non-JSON lines skipped — so a
+      // frame the harness accepts is exactly a frame the client consumed;
+      // classified with the A2A client's OWN isJsonRpcResponse logic —
+      // key-order independent, top-level only, so a nested artifact error
+      // can never false-fail a successful handback and a result frame can
+      // never be missed by ordering.
       const replayFrames = parseSseFrames(replayBody);
       expect(replayFrames.length, "the replay stream must carry parseable JSON frames").toBeGreaterThan(0);
       expect(
