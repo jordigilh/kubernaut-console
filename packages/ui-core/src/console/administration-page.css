@@ -1,9 +1,11 @@
 /* #354 (PR 5): the administration hub screen. The shell (PR 1) provides
    the page heading, control theming and link chips; the card vocabulary
-   (.kn-console-card) is the policies hub sheet's shared definition
-   (policies-page.css — one definition, every mount); this sheet adds the
-   hub grid and the closing read-only disclaimer. Token discipline as the
-   family (#175: WCAG 1.4.3, AC-6/AC-12 adjuncts, CC6.1, ASVS V14.1). */
+   (.kn-console-card) is the shell sheet's shared definition
+   (foundation.css — one definition, every mount, hoisted there in the PR 5
+   OCR round so per-export consumers are not import-order dependent);
+   this sheet adds the hub grid and the closing read-only disclaimer.
+   Token discipline as the family (#175: WCAG 1.4.3, AC-6/AC-12 adjuncts,
+   CC6.1, ASVS V14.1). */
 
 /* The mock's card grid: destinations flow into as many equal columns as
    the width allows. */
@@ -15,7 +17,13 @@
 
 /* The closing read-only disclaimer reads as an annotation (the #353
    overview note treatment) — it qualifies what this hub is, it is not a
-   destination card. */
+   destination card. The annotation block is INTENTIONALLY duplicated per
+   sheet rather than hoisted to a shared class: each per-screen export
+   entry is independently consumable and the selectors differ per screen.
+   Future screens copy the canonical block from here (or a sibling sheet);
+   the token-bypass pin in each sheet's pin file contains token drift.
+   Recorded as the accepted disposition of the PR 5 OCR review (finding 3,
+   docs/tests/354/OCR_REVIEW_LOOP.md). */
 .kn-console-administration > p:last-child {
   color: var(--kn-muted, #526575);
   font-size: 0.875rem;

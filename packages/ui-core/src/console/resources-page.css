@@ -41,7 +41,10 @@
 }
 
 /* The continuation-failure line keeps the family's honesty-note
-   vocabulary. */
+   vocabulary. The annotation block is intentionally duplicated per sheet
+   (per-screen exports are independently consumable; the token-bypass pin
+   contains drift) — the accepted disposition of the PR 5 OCR review
+   (finding 3, docs/tests/354/OCR_REVIEW_LOOP.md). */
 .kn-console-resources .kn-console-resources-append-failed {
   color: var(--kn-muted, #526575);
   font-size: 0.875rem;

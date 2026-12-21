@@ -46,8 +46,9 @@ describe("final screens composition (#354)", () => {
     expect(administration).toMatch(
       /\.kn-console-administration \.kn-console-administration-grid\s*\{[^}]*display: grid;[^}]*repeat\(auto-fit, minmax\(min\(100%, 260px\), 1fr\)\);/,
     );
-    // The cards ride the policies hub sheet's shared .kn-console-card
-    // definition — no local re-declaration (drift guard, regex form).
+    // The cards ride the shell sheet's shared .kn-console-card
+    // definition (foundation.css, hoisted in the OCR round) — no local
+    // re-declaration (drift guard, regex form).
     expect(administration).not.toMatch(/\.kn-console-card[\s,{:]/);
     expect(settings).not.toMatch(/\.kn-console-card[\s,{:]/);
     expect(resources).not.toMatch(/\.kn-console-card[\s,{:]/);
@@ -80,6 +81,23 @@ describe("final screens composition (#354)", () => {
     // And the two are NOT one mixed paragraph anymore.
     expect(settingsSource).not.toMatch(
       /not supplied"\} — display fields are not trusted/,
+    );
+  });
+
+  it("keeps the two settings annotation blocks identical except margin", () => {
+    // The fresh-eyes pass named the max-drift shape: the in-read and
+    // root-level blocks differ only by margin today; any future change to
+    // the shared declarations (color/size/rail/padding) must move both or
+    // this pin fails (PR 5 OCR loop).
+    const core = (selector: string) => {
+      const match = settings.match(
+        new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"),
+      );
+      expect(match, selector).not.toBeNull();
+      return match![1].replace(/margin: [^;]+;/, "").replace(/\s+/g, " ").trim();
+    };
+    expect(core(".kn-console-settings .kn-foundation-read > p:last-child")).toBe(
+      core(".kn-console-settings > p:last-child"),
     );
   });
 

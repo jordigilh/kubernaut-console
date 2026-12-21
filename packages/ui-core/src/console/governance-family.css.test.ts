@@ -94,4 +94,14 @@ describe("governance family composition (#354)", () => {
       /\.kn-audit-more-error\s*\{[^}]*background: var\(--kn-err-bg, #fdecec\);[^}]*border: 1px solid var\(--kn-err-edge, #a83226\);/,
     );
   });
+
+  it("keeps grid-child annotations on gap-driven rhythm", () => {
+    // PR 5 OCR r(PR5)-2 sibling sweep: the section-level audit notes are
+    // direct children of the screen section (shell grid children) — they
+    // carry NO margin; the grid gap provides the separation, like the
+    // settings root note and the administration disclaimer.
+    expect(auditScreen).toMatch(
+      /\.kn-console-screen\[data-audit-screen\] > p\[role="note"\],\s*\n\.kn-console-screen\[data-audit-screen\] \.kn-console-requested-reference\s*\{[^}]*margin: 0;/,
+    );
+  });
 });

@@ -15,7 +15,11 @@
    administration hub's read-only disclaimer (review r(PR5)-1). The two
    selectors split on margin: the in-read note is normal flow inside the
    panel and owns its spacing; the root-level note is a shell grid child
-   where the gap already provides separation (OCR r(PR5)-2). */
+   where the gap already provides separation (OCR r(PR5)-2). The
+   annotation block is intentionally duplicated per sheet (per-export
+   independence; token-bypass pins contain drift) — the accepted
+   disposition of the PR 5 OCR review (finding 3,
+   docs/tests/354/OCR_REVIEW_LOOP.md). */
 .kn-console-settings .kn-foundation-read > p:last-child {
   color: var(--kn-muted, #526575);
   font-size: 0.875rem;
