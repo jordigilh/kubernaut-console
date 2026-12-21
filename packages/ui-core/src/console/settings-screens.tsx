@@ -64,7 +64,7 @@ export function SettingsConsoleScreen({ route, access, navigate, theme, onPrevie
   if (!access.includes("administration")) {
     return <ReadStatePanel label="Console settings" state={{ status: "forbidden", message: "The administration area is not available." }} />;
   }
-  return <div className="kn-console-settings" data-screen="settings.console">
+  return <div className="kn-console-screen kn-console-settings" data-screen="settings.console">
     <header><h1>Console settings</h1><p>Browser-local preferences. Owned by this browser; separate from platform configuration and identity.</p></header>
     <AdministrationBackLink navigate={navigate} />
     <ReadStatePanel label="Console preferences" state={{ status: "ready" }}>
@@ -102,7 +102,7 @@ export function SettingsAccessScreen({ route, access, navigate, readAccessContex
     ? { status: "unavailable", message: "No trusted identity read is wired in this host; the access context stays unknown." }
     : outcome;
   const data = effective.data;
-  return <div className="kn-console-settings" data-screen="settings.access">
+  return <div className="kn-console-screen kn-console-settings" data-screen="settings.access">
     <header><h1>Access context</h1><p>Trusted identity and capability context from the verified session, separate from display fields.</p></header>
     <AdministrationBackLink navigate={navigate} />
     <ReadStatePanel

@@ -88,3 +88,136 @@
 .kn-history-qualifier { background: var(--kn-tint); border-left: 4px solid var(--kn-primary); padding: .5rem .75rem; margin: .2rem 0 .6rem; border-radius: 0 6px 6px 0; }
 .kn-history-warning { background: var(--kn-warn-bg); border: 1px solid var(--kn-warn-edge); border-radius: 6px; padding: .45rem .7rem; margin: .4rem 0; }
 .kn-history-error { background: var(--kn-err-bg); border: 1px solid var(--kn-err-edge); border-radius: 6px; padding: .45rem .7rem; margin: .4rem 0; }
+
+/* #354 (PR 1): the shared console-screen shell — the mock's page primitives
+ * (mockups/console/navigation.html: .page-heading h1, .card, th/td, .button)
+ * scoped under .kn-console-screen, the semantic live-screen wrapper every
+ * screen route mounts. This is the shared half of the #354/#356 parity
+ * work: the h1 mock treatment (29px/600 Red Hat Display — the UA default
+ * the deployed bundle shipped with carried none of the accepted L&F), the
+ * .card treatment on the read panel, native-control theming through the
+ * paired --kn-* tokens (a native control without component-level color
+ * rules falls back to the UA light palette and becomes unreadable on the
+ * dark canvas — the #175 rationale; WCAG 1.4.3, FedRAMP AC-6/AC-12
+ * presentation adjuncts, SOC 2 CC6.1, OWASP ASVS V14.1), 44px minimum
+ * targets on form controls (WCAG 2.5.5 / AC-12), and the generic table
+ * surface. Screen-specific layout stays in the per-screen stylesheets
+ * (#353 overview precedent); approval/chat surfaces use their own
+ * wrappers and are untouched. The standalone session-state surfaces
+ * (ConsoleApp verifying/preparing/fenced sections) mount the same class
+ * and deliberately receive the same treatment. The audit query form and
+ * load-more button sit OUTSIDE the section (audit-live.tsx) and are
+ * covered by the audit screen's own stylesheet (PR 4). */
+.kn-console-screen { display: grid; gap: 1rem; align-content: start; min-width: 0; }
+/* Grid items default to min-width: auto, so a wide table would blow out
+ * the document instead of scrolling inside its wrapper (the #175 reflow
+ * suite, E2E-CONSOLE-175-010/012). min-width: 0 hands overflow ownership
+ * back to the scroll wrappers. */
+.kn-console-screen > * { margin: 0; min-width: 0; }
+/* #381 rhythm: the executions history divider is a direct child of the
+ * screen section; restore its designed breathing (the > * reset above is
+ * the same specificity but earlier in the file). */
+.kn-console-screen > hr.kn-history-divider { margin: 1.6rem 0 .4rem; }
+/* The fenced/verifying session-state sections pair the Re-verify button
+ * with the Sign-in link as one inline action row (the raw nbsp text node
+ * would become its own grid row). */
+.kn-console-screen-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+/* Chat surfaces (embedded workspace seat, detached popover) render inside
+ * or alongside these sections with their own stylesheet
+ * (kubernaut-chat.css). The :not(.kn-chat *) scoping keeps the shell's
+ * generic h1/link/control primitives from overriding the chat's own
+ * higher-authority presentation (CodeRabbit r7899799338): the shell
+ * selectors carry two class tokens where .kn-chat rules carry one, so
+ * without the scoping the shell wins regardless of import order. */
+.kn-console-screen h1:not(.kn-chat *) {
+  font-family: "Red Hat Display", "Red Hat Text", system-ui, sans-serif;
+  font-size: 29px;
+  font-weight: 600;
+  letter-spacing: -0.75px;
+  line-height: 1.25;
+  margin: 0;
+}
+.kn-console-screen header > p,
+.kn-console-screen > p {
+  color: var(--kn-muted, #526575);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+/* The mock's .card treatment (navigation.html: padding, hairline --edge,
+ * 9px radius, surface background) on the read panel every screen renders.
+ * Padding follows the ratified #353 overview precedent (1rem), not the
+ * mock's 20px literal (owner ruling §5-E). */
+.kn-console-screen .kn-foundation-read {
+  background: var(--kn-surface, #fff);
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 9px;
+  padding: 1rem;
+}
+.kn-console-screen a:not(.kn-chat *) { color: var(--kn-link, #06636d); overflow-wrap: anywhere; }
+/* Primary-action and navigation links carry the mock's chip treatment —
+ * the #353 overview precedent (.study-queue chip): the interactive
+ * element gets the 44px minimum target, hairline border and radius
+ * (WCAG 2.5.5 / AC-12). */
+.kn-console-screen a:not(.kn-chat *) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 6px;
+}
+.kn-console-screen a:not(.kn-chat *):hover { background: var(--kn-tint, #e4f7f7); }
+/* Table-cell links and inline prose references (the class markup opts
+ * into) stay the mock's plain row links (navigation.html td a): chips
+ * would balloon every row and break mid-sentence references. The hover
+ * tint deliberately survives this reset (higher specificity), matching
+ * the chip hover; the UA underline is kept — affordance over the mock's
+ * text-decoration: none (WCAG 1.4.1). */
+.kn-console-screen td a,
+.kn-console-screen th a,
+.kn-console-screen .kn-console-inline-link {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.kn-console-screen button:not(.kn-chat *),
+.kn-console-screen input:not(.kn-chat *),
+.kn-console-screen select:not(.kn-chat *),
+.kn-console-screen textarea:not(.kn-chat *) {
+  font: inherit;
+  color: var(--kn-text, #172b3a);
+  background: var(--kn-surface, #fff);
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 6px;
+  min-height: 44px;
+  padding: 8px 10px;
+}
+/* The mock's table surface: borderless grid cells with hairline row
+ * separators. The header treatment (10px/500 muted on the canvas
+ * background) scopes to thead th ONLY — tbody th cells are data-bearing
+ * row identifiers (workflows/executions/investigations use
+ * th[scope=row]), not header chips. Per-screen stylesheets may override
+ * with their own cell rules (they tie on specificity and win the later
+ * cascade). */
+.kn-console-screen table { border-collapse: collapse; width: 100%; }
+.kn-console-screen th,
+.kn-console-screen td {
+  border-bottom: 1px solid var(--kn-edge, #d9e2ee);
+  padding: 15px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.kn-console-screen thead th {
+  font-size: 0.625rem;
+  font-weight: 500;
+  color: var(--kn-muted, #526575);
+  background: var(--kn-canvas, #f4f7fb);
+}
+@media (max-width: 699px) {
+  /* The mock drops the page heading to 25px at phone width; the shell's
+   * established layout breakpoint is 699px, so the heading follows it. */
+  .kn-console-screen h1:not(.kn-chat *) { font-size: 25px; }
+}

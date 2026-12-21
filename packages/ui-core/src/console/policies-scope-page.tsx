@@ -223,7 +223,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   const hubPath = formatConsoleRoute("governance.policies");
   const inventoryHref = (item: PolicyScopeItemRecord) => formatConsoleRoute("resources.detail", { resourceId: item.resource.id }, request.clusterId === undefined ? {} : { cluster: request.clusterId });
 
-  return <div className="kn-console-policy-scope" data-read-state={combined?.status ?? current.status}>
+  return <div className="kn-console-screen kn-console-policy-scope" data-read-state={combined?.status ?? current.status}>
     <header><h1>Scope policy</h1><p>Server-effective inclusion/exclusion precedence and provenance, supplied by the policy-scope read — not computed here.</p></header>
     <p><a href={hubPath} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(hubPath); } }}>Back to policies</a></p>
     {filter !== undefined && filter.trim() !== "" && request.clusterId === filter && <p>Cluster filter: {filter}</p>}

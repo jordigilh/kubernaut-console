@@ -4,15 +4,18 @@
    entry. Fixture-wave styles (fixture-workflows.css) are intentionally not
    reused: this page is not the isolated fixture preview. */
 
-.kn-workflows-page .kn-workflows-back {
-  display: inline-block;
-  margin-bottom: 0.5rem;
-}
+/* #354 shell composition: the screen section is a 1rem-gap grid, so the
+ * tablist no longer carries its own bottom margin (it would double the
+ * shell gap). The back link keeps no local box rules: the shell's chip
+ * treatment styles it (44px target) like every other screen's back link.
+ * As a direct grid child it would otherwise stretch to the full column
+ * (grid blockifies it), so it owns its content-width alignment
+ * (CodeRabbit r7899799338). */
+.kn-workflows-page .kn-workflows-back { justify-self: start; }
 
 .kn-workflows-page [role="tablist"] {
   display: flex;
   gap: 0.25rem;
-  margin-bottom: 0.75rem;
 }
 
 .kn-workflows-page [role="tab"] {
@@ -27,25 +30,22 @@
   cursor: pointer;
 }
 
+/* #356 completion: the tab treatment stays local (deliberate, #113); link
+ * color and select theming moved to the shared shell (foundation.css,
+ * #354 PR 1) — this sheet no longer duplicates them. */
 .kn-workflows-page [role="tab"][aria-selected="true"] {
   font-weight: 600;
   text-decoration: underline;
   color: var(--kn-link, #06636d);
 }
 
-/* #175: bare links take PatternFly base blue and selects take its light
-   form palette; both fail on the dark canvas. Use the shell tokens. */
-.kn-workflows-page a { color: var(--kn-link, #06636d); }
-
-.kn-workflows-page select {
-  color: var(--kn-text, #172b3a);
-  background-color: var(--kn-surface, #fff);
-}
-
 .kn-workflows-page .kn-workflows-filters {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
+  /* The form sits inside the tabpanel inside the read panel — NOT a direct
+   * grid child of the screen section, so the shell gap never reaches it.
+   * The bottom margin is load-bearing spacing against the table below. */
   margin-bottom: 0.75rem;
 }
 
@@ -61,18 +61,17 @@
   overflow-x: auto;
 }
 
+/* #356: the catalog table now takes the shell's mock table surface
+ * (foundation.css: hairline row separators, 15px/10px cell padding,
+ * thead-scoped muted header row) instead of the dense 6px full-border
+ * grid this sheet shipped — the mock's card-panel presentation the
+ * issue measured against. Only the wide-table contract stays local: the
+ * min-width that makes .kn-workflows-table-scroll own the overflow
+ * (#175 reflow), and the secondary-line blocks. */
 .kn-workflows-page table {
   border-collapse: collapse;
   min-width: 720px;
   width: 100%;
-}
-
-.kn-workflows-page th,
-.kn-workflows-page td {
-  border: 1px solid var(--kn-edge, #d9e2ee);
-  padding: 0.375rem 0.5rem;
-  text-align: left;
-  vertical-align: top;
 }
 
 .kn-workflows-page tbody th small,
@@ -83,4 +82,18 @@
 /* Each supplying workflow renders as its own line in the cell. */
 .kn-workflows-page .kn-workflows-action-type-workflows span {
   display: block;
+}
+
+/* #356: the detail screen's definition sections render as the mock's
+ * stacked cards inside the read panel (hairline edge, 9px radius, no
+ * fill — the panel carries the surface), with the family's h2 rhythm. */
+.kn-workflows-page .kn-foundation-read section {
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 9px;
+  padding: 1rem;
+}
+
+.kn-workflows-page .kn-foundation-read section > h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.5rem;
 }

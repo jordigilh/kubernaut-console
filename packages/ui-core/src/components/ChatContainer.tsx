@@ -2032,7 +2032,7 @@ export interface PaneOwnerHandle {
  */
 export class PanePresenterBoundary extends Component<
   { children: ReactNode; inactive?: boolean; fallbackTarget?: HTMLElement | null },
-  { failed: boolean },
+  { failed: boolean }
 > {
   state = { failed: false };
 

@@ -26,7 +26,7 @@ type TransportOptions = Pick<McpClientOptions, "baseUrl"> & {
    * gates the enclosing read. Fence artifacts, client aborts and pre-POST
    * configuration failures are suppressed.
    */
-  onServerDispatchError?: (error: McpResult["error"], info: { requestId: string | number; enclosingRequestId: number }) => void;
+  onServerDispatchError?: (error: Exclude<McpResult["error"], undefined>, info: { requestId: string | number; enclosingRequestId: number }) => void;
 };
 
 /** Explicit transport mechanics only; neither mode verifies a host identity. */
