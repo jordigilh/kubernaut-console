@@ -54,8 +54,12 @@ describe("final screens composition (#354)", () => {
   });
 
   it("renders the settings qualification notes as annotations", () => {
+    // Both the in-read note and the access screen's outer
+    // no-credential-management qualification (a direct child of the root)
+    // carry the annotation language — the same vocabulary as the
+    // administration hub's read-only disclaimer.
     expect(settings).toMatch(
-      /\.kn-console-settings \.kn-foundation-read > p:last-child\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*border-left: 3px solid var\(--kn-primary, #087f8c\);/,
+      /\.kn-console-settings \.kn-foundation-read > p:last-child,\s*\n\.kn-console-settings > p:last-child\s*\{[^}]*color: var\(--kn-muted, #526575\);[^}]*border-left: 3px solid var\(--kn-primary, #087f8c\);/,
     );
   });
 

@@ -5,12 +5,16 @@
    adds the preference-qualification annotations. Token discipline as the
    family (#175: WCAG 1.4.3, AC-6/AC-12 adjuncts, CC6.1, ASVS V14.1). */
 
-/* Each settings screen closes its read with a qualification note — the
+/* Each settings screen closes with a qualification note — the
    preferences' browser-local persistence contract, and the display-fields
    disclaimer. Both read as annotations (the #353 overview note
    treatment): they qualify the read, they are not recorded preference
-   values. */
-.kn-console-settings .kn-foundation-read > p:last-child {
+   values. The access screen's closing no-credential-management
+   qualification renders OUTSIDE the read panel (a direct child of the
+   screen root) and carries the same annotation language as the
+   administration hub's read-only disclaimer (review r(PR5)-1). */
+.kn-console-settings .kn-foundation-read > p:last-child,
+.kn-console-settings > p:last-child {
   color: var(--kn-muted, #526575);
   font-size: 0.875rem;
   border-left: 3px solid var(--kn-primary, #087f8c);

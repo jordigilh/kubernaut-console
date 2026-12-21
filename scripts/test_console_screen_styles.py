@@ -130,8 +130,12 @@ class GreenPathTests(unittest.TestCase):
         fails CI with no pending escape hatch left."""
         self.assertEqual(evaluate(manifest_with(), GREEN_CSS), [])
 
-    def test_fully_shipped_bundle_passes_without_pending(self) -> None:
-        self.assertEqual(evaluate(manifest_with(pending_overrides={}, drop_pending=set(manifest_with()["pending"])), FULL_CSS), [])
+    def test_fully_shipped_bundle_passes(self) -> None:
+        # #354 complete: pending is empty, so the green-path state and the
+        # fully-shipped state coincide — this pin keeps the FULL_CSS
+        # bundle (every hook with an isolated rule) passing alongside the
+        # composed GREEN_CSS above.
+        self.assertEqual(evaluate(manifest_with(), FULL_CSS), [])
 
 
 class HookContractTests(unittest.TestCase):
@@ -140,7 +144,10 @@ class HookContractTests(unittest.TestCase):
         errors = evaluate(manifest_with(), GREEN_CSS, screen_ids=ids)
         self.assertTrue(any("missing: ['settings.platform']" in e for e in errors), errors)
 
-    def test_hook_vanished_from_source_fails_even_while_pending(self) -> None:
+    def test_hook_vanished_from_source_fails(self) -> None:
+        # Shipped or pending alike, a hook class that stops mounting in
+        # source fails loudly (with pending empty since #354 completed,
+        # this exercises the hard-contract case).
         sources = {k: v.replace("kn-investigations-live", "") for k, v in SOURCES.items()}
         errors = evaluate(manifest_with(), GREEN_CSS, sources=sources)
         self.assertTrue(any("kn-investigations-live" in e and "not mounted" in e for e in errors), errors)
@@ -153,7 +160,7 @@ class HookContractTests(unittest.TestCase):
 
     def test_combinator_and_functional_pseudo_selectors_count(self) -> None:
         """Review comment 4934361635: minified combinators, id selectors and
-        functional pseudo-classes must count once a screen leaves pending."""
+        functional pseudo-classes must count as rules for shipped tokens."""
         for css in (".kn-overview>.child{}", ".kn-overview+.x{}", ".kn-overview~.y{}",
                     ":is(.kn-overview){}", ":where(.kn-overview){}", ".kn-overview#main{}"):
             self.assertEqual(CHECK.selector_rules(css, "kn-overview"), 1, css)
