@@ -488,6 +488,19 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await sendChatMessage(page, "Checking in on the pending decision for the kv-store case.");
       const replay = await replayAccepted;
       expect(replay.status(), "the handback turn must be accepted by the active session").toBe(200);
+      // The turn must COMPLETE (CodeRabbit round 4): `finished()` resolves
+      // only when the SSE stream ends, and the completed body is then
+      // readable — assert it carries no JSON-RPC error frame (the A2A
+      // client surfaces protocol errors inside the stream, so an HTTP 200
+      // alone proves nothing). A dropped or errored turn fails here.
+      await Promise.race([
+        replay.finished(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("the replay turn's stream never completed — the handback did not succeed")), 180_000),
+        ),
+      ]);
+      const replayBody = await replay.text().catch(() => "");
+      expect(replayBody, "the replay turn must carry no JSON-RPC error frame").not.toMatch(/"error"\s*:\s*\{/);
       await expect
         .poll(async () => {
           const presented = page.locator(".kn-chat-popover, .kn-chat-panel-seat").first();
@@ -496,6 +509,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
           );
         }, { timeout: 120_000 })
         .toBe(true);
+      // The error surface is checked AFTER the turn completed (round 4:
+      // an earlier check can miss a late error).
       await expect(page.locator(".kn-error").first()).not.toBeVisible({ timeout: 10_000 });
       await page.waitForTimeout(15_000);
       const rrAfterReplay = getRemediationRequestForTarget(nsB());
