@@ -122,21 +122,21 @@ describe("UT-CONSOLE-397-020b: trail incompleteness gates the unpaired-answer ca
 
   it("an incomplete trail (ready status, pagingStopped/boundHit shape) renders the unloaded-pages note, never the fabricated session-ended cause", () => {
     render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess trailIncomplete read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
-    expect(screen.getByText(/may exist on unloaded pages/)).toBeVisible();
-    expect(screen.queryByText(/session ended before it was delivered/)).not.toBeInTheDocument();
+    expect(screen.getByText(/may exist beyond the loaded records/)).toBeVisible();
+    expect(screen.queryByText(/No answer is recorded for this question/)).not.toBeInTheDocument();
     cleanup();
   });
 
   it("a complete trail keeps the definitive session-ended note", () => {
     render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
-    expect(screen.getByText(/session ended before it was delivered/)).toBeVisible();
-    expect(screen.queryByText(/may exist on unloaded pages/)).not.toBeInTheDocument();
+    expect(screen.getByText(/No answer is recorded for this question/)).toBeVisible();
+    expect(screen.queryByText(/may exist beyond the loaded records/)).not.toBeInTheDocument();
     cleanup();
   });
 
   it("a partial-status trail rides the status seam (backward compatibility)", () => {
     render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "partial", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
-    expect(screen.getByText(/may exist on unloaded pages/)).toBeVisible();
+    expect(screen.getByText(/may exist beyond the loaded records/)).toBeVisible();
     cleanup();
   });
 });

@@ -130,6 +130,6 @@ test("UT/IT-CONSOLE-397-034c: the follow-up Q&A transcript projects from typed e
   await expect(section.getByText("Follow-up session: sess-e2e-1").first()).toBeVisible();
   // The trail is partial (has_more + cursor offered): an unpaired question
   // renders the honest unloaded-pages note, never the session-ended cause.
-  await expect(section.getByText(/may exist on unloaded pages/)).toBeVisible();
-  await expect(section.getByText(/session ended before it was delivered/)).toHaveCount(0);
+  await expect(section.getByText(/may exist beyond the loaded records/)).toBeVisible();
+  await expect(section.getByText(/No answer is recorded for this question/)).toHaveCount(0);
 });

@@ -81,8 +81,17 @@ const timeKey = (time: string): number => {
   const parsed = Date.parse(time);
   return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
 };
+// CodeRabbit PR #407: sub-millisecond precision — Date.parse collapses
+// .000Z and .0001Z to the same millisecond, and the lexical tie-break
+// then ordered .0001Z FIRST although it is later. The fractional seconds
+// break the tie numerically; the string compare remains the final
+// stable fallback.
+const fraction = (time: string): number => {
+  const match = /\.(\d+)/.exec(time);
+  return match ? Number(`0.${match[1]}`) : 0;
+};
 const byTime = (a: { time: string }, b: { time: string }): number =>
-  timeKey(a.time) - timeKey(b.time) || a.time.localeCompare(b.time);
+  timeKey(a.time) - timeKey(b.time) || fraction(a.time) - fraction(b.time) || a.time.localeCompare(b.time);
 
 /**
  * Project the follow-up Q&A transcript from a loaded lifecycle's events.
@@ -104,11 +113,21 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   }
   if (followup.length === 0) return { status: "absent" };
 
-  // Degraded arm: the read carries none of the Q&A payload columns — the
-  // pre-extension #2749 wire (or a version-skewed reader that rejects the
-  // family). Fail closed with the honest note rather than rendering an
-  // empty transcript that would read as "no Q&A happened".
-  const carriesContent = followup.some((event) =>
+  // CodeRabbit PR #407: lifecycle-only events (session_started/disposed
+  // with no question ever asked) are NOT version skew — they carry no Q&A
+  // content by design. The degraded diagnosis applies only when a
+  // CONTENT-BEARING event (query/answer/refusal) exists and the read
+  // supplied none of its payload columns.
+  const contentEvents = followup.filter((event) =>
+    event.type !== FOLLOWUP_EVENT_TYPES.sessionStarted && event.type !== FOLLOWUP_EVENT_TYPES.sessionDisposed);
+  if (contentEvents.length === 0) return { status: "absent" };
+
+  // Degraded arm: a content-bearing event exists but the read carries none
+  // of the Q&A payload columns — the pre-extension #2749 wire (or a
+  // version-skewed reader that rejects the family). Fail closed with the
+  // honest note rather than rendering an empty transcript that would read
+  // as "no Q&A happened".
+  const carriesContent = contentEvents.some((event) =>
     event.question !== undefined || event.answer !== undefined || event.refusalReason !== undefined);
   if (!carriesContent) {
     return { status: "degraded", message: FOLLOWUP_CONTENT_UNAVAILABLE_NOTE, followupEventCount: followup.length };
@@ -144,8 +163,13 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     const buckets = event.mcpSessionId === undefined
       ? (crossBucketSafe ? [...queries.values()] : [queries.get("") ?? []])
       : [queries.get(event.mcpSessionId) ?? []];
+    // CodeRabbit PR #407: match only PRECEDING queries (time <= the
+    // outcome's time) — on a newest-first partial page a later query (Q2)
+    // can be loaded while Q1 remains unloaded; consuming Q2 for Q1's
+    // answer fabricates a pairing. Unmatched outcomes stay unpaired.
     for (const bucket of buckets) {
-      const match = bucket.find((candidate) => !consumedQueries.has(candidate.id));
+      const match = bucket.find((candidate) =>
+        !consumedQueries.has(candidate.id) && byTime(candidate, event) <= 0);
       if (match) {
         consumedQueries.add(match.id);
         return match;

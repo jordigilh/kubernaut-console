@@ -307,7 +307,24 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // as a boolean projection so a reconnecting/error blip cannot run
   // cleanup → dispose() → DELETE /mcp on a possibly adopted cross-tab
   // session (UT-CONSOLE-397-042).
-  const followupArmed = effectiveRrId !== undefined && isTerminal && statusConnection !== "not_found" && !neverConnectedNotFound;
+  //
+  // CodeRabbit PR #407 (Major): the terminal binding is LATCHED — arming
+  // once observed, it must not derive its lifetime from classification of
+  // the LATEST question. isInvestigationEngaged keys on the last user
+  // message: a read-only follow-up question ("show alerts...") on an
+  // autonomous transcript (no RCA/options/approval) would otherwise clear
+  // effectiveRrId and disarm the live session mid-conversation. The latch
+  // clears only on an explicit conversation change (confirmClear) or owner
+  // teardown; the server re-verifies every query (not_terminal) regardless.
+  const [terminalRrId, setTerminalRrId] = useState<string | undefined>();
+  useEffect(() => {
+    if (effectiveRrId === undefined || !isTerminal || statusConnection === "not_found" || neverConnectedNotFound) return;
+    if (terminalRrId !== effectiveRrId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setTerminalRrId(effectiveRrId);
+    }
+  }, [effectiveRrId, isTerminal, statusConnection, neverConnectedNotFound, terminalRrId]);
+  const followupArmed = terminalRrId !== undefined;
   const [followupClient, setFollowupClient] = useState<McpClient | null>(null);
   // Typed session-class rejections (followup_unavailable / not_terminal /
   // missing_rr_id) block the composer with the honest reason — availability
@@ -319,7 +336,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setFollowupClient(null);
       return;
     }
-    const rrId = effectiveRrId;
+    const rrId = terminalRrId;
     const client = new McpClient({
       baseUrl: configCtx?.backendUrl,
       fetchFn: configCtx?.fetchFn,
@@ -342,7 +359,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // Boolean projections deliberately: a raw statusConnection dep would
     // dispose the session on every reconnect blip.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configCtx?.backendUrl, configCtx?.fetchFn, configCtx?.requireBackendIncarnation, authProvider, lifecycle, effectiveRrId, effectiveRrId !== undefined, isTerminal, statusConnection !== "not_found", neverConnectedNotFound]);
+  }, [configCtx?.backendUrl, configCtx?.fetchFn, configCtx?.requireBackendIncarnation, authProvider, lifecycle, terminalRrId]);
   // #167: the draft is owner-layer state seeded from a validated restore.
   // The ref is the pagehide-flush source of truth (never a stale closure).
   const [input, setInputState] = useState(() => history?.restored?.draft ?? history?.seedDraft ?? "");
@@ -827,7 +844,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // #397 (post-implementation review, async-lifecycle finding 4): a
       // pre-dispatch bail (stale lifecycle, the 500ms rate limit) must not
       // silently lose the typed question — restore the draft.
-      void sendMessage(text, { followup: { client: followupClient, rrId: effectiveRrId!, onOutcome: handleFollowupOutcome } })
+      void sendMessage(text, { followup: { client: followupClient, rrId: terminalRrId!, onOutcome: handleFollowupOutcome } })
         .then((dispatched) => { if (!dispatched) setInput(text); });
       requestAnimationFrame(() => {
         const el = scrollRef.current;
@@ -1694,6 +1711,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setError(null);
         // Round 16 R16-9: same reset on the confirmed clear.
         setRestoredReadOnly(false);
+        // CodeRabbit PR #407 (Major): the latched terminal RR binding is
+        // an explicit conversation-change boundary — New conversation
+        // disarms follow-up mode so the fresh conversation starts clean.
+        setTerminalRrId(undefined);
+        setFollowupBlocked(undefined);
       }
     } catch {
       setError("Unable to clear conversation history from this browser. Retry clearing history.");

@@ -203,6 +203,47 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     expect(transport.requests.filter((r) => r.body.method === "initialize")).toHaveLength(0);
   });
 
+  it("IT-CONSOLE-397-010c: a read-only follow-up question does not disarm the latched terminal binding (CodeRabbit PR #407 Major)", async () => {
+    const transport = followupTransport();
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    const a2aBefore = mockStreamA2A.mock.calls.length;
+
+    // A READ-ONLY question on an autonomous transcript (no RCA/options/
+    // approval) makes isInvestigationEngaged false — the latch must keep
+    // the follow-up session armed (the old triple-based arming disarmed
+    // here, killing the live session mid-conversation).
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "show alerts recorded for this investigation" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => {
+      const toolCalls = transport.requests.filter((r) => r.body.method === "tools/call");
+      expect(toolCalls).toHaveLength(1);
+      expect((toolCalls[0].body.params as { arguments: { question: string } }).arguments.question).toBe("show alerts recorded for this investigation");
+    });
+    expect(mockStreamA2A.mock.calls.length).toBe(a2aBefore);
+
+    // And the NEXT question still routes to the follow-up session — the
+    // binding survived the classification flip.
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "and what did you check?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(2));
+    expect(mockStreamA2A.mock.calls.length).toBe(a2aBefore);
+  });
+
   it("IT-CONSOLE-397-012: a not-found RR never arms follow-up mode", async () => {
     const transport = followupTransport();
     vi.stubGlobal("fetch", transport.fetchMock);
@@ -211,17 +252,28 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     });
 
     renderChat();
-    // isTerminal arms on the not-found path too — the arming gate must
-    // exclude it (round-2 finding 6). A SEND is attempted (a silent no-op
-    // must fail this cell — post-implementation review, test finding 2):
-    // it routes to the A2A path (the honest new-investigation alternative)
-    // and NEVER initializes a follow-up session class.
-    await act(async () => { statusOpts?.onNotFound?.(); });
-    await act(async () => { void vi.advanceTimersByTimeAsync(300); });
+    // The FIRST send creates the subscription the not-found verdict must
+    // arrive on (CodeRabbit PR #407: injecting not-found before any send
+    // was a no-op — statusOpts was still undefined, so the cell never
+    // exercised the exclusion).
     const input = screen.getByRole("textbox", { name: /type your message/i });
-    const a2aBefore = mockStreamA2A.mock.calls.length;
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate the workload" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalled();
+    // isTerminal arms on the not-found path too — the arming gate must
+    // exclude it (round-2 finding 6). A second send is ATTEMPTED and
+    // verified dispatched (never a silent no-op): it routes A2A (the
+    // honest new-investigation alternative) and NEVER initializes a
+    // follow-up session class.
+    await act(async () => { statusOpts?.onNotFound?.(); });
+    await act(async () => { void vi.advanceTimersByTimeAsync(300); });
+    const a2aBefore = mockStreamA2A.mock.calls.length;
+    expect(a2aBefore).toBeGreaterThan(0);
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate again" } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       await vi.advanceTimersByTimeAsync(600);
     });
@@ -365,15 +417,27 @@ describe("UT-CONSOLE-397-010b: the armed-but-unpublished window disables the sen
       peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
       followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
     };
-    render(
-      <ChatOwnerContext.Provider value={stub as never}>
+    // CodeRabbit PR #407: the stub owner's setInput is a no-op, so a
+    // controlled empty input would make toBeDisabled pass via
+    // !input.trim() alone. Rerender with a NONEMPTY input for both arms:
+    // preparing => disabled; preparing cleared (all else equal) => enabled.
+    const buildOwner = (input: string, preparing: boolean) => ({
+      ...(stub as Record<string, unknown>), input, followupPreparing: preparing,
+    } as never);
+    const view = render(
+      <ChatOwnerContext.Provider value={buildOwner("a question", true)}>
         <ChatPresenter />
       </ChatOwnerContext.Provider>,
     );
-    fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "a question" } });
     const button = screen.getByRole("button", { name: "Send message" });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute("data-followup-preparing", "true");
+    view.rerender(
+      <ChatOwnerContext.Provider value={buildOwner("a question", false)}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
     cleanup();
   });
 });

@@ -120,7 +120,14 @@ export async function nonOkMcpResult(response: Response): Promise<McpResult> {
   try {
     const body = JSON.parse(text) as unknown;
     if (body !== null && typeof body === "object" && !Array.isArray(body)) {
-      const error = (body as { error?: unknown }).error;
+      const record = body as { error?: unknown; result?: unknown };
+      // CodeRabbit PR #407: a contradictory envelope (BOTH a non-null
+      // result and an error) normalizes to the unknown outcome — surfacing
+      // its error member as definitive would hand a whitelist code (e.g.
+      // -32602) to the approval release path on a failed call, mirroring
+      // the 4982606535 rule on the success envelope.
+      if (record.result !== undefined && record.result !== null) return fallback;
+      const error = record.error;
       if (error !== undefined && error !== null && typeof error === "object"
         && typeof (error as { code?: unknown }).code === "number"
         && typeof (error as { message?: unknown }).message === "string") {
@@ -267,7 +274,14 @@ export class McpClient {
       this.options.onBackendIncarnation?.(incarnation);
     }
     const sessionHeader = response.headers.get("mcp-session-id");
-    if (sessionHeader) this.mcpSessionId = sessionHeader;
+    if (sessionHeader) {
+      // CodeRabbit PR #407: a NEWLY LEARNED session (a fresh initialize
+      // after a 404 cleared an adopted one) is OWNED, not adopted — its
+      // disposal DELETE must fire. The marker survives only while the held
+      // id IS the adopted one.
+      if (sessionHeader !== this.mcpSessionId) this.adopted = false;
+      this.mcpSessionId = sessionHeader;
+    }
     return true;
   }
 
@@ -303,7 +317,12 @@ export class McpClient {
       if (responseAuthError) return responseAuthError;
       if (!this.observeResponse(response)) return staleResult();
       if (!response.ok) {
-        return this.nonOkResult(response);
+        // CodeRabbit PR #407: `return await` keeps the finally's request
+        // protection (timeout + lifecycle-abort listener) active while the
+        // error body is read — a plain `return` ran cleanup before the
+        // body read completed, stalling every later call behind
+        // initializingPromise on a hung error body.
+        return await this.nonOkResult(response);
       }
       let text: string;
       try {
@@ -437,7 +456,9 @@ export class McpClient {
     if (responseAuthError) return responseAuthError;
     if (!this.observeResponse(response)) return staleResult();
     if (!response.ok) {
-      return this.nonOkResult(response);
+      // CodeRabbit PR #407: same `return await` protection as the request
+      // path — the body read must not outlive the request signal cleanup.
+      return await this.nonOkResult(response);
     }
     return { result: null };
   }

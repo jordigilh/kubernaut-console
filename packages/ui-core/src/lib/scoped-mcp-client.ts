@@ -434,7 +434,15 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
       // Client-initiated exchange: the incarnation gate applies here.
       const incarnationError = observeIncarnation(response);
       if (incarnationError) return incarnationError;
-      if (!response.ok) return nonOkMcpResult(response);
+      // CodeRabbit PR #407: race the error-body parse against invalidation
+      // (whileActive) — a stalled error body must not keep the call's fence
+      // waiting past invalidate(); STOPPED converts to the honest
+      // invalidated result. Previously this returned the HTTP error without
+      // waiting for a body at all.
+      if (!response.ok) {
+        const parsed = await whileActive(nonOkMcpResult(response));
+        return parsed === STOPPED ? invalidated() : parsed;
+      }
 
       const nextSession = response.headers.get("mcp-session-id") ?? undefined;
       if (notification) {

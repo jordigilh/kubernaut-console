@@ -368,8 +368,15 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
 
   // Terminal phase fires the one-shot reset (deferred context recorded +
   // context rotated) — only possible because the restored id left the Set.
+  // CodeRabbit PR #407: assert the reset DIRECTLY (one context rotation
+  // after the first terminal; none after the second — the
+  // sessionResetRef guard), not merely via follow-up initialization,
+  // which is independent of the reset.
+  const randomUUID = vi.spyOn(crypto, "randomUUID");
   act(() => status!.onTerminal!("Completed"));
   await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
+  const rotationsAfterFirstTerminal = randomUUID.mock.calls.length;
+  expect(rotationsAfterFirstTerminal).toBeGreaterThan(0);
   const a2aAfterReset = vi.mocked(buildStreamRequest).mock.calls.length;
 
   // #397 supersession: the post-terminal send routes to the follow-up
@@ -384,12 +391,15 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
 
   act(() => status!.onTerminal!("Completed"));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+  // The one-shot guard: the second terminal fires NO additional rotation.
+  expect(randomUUID.mock.calls.length).toBe(rotationsAfterFirstTerminal);
   submit("Second follow-up");
   await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));
   // Exactly ONE initialize for the pane's follow-up session across both
   // sends — the reset body fired once, so the session was never re-armed.
   expect(followupRequests.filter((r) => r.method === "initialize")).toHaveLength(1);
   expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aAfterReset);
+  randomUUID.mockRestore();
 });
 
 // CodeRabbit round-3 follow-up: a restored id AT Number.MAX_SAFE_INTEGER is

@@ -220,8 +220,8 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
             <Field label="Question" value={exchange.question} />
             {exchange.answerNotRecorded
               ? <p role="note">{incomplete
-                  ? "The trail is not fully loaded; the answer may exist on unloaded pages — load more to complete the trail."
-                  : "The answer was not recorded for this question (the session ended before it was delivered)."}</p>
+                  ? "The trail is not fully loaded; the answer may exist beyond the loaded records."
+                  : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
               : exchange.refused
                 ? <p role="alert">Refused: {exchange.refusalReason || "the question is outside the recorded as-of-terminal context."}</p>
                 : exchange.answerEmptyOnRecord
