@@ -28,7 +28,7 @@ const current = params.get("current") === "overview" ? "overview" : "approvals";
 // `crash` replaces the document (standalone App.tsx mounts the boundary around
 // the console) and `crash&inShell=1` replaces a route slot inside the shell
 // (ConsoleApp.tsx mounts it inside .kn-console-route).
-function CrashFixture() {
+function CrashFixture(): never {
   throw new Error("fixture crash");
 }
 
@@ -66,7 +66,7 @@ function viewForScreen(screenId: string): string {
   // instead of a wrong view.
   return "not-mounted";
 }
-function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "policy-context" | "policies-hub" }) {
+function LiveReadView({ screen }: { screen: "resources" | "policy-scope" | "policy-context" | "policies-hub" | "not-mounted" }) {
   const cluster = params.get("cluster") ?? undefined;
   const resourceId = params.get("resourceId");
   // A malformed resourceId (empty, ".", "..") fails closed to not-found —

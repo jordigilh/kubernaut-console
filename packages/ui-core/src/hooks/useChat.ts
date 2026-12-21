@@ -1432,11 +1432,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       return false;
     }
     if (discard === "skipped-peer") {
-      history.onPeerKept?.();
+      history?.onPeerKept?.();
     } else if (discard === "skipped-unreadable") {
-      history.onDegraded?.();
+      history?.onDegraded?.();
     } else if (discard === "removed") {
-      history.onPeerKeptReset?.();
+      history?.onPeerKeptReset?.();
     }
     contextIdRef.current = session.clearConversation();
     if (!contextIdRef.current) {
