@@ -292,6 +292,24 @@ function friendlyError(raw: string): string {
   return raw;
 }
 
+/**
+ * #402 (D4): the server-keyed merge — one projection entry per
+ * `serverMessageId`. Appends unknown keys, replaces known keys IN PLACE
+ * (`{ ...existing, ...next }` — the incoming copy wins, which under the
+ * stream > snapshot > tail precedence means the live stream's copy beats the
+ * resync tail's copy). Keyless messages append unchanged. Idempotent under
+ * StrictMode: the same key merged twice yields the same array.
+ */
+export function mergeServerKeyedMessage(prev: ChatMessage[], next: ChatMessage): ChatMessage[] {
+  if (next.serverMessageId === undefined) return [...prev, next];
+  const index = prev.findIndex((m) => m.serverMessageId === next.serverMessageId);
+  if (index === -1) return [...prev, next];
+  const out = prev.slice();
+  out[index] = { ...prev[index], ...next };
+  return out;
+}
+
+
 // kubernaut#2096 follow-up (2026-08-11): a stream dropped after the server
 // had already started this investigation must not be silently retried with
 // an identical request -- see StreamOptions.onStreamInterrupted's doc
@@ -749,9 +767,28 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     const updateAgent = (updates: Partial<ChatMessage>) => {
       if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-      setMessages((prev) =>
-        prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m))
-      );
+      setMessages((prev) => {
+        // #402 (D4): key-aware routing. When the bridge stamps a
+        // serverMessageId and a DIFFERENT projection entry already carries
+        // that key (a resync-merged tail event the stream is re-delivering),
+        // the live stream's copy wins: the updates fold into the keyed
+        // entry and the content-free placeholder drops — one entry per
+        // serverMessageId, no duplicate bubble. Under the bridge contract
+        // every Emit of the turn carries the key from the start, so the
+        // placeholder is always content-free on the first fold.
+        const key = updates.serverMessageId;
+        if (key !== undefined) {
+          const existing = prev.find((m) => m.serverMessageId === key && m.id !== agentMsgId);
+          if (existing) {
+            const placeholder = prev.find((m) => m.id === agentMsgId);
+            const dropPlaceholder = placeholder !== undefined && placeholder.text === "";
+            return prev
+              .filter((m) => !(dropPlaceholder && m.id === agentMsgId))
+              .map((m) => (m.serverMessageId === key ? { ...m, ...updates } : m));
+          }
+        }
+        return prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
+      });
     };
 
     // #397: the terminal follow-up branch (ADR-014 Rev 1 rule 11). It
@@ -1082,6 +1119,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       update: (u: Partial<ChatMessage>) => void
     ) => {
       const metaType = event.metadata?.type;
+
+      // #402 (D4): capture the bridge identity when the upstream
+      // kubernaut#2903 message_id bridge ships — present keys stamp the
+      // active agent message; absent keys (every pre-bridge deployment)
+      // change nothing. The event's own RFC3339 timestamp is the server
+      // time; it is the only `after` floor the resync may ever send (D3).
+      if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.length > 0) {
+        const stamp: Partial<ChatMessage> = { serverMessageId: event.metadata.message_id };
+        if (typeof event.timestamp === "string" && event.timestamp.length > 0) stamp.serverTime = event.timestamp;
+        update(stamp);
+      }
 
       if (event.metadata?.rr_id && typeof event.metadata.rr_id === "string") {
         const incomingRrId = event.metadata.rr_id;

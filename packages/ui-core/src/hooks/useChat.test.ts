@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { useChatWithSession } from "./useChat";
-import type { RCAData, WorkflowOption } from "./useChat";
+import { useChatWithSession, mergeServerKeyedMessage } from "./useChat";
+import type { ChatMessage, RCAData, WorkflowOption } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
 import { streamA2A } from "../lib/a2a-client";
 
@@ -3142,5 +3142,86 @@ describe("useChat", () => {
       expect(agentMsg!.alignmentVerdict!.result).toBe("suspicious");
       expect(agentMsg!.alignmentVerdict!.findings).toHaveLength(1);
     });
+  });
+});
+
+describe("useChat #402 keyed merge (D4)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("UT-CONSOLE-402-008: mergeServerKeyedMessage appends unknown keys, replaces known keys in place (incoming copy wins), and is StrictMode-idempotent", () => {
+    const m = (overrides: Partial<ChatMessage>): ChatMessage => ({ id: overrides.id ?? `id-${Math.random()}`, role: "agent", text: "t", timestamp: 1, ...overrides });
+    const seeded = m({ serverMessageId: "mid-1", text: "tail copy" });
+    const next = m({ id: "stream-copy", serverMessageId: "mid-1", text: "stream copy" });
+
+    // Unknown key: append.
+    const appended = mergeServerKeyedMessage([seeded], m({ serverMessageId: "mid-2" }));
+    expect(appended).toHaveLength(2);
+
+    // Known key: replace in place, incoming wins, position preserved.
+    const replaced = mergeServerKeyedMessage([seeded], next);
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0].text).toBe("stream copy");
+    expect(replaced[0].id).toBe("stream-copy");
+
+    // Keyless: append unchanged.
+    const keyless = mergeServerKeyedMessage([seeded], m({}));
+    expect(keyless).toHaveLength(2);
+
+    // StrictMode idempotency: the same merge twice is the same array.
+    const once = mergeServerKeyedMessage([seeded], next);
+    const twice = mergeServerKeyedMessage(once, next);
+    expect(twice).toEqual(once);
+  });
+
+  it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        timestamp: "2026-12-21T10:00:00Z",
+        metadata: { type: "status", message_id: "mid-live-1" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const agent = result.current.messages.at(-1)!;
+    expect(agent.serverMessageId).toBe("mid-live-1");
+    expect(agent.serverTime).toBe("2026-12-21T10:00:00Z");
+  });
+
+  it("UT-CONSOLE-402-010: the fold — a stream re-delivery of an already-merged key updates the keyed entry and drops the content-free placeholder (no duplicate bubble)", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        timestamp: "2026-12-21T10:01:00Z",
+        metadata: { type: "output", message_id: "mid-tail-1" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    // Seed the resync-merged tail event BEFORE the stream re-delivers it.
+    act(() => result.current.setMessages([
+      { id: "tail-msg", role: "agent", text: "recorded tail copy", timestamp: 1, serverMessageId: "mid-tail-1", serverTime: "2026-12-21T10:00:00Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const keyed = result.current.messages.filter((m) => m.serverMessageId === "mid-tail-1");
+    expect(keyed).toHaveLength(1);
+    // The stream copy wins over the tail copy (D4 precedence): the keyed
+    // entry survives with the stream's serverTime, and the content-free
+    // placeholder is gone — one entry per key, no empty bubble.
+    expect(keyed[0].id).toBe("tail-msg");
+    expect(keyed[0].serverTime).toBe("2026-12-21T10:01:00Z");
+    expect(result.current.messages.filter((m) => m.text === "").length).toBe(0);
   });
 });
