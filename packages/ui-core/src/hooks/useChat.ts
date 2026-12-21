@@ -228,6 +228,24 @@ export interface ChatMessage {
   resource?: string;
   clusterId?: string;
   recoverySignal?: "problem_resolved" | "alignment_check_failed";
+  /**
+   * #402 (D4): the upstream message identity (kubernaut#2903's opaque
+   * deterministic composite) as received on the SSE stream. Present only on
+   * bridge-era content; the resync stitches exact-key by this field and the
+   * snapshot carries it at rest (the store's save-side allowlist includes it).
+   */
+  serverMessageId?: string;
+  /**
+   * #402 (D3): the event's RFC3339 UTC server time exactly as received.
+   * The only `after` floor the resync may send — a client-clock-derived
+   * floor never crosses the wire.
+   */
+  serverTime?: string;
+  /**
+   * #402 (D7): the resync boundary marker — one per resync commit, labeling
+   * the content below it as recorded (stored form, not stream parity).
+   */
+  resyncMarker?: boolean;
   alignmentVerdict?: AlignmentVerdict;
   targetDivergence?: TargetDivergence;
 }

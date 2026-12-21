@@ -161,7 +161,7 @@ function principalSegmentOf(key: string): string | undefined {
 // ---------------------------------------------------------------------------
 
 export type HistorySnapshotMessage = Pick<ChatMessage, "id" | "role" | "text" | "timestamp"> & Partial<
-  Pick<ChatMessage, "phase" | "alertName" | "namespace" | "resource" | "clusterId" | "rrId" | "recoverySignal" | "rca">
+  Pick<ChatMessage, "phase" | "alertName" | "namespace" | "resource" | "clusterId" | "rrId" | "recoverySignal" | "rca" | "serverMessageId" | "serverTime" | "resyncMarker">
 >;
 
 const PHASES = new Set(["investigation", "decision", "remediation", "verifying", "failed", "timed_out", "complete"]);
@@ -236,6 +236,12 @@ export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySn
   if (value.rrId !== undefined) out.rrId = value.rrId;
   if (value.recoverySignal !== undefined) out.recoverySignal = value.recoverySignal;
   if (value.rca !== undefined) out.rca = projectRca(value.rca); // validated sub-allowlist
+  // #402 (D4/D5): bridge identity + server time + the resync marker survive
+  // save and restore — the allowlist exists precisely so these are not
+  // stripped at rest (adversarial-loop round-1 finding 2).
+  if (value.serverMessageId !== undefined) out.serverMessageId = value.serverMessageId;
+  if (value.serverTime !== undefined) out.serverTime = value.serverTime;
+  if (value.resyncMarker !== undefined) out.resyncMarker = value.resyncMarker;
   return out;
 }
 
@@ -252,6 +258,12 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   }
   if (m.recoverySignal !== undefined && !(typeof m.recoverySignal === "string" && RECOVERY_SIGNALS.has(m.recoverySignal))) return false;
   if (m.rca !== undefined && !isRca(m.rca)) return false;
+  // #402: bridge fields validate strictly — a wrong-typed identity or server
+  // time must reject the message (and therefore the snapshot), never flow
+  // into the exact-key stitching; the marker is true-only.
+  if (m.serverMessageId !== undefined && typeof m.serverMessageId !== "string") return false;
+  if (m.serverTime !== undefined && typeof m.serverTime !== "string") return false;
+  if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }
 
@@ -292,6 +304,15 @@ interface StoredSnapshot {
    * tampered marker must not destroy an otherwise valid transcript — it can
    * only influence one notice sentence). */
   abandonmentCancelledRrIds?: readonly string[];
+  /**
+   * #402 (D5, round-2 N2): the stitching-provenance marker — stamped ONLY
+   * when the save carries ≥1 serverMessageId (the stamping invariant), so
+   * exact mode always has a serverTime floor by construction. Optional and
+   * load-compatible: absent on every pre-#402 snapshot, and a wrong-typed
+   * or wrong-valued stamp rejects the whole snapshot (it decides the
+   * stitching mode — it is not presentation-only).
+   */
+  stitchingProvenance?: "bridge";
 }
 
 /** Fields persisted per message — the exhaustive D7 allowlist. */
@@ -313,6 +334,11 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // carry extra properties past the validated shape; only approved fields
   // belong at rest, not just on restore.
   if (message.rca !== undefined) out.rca = projectRca(message.rca);
+  // #402 (D4): bridge identity, server time and the resync marker are
+  // approved at rest (the allowlist extension — round-1 finding 2).
+  if (message.serverMessageId !== undefined) out.serverMessageId = message.serverMessageId;
+  if (message.serverTime !== undefined) out.serverTime = message.serverTime;
+  if (message.resyncMarker !== undefined) out.resyncMarker = message.resyncMarker;
   return out;
 }
 
@@ -341,7 +367,10 @@ function isLoadableStoredSnapshotShape(parsed: unknown): parsed is StoredSnapsho
     snapshot.messages.every((message) => projectRestoredMessage(message) !== undefined) &&
     typeof snapshot.draft === "string" &&
     (snapshot.phase === null || (typeof snapshot.phase === "string" && PHASES.has(snapshot.phase))) &&
-    typeof snapshot.interruptedAtSave === "boolean"
+    typeof snapshot.interruptedAtSave === "boolean" &&
+    // #402: the provenance stamp is mode-decision-critical (D5) — only the
+    // one legal value passes; absent (every pre-#402 snapshot) stays valid.
+    (snapshot.stitchingProvenance === undefined || snapshot.stitchingProvenance === "bridge")
   );
 }
 
@@ -2049,6 +2078,12 @@ export function createChatHistoryStore(options: {
       interruptedAtSave,
       ...(abandonmentCancelledRrIds && abandonmentCancelledRrIds.length > 0
         ? { abandonmentCancelledRrIds }
+        : {}),
+      // #402 (D5 stamping invariant): stamped ONLY when this save actually
+      // carries ≥1 bridge id — a bridge-era save of pre-bridge content is
+      // unstamped and correctly pre-change mode.
+      ...(messages.some((message) => message.serverMessageId !== undefined)
+        ? { stitchingProvenance: "bridge" as const }
         : {}),
     } satisfies StoredSnapshot);
     try {

@@ -2914,3 +2914,98 @@ describe("CodeRabbit #391 round-2: denial-vs-fence honesty, retained-window matc
     expect(store.load()).toBeNull();
   });
 });
+
+describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenance stamp (D3/D4/D5/D6 — the allowlist extension)", () => {
+  // Control objectives: AC-6 (fail-closed), SI-10 (input validation). The
+  // named line-level defect (round-1 finding 2): the store's exhaustive
+  // allowlist strips unknown message fields — without this extension
+  // serverMessageId/serverTime never reach rest and D3's floor strategy
+  // silently breaks.
+
+  it("UT-CONSOLE-402-005: serverMessageId, serverTime and resyncMarker survive save → load (the round-trip cell)", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({
+      conversationId: CONVERSATION_A,
+      messages: [
+        message({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" }),
+        message({ resyncMarker: true, text: "Recorded content below this point." }),
+      ],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages[0]!.serverMessageId).toBe("mid-1");
+    expect(restored!.messages[0]!.serverTime).toBe("2026-12-21T10:00:00Z");
+    expect(restored!.messages[1]!.resyncMarker).toBe(true);
+  });
+
+  it("UT-CONSOLE-402-006: the stamping invariant — provenance is stamped ONLY when the save carries ≥1 bridge id", async () => {
+    const stamped = createChatHistoryStore({ keys, storage, now: clock });
+    stamped.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })],
+      draft: "",
+      phase: undefined,
+    });
+    const persisted = JSON.parse(storage.getItem(keys.snapshot)!) as { stitchingProvenance?: string };
+    expect(persisted.stitchingProvenance).toBe("bridge");
+
+    // A bridge-era save of pre-bridge content is UNSTAMPED — it stays
+    // pre-change mode (D5, round-2 N1: exact mode without a floor is the
+    // duplicate-transcript path, unreachable by construction).
+    const conversationB = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    const unstamped = createChatHistoryStore({ keys: conversationB!, storage, now: clock });
+    unstamped.save({
+      conversationId: CONVERSATION_B,
+      messages: [message({}), message({ resyncMarker: true })],
+      draft: "",
+      phase: undefined,
+    });
+    const persistedB = JSON.parse(storage.getItem(conversationB!.snapshot)!) as { stitchingProvenance?: string };
+    expect(persistedB.stitchingProvenance).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-402-007: strict validation — wrong-typed bridge fields and a wrong-valued stamp reject the whole snapshot; pre-#402 snapshots stay loadable", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const write = (value: unknown) => storage.setItem(keys.snapshot, JSON.stringify(value));
+    const base = (messages: unknown[], extra: Record<string, unknown> = {}) => ({
+      version: CHAT_HISTORY_VERSION,
+      conversationId: CONVERSATION_A,
+      savedAt: now,
+      messages,
+      draft: "",
+      phase: null,
+      interruptedAtSave: false,
+      ...extra,
+    });
+    const msg = (extra: Record<string, unknown>) => ({
+      id: "m-1", role: "agent", text: "hello", timestamp: 1234, ...extra,
+    });
+
+    // A pre-#402 snapshot (no provenance, no bridge fields) loads unchanged.
+    write(base([msg({})]));
+    expect(store.load()).not.toBeNull();
+
+    // Wrong-typed serverMessageId rejects the message and the snapshot.
+    write(base([msg({ serverMessageId: 42 })]));
+    expect(store.load()).toBeNull();
+
+    // Wrong-typed serverTime rejects.
+    write(base([msg({ serverTime: 42 })]));
+    expect(store.load()).toBeNull();
+
+    // The resync marker is true-only.
+    write(base([msg({ resyncMarker: false })]));
+    expect(store.load()).toBeNull();
+
+    // A wrong-valued provenance stamp rejects the whole snapshot (it decides
+    // the stitching mode — not presentation-only).
+    write(base([msg({})], { stitchingProvenance: "pre-change" }));
+    expect(store.load()).toBeNull();
+
+    // The one legal stamp value loads.
+    write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).not.toBeNull();
+  });
+});
