@@ -372,11 +372,14 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   // after the first terminal; none after the second — the
   // sessionResetRef guard), not merely via follow-up initialization,
   // which is independent of the reset.
+  // r5008586449: baseline the counter BEFORE the terminal event so the
+  // once-ness is exact, not merely positive.
   const randomUUID = vi.spyOn(crypto, "randomUUID");
+  const rotationsBeforeTerminal = randomUUID.mock.calls.length;
   act(() => status!.onTerminal!("Completed"));
   await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
   const rotationsAfterFirstTerminal = randomUUID.mock.calls.length;
-  expect(rotationsAfterFirstTerminal).toBeGreaterThan(0);
+  expect(rotationsAfterFirstTerminal).toBe(rotationsBeforeTerminal + 1);
   const a2aAfterReset = vi.mocked(buildStreamRequest).mock.calls.length;
 
   // #397 supersession: the post-terminal send routes to the follow-up
@@ -389,9 +392,13 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
   expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aAfterReset);
 
+  // r5008586449: the second onTerminal alone does not re-run the reset
+  // effect's deps — a REAL status update (new metadata) must precede the
+  // guard check so the once-ness is exercised, not vacuously passed.
+  act(() => status!.onPhaseChange!("Completed", { target: "fixture-target", note: "second-update" }));
   act(() => status!.onTerminal!("Completed"));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
-  // The one-shot guard: the second terminal fires NO additional rotation.
+  // The one-shot guard: the status updates fire NO additional rotation.
   expect(randomUUID.mock.calls.length).toBe(rotationsAfterFirstTerminal);
   submit("Second follow-up");
   await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));

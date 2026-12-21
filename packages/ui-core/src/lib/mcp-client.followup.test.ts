@@ -95,6 +95,17 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(result.error?.message).toMatch(/result and error members both present/);
   });
 
+  it("r5008587959: a result-only non-2xx body (error null) is an unknown outcome with an accurate message, never the mislabeled 'both present' and never a 4xx", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      jsonrpc: "2.0", id: 1, result: {}, error: null,
+    }), { status: 503, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernait_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/result member on a non-2xx response/);
+    expect(result.error?.message).not.toMatch(/both present/);
+  });
+
   it("the typed unauthenticated gate on a non-2xx body routes through the authentication rejection", async () => {
     // CodeRabbit PR #407 round 2: `unauthenticated` can arrive as a 400
     // body, not only a 401/403 status — the lifecycle fence must engage
@@ -147,6 +158,100 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     const expired = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q2" });
     expect(expired.error).toBeDefined();
     expect(fetchMock).toHaveBeenCalledTimes(1); // the one tools/call, no replay
+  });
+
+  it("r5008585038: a stalled REQUEST error body keeps protection active — dispose aborts mid-read and returns stale, never a typed error", async () => {
+    // The gated body never settles until the test releases it; dispose()
+    // mid-read must (a) abort the captured request signal (cleanup had NOT
+    // removed the abort listener — the r5008585038 bug removed it early)
+    // and (b) resolve the call stale, never surfacing the typed
+    // "unauthenticated" body on a dead lifecycle.
+    let releaseBody: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { releaseBody = resolve; });
+    const gated = new Response(
+      new ReadableStream({
+        async start(controller) {
+          await gate;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({
+            jsonrpc: "2.0", id: 1, error: { code: -32000, message: "unauthenticated" },
+          })));
+          controller.close();
+        },
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+    let capturedSignal: AbortSignal | undefined;
+    const authRequired = vi.fn();
+    let current = true;
+    const client = new McpClient({
+      lifecycle: { generation: 1, isCurrent: () => current },
+      onAuthenticationRequired: authRequired,
+    });
+    const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+      capturedSignal = init?.signal;
+      return gated as Response;
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const pending = client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The read is in flight; the lifecycle dies (sign-out class), then the
+    // body settles LATE.
+    current = false;
+    client.dispose();
+    expect(capturedSignal?.aborted).toBe(true);
+    releaseBody?.();
+    const result = await pending;
+    expect(result.stale).toBe(true);
+    expect(result.authenticationRequired).toBeUndefined();
+    expect(authRequired).not.toHaveBeenCalled();
+  });
+
+  it("r5008585038: a stalled NOTIFICATION error body keeps protection active — a later call is never wedged behind initializingPromise", async () => {
+    // initialize succeeds; notifications/initialized returns a gated 400
+    // body. The notification read must keep its request protection, so
+    // dispose mid-read aborts it; the pending call resolves stale and a
+    // subsequent explicit call on a fresh client re-initializes instead of
+    // hanging on the dead initializingPromise.
+    let releaseBody: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { releaseBody = resolve; });
+    const gatedNotification = new Response(
+      new ReadableStream({
+        async start(controller) {
+          await gate;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({
+            jsonrpc: "2.0", error: { code: -32000, message: "gate" },
+          })));
+          controller.close();
+        },
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+    let current = true;
+    const client = new McpClient({ lifecycle: { generation: 1, isCurrent: () => current } });
+    let call = 0;
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+      call += 1;
+      capturedSignal = init?.signal;
+      if (call === 1) return successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-fu");
+      return gatedNotification as Response;
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const pending = client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    current = false;
+    client.dispose();
+    expect(capturedSignal?.aborted).toBe(true);
+    releaseBody?.();
+    const result = await pending;
+    expect(result.stale).toBe(true);
+    // The stale notification left sessionInitialized false — verify via a
+    // FRESH client that the transport path is not globally wedged.
+    const fresh = new McpClient();
+    const okMock = vi.fn(async () => successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-new"));
+    globalThis.fetch = okMock as unknown as typeof fetch;
+    const again = await fresh.callTool("kubernait_dummy", {});
+    expect(again.result).toBeDefined();
   });
 
   it("dispose() suppresses the eager DELETE for an ADOPTED session (another tab may hold it; idle timeout is the backstop)", async () => {

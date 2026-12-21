@@ -121,14 +121,24 @@ export async function nonOkMcpResult(response: Response): Promise<McpResult> {
     const body = JSON.parse(text) as unknown;
     if (body !== null && typeof body === "object" && !Array.isArray(body)) {
       const record = body as { error?: unknown; result?: unknown };
-      // CodeRabbit PR #407 round 2: a contradictory envelope (BOTH a
-      // non-null result and an error) normalizes to the UNKNOWN outcome
-      // (-1), mirroring the 4981715904 malformed-envelope rule — NOT the
-      // HTTP-status fallback, whose 4xx code the approval path treats as
+      // CodeRabbit PR #407 round 2/3 (r5008587959): any non-2xx body
+      // carrying a non-null result is an unknown outcome (-1), mirroring
+      // the 4981715904 malformed-envelope rule — never the HTTP-status
+      // fallback, whose 4xx code the approval path treats as
       // pre-execution, releasing the decision latch on a possibly-recorded
-      // action.
+      // action. The message names the ACTUAL shape: both members non-null
+      // is contradictory; a result with error null/absent is a result on a
+      // failed status — distinct defects, never mislabeled.
       if (record.result !== undefined && record.result !== null) {
-        return { error: { code: -1, message: `Malformed MCP response (result and error members both present): ${text.slice(0, 120)}` } };
+        const contradictory = record.error !== undefined && record.error !== null;
+        return {
+          error: {
+            code: -1,
+            message: contradictory
+              ? `Malformed MCP response (result and error members both present): ${text.slice(0, 120)}`
+              : `Malformed MCP response (result member on a non-2xx response): ${text.slice(0, 120)}`,
+          },
+        };
       }
       const error = record.error;
       if (error !== undefined && error !== null && typeof error === "object"
@@ -326,6 +336,11 @@ export class McpClient {
         // body read completed, stalling every later call behind
         // initializingPromise on a hung error body.
         const parsed = await this.nonOkResult(response);
+        // CodeRabbit r5008585038: re-check currency AFTER the read — the
+        // body can settle arbitrarily late, and a stale lifecycle must
+        // never surface a typed error nor fire onAuthenticationRequired on
+        // an already-dead lifecycle (a -1/stale is the honest outcome).
+        if (!this.isCurrent()) return staleResult();
         // CodeRabbit PR #407 round 2: the follow-up class's typed
         // `unauthenticated` initialize gate can arrive as a non-2xx BODY
         // (not only a 401/403 status) — route it through the authentication
@@ -462,16 +477,23 @@ export class McpClient {
       if (!this.isCurrent()) return staleResult();
       return { error: { code: -1, message: (err as Error).message } };
     }
-    requestSignal.cleanup();
     if (!this.isCurrent()) return staleResult();
     const responseAuthError = this.responseAuthenticationRejection(response);
-    if (responseAuthError) return responseAuthError;
-    if (!this.observeResponse(response)) return staleResult();
+    if (responseAuthError) { requestSignal.cleanup(); return responseAuthError; }
+    if (!this.observeResponse(response)) { requestSignal.cleanup(); return staleResult(); }
     if (!response.ok) {
-      // CodeRabbit PR #407: same `return await` protection as the request
-      // path — the body read must not outlive the request signal cleanup.
-      return await this.nonOkResult(response);
+      // CodeRabbit r5008585038: keep the request protection (timeout +
+      // lifecycle-abort listener) ACTIVE through the body read — cleanup
+      // runs only after the read settles, so a stalled notification error
+      // body can no longer block every later call behind
+      // initializingPromise (dispose aborts the read). Currency is
+      // re-checked after the read, mirroring the request path.
+      const parsed = await this.nonOkResult(response);
+      requestSignal.cleanup();
+      if (!this.isCurrent()) return staleResult();
+      return parsed;
     }
+    requestSignal.cleanup();
     return { result: null };
   }
 

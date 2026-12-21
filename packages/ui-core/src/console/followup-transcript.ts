@@ -73,42 +73,64 @@ const isFollowupEvent = (event: AuditEventRecord): boolean =>
 
 /**
  * Chronological ordering key (post-implementation review, store finding 5):
- * Date.parse handles fractional seconds and timezone offsets that
- * lexicographic localeCompare mis-orders (".500Z" sorts before "Z"); a NaN
- * (unparseable but storable) time falls back to the string order.
+ * Date.parse handles timezone offsets that lexicographic localeCompare
+ * mis-orders (".500Z" sorts before "Z"). An UNPARSEABLE (NaN) time maps to
+ * -Infinity: it sorts before every parseable event (key order) and, in
+ * pairing eligibility, is treated as preceding every parseable outcome —
+ * the honest conservative posture for a malformed but storable row.
  */
 const timeKey = (time: string): number => {
   const parsed = Date.parse(time);
   return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
 };
-// CodeRabbit PR #407: sub-millisecond precision — Date.parse collapses
-// .000Z and .0001Z to the same millisecond, and the lexical tie-break
-// then ordered .0001Z FIRST although it is later. The fractional seconds
-// break the tie numerically; the string compare remains the final
-// stable fallback.
-const fraction = (time: string): number => {
+const isUnparseable = (time: string): boolean => Number.isNaN(Date.parse(time));
+/**
+ * CodeRabbit PR #407 (r5005195362/r5008585701): sub-millisecond precision.
+ * Date.parse collapses fractional seconds to whole milliseconds, and a
+ * NUMERIC conversion of the digits loses precision beyond ~16 significant
+ * digits — .12345678901234567Z and .123456789012345670001Z compared EQUAL
+ * numerically, falling through to the lexical order which placed the LATER
+ * first. The fractional digits are therefore compared as STRINGS, padded
+ * to equal length ("" ≡ "0" ≡ "000…"), never converted to a number.
+ */
+const fractionDigits = (time: string): string => {
   const match = /\.(\d+)/.exec(time);
-  return match ? Number(`0.${match[1]}`) : 0;
+  return match ? match[1] : "";
 };
+const compareFraction = (a: string, b: string): number => {
+  const len = Math.max(a.length, b.length);
+  const pa = a.padEnd(len, "0");
+  const pb = b.padEnd(len, "0");
+  return pa === pb ? 0 : pa < pb ? -1 : 1;
+};
+/**
+ * Total chronological order: numeric key, then the string-padded fraction,
+ * then the localeCompare only as the final stable tie-break (equal key AND
+ * equal fraction — semantically the same instant, so this is display
+ * stability only, never an ordering claim).
+ */
 const byTime = (a: { time: string }, b: { time: string }): number =>
-  timeKey(a.time) - timeKey(b.time) || fraction(a.time) - fraction(b.time) || a.time.localeCompare(b.time);
+  timeKey(a.time) - timeKey(b.time)
+  || compareFraction(fractionDigits(a.time), fractionDigits(b.time))
+  || a.time.localeCompare(b.time);
 
 /**
- * CodeRabbit PR #407 round 2: pairing ELIGIBILITY must not inherit byTime's
- * string fallback — "10:00:00Z" vs "10:00:00.000Z" is the SAME instant, but
- * the fallback ordered the Z form after the .000Z form, making the query
- * ineligible for its own answer. Semantically equal timestamps (equal key
- * and fraction) are eligible; the string comparison applies only when BOTH
- * keys are unparseable.
+ * Pairing ELIGIBILITY (CodeRabbit PR #407 round 2, r5008427466/r5008588095):
+ * a query is eligible for an outcome only when it is NOT chronologically
+ * after it. Semantically equal timestamps (equal key and fraction —
+ * "10:00:00Z" vs "10:00:00.000Z") are eligible; BOTH-unparseable times
+ * fall to the string order (the -Infinity keys would subtract to NaN,
+ * which must never leak into a boolean); a single unparseable side keeps
+ * the -Infinity key semantics above (sorts first, eligible).
  */
 const notAfter = (a: { time: string }, b: { time: string }): boolean => {
-  const keyDiff = timeKey(a.time) - timeKey(b.time);
-  if (keyDiff !== 0) return keyDiff <= 0;
-  const fracDiff = fraction(a.time) - fraction(b.time);
-  if (fracDiff !== 0) return fracDiff <= 0;
-  if (Number.isNaN(Date.parse(a.time)) && Number.isNaN(Date.parse(b.time))) {
+  if (isUnparseable(a.time) && isUnparseable(b.time)) {
     return a.time.localeCompare(b.time) <= 0;
   }
+  const keyDiff = timeKey(a.time) - timeKey(b.time);
+  if (keyDiff !== 0) return keyDiff <= 0;
+  const fracDiff = compareFraction(fractionDigits(a.time), fractionDigits(b.time));
+  if (fracDiff !== 0) return fracDiff <= 0;
   return true;
 };
 
