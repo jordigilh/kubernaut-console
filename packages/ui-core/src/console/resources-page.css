@@ -1,0 +1,51 @@
+/* #354 (PR 5): the managed-resources screens — resources.list (the
+   inventory) and resources.detail (the identity/scope read). The shared
+   console-screen shell (foundation.css, PR 1) provides the page heading,
+   the read-panel card, control theming, link chips and the table surface;
+   this sheet adds the inventory-row cards. Token discipline as the family
+   (#175: WCAG 1.4.3, FedRAMP AC-6/AC-12 presentation adjuncts, SOC2
+   CC6.1, OWASP ASVS V14.1). */
+
+/* Each managed resource renders as the mock's inventory row: a card
+   carrying its identity fields and the authorized resource link. */
+.kn-console-resources .kn-console-resources-list {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 1rem;
+}
+.kn-console-resources .kn-console-resources-list > li {
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 9px;
+  padding: 1rem;
+  display: grid;
+  gap: 0.75rem;
+}
+.kn-console-resources .kn-console-resources-list > li > h2 {
+  font-size: 1.05rem;
+  margin: 0;
+}
+
+/* The detail read's identity/scope section renders as the mock's stacked
+   card inside the read panel. */
+.kn-console-resources .kn-foundation-read section {
+  margin-top: 1rem;
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 9px;
+  padding: 1rem;
+}
+.kn-console-resources .kn-foundation-read section > h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.5rem;
+}
+
+/* The continuation-failure line keeps the family's honesty-note
+   vocabulary. */
+.kn-console-resources .kn-console-resources-append-failed {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0.75rem 0 0;
+}

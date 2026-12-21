@@ -1,0 +1,19 @@
+/* #354 (PR 5): the settings screens — settings.console (browser-local
+   preferences) and settings.access (trusted identity context). Both mount
+   the shared kn-console-settings hook. The shell (PR 1) provides the page
+   heading, read-panel card, control theming and link chips; this sheet
+   adds the preference-qualification annotations. Token discipline as the
+   family (#175: WCAG 1.4.3, AC-6/AC-12 adjuncts, CC6.1, ASVS V14.1). */
+
+/* Each settings screen closes its read with a qualification note — the
+   preferences' browser-local persistence contract, and the display-fields
+   disclaimer. Both read as annotations (the #353 overview note
+   treatment): they qualify the read, they are not recorded preference
+   values. */
+.kn-console-settings .kn-foundation-read > p:last-child {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 1rem 0 0;
+}

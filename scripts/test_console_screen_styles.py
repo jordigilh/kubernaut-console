@@ -35,6 +35,9 @@ GREEN_CSS = """.kn-console-screen{padding:1rem}
 .kn-console-policy-context .kn-console-policy-context-grid{display:grid}
 .kn-console-policy-scope .kn-console-policy-scope-list{display:grid}
 .kn-audit-query{display:flex}
+.kn-console-resources .kn-console-resources-list{display:grid}
+.kn-console-administration .kn-console-administration-grid{display:grid}
+.kn-console-settings .kn-foundation-read>p:last-child{margin:0}
 .kn-chat{color:red}
 .kn-inv-case{display:grid}
 .kn-scope-visual{display:block}
@@ -117,14 +120,14 @@ def evaluate(manifest, css, sources=None, screen_ids=None, css_files=None, reach
 
 class GreenPathTests(unittest.TestCase):
     def test_current_manifest_and_partial_bundle_pass_landing_green(self) -> None:
-        """Today's reality: 5 pending tokens remain (resources list/detail,
-        administration and both settings screens; none has CSS yet).
-        investigations.case and clusters.list/detail graduated in #355; the
-        shared kn-console-screen shell in #399 (PR 1); the workflows/
-        executions family in #401 (PR 2); investigations.list/workspace in
-        #404 (PR 3); the governance family (policies hub/context/scope and
-        both audit screens) in PR 4 — the audit screens keep their
-        kn-audit-query hook per the owner ruling (§5-C)."""
+        """End state (#354 complete): every hook-contract token ships —
+        pending is empty. The graduated history: investigations.case and
+        clusters.list/detail in #355; the shared kn-console-screen shell
+        in #399 (PR 1); the workflows/executions family in #401 (PR 2);
+        investigations.list/workspace in #404 (PR 3); the governance
+        family in #408 (PR 4); resources/administration/settings in PR 5.
+        The hook contract is now hard for every screen: removing a rule
+        fails CI with no pending escape hatch left."""
         self.assertEqual(evaluate(manifest_with(), GREEN_CSS), [])
 
     def test_fully_shipped_bundle_passes_without_pending(self) -> None:
@@ -413,16 +416,31 @@ class HookContractTests(unittest.TestCase):
 
 
 class PendingShrinkTests(unittest.TestCase):
+    """The anti-regression rules around `pending` (a token may graduate only
+    by landing CSS; a pending entry needs an integer tracking issue),
+    exercised on a SYNTHETIC token now that #354 is complete and the real
+    manifest carries no pending entries: administration is stripped from
+    the fixture bundle to stand in for an unshipped screen."""
+
+    ADMINISTRATION_CSS = GREEN_CSS.replace(
+        ".kn-console-administration .kn-console-administration-grid{display:grid}\n", "")
+
+    def test_token_without_css_passes_while_pending(self) -> None:
+        errors = evaluate(manifest_with(pending_overrides={"administration": 354}), self.ADMINISTRATION_CSS)
+        self.assertEqual(errors, [])
+
     def test_pending_entry_removed_without_css_fails(self) -> None:
-        errors = evaluate(manifest_with(drop_pending={"administration"}), GREEN_CSS)
+        errors = evaluate(manifest_with(), self.ADMINISTRATION_CSS)
         self.assertTrue(any("administration" in e and "no rules" in e for e in errors), errors)
 
     def test_pending_entry_without_issue_number_fails(self) -> None:
-        errors = evaluate(manifest_with(pending_overrides={"administration": "later"}), GREEN_CSS)
+        errors = evaluate(manifest_with(pending_overrides={"administration": "later"}), self.ADMINISTRATION_CSS)
         self.assertTrue(any("administration" in e and "tracking issue number" in e for e in errors), errors)
 
     def test_pending_may_shrink_once_css_lands(self) -> None:
-        errors = evaluate(manifest_with(drop_pending={"administration"}), FULL_CSS)
+        # The real end state: administration ships (GREEN_CSS) and carries
+        # no pending entry — and no error.
+        errors = evaluate(manifest_with(), GREEN_CSS)
         self.assertFalse(any("administration" in e for e in errors), errors)
 
 
