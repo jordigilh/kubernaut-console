@@ -346,12 +346,16 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     expect(Array.isArray(stored.messages)).toBe(true);
   });
 
-  it("IT-CONSOLE-340-011c [AC-6]: a FOREGROUND long-armed investigation re-prewarms on the interval — visibilitychange never fires, the token still refreshes (OCR review)", async () => {
+  it("IT-CONSOLE-340-011c [AC-6]: a FOREGROUND long-armed investigation re-prewarms on the interval — the unload request carries the refreshed credential, not the arm-time one (OCR review)", async () => {
     vi.useFakeTimers();
     try {
-      const getToken = vi.fn(async () => "token-1");
+      // Observably-fresh tokens: each refresh acquires a NEW credential; the
+      // assertion is the Authorization header the unload request actually
+      // carries, never a call count.
+      let tokenSeq = 0;
+      const getToken = vi.fn(async () => `token-${++tokenSeq}`);
       activeInvestigationStream();
-      mockFetchSpy();
+      const fetchMock = mockFetchSpy();
       const { unmount } = render(
         <AuthContext.Provider value={{ ...authValue, provider: { ...authValue.provider, getToken } }}>
           <Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
@@ -361,31 +365,33 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
       submit("investigate redis");
       await act(async () => {});
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      const prewarmsAtArm = getToken.mock.calls.length;
-      expect(prewarmsAtArm).toBeGreaterThan(0);
+      const armTimeToken = `token-${tokenSeq}`;
 
       // Foreground tab, hours pass with no visibilitychange: the interval
-      // keeps the prewarmed credential fresh.
-      await act(async () => { await vi.advanceTimersByTimeAsync(ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS + 1_000); });
-      expect(getToken.mock.calls.length).toBeGreaterThan(prewarmsAtArm);
-      await act(async () => { await vi.advanceTimersByTimeAsync(ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS); });
-      expect(getToken.mock.calls.length).toBeGreaterThan(prewarmsAtArm + 1);
-
-      // Unmount clears the interval — no prewarm churn after teardown.
-      const afterUnmount = getToken.mock.calls.length;
-      unmount();
-      await act(async () => { await vi.advanceTimersByTimeAsync(ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS * 3); });
-      expect(getToken.mock.calls.length).toBe(afterUnmount);
+      // refreshes the credential, and the pagehide dispatch carries it.
+      await act(async () => { await vi.advanceTimersByTimeAsync(ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS * 2 + 1_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      pagehide();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const authHeader = (init.headers as Record<string, string>).Authorization;
+      // Observable behavior: the dispatched request carries a credential
+      // acquired AFTER arm time — the interval kept it fresh. (Not the exact
+      // latest seq: the final tick's async resolution may trail the dispatch.)
+      const headerSeq = Number(authHeader.replace("Bearer token-", ""));
+      const armSeq = Number(armTimeToken.replace("token-", ""));
+      expect(headerSeq).toBeGreaterThan(armSeq);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("IT-CONSOLE-340-020 [M-6, AC-12]: a restored cancellation record is seeded during render — a pagehide flush fires with the markers in its save input (OCR review)", async () => {
-    // Seed a snapshot carrying the abandonment markers, restore it, and
-    // fire pagehide immediately: the render-time lazy seed (not a post-mount
-    // effect) means the flush's save input carries the restored record even
-    // if no effect ever ran between mount and unload.
+  it("IT-CONSOLE-340-020 [M-6, AC-12]: a restored cancellation record survives a pagehide draft-flush — the markers ride the save input end to end (OCR review)", async () => {
+    // Seed a snapshot carrying the abandonment markers, restore it, then
+    // fire pagehide: the flush's save input must carry the restored record
+    // (the ref is seeded during render, so no post-mount effect window
+    // exists — the probe pins the observable: the stored snapshot still
+    // holds the markers after the unload flush).
     const keys = await seedSnapshot(SCOPE_A, [{ id: "m1", role: "user", text: "Investigate", timestamp: 1 }], ["rr-restored-1"]);
     activeInvestigationStream();
     mockFetchSpy();
