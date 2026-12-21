@@ -1444,18 +1444,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     if (USE_MOCK) {
       await mockStreamA2A(text, handleEvent, controller.signal);
-      if (!isCurrentConversation()) return;
+      if (!isCurrentConversation()) return true;
       updateAgent({ isStreaming: false });
       setIsStreaming(false);
       setConnectionStatus("idle");
-      return;
+      return true;
     }
 
     let token: string | undefined;
     try {
       token = authCtx?.provider ? await authCtx.provider.getToken() : undefined;
     } catch { /* proceed without token */ }
-    if (!isCurrentConversation()) return;
+    if (!isCurrentConversation()) return true;
 
     await streamA2A(request, {
       baseUrl: configCtx?.backendUrl,
