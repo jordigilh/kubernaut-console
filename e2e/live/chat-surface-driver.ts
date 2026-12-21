@@ -231,7 +231,160 @@ export async function fetchSessionIdentity(page: Page): Promise<{
   try {
     claims = (await userinfo.json()) as Record<string, unknown>;
   } catch {
-    claims = null;
+    // A non-JSON body (e.g. a plain-text proxy error) leaves claims null;
+    // the caller asserts on the pair (status, claims).
   }
   return { status: userinfo.status(), claims };
+}
+
+// ── Case-list reads + SPA navigation (J-3..J-7, M-matrix) ───────────────────
+
+/**
+ * In-app SPA navigation: the console router (packages/ui-core/src/console/
+ * use-console-route.ts) listens to popstate, so pushState + a popstate
+ * dispatch is the app's own navigation — no page reload, so mounted
+ * conversations stay mounted. Shape carried verbatim from the #310 deployed
+ * runbook's focused-check template (docs/tests/310/DEPLOYED_RUNBOOK.md).
+ */
+export async function spaGoto(page: Page, path: string): Promise<void> {
+  await page.evaluate((p) => {
+    window.history.pushState(null, "", p);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, path);
+}
+
+/** The case-list row shape the console REST read returns (#310 runbook). */
+export interface CaseSummary {
+  id: string;
+  target?: string;
+  alert?: { signal_name?: string };
+  phase?: string;
+}
+
+/** Server case phases matching the ratified terminal RR enum (§5.2). */
+export const TERMINAL_CASE_PHASES: readonly string[] = ["Completed", "Failed", "TimedOut", "Skipped", "Cancelled"];
+
+/**
+ * Reads the whole remediation-case list through the page's authenticated
+ * session (same-origin `/api/v1/console/remediation-cases`), following the
+ * server's forward cursor to exhaustion (`paging.next_cursor`) — the seeded
+ * lane provisions all fixtures from fixtures.list and prior passes add RRs,
+ * so the default page size is never assumed. BACKEND observation: the
+ * server-authoritative case list, with the UI never involved.
+ */
+export async function fetchAllCases(page: Page): Promise<CaseSummary[]> {
+  const all: CaseSummary[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const resp = await page.request.get(
+      cursor === undefined
+        ? "/api/v1/console/remediation-cases"
+        : `/api/v1/console/remediation-cases?cursor=${encodeURIComponent(cursor)}`,
+    );
+    if (!resp.ok()) throw new Error(`case-list read failed: ${resp.status()}`);
+    const body = (await resp.json()) as { cases: CaseSummary[]; paging: { next_cursor?: string } };
+    all.push(...body.cases);
+    cursor = body.paging.next_cursor ?? undefined;
+    if (cursor !== undefined) {
+      // No-progress guard (the server contract says a continuation always
+      // advances at least one row; a repeated cursor would loop to timeout).
+      if (seenCursors.has(cursor)) throw new Error(`case-list cursor made no progress: ${cursor}`);
+      seenCursors.add(cursor);
+    }
+  } while (cursor !== undefined);
+  return all;
+}
+
+/**
+ * Resolves a seeded case by its fixture identity (target substring or alert
+ * signal_name) from the server-authoritative case list — never by list
+ * order. The #310 runbook's matching discipline: `needle` is the fixture
+ * namespace (suffixed), which appears in the case's target reference.
+ */
+export async function findCaseByTarget(page: Page, needle: string): Promise<CaseSummary> {
+  const all = await fetchAllCases(page);
+  const hit = all.find((c) => c.target?.includes(needle) || c.alert?.signal_name === needle);
+  if (!hit) throw new Error(`no case matches fixture identity ${needle} (case list has ${all.length} rows)`);
+  return hit;
+}
+
+// ── Wire observation (M-4/P-cells: selective, never global kill-switches) ───
+
+/**
+ * Counts deliberate `/a2a/invoke` sends (the G5 no-replay discipline from
+ * the #310 runbook): install the listener, drive sends, and assert the
+ * counter moved by exactly the deliberate count — opens/navigations and
+ * seedDrafts perform zero invokes.
+ */
+export function countInvestigationInvokes(page: Page): { count: () => number } {
+  let invokes = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/a2a/invoke")) invokes += 1;
+  });
+  return { count: () => invokes };
+}
+
+/**
+ * Captures keepalive/abandonment cancellation POSTs per rrId — the
+ * `POST /api/v1/console/investigations/<rrId>/cancel` route (#2370 wiring,
+ * the #340 abandonment path). M-4's one-pagehide-one-POST-per-active-RR and
+ * the pane-close discard path both land here.
+ */
+export function countKeepaliveCancels(page: Page): { per: (rrId: string) => number; urls: () => string[] } {
+  const urls: string[] = [];
+  page.on("request", (req) => {
+    const match = req.url().match(/\/api\/v1\/console\/investigations\/([^/]+)\/cancel/);
+    if (match && req.method() === "POST") urls.push(decodeURIComponent(match[1]));
+  });
+  return { per: (rrId) => urls.filter((u) => u === rrId).length, urls: () => urls };
+}
+
+/**
+ * Dispatches the `pagehide` event in-page — the abandonment walk's trigger
+ * (ADR-014 §3; ChatContainer listens on window). Same shape as the #310
+ * runbook's focused check and the ChatContainer abandonment unit cells
+ * (IT-CONSOLE-340-011..016).
+ */
+export async function dispatchPagehide(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+}
+
+/**
+ * Captures the `Mcp-Session-Id` header of `/mcp` POSTs so fault-injection
+ * cells (M-2, P-2) can abort ONE pane's transport selectively — the
+ * methodology's key-scoped fault injection, never a global kill-switch.
+ * `since` makes the capture window explicit: only requests arriving after
+ * the marker is installed are recorded.
+ */
+export function captureMcpSessionIds(page: Page): { last: () => string | undefined } {
+  let last: string | undefined;
+  page.on("request", (req) => {
+    if (req.url().includes("/mcp") && req.method() === "POST") {
+      const headers = req.headers();
+      const header = headers["mcp-session-id"];
+      if (header) last = header;
+    }
+  });
+  return { last: () => last };
+}
+
+/**
+ * One-shot selective stream drop: aborts the NEXT `/mcp` POST carrying
+ * `sessionId` (undefined = any /mcp POST), then removes the route — the
+ * pane's sibling transport (different session id) is untouched. Used by
+ * M-2 (SSE stream drop mid-turn) and P-2 (session-invalidation reset
+ * fencing).
+ */
+export async function abortNextMcpCallFor(page: Page, sessionId?: string): Promise<void> {
+  await page.route("**/mcp*", async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.continue();
+    const header = request.headers()["mcp-session-id"];
+    if (sessionId !== undefined && header !== sessionId) return route.continue();
+    await page.unroute("**/mcp*");
+    return route.abort("connectionreset");
+  });
 }
