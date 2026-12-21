@@ -786,6 +786,13 @@ test.describe("governance route reflow and control theming", () => {
       await noDocumentOverflow(page);
       for (const path of ["/policies", "/policies/context", "/policies/scope"]) {
         await page.goto(path);
+        // A full reload recreates ConsoleApp with light theme state; the
+        // requested canvas is re-applied and asserted before the overflow
+        // check so the dark variant cannot silently pass in light mode.
+        if (theme === "dark") {
+          await page.getByRole("button", { name: "Switch to dark theme" }).click();
+        }
+        await expect(page.locator(".kn-foundation")).toHaveAttribute("data-theme", theme);
         await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
         await noDocumentOverflow(page);
       }
