@@ -37,9 +37,12 @@ function isMcpAuthenticationRejection(error: { code: number; message: string }):
 // (principal, rr_id) while one is active is rejected with JSON-RPC error
 // code -32600 whose message CARRIES the existing session id so the client
 // can adopt it; the in-flight variant ("...is initializing; retry
-// shortly") carries no id and must never adopt.
+// shortly") carries no id and must never adopt. The pattern is anchored to
+// the server's exact phrasing (post-implementation review,
+// async-lifecycle finding 6): a bare "(session X)" parenthetical on an
+// unrelated -32600 must never trigger adoption.
 const FOLLOWUP_REUSE_REJECTION_CODE = -32600;
-const FOLLOWUP_REUSE_SESSION_PATTERN = /\(session ([^)]+)\)/;
+const FOLLOWUP_REUSE_SESSION_PATTERN = /a follow-up session already exists for this remediation \(session ([^)]+)\)/;
 
 /** Parse the carried session id from a follow-up reuse rejection; null when the rejection carries none. */
 export function parseFollowupReuseRejection(error: McpResult["error"] | undefined): { sessionId: string } | null {

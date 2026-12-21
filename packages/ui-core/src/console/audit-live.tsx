@@ -292,7 +292,13 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         // server offers a continuation — the stop decision never trusts
         // hasMore/nextCursor as the sole signal.
         if (page.lifecycle.events.length < 200) {
-          setRead({ status: "missing", message: "The event is not among the records for this correlation ID." });
+          // Store finding 7: a short page WITH an offered continuation means
+          // the scan stopped defensively — name the incompleteness instead
+          // of asserting a definitive missing the read cannot prove.
+          const defensiveStop = page.hasMore === true && Boolean(page.nextCursor);
+          setRead({ status: "missing", message: defensiveStop
+            ? "Paging stopped on a short page; the event may exist beyond the loaded records."
+            : "The event is not among the records for this correlation ID." });
           return;
         }
         if (page.hasMore !== true || !page.nextCursor) {

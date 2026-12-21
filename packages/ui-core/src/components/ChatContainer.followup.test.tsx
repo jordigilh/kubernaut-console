@@ -59,10 +59,16 @@ function followupTransport() {
   const requests: CapturedRequest[] = [];
   let override: () => Record<string, unknown> = () => ({ rr_id: "rr-test-001", answer: "as of terminal: the pod restarted" });
   const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     const method = String(init?.method ?? "POST");
+    // A DELETE carries no body — record it without parsing (an earlier
+    // harness version parsed unconditionally and THREW on DELETE, making
+    // every zero-DELETE assertion vacuously pass).
+    if (method === "DELETE") {
+      requests.push({ method, body: {}, headers: (init?.headers ?? {}) as Record<string, string> });
+      return new Response("{}", { status: 200 });
+    }
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     requests.push({ method, body, headers: (init?.headers ?? {}) as Record<string, string> });
-    if (method === "DELETE") return new Response("{}", { status: 200 });
     if (body.method === "initialize") {
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }), {
         status: 200,
@@ -206,9 +212,20 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
 
     renderChat();
     // isTerminal arms on the not-found path too — the arming gate must
-    // exclude it (round-2 finding 6).
+    // exclude it (round-2 finding 6). A SEND is attempted (a silent no-op
+    // must fail this cell — post-implementation review, test finding 2):
+    // it routes to the A2A path (the honest new-investigation alternative)
+    // and NEVER initializes a follow-up session class.
     await act(async () => { statusOpts?.onNotFound?.(); });
     await act(async () => { void vi.advanceTimersByTimeAsync(300); });
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    const a2aBefore = mockStreamA2A.mock.calls.length;
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate the workload" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(mockStreamA2A.mock.calls.length).toBeGreaterThan(a2aBefore);
     expect(transport.requests.filter((r) => r.body.method === "initialize")).toHaveLength(0);
   });
 
@@ -319,9 +336,104 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   });
 });
 
+describe("UT-CONSOLE-397-010b: the armed-but-unpublished window disables the send affordance (presenter pin)", () => {
+  it("followupPreparing disables the send button and marks it — no send is possible in the window (never an A2A fallthrough)", async () => {
+    // The window (armed && client not yet published) is a render-level
+    // transient that RTL's act flushes synchronously, so the presenter
+    // state is pinned via the same minimal-owner harness as UT-015; the
+    // owner-side submitInput guard (ChatContainer "Preparing the follow-up
+    // session") backstops a keyboard-path send.
+    const refs = { current: null } as unknown as { current: HTMLElement | null };
+    const stub = {
+      messages: [], isStreaming: false, error: undefined, connectionStatus: "connected",
+      investigationStartTime: undefined, currentPhase: "complete", investigationEngaged: true,
+      rrId: "fixture/rr-1", effectiveRrId: "fixture/rr-1", statusConnection: "connected", statusMetadata: undefined,
+      bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
+      cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
+      userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
+      scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
+      handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
+      programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
+      cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
+      showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
+      handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
+      canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
+      handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
+      workflowActionTaken: false, pendingWorkflowSelection: null, pendingApprovalDecisionRars: new Set<string>(),
+      workflowResetToken: 0, handleClearHistory: () => {}, confirmClear: () => {}, handleSignOut: () => {},
+      cancelStream: () => {}, restoredReadOnly: false, restoredInterrupted: false, historyDegraded: false,
+      peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
+      followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
+    };
+    render(
+      <ChatOwnerContext.Provider value={stub as never}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "a question" } });
+    const button = screen.getByRole("button", { name: "Send message" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("data-followup-preparing", "true");
+    cleanup();
+  });
+});
+
+describe("UT-CONSOLE-397-040b: follow-up class disposal mirrors the investigation class (#358 discipline)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    _resetSession();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockStreamA2A.mockReset();
+    mockSubscribeStatus.mockReset();
+    mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    cleanup();
+  });
+
+  it("unmounting a pane with an armed follow-up session fires the keepalive DELETE with the held session id", async () => {
+    const transport = followupTransport();
+    vi.stubGlobal("fetch", transport.fetchMock);
+    let statusOpts: StatusStreamOpts | undefined;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
+      opts.onPhaseChange?.("Investigating", {});
+    });
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    const { unmount } = renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate the workload" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "what changed?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(screen.getByText(/as of terminal: the pod restarted/)).toBeVisible());
+    transport.requests.length = 0;
+
+    // Pane close: BOTH session classes dispose; the follow-up class's
+    // DELETE carries its own held id (sess-fu-1) on a current lifecycle.
+    unmount();
+    const deletes = transport.requests.filter((r) => r.method === "DELETE");
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].headers["Mcp-Session-Id"]).toBe("sess-fu-1");
+    expect(deletes[0].headers["Mcp-Session-Id"]).not.toBe("sess-fu");
+  });
+});
+
 describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest follow-up limitation note", () => {
-  it("a restored terminal conversation with no live rrId explains why follow-up is impossible (#167 residual)", async () => {
-    // Presenter-surface cell: the owner computes followupRestoredNotice
+  it("a restored terminal conversation with no live rrId explains why follow-up is impossible (#167 residual)", async () => {    // Presenter-surface cell: the owner computes followupRestoredNotice
     // (restoredReadOnly ∧ chatPhase complete ∧ no live rrId); the presenter
     // renders it as an alert. The stub owner carries the minimal state.
     const refs = { current: null } as unknown as { current: HTMLElement | null };
@@ -417,6 +529,37 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     // The composer stays enabled: a new question can be typed and sent.
     await act(async () => {
       fireEvent.change(input, { target: { value: "what did you check?" } });
+    });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  });
+
+  it("the typed lifetime_cap_expired reaper refusal renders verbatim and the composer stays enabled (both reaper arms pinned)", async () => {
+    // Plan §4b: the AF reaper's 4h lifetime cap refuses lazily at tool-call
+    // time with the typed lifetime_cap_expired refusal while the session
+    // still exists — the sibling arm (session already reaped → 404 expiry)
+    // is pinned at UT-CONSOLE-397-002. The refusal renders verbatim and the
+    // composer stays enabled for the next question (the session is dead but
+    // the next explicit send re-initializes — no automatic replay).
+    const transport = followupTransport();
+    transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "lifetime_cap_expired" });
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "one more question" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(screen.getByText(/Refused: lifetime_cap_expired/)).toBeVisible());
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "another question" } });
     });
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });

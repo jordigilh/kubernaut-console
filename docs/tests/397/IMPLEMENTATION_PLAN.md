@@ -145,6 +145,26 @@ Cell prefixes `UT-CONSOLE-397-*` / `IT-CONSOLE-397-*`; control objectives pinned
 
 ## 7–11. Reserved (section numbers kept stable across revisions)
 
+## 11b. Execution record (implementation phase)
+
+**RED receipts (short-page cells, quoted from the pre-fix run):**
+- `UT-CONSOLE-397-031` trail arm: `Unable to find an element with the text: /short page/` — pre-fix code rendered the Load-more button and coerced `partial` (hasMore-trust defect).
+- `UT-CONSOLE-397-031` scan arm: `Unable to find an element with the text: /Missing or out of scope/` — pre-fix code read the offered `cur-3` continuation (3 reads instead of the pinned 2).
+- `UT-CONSOLE-397-032b`: `Unable to find an element with the text: /record count changed while paging/` — pre-fix code returned the terminal "missing" before the drift check (ordering defect).
+- `UT-CONSOLE-397-035`: re-served `evt-1` appended twice (blind append).
+- `UT-CONSOLE-397-033` trail-bound arm (stash-run against pre-fix `audit-live.tsx`): `Unable to find an element with the text: /Paging bound reached/` — no bound existed.
+- ADR-008 supersession re-pins (pre-re-pin failures on the #397 branch): `IT-CONSOLE-SESSION-001..004`, `167-012`, `170-006` failed with `requestCall is not a function or its return value is not iterable` (the post-terminal send produced NO second A2A request — the superseded flow's RED receipt); `APPROVAL-PICKUP-006` failed the same way (fixed in source by the `neverConnectedNotFound` arming exclusion, no test edit needed).
+
+**Post-implementation fan-out (5 parallel area reviews + chained synthesis):** 3 Major behavior findings fixed (partial-trail transcript fabrication → `incomplete` seam + honest unloaded-pages note; superseded follow-up `finally` clearing the newer stream's `isStreaming` → abortRef-ownership settle check; `handleSuggest` A2A bypass on armed panes → routed through `submitInput`); 4 vacuous/missing cells fixed (SESSION-002 and IT-012 de-vacated with dispatch assertions; the armed-but-unpublished window pinned via the presenter's `followupPreparing` disabled state; UT-033's scan-loop bound arm and UT-040's follow-up-class dispose arm added); Minor hardening folded (adapter validate-and-throw scoped to followup-typed rows + payload-without-type fails closed; empty-answer anomaly flagged; `Date.parse` ordering; cross-bucket pairing restricted to single-session trails; scan-loop short-page message names incompleteness; adopt-retry fenced; draft restored on pre-dispatch bail; `-32600` matcher anchored to the server phrasing; DELETE-recording harness bug fixed). One harness fix note: the follow-up transport parsed DELETE bodies unconditionally and threw, making UT-042's zero-DELETE assertion vacuous — now records DELETEs without parsing.
+
+**Plan amendments recorded at implementation (deltas from the ratified text):**
+- §1.3 effect deps: the literal array gains raw `effectiveRrId` (a changed rr must rebind the `_meta` stamp; the ratified array would keep a stale rr_id) and `neverConnectedNotFound` (the #295 pre-connect visibility-race latch — follow-up requires a live-observed terminal). Both verified improvements (post-implementation reviews: wiring finding 6 / test finding 6).
+- §5 IT-041: pins an initialize-time 403 authentication rejection (the AC-6 refusal family); the plan named a principal-mismatch session replay, which the upstream wire surfaces identically (403 at initialize when a replayed id crosses principals).
+- §5 UT-033: the scan-loop bound arm asserted the pre-existing `unavailable` bound shape (a GREEN-pinned guard — the bound predates this work); only the trail-loop bound is new.
+- §5 UT-040: the in-flight abort-fence arm is pinned in the routing lane; the dispose arms are pinned by UT-040b (follow-up-class keepalive DELETE with the held id).
+
+**Gates at the final head:** ui-core vitest green (all files), eslint 0 errors, `tsc -b` zero new-error files vs the main baseline, global branch coverage ≥ 90% (above the pre-change baseline).
+
 ## 12. Residuals (named, owner-visible)
 
 1. **Cursor opaqueness:** a full 200-row page with `hasMore:false` cannot be paged past under the frozen #2749 cursor contract — accepted delta vs upstream's offset-paging short-page rule; cell `UT-…-030` pins it.

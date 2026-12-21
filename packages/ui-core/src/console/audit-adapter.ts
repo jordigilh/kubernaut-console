@@ -141,6 +141,18 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   const action = string(api.action);
   const outcome = string(api.outcome);
   if (!id || !validAuditEventReference(id) || !time || !action || !outcome) throw new Error("malformed event");
+  // #397 (post-implementation review, store findings 2+8): the follow-up
+  // payload columns validate-and-throw ONLY on followup-typed rows —
+  // unrelated events keep the silently-dropping optionalString contract.
+  // The inverse also fails closed: a row carrying followup payload columns
+  // WITHOUT a followup type (a redaction layer dropping the discriminator)
+  // is malformed — it would silently vanish the transcript's exchanges.
+  const typeText = typeof api.type === "string" ? api.type : undefined;
+  const isFollowupTyped = typeText !== undefined && typeText.startsWith("apifronted.followup.");
+  const followupPayloadPresent = [api.question, api.answer, api.context_as_of, api.mcp_session_id, api.refusal_reason, api.bound_principal, api.requested_rr_id]
+    .some((value) => value !== undefined && value !== null && value !== "");
+  if (followupPayloadPresent && !isFollowupTyped) throw new Error("malformed followup payload");
+  const payloadString = isFollowupTyped ? followupString : optionalString;
   // Frozen contract: actor.kind "human" ⟺ actor_type=user and actor.name IS
   // the acting user identity. acting_user is payload lineage (acting_user/
   // created_by/delegated_user) and is additionally set for service actors
@@ -172,14 +184,14 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
     namespace: optionalString(api.namespace),
     legalHold: typeof api.legal_hold === "boolean" ? api.legal_hold : undefined,
     retentionDays: typeof api.retention_days === "number" ? api.retention_days : undefined,
-    // #397 follow-up payload columns: validate-and-throw (see followupString).
-    question: followupString(api.question),
-    answer: followupString(api.answer),
-    contextAsOf: followupString(api.context_as_of),
-    mcpSessionId: followupString(api.mcp_session_id),
-    refusalReason: followupString(api.refusal_reason),
-    boundPrincipal: followupString(api.bound_principal),
-    requestedRrId: followupString(api.requested_rr_id),
+    // #397 follow-up payload columns: scoped validate-and-throw (see above).
+    question: payloadString(api.question),
+    answer: payloadString(api.answer),
+    contextAsOf: payloadString(api.context_as_of),
+    mcpSessionId: payloadString(api.mcp_session_id),
+    refusalReason: payloadString(api.refusal_reason),
+    boundPrincipal: payloadString(api.bound_principal),
+    requestedRrId: payloadString(api.requested_rr_id),
   };
 }
 

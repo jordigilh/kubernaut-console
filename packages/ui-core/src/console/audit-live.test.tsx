@@ -450,6 +450,33 @@ describe("UT-CONSOLE-397-032: scan-loop drift stays fail-closed when the continu
   });
 });
 
+describe("UT-CONSOLE-397-033b: scan-loop paging bound — the existing unavailable shape (GREEN-pinned guard)", () => {
+  it("a 100-page scan without the event resolves to the honest unavailable bound state, never silent truncation", async () => {
+    // The scan loop does not accumulate DOM (each page is consumed then
+    // dropped), so the walk is cheap without a stubbed screen.
+    const adapter: AuditLifecycleAdapter = {
+      read: vi.fn(async () => ({
+        status: "ready" as const,
+        correlationId: "corr-1",
+        lifecycle: {
+          correlationId: "corr-1",
+          caseId: "case-1",
+          events: fullEvents("evt-page"),
+        },
+        completeness: "partial",
+        retention: "Minimum 90 days",
+        paging: "20,000 events on record",
+        hasMore: true,
+        nextCursor: "cur-next",
+      })),
+    };
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/could not be resolved within the paging bound/)).toBeVisible());
+    expect(screen.getByText(/Unavailable/)).toBeVisible();
+    expect(adapter.read).toHaveBeenCalledTimes(100);
+  }, 30_000);
+});
+
 describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced re-serve)", () => {
   it("a re-served event id appends once, and the dedup set resets on a fresh load", async () => {
     let readCount = 0;

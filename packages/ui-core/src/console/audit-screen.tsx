@@ -168,7 +168,7 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
               </section>
             ))}
             {groups.length === 0 && <p>{lifecycle.events.length === 0 ? "No recorded events for this correlation ID." : "No matching loaded events."}</p>}
-            <FollowupTranscriptSection events={lifecycle.events} />
+            <FollowupTranscriptSection events={lifecycle.events} incomplete={state.status === "partial" || state.status === "stale"} />
           </>
         ) : null}
       </ReadStatePanel>
@@ -186,8 +186,11 @@ export function AuditTrailScreen({ route, read, auditAccess = false }: {
  * loaded lifecycle's typed followup events (AU-2/AU-3 reconstructability,
  * CC7.2 projection parity). Renders behind the same auditAccess fence as
  * the hosting AuditTrailScreen — it consumes only the loaded events.
+ * `incomplete` rides the existing partial/stale read-status seam: on a
+ * partial trail an unpaired question may simply have its answer on an
+ * unloaded page — the section must never fabricate a cause.
  */
-function FollowupTranscriptSection({ events }: { events: readonly AuditEventRecord[] }) {
+function FollowupTranscriptSection({ events, incomplete }: { events: readonly AuditEventRecord[]; incomplete: boolean }) {
   const transcript = projectFollowupTranscript(events);
   if (transcript.status === "absent") return null;
   if (transcript.status === "degraded") {
@@ -209,10 +212,14 @@ function FollowupTranscriptSection({ events }: { events: readonly AuditEventReco
           <li key={exchange.anchorEventId} data-followup-exchange={exchange.answerNotRecorded ? "unanswered" : exchange.refused ? "refused" : "answered"}>
             <Field label="Question" value={exchange.question} />
             {exchange.answerNotRecorded
-              ? <p role="note">The answer was not recorded for this question (the session ended before it was delivered).</p>
+              ? <p role="note">{incomplete
+                  ? "The trail is not fully loaded; the answer may exist on unloaded pages — load more to complete the trail."
+                  : "The answer was not recorded for this question (the session ended before it was delivered)."}</p>
               : exchange.refused
                 ? <p role="alert">Refused: {exchange.refusalReason || "the question is outside the recorded as-of-terminal context."}</p>
-                : <Field label="Answer" value={exchange.answer} />}
+                : exchange.answerEmptyOnRecord
+                  ? <p role="alert">The answer content is empty on the record.</p>
+                  : <Field label="Answer" value={exchange.answer} />}
             {exchange.contextAsOf && <Field label="Context as of" value={exchange.contextAsOf} />}
             {exchange.mcpSessionId && <Field label="Follow-up session" value={exchange.mcpSessionId} />}
           </li>

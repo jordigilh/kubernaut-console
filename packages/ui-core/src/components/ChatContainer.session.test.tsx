@@ -151,21 +151,31 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
       rotationCount += 1;
       return `00000000-0000-4000-8000-00000000000${rotationCount}`;
     });
+    let statusOpts: StatusSubscribeOptions | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Completed", {});
-      opts.onTerminal("Completed");
+      statusOpts = opts;
+      opts.onPhaseChange("Investigating", {});
     });
 
     renderChat();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await send(input, "investigate redis");
+    // Baseline the rotation counter BEFORE the terminal event so the
+    // terminal claim is exact, not merely positive (post-implementation
+    // review, test finding 9).
+    const rotationsBeforeTerminal = rotationCount;
 
+    await act(async () => {
+      statusOpts?.onPhaseChange("Completed", {});
+      statusOpts?.onTerminal("Completed");
+      vi.advanceTimersByTime(100);
+    });
     completingStream();
     await act(async () => { vi.advanceTimersByTime(600); });
 
     // The terminal-reset body fired exactly once (rotation + deferred-context
     // stash — ADR-008's hygiene half stays live).
-    expect(rotationCount).toBeGreaterThan(0);
+    expect(rotationCount).toBe(rotationsBeforeTerminal + 1);
     const a2aCallsAfterTerminal = vi.mocked(buildStreamRequest).mock.calls.length;
 
     // The terminal composer send routes to kubernaut_followup_query —
@@ -188,7 +198,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
 
   it("IT-CONSOLE-SESSION-002: terminal status rotates the conversation context — and the rotated context is never sent to A2A from the terminal pane (#397)", async () => {
     setupChatWithRR();
-    stubFollowupFetch();
+    const followupRequests = stubFollowupFetch();
     let rotationCount = 0;
     const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
       rotationCount += 1;
@@ -216,6 +226,12 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     // requestCall(1) — the superseded same-pane continuation flow.)
     await send(input, "follow-up");
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    // The send actually DISPATCHED to the follow-up session (a silent no-op
+    // send must fail this cell — post-implementation review, test finding 1).
+    await waitFor(() => {
+      expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1);
+      expect((followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments.question).toBe("follow-up");
+    });
     expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(1);
     randomUUID.mockRestore();
   });

@@ -55,6 +55,8 @@ export interface FollowupExchange {
   time: string;
   /** True when no answer/refusal event recorded — honest degradation, never fabrication. */
   answerNotRecorded?: boolean;
+  /** True when an answer_delivered event carried no answer content (an honest record anomaly). */
+  answerEmptyOnRecord?: boolean;
 }
 
 export type FollowupTranscriptRead =
@@ -68,6 +70,19 @@ export type FollowupTranscriptRead =
 const isFollowupEvent = (event: AuditEventRecord): boolean =>
   event.type !== undefined
   && (Object.values(FOLLOWUP_EVENT_TYPES) as readonly string[]).includes(event.type);
+
+/**
+ * Chronological ordering key (post-implementation review, store finding 5):
+ * Date.parse handles fractional seconds and timezone offsets that
+ * lexicographic localeCompare mis-orders (".500Z" sorts before "Z"); a NaN
+ * (unparseable but storable) time falls back to the string order.
+ */
+const timeKey = (time: string): number => {
+  const parsed = Date.parse(time);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+};
+const byTime = (a: { time: string }, b: { time: string }): number =>
+  timeKey(a.time) - timeKey(b.time) || a.time.localeCompare(b.time);
 
 /**
  * Project the follow-up Q&A transcript from a loaded lifecycle's events.
@@ -102,7 +117,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // Pair queries with their answer/refusal within the same follow-up MCP
   // session (AC-4: session-to-rr binding; the rr binding is the lifecycle
   // scope itself). Oldest-first so the transcript reads chronologically.
-  const ordered = followup.slice().sort((a, b) => a.time.localeCompare(b.time));
+  const ordered = followup.slice().sort(byTime);
   const queries = new Map<string, AuditEventRecord[]>();
   for (const event of ordered) {
     if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived) continue;
@@ -111,18 +126,24 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     bucket.push(event);
     queries.set(key, bucket);
   }
+  // Cross-bucket fallback scope (post-implementation review, store finding
+  // 6): a session-less answer matches the earliest unconsumed query across
+  // buckets ONLY while the trail holds a single session (upstream enforces
+  // one active follow-up session per (principal, rr_id)); with more than
+  // one session on record, cross-pairing would fabricate a match.
+  const distinctSessions = new Set(
+    followup.map((event) => event.mcpSessionId).filter((id): id is string => id !== undefined),
+  );
+  const crossBucketSafe = distinctSessions.size <= 1;
 
   const exchanges: FollowupExchange[] = [];
   const consumedQueries = new Set<string>();
   const takeQuery = (event: AuditEventRecord): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed query of the same session.
-    // Upstream enforces one active follow-up session per (principal, rr_id)
-    // (mcp_followup.go), so an event carrying NO session id matches the
-    // earliest unconsumed query across buckets — never a false empty.
     const buckets = event.mcpSessionId === undefined
-      ? [...queries.values()]
-      : [queries.get(event.mcpSessionId ?? "") ?? []];
+      ? (crossBucketSafe ? [...queries.values()] : [queries.get("") ?? []])
+      : [queries.get(event.mcpSessionId) ?? []];
     for (const bucket of buckets) {
       const match = bucket.find((candidate) => !consumedQueries.has(candidate.id));
       if (match) {
@@ -145,8 +166,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         mcpSessionId,
         anchorEventId: event.id,
         time: event.time,
-        // The server rejects empty answers; a carried-but-empty question on
-        // an answer event degrades honestly below, never fabricates.
+        // Store finding 3: an answer_delivered row with no answer content is
+        // an honest record anomaly — flagged, never a silently content-less
+        // "answered" exchange.
+        answerEmptyOnRecord: event.answer === undefined,
       });
     } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
       const query = takeQuery(event);
@@ -174,6 +197,11 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       answerNotRecorded: true,
     });
   }
+
+  // Store finding 4: unpaired queries appended after answers broke
+  // chronological order — a stable time sort restores the transcript's
+  // oldest-first reading order.
+  exchanges.sort((a, b) => byTime(a, b));
 
   return { status: "ready", exchanges };
 }

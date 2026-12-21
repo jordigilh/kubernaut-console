@@ -806,10 +806,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         return;
       }
       setInvestigationCancelled(false);
+      // #397 (post-implementation review, wiring finding 3): a LIVE-observed
+      // armed pane is live again — end the restored read-only state so the
+      // operational affordances unfence (the follow-up send proves liveness;
+      // kept false only on panes that never went live).
+      if (restoredReadOnly) {
+        setRestoredReadOnly(false);
+        setCurrentPhase(undefined);
+      }
       setInput("");
       if (inputRef.current) inputRef.current.style.height = "auto";
       userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
-      void sendMessage(text, { followup: { client: followupClient, rrId: effectiveRrId!, onOutcome: handleFollowupOutcome } });
+      // #397 (post-implementation review, async-lifecycle finding 4): a
+      // pre-dispatch bail (stale lifecycle, the 500ms rate limit) must not
+      // silently lose the typed question — restore the draft.
+      void sendMessage(text, { followup: { client: followupClient, rrId: effectiveRrId!, onOutcome: handleFollowupOutcome } })
+        .then((dispatched) => { if (!dispatched) setInput(text); });
       requestAnimationFrame(() => {
         const el = scrollRef.current;
         if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -850,16 +862,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
   };
 
-  const handleSuggest = useCallback(
-    (text: string) => {
-      // #167 (D7): an explicit suggestion send is an explicit send — it ends
-      // the restored read-only state like any other message.
-      setRestoredReadOnly(false);
-      setCurrentPhase(undefined);
-      sendMessage(text);
-    },
-    [sendMessage],
-  );
+  // #397 (post-implementation review, wiring finding 1): suggestion chips
+  // route through submitInput so an armed terminal pane can NEVER send A2A
+  // from a suggestion (ADR-014 rule 11) and the blocked-composer gate
+  // applies. The old direct sendMessage bypassed both.
+  const handleSuggest = (text: string) => {
+    submitInput(text);
+  };
 
   // WelcomeState's "Investigate ..."/"Fix ..." mode hints are templates, not
   // complete commands -- filling+focusing (not sending) lets the user just
@@ -1736,6 +1745,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // #397: terminal follow-up surface state for the presenter.
     followupArmed,
     followupBlocked,
+    // #397: true in the armed-but-unpublished window (the effect publishes
+    // the client via setState) — the presenter disables the send button so
+    // the preparing state is honest BEFORE a failed submit, never an A2A
+    // fallthrough (plan §5 IT-010).
+    followupPreparing: followupArmed && !followupClient,
     // #397 residual §12.4: a restored terminal conversation has no
     // live-observed rrId, so a follow-up session cannot be bound; the note
     // says why (#167 is the tracked fix).
@@ -2093,7 +2107,7 @@ export function ChatPresenter() {
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
-    followupArmed, followupBlocked, followupRestoredNotice,
+    followupArmed, followupBlocked, followupPreparing, followupRestoredNotice,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
   useLayoutEffect(() => {
@@ -2402,9 +2416,10 @@ export function ChatPresenter() {
           ) : (
             <button
               type="submit"
-              disabled={!input.trim() || (followupArmed && Boolean(followupBlocked))}
+              disabled={!input.trim() || (followupArmed && Boolean(followupBlocked)) || followupPreparing}
               className="kn-send-btn"
               aria-label="Send message"
+              data-followup-preparing={followupPreparing ? "true" : undefined}
             >
               <svg style={{ width: 16, height: 16 }} viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M7 12V2M3 6l4-4 4 4" />

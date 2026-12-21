@@ -674,16 +674,24 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       rrId: string;
       onOutcome?: (outcome: FollowupSendOutcome) => void;
     };
-  }) => {
-    if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return;
+  }): Promise<boolean> => {
+    /**
+     * True once the send is DISPATCHED (placeholder published and the wire
+     * call/ stream begun); false on the pre-dispatch bails (stale
+     * lifecycle, no context, the 500ms rate limit). #397
+     * (post-implementation review, async-lifecycle finding 4): the follow-up
+     * submit path restores the draft on false so the typed question is
+     * never silently lost.
+     */
+    if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return false;
     if (!canSendMessage()) {
       setError(FRESH_CONTEXT_ERROR);
-      return;
+      return false;
     }
     const conversationGeneration = conversationGenerationRef.current;
     const isCurrentConversation = () => isConversationCurrent(conversationGeneration);
     const now = Date.now();
-    if (now - lastSendRef.current < 500) return;
+    if (now - lastSendRef.current < 500) return false;
     lastSendRef.current = now;
 
     if (abortRef.current) {
@@ -753,9 +761,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             isStreaming: false,
             text: `The question exceeds the follow-up ${FOLLOWUP_MAX_QUESTION_BYTES}-byte limit; shorten it and ask again.`,
           });
-          return;
+          return true;
         }
         let result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text });
+        // Fences BEFORE the adopt-and-continue (post-implementation review,
+        // async-lifecycle finding 3): an aborted or retired send never
+        // adopts a session and never re-dispatches after a cancel — the
+        // reuse check below must not run on a dead send.
+        if (controller.signal.aborted) return true;
+        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
         // kubernaut#2884 owner decision 1: adopt-and-continue on the typed
         // reuse rejection — the carried session id is adopted and the
         // pending question delivered exactly once more. Never a
@@ -765,35 +779,34 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (reuse) {
           client.adoptSession(reuse.sessionId);
           result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text });
+          // Re-fence after the retry round-trip: a cancel during it must
+          // still discard the late answer.
+          if (controller.signal.aborted) return true;
+          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
         }
-        // Fences: an aborted or retired conversation never applies the late
-        // answer (dispose mid-flight aborts via the controller; a superseding
-        // conversation fails isCurrentConversation).
-        if (controller.signal.aborted) return;
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         if (result.stale) {
           onOutcome?.({ kind: "error", message: "session-expired" });
           updateAgent({
             isStreaming: false,
             text: "The follow-up session is no longer active; ask again to open a new one.",
           });
-          return;
+          return true;
         }
         if (result.authenticationRequired) {
           onOutcome?.({ kind: "error", message: "unauthenticated" });
           updateAgent({ isStreaming: false, text: "The follow-up query was rejected: authentication is required." });
-          return;
+          return true;
         }
         if (result.error) {
           onOutcome?.({ kind: "error", message: result.error.message });
           updateAgent({ isStreaming: false, text: `Follow-up query failed: ${result.error.message}` });
-          return;
+          return true;
         }
         const parsed = parseFollowupQueryResult(result.result);
         if (!parsed) {
           onOutcome?.({ kind: "error", message: "malformed-response" });
           updateAgent({ isStreaming: false, text: "Follow-up query failed: the server returned a malformed response." });
-          return;
+          return true;
         }
         if (parsed.refused) {
           // AC-6: the marker-anywhere refusal renders verbatim with its
@@ -803,14 +816,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             isStreaming: false,
             text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
           });
-          return;
+          return true;
         }
         onOutcome?.({ kind: "answered" });
         updateAgent({ isStreaming: false, text: parsed.answer ?? "" });
       } finally {
-        if (isCurrentConversation() && (authCtx?.lifecycle?.isCurrent() ?? true)) setIsStreaming(false);
+        // Ownership check (post-implementation review, async-lifecycle
+        // finding 1): settle isStreaming ONLY when this send still owns the
+        // shared abortRef AND was not aborted — a superseding send (newer
+        // controller in abortRef) or cancelStream (settles itself) must not
+        // have a late follow-up finally clear the flag mid-stream.
+        if (abortRef.current === controller && !controller.signal.aborted
+          && isCurrentConversation() && (authCtx?.lifecycle?.isCurrent() ?? true)) {
+          setIsStreaming(false);
+        }
       }
-      return;
+      return true;
     }
 
     let effectiveText = text;
@@ -1483,6 +1504,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       },
       signal: controller.signal,
     });
+    // The A2A stream was dispatched: report dispatched=true (#397 draft-
+    // restore contract; the stream callbacks own the streaming settle).
+    return true;
   }, [authCtx, configCtx, storage, canSendMessage, isConversationCurrent, recordLiveRrId]);
 
   const cancelStream = useCallback(() => {

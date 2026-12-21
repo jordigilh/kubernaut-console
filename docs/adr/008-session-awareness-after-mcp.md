@@ -290,7 +290,7 @@ the console no longer depends on it after this DD.
 ## References
 
 - [ADR-006: MCP Direct Calls](../adr/006-mcp-direct-calls.md)
-- [Issue #14: MCP error handling on timed-out Rs](https://github.com/jordigilh/kubernaut-console/issues/14)
+- [Issue #14: MCP error handling on timed-out RRs](https://github.com/jordigilh/kubernaut-console/issues/14)
 - Backend source: `pkg/apifrontend/launcher/session_interceptor.go` (line 51-53)
 - Backend source: `pkg/apifrontend/launcher/active_context_registry.go`
 - Backend source: `pkg/apifrontend/session/service.go` (in-memory delegate)
