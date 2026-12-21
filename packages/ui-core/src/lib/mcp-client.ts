@@ -32,6 +32,57 @@ function isMcpAuthenticationRejection(error: { code: number; message: string }):
   return error.code === MCP_AUTHENTICATION_REJECTION_CODE;
 }
 
+// #397 (kubernaut#2884, mcp_followup.go:717-776): the follow-up class's
+// typed reuse rejection. A second follow-up initialize for the same
+// (principal, rr_id) while one is active is rejected with JSON-RPC error
+// code -32600 whose message CARRIES the existing session id so the client
+// can adopt it; the in-flight variant ("...is initializing; retry
+// shortly") carries no id and must never adopt.
+const FOLLOWUP_REUSE_REJECTION_CODE = -32600;
+const FOLLOWUP_REUSE_SESSION_PATTERN = /\(session ([^)]+)\)/;
+
+/** Parse the carried session id from a follow-up reuse rejection; null when the rejection carries none. */
+export function parseFollowupReuseRejection(error: McpResult["error"] | undefined): { sessionId: string } | null {
+  if (!error || error.code !== FOLLOWUP_REUSE_REJECTION_CODE) return null;
+  const match = FOLLOWUP_REUSE_SESSION_PATTERN.exec(error.message ?? "");
+  return match ? { sessionId: match[1] } : null;
+}
+
+/**
+ * #397: a non-2xx response whose body carries a well-formed JSON-RPC error
+ * envelope surfaces its typed error member — the follow-up class writes
+ * typed initialize rejections (followup_unavailable, not_terminal,
+ * missing_rr_id, unauthenticated, sar_denied, and the -32600 reuse
+ * rejection carrying the existing session id) directly into the HTTP-400
+ * body, because the go-sdk has no initialize hook (mcp_followup.go:764-
+ * 776). Anything else keeps the generic HTTP error. Shared by McpClient
+ * and createScopedMcpClient (enforcement parity).
+ */
+export async function nonOkMcpResult(response: Response): Promise<McpResult> {
+  const fallback: McpResult = { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
+  let text = "";
+  try {
+    text = await response.text();
+  } catch {
+    return fallback;
+  }
+  if (!text) return fallback;
+  try {
+    const body = JSON.parse(text) as unknown;
+    if (body !== null && typeof body === "object" && !Array.isArray(body)) {
+      const error = (body as { error?: unknown }).error;
+      if (error !== undefined && error !== null && typeof error === "object"
+        && typeof (error as { code?: unknown }).code === "number"
+        && typeof (error as { message?: unknown }).message === "string") {
+        return { error: error as { code: number; message: string } };
+      }
+    }
+  } catch {
+    // Not JSON — the generic HTTP error is the honest fallback.
+  }
+  return fallback;
+}
+
 export interface McpLifecycle {
   generation: number;
   isCurrent(): boolean;
@@ -47,6 +98,13 @@ export interface McpClientOptions {
   onBackendIncarnation?: (incarnation: string | null) => void;
   /** Active auth rejection: fence the lifecycle and never replay the request. */
   onAuthenticationRequired?: () => void;
+  /**
+   * #397 (kubernaut#2884): initialize-time _meta — the follow-up session
+   * class is selected here ({ kubernaut_session_type: "followup",
+   * kubernaut_followup_context: { rr_id } }). Absent on ordinary sessions;
+   * the class is fixed at initialize and never re-negotiated.
+   */
+  initializeMeta?: Record<string, unknown>;
 }
 
 function staleResult(): McpResult {
@@ -157,6 +215,13 @@ export class McpClient {
     return true;
   }
 
+  /**
+   * #397: shared non-2xx typed-error surfacing (see nonOkMcpResult).
+   */
+  private nonOkResult(response: Response): Promise<McpResult> {
+    return nonOkMcpResult(response);
+  }
+
   private async sendMcpRequest(method: string, params?: Record<string, unknown>): Promise<McpResult> {
     if (!this.isCurrent()) return staleResult();
     const id = this.nextId();
@@ -182,7 +247,7 @@ export class McpClient {
       if (responseAuthError) return responseAuthError;
       if (!this.observeResponse(response)) return staleResult();
       if (!response.ok) {
-        return { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
+        return this.nonOkResult(response);
       }
       let text: string;
       try {
@@ -316,7 +381,7 @@ export class McpClient {
     if (responseAuthError) return responseAuthError;
     if (!this.observeResponse(response)) return staleResult();
     if (!response.ok) {
-      return { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
+      return this.nonOkResult(response);
     }
     return { result: null };
   }
@@ -330,6 +395,10 @@ export class McpClient {
         protocolVersion: "2025-03-26",
         capabilities: {},
         clientInfo: { name: "kubernaut-console", version: "1.0.0" },
+        // #397: the session class rides initialize params._meta — the
+        // go-sdk's typed InitializeParams drops unknown top-level fields,
+        // so _meta is the only field that survives (shared.go:572).
+        ...(this.options.initializeMeta ? { _meta: this.options.initializeMeta } : {}),
       });
       if (initResult.error || initResult.stale) {
         this.initializingPromise = null;
@@ -350,6 +419,20 @@ export class McpClient {
       return null;
     })();
     return this.initializingPromise;
+  }
+
+  /**
+   * #397 (kubernaut#2884 owner decision 1): adopt an existing follow-up
+   * session by the id carried in the server's -32600 typed reuse
+   * rejection. The adopted session was already initialized by its creator,
+   * so initialize/notifications/initialized are never re-sent — subsequent
+   * requests carry the id via the Mcp-Session-Id header. Disposal semantics
+   * are identical per class (ADR-014 §7).
+   */
+  adoptSession(sessionId: string): void {
+    this.mcpSessionId = sessionId;
+    this.sessionInitialized = true;
+    this.initializingPromise = null;
   }
 
   async callTool(toolName: string, args: Record<string, string>): Promise<McpResult> {

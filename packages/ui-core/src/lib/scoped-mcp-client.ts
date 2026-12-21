@@ -1,9 +1,17 @@
 import type { McpClientOptions, McpResult } from "./mcp-client";
+import { nonOkMcpResult } from "./mcp-client";
 import { parseMcpResponse, parseScopedMcpMessage, readScopedMessages, type ScopedMcpServerRequest } from "./mcp-wire";
 
 type TransportOptions = Pick<McpClientOptions, "baseUrl"> & {
   fetchFn?: typeof fetch;
   onServerRequest?: (request: ScopedMcpServerRequest) => McpResult | Promise<McpResult>;
+  /**
+   * #397 (kubernaut#2884): initialize-time _meta — the follow-up session
+   * class is selected here ({ kubernaut_session_type: "followup",
+   * kubernaut_followup_context: { rr_id } }). Absent on ordinary sessions;
+   * mirrored from McpClientOptions for parity.
+   */
+  initializeMeta?: Record<string, unknown>;
   /**
    * Backend-incarnation fencing, mirroring McpClient.observeResponse and
    * scoped to CLIENT-INITIATED exchanges (initialize,
@@ -426,7 +434,7 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
       // Client-initiated exchange: the incarnation gate applies here.
       const incarnationError = observeIncarnation(response);
       if (incarnationError) return incarnationError;
-      if (!response.ok) return { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
+      if (!response.ok) return nonOkMcpResult(response);
 
       const nextSession = response.headers.get("mcp-session-id") ?? undefined;
       if (notification) {
@@ -468,6 +476,9 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
         protocolVersion: SUPPORTED_PROTOCOL_VERSION,
         capabilities: {},
         clientInfo: { name: "kubernaut-console", version: "1.0.0" },
+        // #397: the session class rides initialize params._meta (mirrored
+        // from McpClient.ensureInitialized for parity).
+        ...(options?.initializeMeta ? { _meta: options.initializeMeta } : {}),
       });
       if (!active) return invalidated();
       if (init.error) { sessionId = undefined; return init; }
