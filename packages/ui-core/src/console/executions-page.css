@@ -1,0 +1,92 @@
+/* #354 (PR 2) / #381: the executions family — workflows.executions,
+   executions.detail, outcomes.verification, executions.history.
+   The shared console-screen shell (foundation.css, PR 1) provides the
+   page heading, the read-panel card, native control theming and the
+   table surface (hairline row separators, thead-scoped header); this
+   sheet adds the family's own composition: filter form rows, the
+   recorded-phase pill, scope-block cards and the honesty notes. It
+   composes with foundation.css's #381 history markers
+   (.kn-history-divider/tag/qualifier/warning/error) and never restyles
+   them. Every color resolves through the paired light/dark --kn-* tokens
+   (the #175 dark-canvas rationale: WCAG 1.4.3, FedRAMP AC-6/AC-12
+   presentation adjuncts, SOC2 CC6.1, OWASP ASVS V14.1). */
+
+/* Filter forms (live + history): the mock's .table-tools row — label over
+   input, controls inline at the row's end. The shell themes the
+   input/buttons themselves. */
+.kn-executions-filter { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
+.kn-executions-filter label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.875rem; }
+
+/* The recorded phase renders as the mock's .pill (tint background, link
+   ink, primary edge) — the same treatment the family's history tag
+   carries (foundation.css #381), so live rows and reconstructed rows read
+   with one vocabulary. */
+.kn-exec-phase {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 0.1rem 0.45rem;
+  border-radius: 4px;
+  background: var(--kn-tint, #e4f7f7);
+  color: var(--kn-link, #06636d);
+  border: 1px solid var(--kn-primary, #087f8c);
+}
+
+/* Wide tables scroll inside their wrapper; the action cell keeps multiple
+   controls on one line until the column is genuinely narrow. */
+.kn-exec-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+/* Detail, verification and reconstructed-history views stack their
+   qualified dimensions: each scope block renders as the mock's stacked
+   card (hairline edge, 9px radius, breathing room) — no surface fill,
+   the read panel already carries it. Headings inside follow the family's
+   h2 rhythm (foundation.css sizes the section h2s; the scope blocks carry
+   their own). */
+.kn-exec-detail,
+.kn-history-detail-view,
+.kn-exec-verification { display: grid; gap: 1rem; }
+.kn-exec-scope { border: 1px solid var(--kn-edge, #d9e2ee); border-radius: 9px; padding: 1rem; }
+.kn-exec-scope > h2,
+.kn-exec-scope > h3 { font-size: 1.05rem; margin: 0 0 0.5rem; }
+
+/* The live dimension's own annotation lines — "not live-ready in this
+   deployment" and the applied-filter scope note — render with the same
+   honesty-note treatment as the loaded/continuation notes below, scoped
+   under the screen's mount hook (the list/detail root section). */
+.kn-executions-live .kn-executions-live-block > p {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0;
+}
+
+/* Honesty notes (not-a-total counts, continuation state, verification
+   contract note, missing dimensions) render as the #353 overview note
+   treatment: muted small text with a primary accent bar — demarcated from
+   recorded content (FedRAMP AU-2/AU-3 presentation adjunct: the honesty
+   markers stay distinguishable from the audit-reconstructed rows). */
+.kn-exec-loaded-note,
+.kn-exec-continuation-note,
+.kn-exec-verification-note,
+.kn-exec-missing-fields {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0;
+}
+
+/* #381 graduation (executions.history): the reconstructed-history detail's
+   provenance line reads as an annotation — time of reconstruction, not
+   observation — muted and small, like the sibling honesty notes. The
+   .kn-history-detail scope also carries this sheet's scope-card and note
+   rules (the view nests .kn-history-detail-view inside the section). */
+.kn-history-detail .kn-history-detail-view > p:first-child,
+.kn-exec-detail > p:first-child {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  margin: 0;
+}

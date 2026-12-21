@@ -84,11 +84,6 @@
   "pending": {
     "investigations.list": 354,
     "investigations.workspace": 354,
-    "workflows.catalog": 356,
-    "workflows.detail": 356,
-    "workflows.executions": 354,
-    "executions.detail": 354,
-    "outcomes.verification": 354,
     "resources.list": 354,
     "resources.detail": 354,
     "governance.policies": 354,
@@ -98,8 +93,7 @@
     "audit.event": 354,
     "administration": 354,
     "settings.console": 354,
-    "settings.access": 354,
-    "executions.history": 381
+    "settings.access": 354
   },
   "unbundled": {
     "console/fixture-governance-visual.css": 355,

@@ -307,11 +307,18 @@ test.describe("Accessibility (WCAG 2.1 AA)", () => {
 
     // Guards the package-exports stylesheet wiring: a regression that drops
     // workflows-page.css from the standalone bundle leaves the wide catalog
-    // table able to overflow the route container undetected by axe.
+    // table able to overflow the route container undetected by axe. The
+    // wrapper's overflow contract and the table's 720px min-width are
+    // workflows-page.css locals; the cell separators come from the shared
+    // shell surface (foundation.css, #354 PR 2 adopting the mock's
+    // borderless-grid table: border-bottom hairlines, no border-top).
     const wrapper = page.locator(".kn-workflows-table-scroll").first();
     await expect(wrapper).toBeVisible();
     await expect(wrapper).toHaveCSS("overflow-x", "auto");
-    const firstHeader = page.getByRole("table").first().getByRole("columnheader").first();
-    await expect(firstHeader).toHaveCSS("border-top-width", "1px");
+    const table = page.getByRole("table").first();
+    await expect(table).toHaveCSS("min-width", "720px");
+    const firstHeader = table.getByRole("columnheader").first();
+    await expect(firstHeader).toHaveCSS("border-top-width", "0px");
+    await expect(firstHeader).toHaveCSS("border-bottom-width", "1px");
   });
 });

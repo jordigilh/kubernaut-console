@@ -39,9 +39,16 @@ describe("console shell paired-theme contrast tokens (#175)", () => {
 
 describe("workflows catalog paired-theme contrast tokens (#175)", () => {
   it("themes catalog tabs, selects and links through shell tokens", () => {
+    // #354 PR 2: the select/link theming moved from workflows-page.css to
+    // the shared shell (foundation.css) — the guarantee is unchanged, the
+    // owning layer moved. The tab chrome stays workflows-local (#113).
     expect(workflows).toMatch(/\.kn-workflows-page \[role="tab"\]\s*\{[\s\S]*color: var\(--kn-text, #172b3a\);/);
-    expect(workflows).toMatch(/\.kn-workflows-page select\s*\{[\s\S]*color: var\(--kn-text, #172b3a\);[\s\S]*background-color: var\(--kn-surface, #fff\);/);
-    expect(workflows).toMatch(/\.kn-workflows-page a\s*\{\s*color: var\(--kn-link, #06636d\);/);
+    expect(foundation).toMatch(
+      /\.kn-console-screen select:not\(\.kn-chat \*\)[\s\S]*color: var\(--kn-text, #172b3a\);[\s\S]*background: var\(--kn-surface, #fff\);/,
+    );
+    expect(foundation).toMatch(
+      /\.kn-console-screen a:not\(\.kn-chat \*\) \{ color: var\(--kn-link, #06636d\);/,
+    );
   });
 });
 
