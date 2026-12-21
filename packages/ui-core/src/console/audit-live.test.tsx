@@ -385,6 +385,22 @@ describe("UT-CONSOLE-397-031: short-page stop rule (R4-2 consumer port) — a sh
   });
 });
 
+describe("OCR 074e31c: exactly-AUDIT_PAGE_SIZE continuation boundary", () => {
+  it("a page of EXACTLY 200 events with hasMore:true is a legitimate continuation — Load-more stays visible", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: "cur-2",
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-exact") },
+    }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-exact-0")).toBeVisible());
+    expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible();
+    expect(screen.queryByText(/short page/)).not.toBeInTheDocument();
+  });
+});
+
 describe("UT-CONSOLE-397-030: full-page terminal behavior stays terminal (GREEN-pinned guard)", () => {
   it("trail loop: a full 200-event page with hasMore:false renders ready with no Load-more button", async () => {
     const adapter = adapterWith(async () => page({
@@ -506,8 +522,8 @@ describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced r
     await waitFor(() => expect(screen.getByText("Event ID: evt-p3-1")).toBeVisible(), { timeout: 10_000 });
     expect(screen.getAllByText("Event ID: evt-1").length).toBe(1);
     expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { limit: 200 });
-    // Two full trails render 600 events in jsdom — under parallel-worker
-    // load the wall clock exceeds the 5s default (mirrors UT-033b's bound
-    // walk timeout).
+    // The trail renders three full pages (600 events) in jsdom — under
+    // parallel-worker load the wall clock exceeds the 5s default (mirrors
+    // UT-033b's bound-walk timeout).
   }, 20_000);
 });

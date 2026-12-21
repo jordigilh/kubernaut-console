@@ -21,7 +21,7 @@
 import { useId, useState } from "react";
 import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
-import { projectFollowupTranscript } from "./followup-transcript";
+import { projectFollowupTranscript, type FollowupExchange } from "./followup-transcript";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
 import { screenHeadings } from "./screen-content";
@@ -218,15 +218,7 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
         {transcript.exchanges.map((exchange) => (
           <li key={exchange.anchorEventId} data-followup-exchange={exchange.answerNotRecorded ? "unanswered" : exchange.refused ? "refused" : exchange.answerEmptyOnRecord ? "empty" : "answered"}>
             <Field label="Question" value={exchange.question} />
-            {exchange.answerNotRecorded
-              ? <p role="note">{incomplete
-                  ? "The trail is not fully loaded; the answer may exist beyond the loaded records."
-                  : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
-              : exchange.refused
-                ? <p role="alert">Refused: {exchange.refusalReason || "the question is outside the recorded as-of-terminal context."}</p>
-                : exchange.answerEmptyOnRecord
-                  ? <p role="alert">The answer content is empty on the record.</p>
-                  : <Field label="Answer" value={exchange.answer} />}
+            {renderFollowupAnswer(exchange, incomplete)}
             {exchange.contextAsOf && <Field label="Context as of" value={exchange.contextAsOf} />}
             {exchange.mcpSessionId && <Field label="Follow-up session" value={exchange.mcpSessionId} />}
           </li>
@@ -234,6 +226,28 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
       </ul>
     </section>
   );
+}
+
+/**
+ * OCR round-2 1953089e: the answer arm's nested ternaries extracted into
+ * one declarative helper — the exchange kind decides the rendering, the
+ * caller stays JSX-only.
+ */
+function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
+  if (exchange.answerNotRecorded) {
+    return (
+      <p role="note">{incomplete
+        ? "The trail is not fully loaded; the answer may exist beyond the loaded records."
+        : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
+    );
+  }
+  if (exchange.refused) {
+    return <p role="alert">Refused: {exchange.refusalReason || "the question is outside the recorded as-of-terminal context."}</p>;
+  }
+  if (exchange.answerEmptyOnRecord) {
+    return <p role="alert">The answer content is empty on the record.</p>;
+  }
+  return <Field label="Answer" value={exchange.answer} />;
 }
 
 /** Typed event detail with sanitized attribution; returns to the same scoped list. */

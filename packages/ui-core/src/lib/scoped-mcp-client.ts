@@ -1,5 +1,5 @@
 import type { McpClientOptions, McpResult } from "./mcp-client";
-import { nonOkMcpResult } from "./mcp-client";
+import { isUnauthenticatedTypedGate, nonOkMcpResult } from "./mcp-client";
 import { parseMcpResponse, parseScopedMcpMessage, readScopedMessages, type ScopedMcpServerRequest } from "./mcp-wire";
 
 type TransportOptions = Pick<McpClientOptions, "baseUrl"> & {
@@ -440,8 +440,26 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
       // invalidated result. Previously this returned the HTTP error without
       // waiting for a body at all.
       if (!response.ok) {
-        const parsed = await whileActive(nonOkMcpResult(response));
-        return parsed === STOPPED ? invalidated() : parsed;
+        // CodeRabbit PR #407: race the error-body parse against invalidation
+        // (whileActive) — a stalled error body must not keep the call's fence
+        // waiting past invalidate(); STOPPED converts to the honest
+        // invalidated result.
+        const parsed = (await whileActive(nonOkMcpResult(response))) as McpResult | typeof STOPPED;
+        if (parsed === STOPPED) return invalidated();
+        // OCR round-2 525ae529: epoch re-check AFTER the read (parity with
+        // McpClient's r5008585038 currency recheck); then 404-expiry
+        // preservation and the unified typed-unauthenticated gate
+        // (ee34ded0) — the scoped seam surfaces the typed gate as
+        // authenticationRequired so the host can fence its own lifecycle.
+        const postReadFence = fenceError(epoch);
+        if (postReadFence) return postReadFence;
+        if (response.status === 404 && parsed.error?.code !== 404) {
+          return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
+        }
+        if (isUnauthenticatedTypedGate(parsed.error)) {
+          return { authenticationRequired: true, error: parsed.error! };
+        }
+        return parsed;
       }
 
       const nextSession = response.headers.get("mcp-session-id") ?? undefined;

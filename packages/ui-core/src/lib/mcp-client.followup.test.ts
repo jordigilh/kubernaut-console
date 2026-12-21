@@ -70,7 +70,7 @@ describe("UT-CONSOLE-397-001: initialize emits _meta exactly when initializeMeta
     const fetchMock = vi.fn().mockResolvedValue(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-plain"));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     const client = new McpClient();
-    await client.callTool("kubernait_dummy", {});
+    await client.callTool("kubernaut_dummy", {});
     const initBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as { params?: { _meta?: unknown } };
     expect(initBody.params?._meta).toBeUndefined();
   });
@@ -90,7 +90,7 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
       jsonrpc: "2.0", id: 1, result: {}, error: { code: -32602, message: "bad params" },
     }), { status: 503, headers: { "Content-Type": "application/json" } }));
     const client = new McpClient();
-    const result = await client.callTool("kubernait_dummy", {});
+    const result = await client.callTool("kubernaut_dummy", {});
     expect(result.error?.code).toBe(-1);
     expect(result.error?.message).toMatch(/result and error members both present/);
   });
@@ -100,7 +100,7 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
       jsonrpc: "2.0", id: 1, result: {}, error: null,
     }), { status: 503, headers: { "Content-Type": "application/json" } }));
     const client = new McpClient();
-    const result = await client.callTool("kubernait_dummy", {});
+    const result = await client.callTool("kubernaut_dummy", {});
     expect(result.error?.code).toBe(-1);
     expect(result.error?.message).toMatch(/result member on a non-2xx response/);
     expect(result.error?.message).not.toMatch(/both present/);
@@ -239,11 +239,56 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     const fresh = new McpClient();
     const okMock = vi.fn(async () => successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-new"));
     globalThis.fetch = okMock as unknown as typeof fetch;
-    const again = await fresh.callTool("kubernait_dummy", {});
+    const again = await fresh.callTool("kubernaut_dummy", {});
     expect(again.result).toBeDefined();
   });
 
-  it("dispose() suppresses the eager DELETE for an ADOPTED session (another tab may hold it; idle timeout is the backstop)", async () => {
+  it("OCR 5de7f164: a 404 body carrying a JSON-RPC error member still triggers the session-expiry reset (typed code must not mask 404)", async () => {
+    // initialize + adopted session, then a 404 whose body carries a typed
+    // error envelope — callTool's reset keys on code 404, so the typed body
+    // code must not mask it. The next explicit call re-initializes.
+    fetchMock.mockResolvedValueOnce(reuseRejectionResponse("sess-existing"));
+    const client = new McpClient({
+      initializeMeta: { kubernaut_session_type: "followup", kubernaut_followup_context: { rr_id: "rr-42" } },
+    });
+    const rejected = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
+    client.adoptSession(parseFollowupReuseRejection(rejected.error)!.sessionId);
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      jsonrpc: "2.0", id: 1, error: { code: -32001, message: "session not found" },
+    }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    const expired = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q2" });
+    expect(expired.error?.code).toBe(404);
+    expect(expired.error?.message).toBe("session not found");
+    // The reset cleared the adopted marker: dispose now sends the DELETE for
+    // the OWNED replacement session lifecycle (OCR 926f9f5 arm).
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 2, result: INITIALIZE_RESULT }, "sess-fresh"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(toolCallResponse("ok"));
+    const second = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
+    expect(second.result).toBeDefined();
+    fetchMock.mockClear();
+    client.dispose();
+    expect(fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE").length).toBe(1);
+  });
+
+  it("OCR 9780e23e: the unified typed-unauthenticated gate fires on the structured -32002 code, not just the message", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      jsonrpc: "2.0", id: 1, error: { code: -32002, message: "authentication required" },
+    }), { status: 400, headers: { "Content-Type": "application/json" } }));
+    const authRequired = vi.fn();
+    let current = true;
+    const client = new McpClient({
+      lifecycle: { generation: 1, isCurrent: () => current },
+      onAuthenticationRequired: authRequired,
+    });
+    const result = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
+    expect(result.authenticationRequired).toBe(true);
+    expect(authRequired).toHaveBeenCalled();
+  });
+
+  it("dispose() suppresses eager DELETE for an ADOPTED session (another tab may hold it; idle timeout is the backstop)", async () => {
     fetchMock.mockResolvedValueOnce(reuseRejectionResponse("sess-shared"));
     const client = new McpClient({
       initializeMeta: { kubernaut_session_type: "followup", kubernaut_followup_context: { rr_id: "rr-42" } },

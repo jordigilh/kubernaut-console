@@ -48,8 +48,9 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, newest-last
     render(<AuditTrailScreen route={route} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
     expect(screen.getByRole("region", { name: "Terminal follow-up Q&A" })).toBeVisible();
     expect(screen.getByText("Answer: scaled to 3")).toBeVisible();
-    // The pair resolved: no answer-not-recorded degradation renders.
-    expect(screen.queryByText(/answer was not recorded/)).not.toBeInTheDocument();
+    // The pair resolved: no answer-not-recorded degradation renders (the
+    // matcher matches the CURRENT copy, so it pins something).
+    expect(screen.queryByText(/No answer is recorded/)).not.toBeInTheDocument();
   });
 
   it("an unpaired question renders the honest answer-not-recorded degradation, never a fabricated answer", () => {
@@ -127,7 +128,7 @@ describe("UT-CONSOLE-397-020b: trail incompleteness gates the unpaired-answer ca
     cleanup();
   });
 
-  it("a complete trail keeps the definitive session-ended note", () => {
+  it("a complete trail keeps the no-answer-recorded note (no session-ended claim)", () => {
     render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
     expect(screen.getByText(/No answer is recorded for this question/)).toBeVisible();
     expect(screen.queryByText(/may exist beyond the loaded records/)).not.toBeInTheDocument();
@@ -161,6 +162,34 @@ describe("UT-CONSOLE-397-023b: record-anomaly honesty arms", () => {
     expect(read.status).toBe("ready");
     if (read.status !== "ready") return;
     expect(read.exchanges.map((exchange) => exchange.answer)).toEqual(["first", "second"]);
+  });
+
+  it("OCR 4feb8164/06e5865a: an empty-STRING answer on an answer_delivered row flags the empty-on-record anomaly", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges[0].answerEmptyOnRecord).toBe(true);
+    expect(read.exchanges[0].answer).toBe("");
+  });
+
+  it("OCR ed01d8f1: a refusal carrying only the generic reason column (no refusal_reason) is content, not version skew", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: undefined, refusalReason: undefined, reason: "live mutation refused" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges[0]).toMatchObject({ refused: true, refusalReason: "live mutation refused" });
+  });
+
+  it("OCR 652fb53c: an unknown followup subtype stays family (degraded arm, never silently absent)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-x", "apifronted.followup.unknown_future_subtype"),
+    ]);
+    // Family member without content columns and without content: degrades
+    // with the version-skew note — not absent (dropped), not fabricated.
+    expect(read).toMatchObject({ status: "degraded", followupEventCount: 1 });
   });
 
   it("multi-session trails never cross-pair a session-less answer (restriction arm)", () => {

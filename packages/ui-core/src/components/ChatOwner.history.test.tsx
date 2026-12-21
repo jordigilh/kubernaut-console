@@ -341,6 +341,10 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   // global fetch so its MCP wire is observable and off the network.
   const followupRequests: Array<Record<string, unknown>> = [];
   vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const method = String(init?.method ?? "POST");
+    // OCR round-2 27cb0a2c: dispose() sends a bodiless DELETE /mcp — record
+    // it without parsing (guard mirrors the followup transport).
+    if (method === "DELETE") return new Response("{}", { status: 200 });
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     followupRequests.push(body);
     if (body.method === "initialize") {
@@ -374,8 +378,12 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   // which is independent of the reset.
   // r5008586449: baseline the counter BEFORE the terminal event so the
   // once-ness is exact, not merely positive.
+  // OCR a73749e5: capture the baseline IMMEDIATELY before the act so
+  // unrelated randomUUID calls (React keys etc.) between captures cannot
+  // inflate the delta — the assertions are act-block-relative.
   const randomUUID = vi.spyOn(crypto, "randomUUID");
-  const rotationsBeforeTerminal = randomUUID.mock.calls.length;
+  let rotationsBeforeTerminal = 0;
+  rotationsBeforeTerminal = randomUUID.mock.calls.length;
   act(() => status!.onTerminal!("Completed"));
   await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
   const rotationsAfterFirstTerminal = randomUUID.mock.calls.length;
@@ -395,11 +403,13 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   // r5008586449: the second onTerminal alone does not re-run the reset
   // effect's deps — a REAL status update (new metadata) must precede the
   // guard check so the once-ness is exercised, not vacuously passed.
+  const beforeSecond = randomUUID.mock.calls.length;
   act(() => status!.onPhaseChange!("Completed", { target: "fixture-target", note: "second-update" }));
   act(() => status!.onTerminal!("Completed"));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
-  // The one-shot guard: the status updates fire NO additional rotation.
-  expect(randomUUID.mock.calls.length).toBe(rotationsAfterFirstTerminal);
+  // The one-shot guard: the status updates fire NO additional rotation
+  // (relative to the re-captured baseline).
+  expect(randomUUID.mock.calls.length).toBe(beforeSecond);
   submit("Second follow-up");
   await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));
   // Exactly ONE initialize for the pane's follow-up session across both

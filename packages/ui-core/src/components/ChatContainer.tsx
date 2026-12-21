@@ -2,7 +2,7 @@ import { Component, createContext, useContext, useEffect, useLayoutEffect, useRe
 import { createPortal } from "react-dom";
 import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
-import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
+import { callMcpTool, FOLLOWUP_BLOCKING_REJECTIONS, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
@@ -356,8 +356,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setFollowupBlocked(undefined);
     return () => client.dispose();
-    // Boolean projections deliberately: a raw statusConnection dep would
-    // dispose the session on every reconnect blip.
+    // Deps: boolean projections deliberately (a raw statusConnection dep
+    // would dispose the session on every reconnect blip); the latch itself
+    // is terminalRrId — arming is the boolean triple in the state effect
+    // above, so a not_found verdict or the #295 pre-connect latch never
+    // re-runs this effect (OCR round-2 43e4889).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configCtx?.backendUrl, configCtx?.fetchFn, configCtx?.requireBackendIncarnation, authProvider, lifecycle, terminalRrId]);
   // #167: the draft is owner-layer state seeded from a validated restore.
@@ -791,6 +794,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // resync must not reset the 30s countdown).
   }, [watchdogArmed, effectiveRrId, isStreaming, sawExecutionPhase, statusPhase, isTerminal, neverConnectedNotFound, approvalDenied, interactiveShapeBlocksWatchdog, hasRenderedApproval, resync]);
 
+  // OCR round-2 25be9c7: both conversation-clear success branches reset the
+  // latched follow-up state; one helper keeps them from drifting.
+  const clearFollowupState = useCallback(() => {
+    setTerminalRrId(undefined);
+    setFollowupBlocked(undefined);
+  }, []);
+
   // #397: typed session-class rejections disable the follow-up composer with
   // the honest reason (the owner surfaces followupBlocked; the presenter
   // disables the send affordance). Refusals and per-question errors do NOT
@@ -802,7 +812,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // making composer state moot. Prefix-matched for prose-embedded tolerance.
   const handleFollowupOutcome = useCallback((outcome: FollowupSendOutcome) => {
     if (outcome.kind === "error") {
-      const blocked = ["followup_unavailable", "not_terminal", "missing_rr_id"]
+      const blocked = FOLLOWUP_BLOCKING_REJECTIONS
         .some((code) => outcome.message === code || outcome.message.startsWith(`${code}:`) || outcome.message.startsWith(`${code} `));
       if (blocked) setFollowupBlocked(outcome.message);
     }
@@ -845,7 +855,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // pre-dispatch bail (stale lifecycle, the 500ms rate limit) must not
       // silently lose the typed question — restore the draft.
       void sendMessage(text, { followup: { client: followupClient, rrId: terminalRrId!, onOutcome: handleFollowupOutcome } })
-        .then((dispatched) => { if (!dispatched) setInput(text); });
+        .then((dispatched) => { if (!dispatched) setInput(text); })
+        .catch(() => {
+          // OCR round-2 16894b4: wired-callback failures must not become
+          // unhandled rejections — the operator sees the honest retryable
+          // error instead of a stuck streaming bubble.
+          setError("The follow-up query failed unexpectedly; ask again in a moment.");
+        });
       requestAnimationFrame(() => {
         const el = scrollRef.current;
         if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -1698,8 +1714,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // reset the follow-up state exactly like confirmClear, or the
           // latched terminal binding survives over a wiped transcript with
           // a fresh context.
-          setTerminalRrId(undefined);
-          setFollowupBlocked(undefined);
+          clearFollowupState();
         }
       } catch {
         // #294: the only throwable here is the #167 scoped-history sweep;
@@ -1721,8 +1736,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // CodeRabbit PR #407 (Major): the latched terminal RR binding is
         // an explicit conversation-change boundary — New conversation
         // disarms follow-up mode so the fresh conversation starts clean.
-        setTerminalRrId(undefined);
-        setFollowupBlocked(undefined);
+        clearFollowupState();
       }
     } catch {
       setError("Unable to clear conversation history from this browser. Retry clearing history.");
@@ -1790,7 +1804,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // live-observed rrId, so a follow-up session cannot be bound; the note
     // says why (#167 is the tracked fix).
     followupRestoredNotice: restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined
-      ? "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167)."
+      ? "Follow-up questions need a live-observed investigation; this restored conversation cannot open one yet (reload-safe restoration is not yet available)."
       : undefined,
   };
 }

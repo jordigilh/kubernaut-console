@@ -123,6 +123,37 @@ async function driveToTerminal() {
   });
 }
 
+/**
+ * OCR round-2 32f64c7: ONE stub-owner factory shared by UT-010b and
+ * UT-015 — the two 60-line literals differed only in the follow-up and
+ * restored fields and could silently diverge.
+ */
+const buildStubOwner = (overrides: Record<string, unknown>) => {
+  const refs = { current: null } as unknown as { current: HTMLElement | null };
+  return {
+    messages: [], isStreaming: false, error: undefined, connectionStatus: "connected",
+    investigationStartTime: undefined, currentPhase: "complete", investigationEngaged: true,
+    rrId: "fixture/rr-1", effectiveRrId: "fixture/rr-1", statusConnection: "connected", statusMetadata: undefined,
+    bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
+    cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
+    userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
+    scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
+    handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
+    programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
+    cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
+    showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
+    handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
+    canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
+    handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
+    workflowActionTaken: false, pendingWorkflowSelection: null, pendingApprovalDecisionRars: new Set<string>(),
+    workflowResetToken: 0, handleClearHistory: () => {}, confirmClear: () => {}, handleSignOut: () => {},
+    cancelStream: () => {}, restoredReadOnly: false, restoredInterrupted: false, historyDegraded: false,
+    peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
+    followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
+    ...overrides,
+  } as never;
+};
+
 describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routing", () => {
   let statusOpts: StatusStreamOpts | undefined;
 
@@ -361,6 +392,33 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(0);
   });
 
+  it("OCR 0aec7ac: a question of exactly 8192 UTF-8 bytes passes the budget boundary (> vs >=) and is dispatched", async () => {
+    const transport = followupTransport();
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    // Exactly 8192 UTF-8 bytes: 4096 two-byte 'ü' characters. The budget
+    // is > (over-budget refused), not >= (at-budget refused).
+    const exact = "ü".repeat(4096);
+    expect(new TextEncoder().encode(exact).byteLength).toBe(8192);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: exact } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    const toolCalls = transport.requests.filter((r) => r.body.method === "tools/call");
+    expect(toolCalls).toHaveLength(1);
+    expect((toolCalls[0].body.params as { arguments: { question: string } }).arguments.question).toBe(exact);
+    await waitFor(() => expect(screen.getByText(/as of terminal: the pod restarted/)).toBeVisible());
+  });
+
   it("UT-CONSOLE-397-040: an in-flight follow-up query is aborted by the next send and its late answer never renders", async () => {
     const transport = followupTransport();
     // The first tools/call hangs until the test resolves it.
@@ -388,8 +446,9 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       await vi.advanceTimersByTimeAsync(1500);
     });
-    // A second send supersedes the hanging one (the branch's abortRef
-    // controller aborts it — the pane-close/dispose fence of the same seam).
+    // A second send supersedes the hanging one: its abort fence aborts the
+    // IN-FLIGHT wire request via the threaded per-send signal and the late
+    // result is discarded (UT-040 pins both halves).
     transport.setAnswer({ rr_id: "rr-test-001", answer: "second answer" });
     await act(async () => {
       fireEvent.change(input, { target: { value: "fast question" } });
@@ -450,36 +509,11 @@ describe("UT-CONSOLE-397-010b: the armed-but-unpublished window disables the sen
     // transient that RTL's act flushes synchronously, so the presenter
     // state is pinned via the same minimal-owner harness as UT-015; the
     // owner-side submitInput guard (ChatContainer "Preparing the follow-up
-    // session") backstops a keyboard-path send.
-    const refs = { current: null } as unknown as { current: HTMLElement | null };
-    const stub = {
-      messages: [], isStreaming: false, error: undefined, connectionStatus: "connected",
-      investigationStartTime: undefined, currentPhase: "complete", investigationEngaged: true,
-      rrId: "fixture/rr-1", effectiveRrId: "fixture/rr-1", statusConnection: "connected", statusMetadata: undefined,
-      bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
-      cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
-      userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
-      scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
-      handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
-      programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
-      cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
-      showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
-      handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
-      canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
-      handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
-      workflowActionTaken: false, pendingWorkflowSelection: null, pendingApprovalDecisionRars: new Set<string>(),
-      workflowResetToken: 0, handleClearHistory: () => {}, confirmClear: () => {}, handleSignOut: () => {},
-      cancelStream: () => {}, restoredReadOnly: false, restoredInterrupted: false, historyDegraded: false,
-      peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
-      followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
-    };
-    // CodeRabbit PR #407: the stub owner's setInput is a no-op, so a
-    // controlled empty input would make toBeDisabled pass via
-    // !input.trim() alone. Rerender with a NONEMPTY input for both arms:
-    // preparing => disabled; preparing cleared (all else equal) => enabled.
-    const buildOwner = (input: string, preparing: boolean) => ({
-      ...(stub as Record<string, unknown>), input, followupPreparing: preparing,
-    } as never);
+    // session") backstops a keyboard-path send. CodeRabbit PR #407: a
+    // NONEMPTY input for both arms so toBeDisabled pins the preparing
+    // term, not !input.trim().
+    const buildOwner = (input: string, preparing: boolean) =>
+      buildStubOwner({ input, followupPreparing: preparing });
     const view = render(
       <ChatOwnerContext.Provider value={buildOwner("a question", true)}>
         <ChatPresenter />
@@ -556,42 +590,23 @@ describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest 
   it("a restored terminal conversation with no live rrId explains why follow-up is impossible (#167 residual)", async () => {
     // Presenter-surface cell: the owner computes followupRestoredNotice
     // (restoredReadOnly ∧ chatPhase complete ∧ no live rrId); the presenter
-    // renders it as an alert. The stub owner carries the minimal state.
-    const refs = { current: null } as unknown as { current: HTMLElement | null };
-    const stub = {
-      messages: [], isStreaming: false, error: undefined, connectionStatus: "connected",
-      investigationStartTime: undefined, currentPhase: "complete", investigationEngaged: true,
-      rrId: "fixture/rr-1", effectiveRrId: undefined, statusConnection: "idle", statusMetadata: undefined,
-      bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
-      cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
-      userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
-      scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
-      handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
-      programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
-      cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
-      showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
-      handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
-      canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
-      handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
-      workflowActionTaken: false, pendingWorkflowSelection: null, pendingApprovalDecisionRars: new Set<string>(),
-      workflowResetToken: 0, handleClearHistory: () => {}, confirmClear: () => {}, handleSignOut: () => {},
-      cancelStream: () => {}, restoredReadOnly: true, restoredInterrupted: false, historyDegraded: false,
-      peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
-      followupArmed: false, followupBlocked: undefined,
-      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).",
-    };
-    // The composer itself stays usable (a NEW investigation is the honest
-    // The composer itself stays usable (a NEW investigation is the honest
-    // alternative path): typing enables the send button — the restored note
-    // blocks nothing. (The stub owner's setInput drives a rerender with the
-    // updated input.)
-    const buildOwner = (input: string) => ({ ...(stub as Record<string, unknown>), input } as never);
+    // renders it as an alert. The stub owner carries the minimal state via
+    // the shared buildStubOwner factory.
+    const buildOwner = (input: string) => buildStubOwner({
+      effectiveRrId: undefined,
+      statusConnection: "idle",
+      restoredReadOnly: true,
+      followupArmed: false,
+      followupPreparing: false,
+      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one yet (reload-safe restoration is not yet available).",
+      input,
+    });
     const view = render(
       <ChatOwnerContext.Provider value={buildOwner("")}>
         <ChatPresenter />
       </ChatOwnerContext.Provider>,
     );
-    const note = await screen.findByText(/cannot open one/);
+    const note = await screen.findByText(/cannot open one yet/);
     expect(note).toBeVisible();
     expect(note).toHaveTextContent(/live-observed investigation/);
     fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "start something new" } });

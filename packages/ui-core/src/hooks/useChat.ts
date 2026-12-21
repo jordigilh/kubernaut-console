@@ -676,12 +676,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     };
   }): Promise<boolean> => {
     /**
-     * True once the send is DISPATCHED (placeholder published and the wire
-     * call/ stream begun); false on the pre-dispatch bails (stale
-     * lifecycle, no context, the 500ms rate limit). #397
-     * (post-implementation review, async-lifecycle finding 4): the follow-up
-     * submit path restores the draft on false so the typed question is
-     * never silently lost.
+     * True once the send is DISPATCHED (the placeholder agent message is
+     * published and the wire call/stream begun — including the oversize
+     * refusal, which publishes the typed refusal into the placeholder);
+     * false on the pre-dispatch bails (stale lifecycle, no context, the
+     * 500ms rate limit). #397 (post-implementation review, async-lifecycle
+     * finding 4): the follow-up submit path restores the draft on false so
+     * the typed question is never silently lost.
      */
     if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return false;
     if (!canSendMessage()) {
@@ -763,7 +764,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           });
           return true;
         }
-        let result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text });
+        // OCR round-2 fb3cc491: the per-send signal is wired INTO the wire
+        // request — a superseding send or cancelStream aborts the in-flight
+        // request itself, not merely the result.
+        let result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
         // Fences BEFORE the adopt-and-continue (post-implementation review,
         // async-lifecycle finding 3): an aborted or retired send never
         // adopts a session and never re-dispatches after a cancel — the
@@ -778,7 +782,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const reuse = parseFollowupReuseRejection(result.error);
         if (reuse) {
           client.adoptSession(reuse.sessionId);
-          result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text });
+          result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
           // Re-fence after the retry round-trip: a cancel during it must
           // still discard the late answer.
           if (controller.signal.aborted) return true;
@@ -826,9 +830,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // shared abortRef AND was not aborted — a superseding send (newer
         // controller in abortRef) or cancelStream (settles itself) must not
         // have a late follow-up finally clear the flag mid-stream.
-        if (abortRef.current === controller && !controller.signal.aborted
-          && isCurrentConversation() && (authCtx?.lifecycle?.isCurrent() ?? true)) {
+        const owner = abortRef.current === controller && !controller.signal.aborted;
+        if (owner && isCurrentConversation() && (authCtx?.lifecycle?.isCurrent() ?? true)) {
           setIsStreaming(false);
+        } else {
+          // OCR round-2 fb3cc491: a superseded/aborted/retired send must
+          // never leave its placeholder stuck as a streaming bubble —
+          // settle it honestly with a not-delivered note when no content
+          // was applied (a completed arm already wrote its text).
+          setMessages((prev) => prev.map((m) =>
+            m.id === agentMsgId && m.isStreaming
+              ? { ...m, isStreaming: false, text: m.text || "The follow-up question was not delivered." }
+              : m));
         }
       }
       return true;

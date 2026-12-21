@@ -49,6 +49,10 @@ const INITIALIZE_RESULT = {
 function stubFollowupFetch() {
   const requests: Array<Record<string, unknown>> = [];
   const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+    const method = String(init?.method ?? "POST");
+    // OCR round-2 be25d14c: dispose() sends a bodiless DELETE /mcp — record
+    // it without parsing (the same harness bug the followup transport fixed).
+    if (method === "DELETE") return new Response("{}", { status: 200 });
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     requests.push(body);
     if (body.method === "initialize") {

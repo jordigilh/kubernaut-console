@@ -32,6 +32,27 @@ function isMcpAuthenticationRejection(error: { code: number; message: string }):
   return error.code === MCP_AUTHENTICATION_REJECTION_CODE;
 }
 
+/**
+ * #397 (OCR round-2): the typed session-class rejections that persistently
+ * block the follow-up composer (owner decision 2026-12-21, corpus-grounded).
+ * Shared so the client and the pane match on one list.
+ */
+export const FOLLOWUP_BLOCKING_REJECTIONS = ["followup_unavailable", "not_terminal", "missing_rr_id"] as const;
+
+/**
+ * Unauthenticated typed gate, unified across the 2xx structured-code path
+ * (-32002) and the non-2xx typed-body path (HTTP 400 whose body message is
+ * `unauthenticated`). Both are wire-level signals written by AF's handlers,
+ * never tool-result text (which is not trusted as an auth signal).
+ */
+export function isUnauthenticatedTypedGate(error: McpResult["error"] | undefined): boolean {
+  if (!error) return false;
+  if (error.code === MCP_AUTHENTICATION_REJECTION_CODE) return true;
+  return error.message === "unauthenticated"
+    || error.message.startsWith("unauthenticated:")
+    || error.message.startsWith("unauthenticated ");
+}
+
 // #397 (kubernaut#2884, mcp_followup.go:717-776): the follow-up class's
 // typed reuse rejection. A second follow-up initialize for the same
 // (principal, rr_id) while one is active is rejected with JSON-RPC error
@@ -223,16 +244,26 @@ export class McpClient {
     return ++this.requestId;
   }
 
-  private makeRequestSignal(): RequestSignal {
+  /**
+   * #397 (OCR round-2 high fb3cc491): the per-send AbortController's
+   * signal from the follow-up branch is threaded here so a superseding
+   * send or cancelStream actually cancels the IN-FLIGHT wire request,
+   * not merely discards its result.
+   */
+  private makeRequestSignal(externalSignal?: AbortSignal): RequestSignal {
     const controller = new AbortController();
     const abort = () => controller.abort();
+    const externalAbort = () => controller.abort();
     const timeout = setTimeout(abort, 30_000);
+    if (externalSignal?.aborted) controller.abort();
+    else if (externalSignal) externalSignal.addEventListener("abort", externalAbort, { once: true });
     this.lifecycleAbort.signal.addEventListener("abort", abort, { once: true });
     return {
       signal: controller.signal,
       cleanup: () => {
         clearTimeout(timeout);
         this.lifecycleAbort.signal.removeEventListener("abort", abort);
+        externalSignal?.removeEventListener("abort", externalAbort);
       },
     };
   }
@@ -305,12 +336,12 @@ export class McpClient {
     return nonOkMcpResult(response);
   }
 
-  private async sendMcpRequest(method: string, params?: Record<string, unknown>): Promise<McpResult> {
+  private async sendMcpRequest(method: string, params?: Record<string, unknown>, externalSignal?: AbortSignal): Promise<McpResult> {
     if (!this.isCurrent()) return staleResult();
     const id = this.nextId();
     const headers = await this.headers();
     if (!headers || !this.isCurrent()) return staleResult();
-    const requestSignal = this.makeRequestSignal();
+    const requestSignal = this.makeRequestSignal(externalSignal);
     let response: Response;
     try {
       response = await (this.options.fetchFn ?? fetch)(`${this.options.baseUrl || ""}/mcp`, {
@@ -341,14 +372,17 @@ export class McpClient {
         // never surface a typed error nor fire onAuthenticationRequired on
         // an already-dead lifecycle (a -1/stale is the honest outcome).
         if (!this.isCurrent()) return staleResult();
-        // CodeRabbit PR #407 round 2: the follow-up class's typed
-        // `unauthenticated` initialize gate can arrive as a non-2xx BODY
-        // (not only a 401/403 status) — route it through the authentication
-        // rejection so the lifecycle fence invalidates instead of a generic
-        // per-send error. Typed gate codes written by the handler are
-        // wire-level signals; the never-trust-tool-result-text rule does
-        // not apply to them.
-        if (parsed.error?.message === "unauthenticated") return this.authenticationRejection(parsed.error);
+        // OCR round-2 high 5de7f164: HTTP 404 IS the session-expiry
+        // signal — a typed body error code must not mask callTool's
+        // 404-keyed expiry reset (the reset is what unwedges the client
+        // from a dead session). The typed body message survives.
+        if (response.status === 404 && parsed.error?.code !== 404) {
+          return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
+        }
+        // CodeRabbit PR #407 round 2 + OCR round-2 9780e23e/1f32a037: the
+        // typed `unauthenticated` gate — unified with the 2xx structured
+        // -32002 path via isUnauthenticatedTypedGate so both paths agree.
+        if (isUnauthenticatedTypedGate(parsed.error)) return this.authenticationRejection(parsed.error!);
         return parsed;
       }
       let text: string;
@@ -459,42 +493,49 @@ export class McpClient {
     }
   }
 
+  /**
+   * OCR round-2 d621fcad: cleanup consolidated into ONE try/finally — the
+   * manual per-return cleanups were fragile (a missed early return would
+   * leak the timeout/listener). r5008691593 still holds: the finally runs
+   * only after the read settles, so a stalled body keeps protection until
+   * dispose aborts it.
+   */
   private async sendMcpNotification(method: string): Promise<McpResult> {
     if (!this.isCurrent()) return staleResult();
     const headers = await this.headers();
     if (!headers || !this.isCurrent()) return staleResult();
     const requestSignal = this.makeRequestSignal();
-    let response: Response;
     try {
-      response = await (this.options.fetchFn ?? fetch)(`${this.options.baseUrl || ""}/mcp`, {
+      const response = await (this.options.fetchFn ?? fetch)(`${this.options.baseUrl || ""}/mcp`, {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", method }),
         signal: requestSignal.signal,
       });
+      if (!this.isCurrent()) return staleResult();
+      const responseAuthError = this.responseAuthenticationRejection(response);
+      if (responseAuthError) return responseAuthError;
+      if (!this.observeResponse(response)) return staleResult();
+      if (!response.ok) {
+        // r5008585038: protection stays active through the body read (the
+        // finally below runs only after it settles); currency re-checked
+        // after the read. 404/unauthenticated parity with the request path
+        // (OCR round-2 ee34ded0/525ae529).
+        const parsed = await this.nonOkResult(response);
+        if (!this.isCurrent()) return staleResult();
+        if (response.status === 404 && parsed.error?.code !== 404) {
+          return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
+        }
+        if (isUnauthenticatedTypedGate(parsed.error)) return this.authenticationRejection(parsed.error!);
+        return parsed;
+      }
+      return { result: null };
     } catch (err) {
-      requestSignal.cleanup();
       if (!this.isCurrent()) return staleResult();
       return { error: { code: -1, message: (err as Error).message } };
-    }
-    if (!this.isCurrent()) return staleResult();
-    const responseAuthError = this.responseAuthenticationRejection(response);
-    if (responseAuthError) { requestSignal.cleanup(); return responseAuthError; }
-    if (!this.observeResponse(response)) { requestSignal.cleanup(); return staleResult(); }
-    if (!response.ok) {
-      // CodeRabbit r5008585038: keep the request protection (timeout +
-      // lifecycle-abort listener) ACTIVE through the body read — cleanup
-      // runs only after the read settles, so a stalled notification error
-      // body can no longer block every later call behind
-      // initializingPromise (dispose aborts the read). Currency is
-      // re-checked after the read, mirroring the request path.
-      const parsed = await this.nonOkResult(response);
+    } finally {
       requestSignal.cleanup();
-      if (!this.isCurrent()) return staleResult();
-      return parsed;
     }
-    requestSignal.cleanup();
-    return { result: null };
   }
 
   private async ensureInitialized(): Promise<McpResult | null> {
@@ -541,22 +582,34 @@ export class McpClient {
    * are identical per class (ADR-014 §7).
    */
   adoptSession(sessionId: string): void {
+    // OCR round-2 8b7c066: guard against wiring bugs — adopting onto a
+    // disposed or lifecycle-dead client would resurrect a dead session.
+    if (this.disposed || !this.isCurrent()) return;
     this.mcpSessionId = sessionId;
     this.sessionInitialized = true;
     this.initializingPromise = null;
     this.adopted = true;
   }
 
-  async callTool(toolName: string, args: Record<string, string>): Promise<McpResult> {
+  /**
+   * #397 (OCR round-2 fb3cc491): `options.signal` is the per-send abort
+   * controller from the follow-up branch — a superseding send or
+   * cancelStream aborts it and the in-flight WIRE request, not just its
+   * result.
+   */
+  async callTool(toolName: string, args: Record<string, string>, options?: { signal?: AbortSignal }): Promise<McpResult> {
     const initError = await this.ensureInitialized();
     if (initError) return initError;
-    const result = await this.sendMcpRequest("tools/call", { name: toolName, arguments: args });
+    const result = await this.sendMcpRequest("tools/call", { name: toolName, arguments: args }, options?.signal);
     // An expired/invalid session is observable to the caller. Clear only this
     // lifecycle's local session; never reinitialize and replay the tool call.
     if (result.error?.message?.includes("invalid during session initialization") || result.error?.code === 404) {
       this.sessionInitialized = false;
       this.initializingPromise = null;
       this.mcpSessionId = null;
+      // OCR round-2 926f9f5: the 404-reset also clears the adopted marker —
+      // a fresh initialize afterwards is OWNED and its DELETE must fire.
+      this.adopted = false;
     }
     return result;
   }

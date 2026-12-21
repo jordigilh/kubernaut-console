@@ -4,7 +4,6 @@
 // not be the only session class whose rejections surface typed).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { _resetSession } from "./mcp-client";
 import { createScopedMcpClient } from "./scoped-mcp-client";
 
 type CapturedRequest = { body: { id?: number; method: string; params?: { _meta?: Record<string, unknown> } } };
@@ -14,16 +13,14 @@ function success(result: unknown = { value: "ok" }, id = 1) {
   return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), { status: 200 });
 }
 
-function capture(input: RequestInfo | URL, init?: RequestInit): CapturedRequest {
+function capture(_input: RequestInfo | URL, init?: RequestInit): CapturedRequest {
   return { body: JSON.parse(String(init?.body)) };
 }
 
-beforeEach(() => {
-  _resetSession();
-});
+// OCR round-2 24d27bca: `_resetSession()` is a documented no-op and the
+// `input` parameter was unused — dead setup removed.
 
 afterEach(() => {
-  _resetSession();
   vi.unstubAllGlobals();
 });
 

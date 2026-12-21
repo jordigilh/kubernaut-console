@@ -113,7 +113,11 @@ test("UT/IT-CONSOLE-397-034b: a short page with an offered continuation stops pa
 test("UT/IT-CONSOLE-397-034c: the follow-up Q&A transcript projects from typed events, with the incomplete-trail note on partial loads (AU-2/AU-3)", async ({ page }) => {
   await page.route(`**${API}?*`, (route) => fulfill(route, 200, fullPage({
     paging: { total: 200, limit: 200, offset: 0, has_more: true, next_cursor: "cur-2" },
+    // OCR 5164c328: the page is EXACTLY full (200 events) so the incomplete
+    // note rides trailIncomplete (hasMore), not the short-page defensive
+    // stop — the fixture keeps the stop-rule premise intact.
     events: [
+      ...Array.from({ length: 197 }, (_, i) => followupEvent(`evt-e2e-f-${i}`)),
       followupEvent("evt-e2e-q", { id: "evt-e2e-q", type: "apifronted.followup.query_received", question: "what changed?", answer: undefined, context_as_of: undefined }),
       followupEvent("evt-e2e-a"),
       // An UNPAIRED question: its answer lives on the un-loaded continuation

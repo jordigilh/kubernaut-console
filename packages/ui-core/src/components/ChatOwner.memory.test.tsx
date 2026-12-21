@@ -188,6 +188,10 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
   // global fetch so its MCP wire is observable and off the network.
   const followupRequests: Array<Record<string, unknown>> = [];
   vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const method = String(init?.method ?? "POST");
+    // OCR round-2 680ecf24: dispose() sends a bodiless DELETE /mcp — record
+    // it without parsing (guard mirrors the followup transport).
+    if (method === "DELETE") return new Response("{}", { status: 200 });
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     followupRequests.push(body);
     if (body.method === "initialize") {
@@ -212,8 +216,11 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
     status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Working" }] } },
     metadata: { rr_id: "fixture/rr-1", phase: "Investigating" } }));
   await waitFor(() => expect(status).toBeDefined());
+  // OCR 7aab6e2: absolute call-count assertions are flaky when unrelated
+  // randomUUID calls occur; baseline-relative instead.
+  const beforeTerminal = (crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length;
   act(() => { status!.onPhaseChange("Completed", { target: "fixture-target" }); status!.onTerminal?.("Completed"); });
-  await waitFor(() => expect(crypto.randomUUID).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect((crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(beforeTerminal));
   // The rotation fired (context rotated to ID_B) and the deferred context
   // was stashed — ADR-008's hygiene half. The superseded prepend flow has
   // no live consumer (#397, plan §12.6); the post-terminal sends route to

@@ -14,6 +14,14 @@ import type { AuditLifecycleAdapter, AuditLifecyclePageRead } from "./audit-adap
 import type { ConsoleRoute } from "./routes";
 
 /** Scoped audit list: correlation query + bounded paging over the live read. */
+/**
+ * OCR round-2 e5f453f9: the frozen #2749 paging shape — one constant each
+ * for the page size and the paging bound, used by both loops (the trail
+ * load loop and the event scan loop) so the checks cannot drift apart.
+ */
+export const AUDIT_PAGE_SIZE = 200;
+export const AUDIT_PAGING_BOUND = 100;
+
 export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; adapter?: AuditLifecycleAdapter }) {
   // A deep-linked ?correlation= seeds the initial query (and the input) so
   // the first render already reflects it; only the read is effect-driven.
@@ -64,7 +72,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       setPagingNote(undefined);
     }
     try {
-      const result = await adapter.read(correlationId, { cursor, limit: 200 });
+      const result = await adapter.read(correlationId, { cursor, limit: AUDIT_PAGE_SIZE });
       if (current !== revision.current) return;
       // A failed continuation keeps the already-loaded events and the prior
       // page's continuation; only the error is surfaced (honest paging) —
@@ -105,7 +113,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       // fewer than 200 rows with an offered continuation is the terminal
       // signal that wins over hasMore. A short page WITHOUT an offered
       // continuation is a normal terminal read (no note).
-      if (incoming.length < 200 && result.hasMore === true && result.nextCursor) {
+      if (incoming.length < AUDIT_PAGE_SIZE && result.hasMore === true && result.nextCursor) {
         setPagingStopped(true);
         setPagingNote("Paging stopped on a short page despite the offered continuation; loaded events are kept and the read may be incomplete.");
         return;
@@ -113,7 +121,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       // Trail paging bound: 100 pages × 200 events (the contract's 20,000-
       // event scan bound). At the bound the loaded events are KEPT and
       // Load-more is retired with an honest bound note — never a discard.
-      if (pageCount.current >= 100 && result.hasMore === true && result.nextCursor) {
+      if (pageCount.current >= AUDIT_PAGING_BOUND && result.hasMore === true && result.nextCursor) {
         setBoundHit(true);
         setPagingNote("Paging bound reached (100 pages); loaded events are kept.");
       }
@@ -268,8 +276,8 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       let cursor: string | undefined;
       let total: number | undefined;
       // Bounded by the contract: 20,000-event scan bound / 200 per page.
-      for (let pageIndex = 0; pageIndex < 100; pageIndex += 1) {
-        const page = await adapter.read(correlationId, { limit: 200, cursor });
+      for (let pageIndex = 0; pageIndex < AUDIT_PAGING_BOUND; pageIndex += 1) {
+        const page = await adapter.read(correlationId, { limit: AUDIT_PAGE_SIZE, cursor });
         if (!active) return;
         if (!page.lifecycle) {
           // forbidden / unavailable / missing: propagate the honest state.
@@ -296,7 +304,7 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         // Short-page stop rule (R4-2): a short page is terminal even when the
         // server offers a continuation — the stop decision never trusts
         // hasMore/nextCursor as the sole signal.
-        if (page.lifecycle.events.length < 200) {
+        if (page.lifecycle.events.length < AUDIT_PAGE_SIZE) {
           // Store finding 7: a short page WITH an offered continuation means
           // the scan stopped defensively — name the incompleteness instead
           // of asserting a definitive missing the read cannot prove.

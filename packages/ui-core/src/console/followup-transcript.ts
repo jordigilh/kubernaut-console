@@ -67,9 +67,14 @@ export type FollowupTranscriptRead =
   /** A reconstructable exchange list, oldest-first. */
   | { status: "ready"; exchanges: FollowupExchange[] };
 
+/**
+ * OCR round-2 652fb53c/16dac801: family membership is PREFIX-based, matching
+ * the adapter's `apifronted.followup.` gate — the exact five known types
+ * drive pairing; unknown future subtypes stay family members (fail-closed
+ * toward degraded, never silently absent).
+ */
 const isFollowupEvent = (event: AuditEventRecord): boolean =>
-  event.type !== undefined
-  && (Object.values(FOLLOWUP_EVENT_TYPES) as readonly string[]).includes(event.type);
+  event.type !== undefined && event.type.startsWith("apifronted.followup.");
 
 /**
  * Chronological ordering key (post-implementation review, store finding 5):
@@ -109,10 +114,18 @@ const compareFraction = (a: string, b: string): number => {
  * equal fraction — semantically the same instant, so this is display
  * stability only, never an ordering claim).
  */
-const byTime = (a: { time: string }, b: { time: string }): number =>
-  timeKey(a.time) - timeKey(b.time)
-  || compareFraction(fractionDigits(a.time), fractionDigits(b.time))
-  || a.time.localeCompare(b.time);
+const byTime = (a: { time: string }, b: { time: string }): number => {
+  // OCR round-2 8f405b9: with BOTH times unparseable the -Infinity keys
+  // subtract to NaN — never let it leak into the comparator; go straight
+  // to the fraction/string order. (A single unparseable side keeps the
+  // -Infinity key semantics: sorts first.)
+  if (isUnparseable(a.time) && isUnparseable(b.time)) {
+    return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
+  }
+  const keyDiff = timeKey(a.time) - timeKey(b.time);
+  if (keyDiff !== 0) return keyDiff;
+  return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
+};
 
 /**
  * Pairing ELIGIBILITY (CodeRabbit PR #407 round 2, r5008427466/r5008588095):
@@ -168,8 +181,16 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // version-skewed reader that rejects the family). Fail closed with the
   // honest note rather than rendering an empty transcript that would read
   // as "no Q&A happened".
+  // OCR round-2 ed01d8f1: the refusal arm falls back to the generic
+  // `reason` column when refusal_reason is absent — the degraded gate must
+  // recognize the same fields the projection consumes, scoped to refusal
+  // events (reason exists on every record; an approval rationale on another
+  // followup row must not count as Q&A content).
   const carriesContent = contentEvents.some((event) =>
-    event.question !== undefined || event.answer !== undefined || event.refusalReason !== undefined);
+    event.question !== undefined
+    || event.answer !== undefined
+    || event.refusalReason !== undefined
+    || (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused && event.reason !== undefined));
   if (!carriesContent) {
     return { status: "degraded", message: FOLLOWUP_CONTENT_UNAVAILABLE_NOTE, followupEventCount: followup.length };
   }
@@ -177,15 +198,11 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // Pair queries with their answer/refusal within the same follow-up MCP
   // session (AC-4: session-to-rr binding; the rr binding is the lifecycle
   // scope itself). Oldest-first so the transcript reads chronologically.
+  // OCR round-2 672c3c32: candidates come from the TIME-SORTED query list
+  // (no Map insertion order), so "earliest unconsumed" is chronological
+  // earliest by construction.
   const ordered = followup.slice().sort(byTime);
-  const queries = new Map<string, AuditEventRecord[]>();
-  for (const event of ordered) {
-    if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived) continue;
-    const key = event.mcpSessionId ?? "";
-    const bucket = queries.get(key) ?? [];
-    bucket.push(event);
-    queries.set(key, bucket);
-  }
+  const orderedQueries = ordered.filter((event) => event.type === FOLLOWUP_EVENT_TYPES.queryReceived);
   // Cross-bucket fallback scope (post-implementation review, store finding
   // 6): a session-less answer matches the earliest unconsumed query across
   // buckets ONLY while the trail holds a single session (upstream enforces
@@ -200,22 +217,19 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   const consumedQueries = new Set<string>();
   const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
-    // otherwise match the earliest unconsumed query of the same session.
-    const buckets = event.mcpSessionId === undefined
-      ? (crossBucketSafe ? [...queries.values()] : [queries.get("") ?? []])
-      : [queries.get(event.mcpSessionId) ?? []];
-    // CodeRabbit PR #407: match only PRECEDING queries (time <= the
-    // outcome's time) — on a newest-first partial page a later query (Q2)
-    // can be loaded while Q1 remains unloaded; consuming Q2 for Q1's
-    // answer fabricates a pairing. Unmatched outcomes stay unpaired.
-    for (const bucket of buckets) {
-      const match = bucket.find((candidate) =>
-        !consumedQueries.has(candidate.id) && notAfter(candidate, event)
-        && (requireQuestionText === undefined || candidate.question === requireQuestionText));
-      if (match) {
-        consumedQueries.add(match.id);
-        return match;
-      }
+    // otherwise match the earliest unconsumed PRECEDING query of the same
+    // session (CodeRabbit PR #407: on a newest-first partial page a later
+    // query can be loaded while its predecessor remains unloaded —
+    // consuming it fabricates a pairing; unmatched outcomes stay unpaired).
+    const candidates = event.mcpSessionId === undefined
+      ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
+      : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId);
+    const match = candidates.find((candidate) =>
+      !consumedQueries.has(candidate.id) && notAfter(candidate, event)
+      && (requireQuestionText === undefined || candidate.question === requireQuestionText));
+    if (match) {
+      consumedQueries.add(match.id);
+      return match;
     }
     return undefined;
   };
@@ -239,10 +253,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         mcpSessionId,
         anchorEventId: event.id,
         time: event.time,
-        // Store finding 3: an answer_delivered row with no answer content is
-        // an honest record anomaly — flagged, never a silently content-less
-        // "answered" exchange.
-        answerEmptyOnRecord: event.answer === undefined,
+        // Store finding 3 + OCR round-2 4feb8164: an answer_delivered row
+        // with no answer content (undefined OR empty string — the adapter
+        // drops empty strings, but direct consumers may pass them through)
+        // is an honest record anomaly — flagged, never a silently
+        // content-less "answered" exchange.
+        answerEmptyOnRecord: !event.answer,
       });
     } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
       const query = event.question === undefined
