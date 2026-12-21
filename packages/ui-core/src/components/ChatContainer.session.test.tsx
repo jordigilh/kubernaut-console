@@ -6,6 +6,13 @@
  * asserted through the production page-memory owner/presenter pair, at the
  * business level (what the operator's next request carries), and residual
  * data in the retired keys is proven to never bind to a fresh owner.
+ *
+ * #397 (owner decision 2026-12-20): the terminal composer drives
+ * kubernaut_followup_query (ADR-014 rule 11) — never the A2A path. ADR-008's
+ * same-pane deferred-context PREPEND flow is superseded with the legacy
+ * chat window: the terminal reset still stashes the deferred context and
+ * rotates the conversation (hygiene, pinned below), but the stash has no
+ * live consumer (plan §12.6). The cells below pin the NEW boundary.
  */
 import { describe, it, expect, beforeAll, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -27,6 +34,39 @@ const mockStream = vi.mocked(streamA2A);
 const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const INITIALIZE_RESULT = {
+  protocolVersion: "2025-03-26",
+  capabilities: {},
+  serverInfo: { name: "kubernaut-af", version: "1.0.0" },
+};
+
+/**
+ * #397: the terminal pane's follow-up McpClient rides the global fetch; a
+ * minimal MCP transport keeps the follow-up wire observable (and off the
+ * real network) for the post-terminal sends in the cells below.
+ */
+function stubFollowupFetch() {
+  const requests: Array<Record<string, unknown>> = [];
+  const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    requests.push(body);
+    if (body.method === "initialize") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu" },
+      });
+    }
+    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0",
+      id: body.id,
+      result: { content: [{ type: "text", text: JSON.stringify({ rr_id: "kubernaut-system/rr-redis-oom-42", answer: "as of terminal answer" }) }] },
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return requests;
+}
 
 beforeAll(() => {
   Element.prototype.scrollTo = vi.fn();
@@ -66,6 +106,8 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   function setupChatWithRR(impl?: (opts: StreamOpts) => void) {
@@ -96,11 +138,21 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     });
   }
 
-  it("IT-CONSOLE-SESSION-001: terminal status defers the investigation context for the next turn", async () => {
+  // #397 supersession (owner decision 2026-12-20): ADR-008's terminal
+  // composer A2A prepend flow is replaced by the follow-up session. The
+  // RED receipt for the superseded assertions: pre-#397, these cells
+  // expected requestCall(1) to carry "<previous_investigation>" — the
+  // follow-up boundary produces NO second A2A request at all.
+  it("IT-CONSOLE-SESSION-001: terminal status fires the reset body and routes the terminal composer to the follow-up session (AC-4)", async () => {
     setupChatWithRR();
+    const followupRequests = stubFollowupFetch();
+    let rotationCount = 0;
+    const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
+      rotationCount += 1;
+      return `00000000-0000-4000-8000-00000000000${rotationCount}`;
+    });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Executing", { kind: "Deployment", target: "cache-primary", alert_name: "KubePodCrashLooping" });
-      opts.onPhaseChange("Completed", { kind: "Deployment", target: "cache-primary", alert_name: "KubePodCrashLooping" });
+      opts.onPhaseChange("Completed", {});
       opts.onTerminal("Completed");
     });
 
@@ -111,17 +163,37 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     completingStream();
     await act(async () => { vi.advanceTimersByTime(600); });
 
+    // The terminal-reset body fired exactly once (rotation + deferred-context
+    // stash — ADR-008's hygiene half stays live).
+    expect(rotationCount).toBeGreaterThan(0);
+    const a2aCallsAfterTerminal = vi.mocked(buildStreamRequest).mock.calls.length;
+
+    // The terminal composer send routes to kubernaut_followup_query —
+    // ZERO additional A2A frames, and the question carries NO deferred
+    // context (the follow-up branch skips the pendingContext merge by
+    // design; the server enforces the 8192-byte budget on the question).
     await send(input, "show audit traces");
     await waitFor(() => {
-      const [text] = requestCall(1);
-      expect(text).toContain("<previous_investigation>");
-      expect(text).toContain("rr_id: kubernaut-system/rr-redis-oom-42");
-      expect(text).toContain("show audit traces");
+      const toolCalls = followupRequests.filter((r) => r.method === "tools/call");
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0].params).toMatchObject({
+        name: "kubernaut_followup_query",
+        arguments: { rr_id: "kubernaut-system/rr-redis-oom-42", question: "show audit traces" },
+      });
     });
+    expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aCallsAfterTerminal);
+    expect((followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments.question).not.toContain("<previous_investigation>");
+    randomUUID.mockRestore();
   });
 
-  it("IT-CONSOLE-SESSION-002: terminal status rotates the conversation to a fresh UUID context", async () => {
+  it("IT-CONSOLE-SESSION-002: terminal status rotates the conversation context — and the rotated context is never sent to A2A from the terminal pane (#397)", async () => {
     setupChatWithRR();
+    stubFollowupFetch();
+    let rotationCount = 0;
+    const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
+      rotationCount += 1;
+      return `10000000-0000-4000-8000-00000000000${rotationCount}`;
+    });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Completed", {});
       opts.onTerminal("Completed");
@@ -135,17 +207,22 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
 
     completingStream();
     await act(async () => { vi.advanceTimersByTime(600); });
+    // The rotation fired on terminal (fresh UUID context — hygiene).
+    expect(rotationCount).toBeGreaterThan(0);
+
+    // The terminal composer send never reaches A2A: the rotated context is
+    // not observable on the wire because the pane's composer is now the
+    // follow-up surface. (Pre-#397 this cell asserted the rotated UUID on
+    // requestCall(1) — the superseded same-pane continuation flow.)
     await send(input, "follow-up");
-    await waitFor(() => {
-      const [, rotated] = requestCall(1);
-      expect(rotated).toBeTruthy();
-      expect(rotated).not.toBe(firstContext);
-      expect(rotated).toMatch(UUID_V4);
-    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(1);
+    randomUUID.mockRestore();
   });
 
-  it("IT-CONSOLE-SESSION-003: next message after terminal prepends deferred context", async () => {
+  it("IT-CONSOLE-SESSION-003: the follow-up question never carries the deferred context (pendingContext merge skipped by design)", async () => {
     setupChatWithRR();
+    const followupRequests = stubFollowupFetch();
 
     let statusOpts: StatusSubscribeOptions | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
@@ -170,14 +247,20 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
 
     await send(input, "show audit traces");
     await waitFor(() => {
-      const [sentText] = requestCall(1);
-      expect(sentText).toContain("<previous_investigation>");
-      expect(sentText).toContain("show audit traces");
+      const toolCalls = followupRequests.filter((r) => r.method === "tools/call");
+      expect(toolCalls).toHaveLength(1);
     });
+    const args = (followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments;
+    // Exact question, no deferred-context inflation (plan §1.5: the branch
+    // splits before the pendingContext merge).
+    expect(args.question).toBe("show audit traces");
+    expect(args.question).not.toContain("<previous_investigation>");
+    expect(args.question).not.toContain("rr_id:");
   });
 
-  it("IT-CONSOLE-SESSION-004: deferred context is consumed — second message has no prefix", async () => {
+  it("IT-CONSOLE-SESSION-004: every post-terminal send routes to the follow-up session — the A2A count never grows (#397 supersession of the consume-once flow)", async () => {
     setupChatWithRR();
+    const followupRequests = stubFollowupFetch();
 
     let statusOpts: StatusSubscribeOptions | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
@@ -189,6 +272,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     const input = screen.getByRole("textbox", { name: /type your message/i });
 
     await send(input, "investigate");
+    const a2aAfterInvestigation = vi.mocked(buildStreamRequest).mock.calls.length;
     await act(async () => {
       statusOpts?.onPhaseChange("Completed", {});
       statusOpts?.onTerminal("Completed");
@@ -199,16 +283,13 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     await act(async () => { vi.advanceTimersByTime(600); });
 
     await send(input, "first post-terminal");
-    vi.mocked(buildStreamRequest).mockClear();
-
-    await act(async () => { vi.advanceTimersByTime(600); });
+    await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
 
     await send(input, "second message");
-    await waitFor(() => {
-      const [sentText] = requestCall(0);
-      expect(sentText).toBe("second message");
-      expect(sentText).not.toContain("<previous_investigation>");
-    });
+    await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));
+    // Zero A2A growth across both post-terminal sends.
+    expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aAfterInvestigation);
   });
 
   it("IT-CONSOLE-SESSION-005: session is NOT reset during active phases (AwaitingApproval)", async () => {

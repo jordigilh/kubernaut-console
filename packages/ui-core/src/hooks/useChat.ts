@@ -14,6 +14,12 @@ import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, ty
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
+import {
+  FOLLOWUP_MAX_QUESTION_BYTES,
+  parseFollowupQueryResult,
+  parseFollowupReuseRejection,
+  type McpClient,
+} from "../lib/mcp-client";
 
 const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
 
@@ -26,6 +32,19 @@ const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
 const PENDING_CONTEXT_SLOT = "pending-context";
 /** Test/owner seam surface for the pending-context slot name (see above). */
 export { PENDING_CONTEXT_SLOT };
+
+/**
+ * #397 (kubernaut#2884, ADR-014 Rev 1 rule 11 follow-up semantics): the
+ * typed outcome of one terminal follow-up send, surfaced to the owner so
+ * it can disable the composer on typed session-class rejections
+ * (followup_unavailable / not_terminal / missing_rr_id) — availability is
+ * never assumed (mcp.followup.enabled opts out).
+ */
+export type FollowupSendOutcome =
+  | { kind: "answered" }
+  | { kind: "refused" }
+  | { kind: "oversize" }
+  | { kind: "error"; message: string };
 
 /**
  * Build a Kind/Name resource display string, guarding against double-prefixing.
@@ -640,7 +659,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
   const nextId = () => (idNamespaceSaturatedRef.current ? `msg-${crypto.randomUUID()}` : `msg-${++messageIdRef.current}`);
 
-  const sendMessage = useCallback(async (text: string, options?: { silent?: boolean }) => {
+  const sendMessage = useCallback(async (text: string, options?: {
+    silent?: boolean;
+    /**
+     * #397: when present, this send runs the terminal follow-up branch —
+     * one kubernaut_followup_query tools/call over the pane's follow-up
+     * McpClient, NEVER the A2A path (AC-4: no KA forwarding). The branch
+     * splits after the placeholder agent message exists, before the
+     * pendingContext merge (deferred context must never inflate the
+     * question), and settles its own streaming state.
+     */
+    followup?: {
+      client: McpClient;
+      rrId: string;
+      onOutcome?: (outcome: FollowupSendOutcome) => void;
+    };
+  }) => {
     if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return;
     if (!canSendMessage()) {
       setError(FRESH_CONTEXT_ERROR);
@@ -687,6 +721,98 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     setMessages((prev) => [...prev, agentMsg]);
     setIsStreaming(true);
 
+    const updateAgent = (updates: Partial<ChatMessage>) => {
+      if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m))
+      );
+    };
+
+    // #397: the terminal follow-up branch (ADR-014 Rev 1 rule 11). It
+    // splits AFTER the placeholder agent message exists but BEFORE the
+    // pendingContext merge — deferred investigation context must never
+    // inflate the follow-up question (the server enforces the 8192-byte
+    // budget on the question alone). A single tools/call has no A2A stream,
+    // so the stream-epoch machinery does not apply; the branch-local fenced
+    // updateAgent + the shared abortRef carry the lifecycle and
+    // dispose-mid-flight fences (a late answer never enters a retired
+    // conversation and never settles streaming state post-dispose).
+    if (options?.followup) {
+      const { client, rrId, onOutcome } = options.followup;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      try {
+        // SI-10: the 8192-byte question budget enforced client-side on
+        // UTF-8 BYTES (multi-byte content must not pass locally and fail
+        // server-side); refused before any wire frame. The server
+        // re-validates.
+        const questionBytes = new TextEncoder().encode(text).byteLength;
+        if (questionBytes > FOLLOWUP_MAX_QUESTION_BYTES) {
+          onOutcome?.({ kind: "oversize" });
+          updateAgent({
+            isStreaming: false,
+            text: `The question exceeds the follow-up ${FOLLOWUP_MAX_QUESTION_BYTES}-byte limit; shorten it and ask again.`,
+          });
+          return;
+        }
+        let result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text });
+        // kubernaut#2884 owner decision 1: adopt-and-continue on the typed
+        // reuse rejection — the carried session id is adopted and the
+        // pending question delivered exactly once more. Never a
+        // re-initialize loop, never a dispose of a session another tab may
+        // be using; the in-flight variant carries no id and never adopts.
+        const reuse = parseFollowupReuseRejection(result.error);
+        if (reuse) {
+          client.adoptSession(reuse.sessionId);
+          result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text });
+        }
+        // Fences: an aborted or retired conversation never applies the late
+        // answer (dispose mid-flight aborts via the controller; a superseding
+        // conversation fails isCurrentConversation).
+        if (controller.signal.aborted) return;
+        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+        if (result.stale) {
+          onOutcome?.({ kind: "error", message: "session-expired" });
+          updateAgent({
+            isStreaming: false,
+            text: "The follow-up session is no longer active; ask again to open a new one.",
+          });
+          return;
+        }
+        if (result.authenticationRequired) {
+          onOutcome?.({ kind: "error", message: "unauthenticated" });
+          updateAgent({ isStreaming: false, text: "The follow-up query was rejected: authentication is required." });
+          return;
+        }
+        if (result.error) {
+          onOutcome?.({ kind: "error", message: result.error.message });
+          updateAgent({ isStreaming: false, text: `Follow-up query failed: ${result.error.message}` });
+          return;
+        }
+        const parsed = parseFollowupQueryResult(result.result);
+        if (!parsed) {
+          onOutcome?.({ kind: "error", message: "malformed-response" });
+          updateAgent({ isStreaming: false, text: "Follow-up query failed: the server returned a malformed response." });
+          return;
+        }
+        if (parsed.refused) {
+          // AC-6: the marker-anywhere refusal renders verbatim with its
+          // reason; the composer stays enabled for the next question.
+          onOutcome?.({ kind: "refused" });
+          updateAgent({
+            isStreaming: false,
+            text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
+          });
+          return;
+        }
+        onOutcome?.({ kind: "answered" });
+        updateAgent({ isStreaming: false, text: parsed.answer ?? "" });
+      } finally {
+        if (isCurrentConversation() && (authCtx?.lifecycle?.isCurrent() ?? true)) setIsStreaming(false);
+      }
+      return;
+    }
+
     let effectiveText = text;
     if (pendingContextRef.current.length > 0 && !options?.silent) {
       const ctx = pendingContextRef.current.join('\n');
@@ -706,13 +832,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // stream it was dispatched against (cancelStream is unrecoverable —
     // it aborts whatever stream is current).
     streamEpochRef.current += 1;
-
-    const updateAgent = (updates: Partial<ChatMessage>) => {
-      if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-      setMessages((prev) =>
-        prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m))
-      );
-    };
 
     const DISCOVERY_PHASE_PATTERN = /discover.*workflow|remediation option|available workflow|searching.*workflow/i;
 

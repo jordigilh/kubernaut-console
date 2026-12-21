@@ -1,8 +1,17 @@
 # Implementation Plan: #397 — Console surface for the AF-managed terminal follow-up session type (kubernaut#2884 consumption, BR-INTERACTIVE-012)
 
-Status: ephemeral plan, **revision 5 after adversarial loop rounds 1–4** (round 1: 3 Major/5 Minor/3 Notes; round 2: 2 Major/5 Minor/3 Notes; round 3: 1 Major/5 Minor/1 Note; round 4: 2 Minor/1 Note — all folded; round-4 verdict: ready once these folds land).
+Status: ephemeral plan, **revision 6 — implementation phase** (rounds 1–4 folded pre-implementation; rev 6 records the round-5 implementation-time owner decision below).
 Session worktree: `kubernaut-console-397`, branch `feat/397-terminal-followup`, base `origin/main` @ `4248643`.
-Confidence score: **0.92** (rev 5; all four rounds' findings folded; round-4 reviewer pre-verified the rev-4 fold facts against source and judged the plan implementable once these final two folds land).
+Confidence score: **0.92**.
+
+## Owner decision (2026-12-20, terminal-composer collision)
+
+Implementation surfaced a second-order interaction the review loops missed: ADR-008's deferred-context contract pinned the terminal composer's next message to the A2A new-investigation path, contradicting this plan's §1.5 (`kubernaut_followup_query`, never A2A). The owner ruled:
+
+- **The legacy chat window is deprecated.** No preservation work for the old interaction model; new deployments are the new UI.
+- **Terminal composer = follow-up only** (issue text verbatim). New investigations start via a new pane or the New conversation button.
+- **ADR-008's same-pane continuation flow is superseded**, not maintained: the terminal-reset effect still stashes the deferred context and rotates the conversation (hygiene, unchanged), but the sticky note's only live consumer — the terminal composer's A2A send — is gone. **Named deprecation residual (§12.6)**; ADR-008 receives a dated supersession note; no clearHistory/pendingContext changes, no dual-path composer.
+- The ADR-008 cells (`IT-CONSOLE-SESSION-001..004`, `APPROVAL-PICKUP-006`, `ChatOwner.history 167-012/014`, `memory 170-006`) are **re-pinned to the live boundary** with RED receipts quoted from the pre-re-pin failures.
 
 ## 0. Preflight conclusions (evidence-grounded)
 
@@ -143,3 +152,4 @@ Cell prefixes `UT-CONSOLE-397-*` / `IT-CONSOLE-397-*`; control objectives pinned
 3. **Version-skew (owner-accepted upstream):** DataStorage/AF co-upgrade requirement surfaced in diagnostics text.
 4. **Follow-up unavailable after reload:** restored rrIds are presentation-only; without live observation the pane cannot bind a follow-up session — honest-disabled text names it (out of scope: #167 reload-safe restoration).
 5. **Upstream read-contract dependency:** the Q&A transcript projection degrades (metadata-only + typed note) until the upstream #2749 read extension ships; the upstream companion issue is the tracked home.
+6. **ADR-008 deferred-context deprecation (owner decision, 2026-12-20):** the sticky note (`pendingContext`) still accumulates on terminal (hygiene) but has no live consumer — the terminal composer drives `kubernaut_followup_query` and `clearHistory` wipes it. Superseded with the legacy chat window; ADR-008 carries the dated note. No preservation work.

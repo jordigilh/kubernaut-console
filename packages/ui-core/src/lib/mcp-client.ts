@@ -49,6 +49,53 @@ export function parseFollowupReuseRejection(error: McpResult["error"] | undefine
 }
 
 /**
+ * kubernaut#2884 config: mcp.followup.maxQuestionBytes (default 8192). The
+ * console enforces the same budget client-side (UTF-8 BYTES, not UTF-16
+ * length — multi-byte content must not pass locally and fail server-side,
+ * SI-10); the server re-validates.
+ */
+export const FOLLOWUP_MAX_QUESTION_BYTES = 8192;
+
+/** kubernaut_followup_query's typed result (af_followup.go FollowupQueryResult). */
+export interface FollowupQueryResult {
+  answer?: string;
+  refused?: boolean;
+  refusalReason?: string;
+  asOfTerminal?: string;
+}
+
+/**
+ * Parse the kubernaut_followup_query tools/call result. The typed struct
+ * arrives as the JSON text content; an answer that is neither an answer nor
+ * a refusal is malformed (the server rejects empty answers) and returns
+ * undefined so the caller renders the honest failure, never a fabricated
+ * empty answer.
+ */
+export function parseFollowupQueryResult(result: unknown): FollowupQueryResult | undefined {
+  let candidate: unknown = result;
+  if (candidate !== null && typeof candidate === "object" && Array.isArray((candidate as { content?: unknown }).content)) {
+    const text = (candidate as { content: Array<{ type?: unknown; text?: unknown }> }).content
+      .filter((item) => item !== null && typeof item === "object" && (item as { type?: unknown }).type === "text")
+      .map((item) => (item as { text?: unknown }).text)
+      .find((value): value is string => typeof value === "string");
+    if (text === undefined) return undefined;
+    try {
+      candidate = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  }
+  if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) return undefined;
+  const value = candidate as Record<string, unknown>;
+  const refused = value.refused === true;
+  const answer = typeof value.answer === "string" && value.answer.length > 0 ? value.answer : undefined;
+  const refusalReason = typeof value.refusal_reason === "string" && value.refusal_reason.length > 0 ? value.refusal_reason : undefined;
+  const asOfTerminal = typeof value.as_of_terminal === "string" && value.as_of_terminal.length > 0 ? value.as_of_terminal : undefined;
+  if (!refused && answer === undefined) return undefined;
+  return { answer, refused, refusalReason, asOfTerminal };
+}
+
+/**
  * #397: a non-2xx response whose body carries a well-formed JSON-RPC error
  * envelope surfaces its typed error member — the follow-up class writes
  * typed initialize rejections (followup_unavailable, not_terminal,

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import * as Chat from "./ChatContainer";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
@@ -44,7 +44,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); cleanup(); });
 
 function submit(input: HTMLElement, text: string) {
   fireEvent.change(input, { target: { value: text } });
@@ -176,7 +176,7 @@ it("IT-CONSOLE-170-005: works without accessing denied browser-storage getters",
   }
 });
 
-it("IT-CONSOLE-170-006: terminal status rotates the local context and consumes deferred context once", async () => {
+it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal sends route to the follow-up session (#397)", async () => {
   vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(ID_A).mockReturnValueOnce(ID_B);
   let now = 100_000;
   vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -184,6 +184,25 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context and consumes d
   let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
   vi.mocked(streamA2A).mockImplementation((_request, options) => { streams.push(options); return new Promise(() => {}); });
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
+  // #397: the terminal composer drives the follow-up session — stub the
+  // global fetch so its MCP wire is observable and off the network.
+  const followupRequests: Array<Record<string, unknown>> = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    followupRequests.push(body);
+    if (body.method === "initialize") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "af", version: "1" } } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu" },
+      });
+    }
+    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0",
+      id: body.id,
+      result: { content: [{ type: "text", text: JSON.stringify({ rr_id: "fixture/rr-1", answer: "as of terminal" }) }] },
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
   for (const [key, value] of Object.entries(LEGACY)) sessionStorage.setItem(key, value);
   render(<MemoryOwner><Chat.ChatPresenter /></MemoryOwner>);
   const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -195,18 +214,20 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context and consumes d
   await waitFor(() => expect(status).toBeDefined());
   act(() => { status!.onPhaseChange("Completed", { target: "fixture-target" }); status!.onTerminal?.("Completed"); });
   await waitFor(() => expect(crypto.randomUUID).toHaveBeenCalledTimes(2));
+  // The rotation fired (context rotated to ID_B) and the deferred context
+  // was stashed — ADR-008's hygiene half. The superseded prepend flow has
+  // no live consumer (#397, plan §12.6); the post-terminal sends route to
+  // the follow-up session with zero A2A growth.
+  const a2aCount = vi.mocked(buildStreamRequest).mock.calls.length;
 
   now += 1_000;
   submit(input, "First follow-up");
-  await waitFor(() => expect(buildStreamRequest).toHaveBeenCalledTimes(2));
-  const [followup, context] = vi.mocked(buildStreamRequest).mock.calls[1];
-  expect(context).toBe(ID_B);
-  expect(followup).toContain("rr_id: fixture/rr-1");
-  expect(followup).not.toContain("legacy pending");
+  await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
   now += 1_000;
   submit(input, "Second follow-up");
-  await waitFor(() => expect(buildStreamRequest).toHaveBeenCalledTimes(3));
-  expect(vi.mocked(buildStreamRequest).mock.calls[2][0]).toBe("Second follow-up");
+  await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));
+  expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aCount);
+  // Legacy pending data never binds to the fresh owner.
   for (const [key, value] of Object.entries(LEGACY)) expect(sessionStorage.getItem(key)).toBe(value);
 });
 
