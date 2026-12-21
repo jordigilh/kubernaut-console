@@ -415,6 +415,37 @@ residual, fixed in this round:
 
 **Loop closed at round 3: no outstanding findings.**
 
+**CodeRabbit round (2026-12-20/21, PR #400):** 15 findings (2 Major, 13
+Minor), all verified against source before fixing. Fixed in c2a80fd: the
+identity envelope exactly as ProxyAuthProvider reads it
+(`additionalClaims.{sub,sid}`, `preferredUsername|user|name`); lane-aware
+authentication for the Dex-token lane (bearer from the webServer's own
+ROPC grant on every authenticated `page.request`); the real RR phase
+vocabulary (`AwaitingApproval`/`Executing`/`Verifying` — "Investigating"
+is not an RR phase); M-9 requires AwaitingApproval + Approval-phase
+expiry identification; M-2/M-3 sever the in-flight `/a2a/invoke` stream
+and `/a2a/status` subscription (a route cannot cut an established SSE
+response — brief offline window armed after backend acceptance); M-4
+presents pane B before the pagehide; M-6 requires the replay turn's
+acceptance; M-10 empty-storageState deny context (#306 precedent) +
+refusal-attributed audit-event poll; teardown polls the NAMED RR with a
+strict terminal predicate across every namespace on failure paths;
+`presentCaseAtSeatViaList` walks "Load more cases".
+
+**Owner decision (2026-12-21, option A):** P-1..P-3 drive REAL MCP tool
+dispatches (select_workflow / approve — the chat turn is A2A, so the
+per-pane McpClient evidence must come from tool dispatches), on two new
+MATRIX-ONLY fixtures (`console-e2e-339-p`/`-q`, statefulset class) so
+executing workflows never heals the journey's a/b fixtures. P-1 proves
+distinct per-pane Mcp-Session-Ids with no cross-RR leakage; P-2 severs
+one pane's approval dispatch (session-scoped) and proves recovery +
+sibling invariance; P-3 asserts the close-time `DELETE /mcp` scoped to
+the disposed pane's session id and the sibling's subsequent successful
+dispatch. **Residual recorded for #174:** under the Rev 1
+single-presenter rule the P-cell dispatches are sequential, not
+time-overlapping — genuine concurrent same-user MCP dispatch is a Rev 2
+surface question.
+
 ## 9. Confidence score
 
 **0.72** — high. Grounded: the re-scope reads current main (3e3a282) directly

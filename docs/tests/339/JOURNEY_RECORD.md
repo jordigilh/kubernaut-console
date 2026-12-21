@@ -83,6 +83,12 @@ suites, re-validated here only at the console surface).
   displaced from the presenter by a route conflict is not re-presentable
   until its RR binds a case route; its state remains reachable only
   through its registry entry (backend-observable).
+- **P-cell dispatch overlap (recorded for #174):** under the Rev 1
+  single-presenter rule, P-1..P-3's per-pane MCP dispatches are
+  sequential (each pane presented at its seat for its Execute), not
+  time-overlapping; the per-pane-client evidence is the distinct
+  Mcp-Session-Ids and the no-cross-leakage assertions. Time-overlapping
+  same-user dispatch is a Rev 2 surface question.
 
 ### Held cells (skip-marked; per plan §5.4)
 

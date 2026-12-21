@@ -61,7 +61,7 @@ docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
 cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
 sels = cfg["scenario_selectors"]
-assert len(sels) == 20, f"expected 20 selectors, got {len(sels)}"
+assert len(sels) == 22, f"expected 22 selectors, got {len(sels)}"
 
 by = {s["name"]: s for s in sels}
 assert len(by) == len(sels), "duplicate selector names"
@@ -163,6 +163,10 @@ for name, ns, kind, target, workflow, alts in (
      "crashloop-rollback-v1", ["rollback-deployment-v1", "crashloop-rollback-risk-v1"]),
     ("console_e2e_339_b", "console-e2e-339-b-r999", "StatefulSet", "kv-store",
      "fix-statefulset-pvc-v1", None),
+    ("console_e2e_339_p", "console-e2e-339-p-r999", "StatefulSet", "kv-store",
+     "fix-statefulset-pvc-v1", None),
+    ("console_e2e_339_q", "console-e2e-339-q-r999", "StatefulSet", "kv-store",
+     "fix-statefulset-pvc-v1", None),
 ):
     t = by[name]
     assert t["keywords"] == [ns], (name, t["keywords"])
@@ -234,7 +238,7 @@ assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
 assert sorted(cfg["scenarios"]) == [
-    "console_e2e_339_a", "console_e2e_339_b",
+    "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q",
     "console_e2e_approval", "console_e2e_approval_decline",
     "console_e2e_approvals_review", "console_e2e_approvals_review_2",
     "console_e2e_audit_lifecycle", "console_e2e_full_remediation",
@@ -242,7 +246,7 @@ assert sorted(cfg["scenarios"]) == [
     "console_e2e_signal_memory", "console_e2e_signal_statefulset",
     "crashloop", "oomkilled",
 ], "scenario overrides"
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b"):
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "signal selectors need the confidence override (respondWithSubmitToolCall rebuilds from typed fields)"
 print("fleet manifest OK")
 PY

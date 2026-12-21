@@ -84,7 +84,6 @@ async function resolveLaneAuth(page: Page): Promise<LaneAuth> {
   // are stripped so dex-token.mjs's DEX_DEFAULTS stay in force. The .mjs
   // module carries no type declarations — a bare import with the cast on
   // the destructured function keeps the untyped boundary local.
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
   const dexTokenModule = (await import("./scripts/dex-token.mjs")) as unknown as {
     fetchDexToken: (overrides?: Record<string, string>) => Promise<string>;
   };

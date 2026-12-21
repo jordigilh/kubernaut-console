@@ -92,7 +92,7 @@ done
 for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
   console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
   console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
-  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b; do
+  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -428,6 +428,21 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_a \
   rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_b \
   "$(fixture_ns console-e2e-339-b)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+# #339 P-cells (CodeRabbit round 1, owner option A): two MATRIX-ONLY
+# statefulset fixtures so P-1..P-3 can drive real MCP tool dispatches
+# (select_workflow / approve) through the per-pane clients — executing a
+# workflow heals its target, and the journey's a/b fixtures must stay
+# unhealed for two-context-journey.spec.ts, which sorts after this
+# matrix. Same deterministic chain and class as the approval fixtures;
+# each keyworded to its own suffixed namespace per the #316 discipline.
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_p \
+  "$(fixture_ns console-e2e-339-p)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_q \
+  "$(fixture_ns console-e2e-339-q)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 
