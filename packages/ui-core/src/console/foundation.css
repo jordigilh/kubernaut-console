@@ -122,7 +122,14 @@
  * with the Sign-in link as one inline action row (the raw nbsp text node
  * would become its own grid row). */
 .kn-console-screen-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
-.kn-console-screen h1 {
+/* Chat surfaces (embedded workspace seat, detached popover) render inside
+ * or alongside these sections with their own stylesheet
+ * (kubernaut-chat.css). The :not(.kn-chat *) scoping keeps the shell's
+ * generic h1/link/control primitives from overriding the chat's own
+ * higher-authority presentation (CodeRabbit r7899799338): the shell
+ * selectors carry two class tokens where .kn-chat rules carry one, so
+ * without the scoping the shell wins regardless of import order. */
+.kn-console-screen h1:not(.kn-chat *) {
   font-family: "Red Hat Display", "Red Hat Text", system-ui, sans-serif;
   font-size: 29px;
   font-weight: 600;
@@ -146,12 +153,12 @@
   border-radius: 9px;
   padding: 1rem;
 }
-.kn-console-screen a { color: var(--kn-link, #06636d); overflow-wrap: anywhere; }
+.kn-console-screen a:not(.kn-chat *) { color: var(--kn-link, #06636d); overflow-wrap: anywhere; }
 /* Primary-action and navigation links carry the mock's chip treatment —
  * the #353 overview precedent (.study-queue chip): the interactive
  * element gets the 44px minimum target, hairline border and radius
  * (WCAG 2.5.5 / AC-12). */
-.kn-console-screen a {
+.kn-console-screen a:not(.kn-chat *) {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -159,7 +166,7 @@
   border: 1px solid var(--kn-edge, #d9e2ee);
   border-radius: 6px;
 }
-.kn-console-screen a:hover { background: var(--kn-tint, #e4f7f7); }
+.kn-console-screen a:not(.kn-chat *):hover { background: var(--kn-tint, #e4f7f7); }
 /* Table-cell links and inline prose references (the class markup opts
  * into) stay the mock's plain row links (navigation.html td a): chips
  * would balloon every row and break mid-sentence references. The hover
@@ -176,10 +183,10 @@
   border-radius: 0;
   background: none;
 }
-.kn-console-screen button,
-.kn-console-screen input,
-.kn-console-screen select,
-.kn-console-screen textarea {
+.kn-console-screen button:not(.kn-chat *),
+.kn-console-screen input:not(.kn-chat *),
+.kn-console-screen select:not(.kn-chat *),
+.kn-console-screen textarea:not(.kn-chat *) {
   font: inherit;
   color: var(--kn-text, #172b3a);
   background: var(--kn-surface, #fff);
@@ -212,5 +219,5 @@
 @media (max-width: 699px) {
   /* The mock drops the page heading to 25px at phone width; the shell's
    * established layout breakpoint is 699px, so the heading follows it. */
-  .kn-console-screen h1 { font-size: 25px; }
+  .kn-console-screen h1:not(.kn-chat *) { font-size: 25px; }
 }

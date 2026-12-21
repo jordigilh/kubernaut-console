@@ -32,15 +32,40 @@ describe("console-screen shell paired-theme tokens (#354)", () => {
   it("themes every native control through the shell tokens instead of the UA palette", () => {
     // The #175 failure class: button/input/select/textarea fall back to the
     // UA light palette and vanish on the dark canvas. The shell rule covers
-    // all four controls at once.
+    // all four controls at once, scoped AWAY from the chat surface (the
+    // embedded workspace seat mounts inside the section; the chat's own
+    // stylesheet owns its controls).
     expect(foundationRules).toMatch(
-      /\.kn-console-screen button,\s*\n\.kn-console-screen input,\s*\n\.kn-console-screen select,\s*\n\.kn-console-screen textarea\s*\{[^}]*color: var\(--kn-text, #172b3a\);[^}]*background: var\(--kn-surface, #fff\);[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);/,
+      /\.kn-console-screen button:not\(\.kn-chat \*\),\s*\n\.kn-console-screen input:not\(\.kn-chat \*\),\s*\n\.kn-console-screen select:not\(\.kn-chat \*\),\s*\n\.kn-console-screen textarea:not\(\.kn-chat \*\)\s*\{[^}]*color: var\(--kn-text, #172b3a\);[^}]*background: var\(--kn-surface, #fff\);[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);/,
     );
+  });
+
+  it("scopes the shell primitives away from the embedded chat surface", () => {
+    // The workspace conversation seat mounts the chat presenter inside
+    // .kn-console-screen; without the :not(.kn-chat *) scoping the shell's
+    // two-class selectors override kubernaut-chat.css's one-class rules
+    // (.kn-header-title h1, .kn-header-btn, .kn-input-field) regardless of
+    // import order (CodeRabbit r7899799338). Every generic element
+    // primitive that targets the chat's vocabulary carries the scoping.
+    const scoped = [
+      "h1:not(.kn-chat *)",
+      "a:not(.kn-chat *)",
+      "a:not(.kn-chat *):hover",
+      "button:not(.kn-chat *)",
+      "input:not(.kn-chat *)",
+      "select:not(.kn-chat *)",
+      "textarea:not(.kn-chat *)",
+    ];
+    for (const subject of scoped) {
+      expect(foundationRules).toMatch(
+        new RegExp("\\.kn-console-screen " + subject.replace(/[.:*()]/g, "\\$&")),
+      );
+    }
   });
 
   it("colors links through the link token", () => {
     expect(foundationRules).toMatch(
-      /\.kn-console-screen a\s*\{[^}]*color: var\(--kn-link, #06636d\);/,
+      /\.kn-console-screen a:not\(\.kn-chat \*\) \{ color: var\(--kn-link, #06636d\);/,
     );
   });
 
@@ -49,7 +74,7 @@ describe("console-screen shell paired-theme tokens (#354)", () => {
     // target height (the #353 overview chip precedent). Table-cell links
     // stay the mock's plain row links — chips would balloon every row.
     expect(foundationRules).toMatch(
-      /\.kn-console-screen a\s*\{[^}]*min-height: 44px;[^}]*padding: 8px 10px;[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);[^}]*border-radius: 6px;/,
+      /\.kn-console-screen a:not\(\.kn-chat \*\) \{[^}]*min-height: 44px;[^}]*padding: 8px 10px;[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);[^}]*border-radius: 6px;/,
     );
     expect(foundationRules).toMatch(
       /\.kn-console-screen td a,\s*\n\.kn-console-screen th a,\s*\n\.kn-console-screen \.kn-console-inline-link\s*\{[^}]*min-height: 0;[^}]*padding: 0;[^}]*border: 0;/,
@@ -61,7 +86,7 @@ describe("console-screen shell paired-theme tokens (#354)", () => {
     const policyContext = readFileSync(resolve(process.cwd(), "src/console/policy-context-page.tsx"), "utf8");
     expect(policyContext).toMatch(/<a className="kn-console-inline-link" href=\{auditHref\(caseId\)\}/);
     expect(foundationRules).toMatch(
-      /\.kn-console-screen a:hover\s*\{[^}]*background: var\(--kn-tint, #e4f7f7\);/,
+      /\.kn-console-screen a:not\(\.kn-chat \*\):hover \{[^}]*background: var\(--kn-tint, #e4f7f7\);/,
     );
   });
 
@@ -100,18 +125,18 @@ describe("console-screen shell mock look-and-feel (#354)", () => {
     // mockups/console/navigation.html .page-heading h1: Red Hat Display,
     // 29px, weight 600 — the accepted L&F the deployed bundle lacked.
     expect(foundationRules).toMatch(
-      /\.kn-console-screen h1\s*\{[^}]*font-family: "Red Hat Display", "Red Hat Text", system-ui, sans-serif;[^}]*font-size: 29px;[^}]*font-weight: 600;/,
+      /\.kn-console-screen h1:not\(\.kn-chat \*\) \{[^}]*font-family: "Red Hat Display", "Red Hat Text", system-ui, sans-serif;[^}]*font-size: 29px;[^}]*font-weight: 600;/,
     );
     // The mock drops the heading to 25px at phone width; the shell's
     // established layout breakpoint (699px) carries it.
     expect(foundationRules).toMatch(
-      /@media \(max-width: 699px\) \{\s*\n\s*\.kn-console-screen h1 \{ font-size: 25px; \}\s*\n\}/,
+      /@media \(max-width: 699px\) \{\s*\n\s*\.kn-console-screen h1:not\(\.kn-chat \*\) \{ font-size: 25px; \}\s*\n\}/,
     );
   });
 
   it("puts the 44px minimum target on the shell's form controls", () => {
     expect(foundationRules).toMatch(
-      /\.kn-console-screen button,\s*\n\.kn-console-screen input,\s*\n\.kn-console-screen select,\s*\n\.kn-console-screen textarea\s*\{[^}]*min-height: 44px;/,
+      /\.kn-console-screen button:not\(\.kn-chat \*\),\s*\n\.kn-console-screen input:not\(\.kn-chat \*\),\s*\n\.kn-console-screen select:not\(\.kn-chat \*\),\s*\n\.kn-console-screen textarea:not\(\.kn-chat \*\)\s*\{[^}]*min-height: 44px;/,
     );
   });
 
@@ -173,20 +198,23 @@ describe("console-screen shell reaches every screen root (#354)", () => {
   // The six screens that mounted plain div roots (no .kn-console-screen
   // section) would silently miss the shared shell — the #353/#354 failure
   // class. This pins the class-only markup alignment (owner ruling §5-B).
-  const rootFiles: Array<[file: string, hook: string]> = [
+  const rootFiles: Array<[file: string, hook: string, roots?: number]> = [
     ["administration-page.tsx", "kn-console-administration"],
     ["policies-hub.tsx", "kn-console-policies-hub"],
     ["policy-context-page.tsx", "kn-console-policy-context"],
     ["policies-scope-page.tsx", "kn-console-policy-scope"],
     ["resources-page.tsx", "kn-console-resources"],
-    ["settings-screens.tsx", "kn-console-settings"],
+    ["settings-screens.tsx", "kn-console-settings", 2],
   ];
 
-  it.each(rootFiles)("mounts kn-console-screen on the %s root", (file, hook) => {
+  it.each(rootFiles)("mounts kn-console-screen on the %s root", (file, hook, roots = 1) => {
     const source = readFileSync(resolve(process.cwd(), "src/console", file), "utf8");
-    expect(source).toMatch(
-      new RegExp(`className="kn-console-screen ${hook}"`),
-    );
+    // Count matches, not first-match: settings-screens.tsx mounts TWO
+    // roots sharing the class string, so a toMatch() on either alone
+    // would keep passing when the other loses the shell (CodeRabbit
+    // r7899799338).
+    const matches = source.match(new RegExp(`className="kn-console-screen ${hook}"`, "g")) ?? [];
+    expect(matches).toHaveLength(roots);
   });
 
   it("keeps the shell token graduated in the hook manifest", () => {

@@ -6,9 +6,13 @@
 
 /* #354 shell composition: the screen section is a 1rem-gap grid, so the
  * tablist no longer carries its own bottom margin (it would double the
- * shell gap). The back-link keeps no local rules: the shell's chip
- * treatment styles it (inline-flex, 44px target) like every other
- * screen's back link. */
+ * shell gap). The back link keeps no local box rules: the shell's chip
+ * treatment styles it (44px target) like every other screen's back link.
+ * As a direct grid child it would otherwise stretch to the full column
+ * (grid blockifies it), so it owns its content-width alignment
+ * (CodeRabbit r7899799338). */
+.kn-workflows-page .kn-workflows-back { justify-self: start; }
+
 .kn-workflows-page [role="tablist"] {
   display: flex;
   gap: 0.25rem;
