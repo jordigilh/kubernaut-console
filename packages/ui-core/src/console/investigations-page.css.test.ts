@@ -44,7 +44,12 @@ describe("investigations family composition (#354)", () => {
   it("keeps the primary affordance at body size despite the shell's intro muting", () => {
     // The New-investigation paragraph is a direct grid child the shell
     // mutes as an intro line; the action itself must not shrink to 12px.
-    expect(investigationsRules).toMatch(/\.kn-inv-new-investigation \{ font-size: 1rem; \}/);
+    // The button-scoped selector TIES the shell's button rule on
+    // specificity and wins the later import — a bare class rule would be
+    // cascade-dead against the shell's font: inherit (review r(PR3)-1).
+    expect(investigationsRules).toMatch(
+      /\.kn-investigations-live button\.kn-inv-new-investigation \{ font-size: 1rem; \}/,
+    );
   });
 
   it("keeps the wide list table's overflow contract local", () => {
@@ -76,17 +81,34 @@ describe("investigations family composition (#354)", () => {
 
   it("keeps the hands off the fixture and chat-surface contracts", () => {
     // The #355 dual-wrapper rules (kn-inv-case/kn-inv-scope/kn-inv-phase)
-    // and the chat-surface terminal-history rules own their surfaces;
-    // this sheet must not restyle them (composition contract).
+    // and the chat-surface terminal-history rules own their surfaces.
+    // Substring pins, not bare `.class {` blocks: a descendant restyle
+    // (`.kn-inv-case p { … }`) or a variant class
+    // (`.kn-inv-workspace-conversation-terminal`) is equally forbidden
+    // (review r(PR3)-3 — the block-form pins were structurally blind).
+    // Comments are stripped first, so the header's prose mentions of
+    // these contracts cannot fail the pin.
     for (const owned of [
-      "kn-inv-case \\{",
-      "kn-inv-phase \\{",
-      "kn-inv-scope \\{",
+      "kn-inv-case",
+      "kn-inv-phase",
+      "kn-inv-scope",
       "kn-inv-terminal-history",
       "kn-inv-history-transcript",
-      "kn-inv-workspace-conversation \\{",
+      "kn-inv-workspace-conversation",
     ]) {
-      expect(investigationsRules).not.toMatch(new RegExp("\\." + owned));
+      expect(investigationsRules).not.toContain(owned);
     }
+    // The chat-surface note class may appear ONLY inside the :not()
+    // exclusion (a reference, not a restyle); a bare restyle block is
+    // forbidden.
+    expect(investigationsRules).not.toMatch(/\.kn-inv-history-note\s*\{/);
+  });
+
+  it("excludes the chat-surface notes from the panel-note treatment", () => {
+    // The terminal-history closed-remediation note is chat-surface
+    // property; the panel-note arm must carry the :not exclusion.
+    expect(investigationsRules).toMatch(
+      /\.kn-investigations-live \.kn-foundation-read p\[role="note"\]:not\(\.kn-inv-history-note\)/,
+    );
   });
 });

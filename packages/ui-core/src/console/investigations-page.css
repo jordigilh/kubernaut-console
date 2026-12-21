@@ -15,8 +15,12 @@
 
 /* The list screen's primary affordance (New investigation) sits in a
    direct-child paragraph the shell mutes as an intro line; the action
-   itself keeps the body size — it is an action, not an annotation. */
-.kn-inv-new-investigation { font-size: 1rem; }
+   itself keeps the body size — it is an action, not an annotation. The
+   button-scoped selector ties the shell's button rule on specificity
+   (0,2,1) and wins the later import; a bare .kn-inv-new-investigation
+   rule (0,1,0) would be cascade-dead against the shell's font: inherit
+   (review r(PR3)-1). */
+.kn-investigations-live button.kn-inv-new-investigation { font-size: 1rem; }
 
 /* The live list table takes the shell's surface (hairline row
    separators, thead-scoped header); the wide-table contract stays local:
@@ -35,11 +39,14 @@
    the #353 overview note treatment: muted small text with a primary
    accent bar — demarcated from recorded content (FedRAMP AU-2/AU-3
    presentation adjunct). Normal flow inside the read panel: the notes
-   keep a bottom margin. */
+   keep a bottom margin. The chat-surface terminal-history notes
+   (.kn-inv-history-note) are excluded: that surface owns its own
+   treatment (investigation-chat-surface.css) and this sheet never
+   restyles it (review r(PR3)-2). */
 .kn-inv-loaded-note,
 .kn-inv-continuation-note,
 .kn-inv-not-supplied,
-.kn-investigations-live .kn-foundation-read p[role="note"] {
+.kn-investigations-live .kn-foundation-read p[role="note"]:not(.kn-inv-history-note) {
   color: var(--kn-muted, #526575);
   font-size: 0.875rem;
   border-left: 3px solid var(--kn-primary, #087f8c);
