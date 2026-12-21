@@ -356,7 +356,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
       const getToken = vi.fn(async () => `token-${++tokenSeq}`);
       activeInvestigationStream();
       const fetchMock = mockFetchSpy();
-      const { unmount } = render(
+      render(
         <AuthContext.Provider value={{ ...authValue, provider: { ...authValue.provider, getToken } }}>
           <Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
         </AuthContext.Provider>,
@@ -401,5 +401,26 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     pagehide();
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
     expect(stored.abandonmentCancelledRrIds).toEqual(["rr-restored-1"]);
+  });
+
+  it("IT-CONSOLE-340-021 [M-6, AC-12]: an armed abandonment on a restored session preserves the restored markers — the dispatched rr_id appends, never replaces (OCR review)", async () => {
+    // The ensureSeeded discipline: every read/write site of the marker ref
+    // seeds from the validated restore first, so a handler's first write
+    // can never strand the restored markers out of the saved snapshot.
+    const keys = await seedSnapshot(SCOPE_A, [{ id: "m1", role: "user", text: "Investigate", timestamp: 1 }], ["rr-restored-1"]);
+    activeInvestigationStream();
+    const fetchMock = mockFetchSpy();
+    render(<Chat.ScopedChatOwnerProvider scope={SCOPE_A}><Chat.ChatPresenter /></Chat.ScopedChatOwnerProvider>);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+
+    // Re-arm a live investigation on the restored scope, then abandon it:
+    // the dispatched cancellation and the restored marker must BOTH be in
+    // the stored record.
+    submit("investigate redis");
+    await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+    pagehide();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(stored.abandonmentCancelledRrIds).toEqual(expect.arrayContaining(["rr-restored-1", RR_ID]));
   });
 });

@@ -303,22 +303,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // from a restored snapshot and threaded through saves so the record
   // survives subsequent persistence of the same conversation.
   const abandonmentCancelledRef = useRef<string[] | null>(null);
+  // ensureSeeded (OCR review): EVERY read/write site of the marker ref seeds
+  // from the validated restore first — persistSnapshot, the pagehide
+  // dispatch, and the pane-close abandonment all call this before touching
+  // the ref. Without it, a handler's `?? []` first-write would make the ref
+  // non-null BEFORE the restored markers are loaded, permanently dropping
+  // them from every later save. Called only from event/unload contexts —
+  // never during render (React concurrent-rendering discipline).
+  const historyRef = useRef(history);
+  useEffect(() => { historyRef.current = history; });
+  const ensureAbandonmentSeeded = useCallback(() => {
+    if (abandonmentCancelledRef.current === null && historyRef.current?.restored) {
+      abandonmentCancelledRef.current = [...historyRef.current.restored.abandonmentCancelledRrIds];
+    }
+  }, []);
   const persistSnapshot = useCallback(() => {
     if (!history?.store) return;
     // Minimization guard (CodeRabbit round 4): an untouched empty tab must
     // never flush an empty snapshot over another tab's saved history —
     // same rule as the message-change save effect.
     if (messages.length === 0 && draftRef.current === "") return;
-    // Lazy seed at READ time (OCR review): seeding on first flush instead
-    // of during render keeps ref writes out of the render phase entirely
-    // while still closing the mount-to-unload window — any pagehide flush
-    // seeds before it reads. Once-per-owner semantics hold because
-    // clearConversation resets the ref to [] (never null), so a later
-    // history-memo rebuild on a degradation flip cannot resurrect the
-    // restored markers after a clear.
-    if (abandonmentCancelledRef.current === null && history.restored) {
-      abandonmentCancelledRef.current = [...history.restored.abandonmentCancelledRrIds];
-    }
+    ensureAbandonmentSeeded();
     const conversationId = getConversationId();
     if (conversationId) history.store.save({
       conversationId,
@@ -331,7 +336,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // whatever the same conversation stored.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
     });
-  }, [history, getConversationId, messages, currentPhase]);
+  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one
   // captured when the edit happened (a stream settling inside the debounce
   // window must not be overwritten by the older transcript).
@@ -941,6 +946,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // after this one): the ref feeds the flush's save input, and the
         // store method re-reads the just-flushed snapshot when the flush
         // ran first.
+        ensureAbandonmentSeeded();
         const recorded = abandonmentCancelledRef.current ?? [];
         if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
         gate.store?.recordAbandonmentCancelled(gate.rrId);
@@ -970,11 +976,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (!(abandonmentLifecycleRef.current?.isCurrent() ?? true)) return;
     const dispatched = abandonmentSender.send(gate.rrId);
     if (dispatched) {
+      ensureAbandonmentSeeded();
       const recorded = abandonmentCancelledRef.current ?? [];
       if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
       gate.store?.recordAbandonmentCancelled(gate.rrId);
     }
-  }, [abandonmentSender]);
+  }, [abandonmentSender, ensureAbandonmentSeeded]);
   // Prewarm the bearer token while the page is alive: the unload handler
   // cannot await getToken, and the oauth2-proxy cookie path (empty token)
   // carries the request when no browser token exists. Re-prewarm on
