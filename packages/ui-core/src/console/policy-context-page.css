@@ -1,0 +1,26 @@
+/* #354 (PR 4): the governance family — the policy-context screen (the
+   two-engine read). The shell (PR 1) provides the heading, read-panel
+   card, controls and link chips; the engine cards' .kn-console-card
+   treatment is the hub sheet's shared definition (policies-page.css —
+   one definition, every mount); this sheet adds the engine grid and the
+   scoped-read visibility note. Token discipline as the family (#175:
+   WCAG 1.4.3, AC-6/AC-12 adjuncts, CC6.1, ASVS V14.1). */
+
+/* The mock's context grid: engine cards flow into equal columns. */
+.kn-console-policy-context .kn-console-policy-context-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+/* The scoped-visibility qualification reads as an annotation (the #353
+   overview note treatment) — it qualifies the read's authorization model,
+   it is not engine data. */
+.kn-console-policy-context .kn-foundation-read > p:last-child {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 1rem 0 0;
+}
