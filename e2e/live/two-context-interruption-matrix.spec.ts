@@ -156,7 +156,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await expect(history).toContainText(crashloopInvestigateMessage(crashloopTarget(nsA())), { timeout: 120_000 });
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
     }
   });
 
@@ -167,54 +167,78 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await openChatEntryPane(page);
       const invokes = countInvestigationInvokes(page);
 
-      // Arm the one-shot, pane-scoped fault injection BEFORE the send —
-      // a decision-pending pane issues no further /mcp POSTs to
-      // intercept, so the drop must catch the investigate turn itself.
-      await abortNextMcpCallFor(page);
+      // Mid-stream drop of the ACTIVE A2A turn: the chat send streams
+      // through `/a2a/invoke` (a2a-client.ts), so the fault must cut THAT
+      // response — a route.abort() can only act pre-send (a different
+      // case: the backend never accepts the turn). The one mechanism
+      // that severs an in-flight response is a brief offline window,
+      // armed only after the backend has ACCEPTED the turn (response
+      // headers received, stream in flight). This cell is single-pane,
+      // so the window's blast radius is the pane's own turn + status
+      // channel — the smallest faithful injection available.
+      const invokeAccepted = page.waitForResponse(
+        (r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST",
+        { timeout: REAL_INVESTIGATION_TIMEOUT_MS },
+      );
       await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
-      const rrA = await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
+      await invokeAccepted;
+      await page.context().setOffline(true);
+      await page.waitForTimeout(3_000);
+      await page.context().setOffline(false);
 
       // No auto-repeat: the console must not silently re-send the turn
       // (O02/G1) — the invoke counter stays at the deliberate send.
       await page.waitForTimeout(10_000);
       expect(invokes.count(), "a dropped stream must not auto-repeat the send").toBe(1);
 
-      // Backend RR read: the RR keeps its identity and does not go
-      // terminal BECAUSE of the browser-side drop (the drop is a
-      // transport event, not a terminal event).
+      // Backend RR read: the RR exists and does not go terminal BECAUSE
+      // of the browser-side drop (the drop is a transport event, not a
+      // terminal event).
+      const rrA = await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       const rrAfterDrop = getRemediationRequestForTarget(nsA());
       expect(rrAfterDrop?.name).toBe(rrA.name);
       expect(isTerminalRRPhase(rrAfterDrop?.phase ?? ""), "the stream drop must not terminate the backend RR").toBe(false);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
     }
   });
 
-  test("M-3: status subscription drop/reconnect — reports the CURRENT phase, never replay or a driver claim", async ({ page }) => {
+  test("M-3: status subscription drop/reconnect — a fresh subscription reports the CURRENT phase, never replay or a driver claim", async ({ page }) => {
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m3");
     try {
+      // Request counter first: the /a2a/status subscription must be
+      // observable from the start (an established SSE GET cannot be
+      // intercepted by a route — only severed), and the resubscribe is
+      // the cell's subject.
+      let statusRequests = 0;
+      page.on("request", (req) => {
+        if (req.url().includes("/a2a/status")) statusRequests += 1;
+      });
+
       await openChatEntryPane(page);
       await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       const rrA = await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
+      const requestsAtDrop = statusRequests;
 
-      // One-shot, subscription-scoped drop of the /a2a/status channel.
-      let dropped = false;
-      await page.route("**/a2a/status*", async (route) => {
-        if (!dropped) {
-          dropped = true;
-          await page.unroute("**/a2a/status*");
-          return route.abort("connectionreset");
-        }
-        return route.continue();
-      });
+      // Sever the established subscription (brief offline window — the
+      // only mechanism that cuts an in-flight SSE response; single-pane
+      // cell), then come back online and REQUIRE the resubscribe: a new
+      // /a2a/status request after the drop. The CR read alone does not
+      // establish what the reconnected subscriber received (CodeRabbit
+      // matrix:204) — the fresh subscription itself is the observation.
+      await page.context().setOffline(true);
+      await page.waitForTimeout(2_000);
+      await page.context().setOffline(false);
+      await expect
+        .poll(() => statusRequests, { timeout: 60_000 })
+        .toBeGreaterThan(requestsAtDrop);
 
-      // The reconnect must report the CURRENT phase (a fresh observation,
+      // The reconnect reports the CURRENT phase (a fresh observation,
       // G1/O02 — not replay, not re-send, not a driver claim): the RR
       // keeps its identity and liveness, and the pane keeps exactly one
       // session.
-      await page.waitForTimeout(5_000);
       const rrAfterReconnect = getRemediationRequestForTarget(nsA());
       expect(rrAfterReconnect?.name).toBe(rrA.name);
       expect(isTerminalRRPhase(rrAfterReconnect?.phase ?? ""), "a status-channel drop must not terminate the RR").toBe(false);
@@ -222,7 +246,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await expect(page.locator(".kn-chat-popover textarea").first()).toBeVisible();
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
     }
   });
 
@@ -239,6 +263,14 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await expectNavLiveCount(page, 2);
 
       const cancels = countKeepaliveCancels(page);
+
+      // Present pane B at its seat BEFORE the pagehide (CodeRabbit
+      // matrix:269): after the dispatch, B's RR may flip terminal on its
+      // abandonment-canceled trajectory and the LIST chat action fails
+      // closed on terminal rows — the close control stays available at
+      // the seat across B's terminal transition, so the cell must not
+      // depend on a post-pagehide list re-open.
+      await presentCaseAtSeatViaList(page, rrB.name);
 
       // Armed-ness is established from a FRESH backend read immediately
       // before pagehide (the #310 runbook discipline); a phase flipping
@@ -260,13 +292,12 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(cancels.per(rrB.name), "one keepalive POST per active RR — pane B").toBe(1);
 
       // The third distinct path: pane close (the REAL discard —
-      // lease-gated, word-labelled, neither Stop nor Cancel) presented at
-      // its panel seat. The sender is idempotent per rr_id per page
+      // lease-gated, word-labelled, neither Stop nor Cancel) at the seat
+      // B already occupies. The sender is idempotent per rr_id per page
       // lifetime (abandonment-cancel.ts): after the dispatched pagehide
       // the close dispatches ZERO additional POSTs — the observable
       // discard evidence is the registry removal (the live count drops),
       // and the RR is left to its abandonment-canceled trajectory.
-      await presentCaseAtSeatViaList(page, rrB.name);
       await closePresentedInvestigation(page);
       await page.waitForTimeout(2_000);
       expect(cancels.per(rrB.name), "the close path reuses the pagehide gate — no second POST").toBe(1);
@@ -283,8 +314,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(cancels.per(rrA.name)).toBeLessThanOrEqual(1);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
-      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
+      await cancelAndAwaitTerminal(page, nsB());
     }
   });
 
@@ -312,7 +343,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(cancels.per(rrA.name), "a stopped stream keeps the abandonment gate armed").toBe(1);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
     }
   });
 
@@ -336,6 +367,10 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(cancels.per(rrA.name), "no keepalive POST for an already-terminal RR").toBe(0);
     } finally {
       stopScreenshots();
+      // Failure-path cleanup (CodeRabbit matrix:339): even when the cell
+      // fails before its in-cell cancel lands, the RR must be terminal
+      // before the next nsA cell runs.
+      await cancelAndAwaitTerminal(page, nsA());
     }
   });
 
@@ -362,6 +397,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(rrTerminal.name).toBe(rrA.name);
     } finally {
       stopScreenshots();
+      await cancelAndAwaitTerminal(page, nsA());
     }
   });
 
@@ -383,8 +419,18 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // handback, session_replay / BR-INTERACTIVE-010): the fresh pane's
       // message is reattached to the identity's already-active session —
       // no new RR, no second InvestigationSession, no content bleed.
+      // The handback must SUCCEED (CodeRabbit matrix:392): an errored
+      // send also bumps the invoke count and leaves the RR live — the
+      // accepted turn is the proof, with the backend state as the
+      // corroborating check.
       await openAdditionalChatEntryPane(page);
+      const replayAccepted = page.waitForResponse(
+        (r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST",
+        { timeout: 120_000 },
+      );
       await sendChatMessage(page, "Checking in on the pending decision for the kv-store case.");
+      const replay = await replayAccepted;
+      expect(replay.status(), "the handback turn must be accepted by the active session").toBe(200);
       await page.waitForTimeout(15_000);
       const rrAfterReplay = getRemediationRequestForTarget(nsB());
       expect(rrAfterReplay?.name, "session_replay must join the active session, not create an RR").toBe(rrB.name);
@@ -393,7 +439,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       test.info().annotations.push({ type: "note", description: `M-6 handback observed on RR ${rrB.name} (phase ${rrAfterReplay?.phase})` });
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB());
     }
   });
 
@@ -453,7 +499,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(cancels.per(rrA.name), "re-login must not fire the abandonment cancellation either").toBe(0);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
     }
   });
 
@@ -500,7 +546,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(cancels.per(rrB.name), "the terminal pane's gates were released by its own cancel").toBe(0);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
+      await cancelAndAwaitTerminal(page, nsB());
     }
   });
 
@@ -518,19 +565,23 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
 
       // Select the workflow (the #64-pinned driving helper) to arm the
-      // approval gate, then deliberately DO NOT approve:
-      // DefaultApprovalTimeout (15 min) expires mid-journey — a valid
-      // journey observation; the record notes which bound fired. The
-      // pane MUST be presented at its panel seat first: decision controls
-      // are suppressed in popover mode (ADR-014 rule 6; AgentBubble
-      // renders WorkflowCards only in panel mode), so the Execute click
-      // can never land while pane B is in the popover.
+      // approval gate, then deliberately DO NOT approve. B must demonstrably
+      // REACH AwaitingApproval first (CodeRabbit matrix:533) — the terminal
+      // assertion then identifies the Approval-phase deadline bound, not
+      // just any failure: DefaultApprovalTimeout (15 min) expires
+      // mid-journey — a valid journey observation; the record notes which
+      // bound fired.
       await presentCaseAtSeatViaList(page, rrB.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
+      await waitForRRPhase(nsB(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
       const rrExpired = await waitForTerminalRR(nsB(), approvalTtlBudgetMs);
       expect(rrExpired.name).toBe(rrB.name);
-      expect(["Failed", "TimedOut"], "honest terminal: the approval deadline bound fired").toContain(rrExpired.phase);
+      expect(["Failed", "TimedOut"], "honest terminal: a deadline bound fired").toContain(rrExpired.phase);
+      expect(
+        `${rrExpired.failurePhase} ${rrExpired.failureReason}`,
+        "the failure must be identified as the Approval-phase deadline expiry, not an unrelated failure",
+      ).toMatch(/approval/i);
       test.info().annotations.push({
         type: "note",
         description: `M-9 approval-deadline expiry: RR ${rrB.name} → ${rrExpired.phase} (failurePhase ${rrExpired.failurePhase || "n/a"}, reason ${rrExpired.failureReason || "n/a"})`,
@@ -542,8 +593,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(isTerminalRRPhase(rrAAfterExpiry?.phase ?? ""), "the sibling RR stays live through the expiry").toBe(false);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
-      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
+      await cancelAndAwaitTerminal(page, nsB());
     }
   });
 
@@ -569,7 +620,15 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // server-authoritative refusal must leave the session unchanged.
       const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
       const denyPassword = process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
-      const denyContext = await browser.newContext({ ignoreHTTPSErrors: true });
+      // Empty storageState override (issue #306; the audit-lifecycle deny
+      // precedent): a manual browser.newContext() inherits
+      // use.storageState — without the override the deny persona would
+      // silently BE the lane owner (cookie inherited), skipping the login
+      // and cancelling rrA as the owner.
+      const denyContext = await browser.newContext({
+        ignoreHTTPSErrors: true,
+        storageState: { cookies: [], origins: [] },
+      });
       try {
         const denyPage = await denyContext.newPage();
         await denyPage.goto("/investigations");
@@ -598,14 +657,23 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       }
 
       // Audit evidence of the refusal (AU-12 denial auditing): the
-      // authorized persona's correlation-scoped audit read must carry the
-      // denial — the same #2749 store every lifecycle event lands in.
-      const lifecycle = await fetchAuditLifecycle(page, rrA.name, { limit: 50 });
-      expect(lifecycle.status).toBe(200);
-      test.info().annotations.push({ type: "note", description: `M-10 refusal audit read: status ${lifecycle.status}, ${Array.isArray((lifecycle.body as { events?: unknown[] }).events) ? (lifecycle.body as { events: unknown[] }).events.length : 0} events on correlation ${rrA.name}` });
+      // authorized persona's correlation-scoped audit read must CARRY the
+      // denial — an HTTP 200 with an empty event list does not prove
+      // refusal auditing (CodeRabbit matrix:605). Poll the correlation
+      // for a refusal-attributed event (deny persona / forbidden /
+      // denied), keeping the status check.
+      await expect(async () => {
+        const lifecycle = await fetchAuditLifecycle(page, rrA.name, { limit: 100 });
+        expect(lifecycle.status).toBe(200);
+        const serialized = JSON.stringify(lifecycle.body);
+        expect(serialized, "a refusal-attributed audit event must exist on the correlation").toMatch(
+          new RegExp(`${denyUsername}|forbidden|denied`, "i"),
+        );
+      }).toPass({ timeout: 120_000, intervals: [5_000] });
+      test.info().annotations.push({ type: "note", description: `M-10 refusal audit event confirmed on correlation ${rrA.name} (deny persona ${denyUsername})` });
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
     }
   });
 
@@ -658,8 +726,8 @@ test.describe("#339 pane cells (ADR-014)", () => {
       test.info().annotations.push({ type: "note", description: `P-1 concurrent dispatch observed: RR-A ${rrAFinal?.phase}, RR-B ${rrBFinal?.phase}, both session-bound and live` });
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
-      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
+      await cancelAndAwaitTerminal(page, nsB());
     }
   });
 
@@ -709,8 +777,8 @@ test.describe("#339 pane cells (ADR-014)", () => {
       expect(isTerminalRRPhase(getRemediationRequestForTarget(nsA())?.phase ?? ""), "pane A's RR survives its own transport reset").toBe(false);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
-      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
+      await cancelAndAwaitTerminal(page, nsB());
     }
   });
 
@@ -747,8 +815,8 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await expectNavLiveCount(page, 1);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
-      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
+      await cancelAndAwaitTerminal(page, nsB());
     }
   });
 
@@ -815,8 +883,8 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await expectNavLiveCount(page, maxSessions);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
-      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA());
+      await cancelAndAwaitTerminal(page, nsB());
     }
   });
 });

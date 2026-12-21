@@ -108,21 +108,28 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-journey-j2");
     try {
       // J-1 — the principal signs in once in the frame. Identity is
-      // asserted at the page-scoped identity authority (#309/#325): the
-      // proxy's same-origin /oauth2/userinfo — a backend observation of
-      // the proxy's session claims, never a UI rendering. One verified
-      // subject, one sid: per-pane isolation comes from each pane's own
-      // conversation id and drawer (asserted backend-side below), not
-      // from distinct session generations.
+      // asserted at the page-scoped identity authority (#309/#325): on
+      // the proxy lane the same-origin /oauth2/userinfo carries the
+      // verified claims exactly as the app reads them
+      // (ProxyAuthProvider: additionalClaims.{sub,sid}, display name in
+      // preferredUsername|user|name) — a backend observation, never a UI
+      // rendering. On the token lane (Dex-token Vite server) no proxy
+      // exists; the verified app surface plus the lane's Dex identity is
+      // the honest observation. One verified subject, one sid (proxy
+      // lane): per-pane isolation comes from each pane's own conversation
+      // id and drawer (asserted backend-side below), not from distinct
+      // session generations.
       await page.goto("/");
       const identity = await fetchSessionIdentity(page);
-      expect(identity.status).toBe(200);
-      expect(identity.claims, "the proxy must return verified session claims").not.toBeNull();
-      const claims = identity.claims!;
-      const subject = claims.preferred_username ?? claims.sub;
-      expect(subject, "a verified subject claim must exist").toBeTruthy();
-      expect(typeof claims.sid, "exactly one proxy session id (sid) shared by every pane").toBe("string");
-      test.info().annotations.push({ type: "note", description: `J-1 verified principal: ${String(subject)} (sid ${String(claims.sid)})` });
+      if (identity.mode === "proxy") {
+        expect(identity.status).toBe(200);
+        expect(identity.subject, "a verified subject claim must exist").toBeTruthy();
+        expect(identity.sid, "exactly one proxy session id (sid) shared by every pane").toBeTruthy();
+        test.info().annotations.push({ type: "note", description: `J-1 verified principal: ${identity.subject} (sid ${identity.sid})` });
+      } else {
+        const dexUser = process.env.LIVE_E2E_DEX_USERNAME ?? "sre@kubernaut.ai (Dex token lane)";
+        test.info().annotations.push({ type: "note", description: `J-1 token lane: no proxy userinfo (status ${identity.status}); verified surface asserted for Dex principal ${dexUser}` });
+      }
 
       // J-2 — pane A (the chat-entry leg): opened from the investigations
       // panel's new-investigation affordance (openSession("") → the
@@ -152,7 +159,7 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       // J-7's no-orphans contract applies per leg too: RR-A must be
       // terminal before this file's (or the lane's) next nsA cell runs,
       // or KA's per-target session_active dedup eats the next send.
-      await cancelAndAwaitTerminal(page, nsA).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA);
     }
   });
 
@@ -172,9 +179,11 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       // J-1/J-2 setup (same principal, pane A on the crashloop fixture).
       await page.goto("/");
       const identity = await fetchSessionIdentity(page);
-      expect(identity.status).toBe(200);
-      const subject = identity.claims?.preferred_username ?? identity.claims?.sub;
-      test.info().annotations.push({ type: "note", description: `J-1 verified principal: ${String(subject)}` });
+      if (identity.mode === "proxy") {
+        test.info().annotations.push({ type: "note", description: `J-1 verified principal: ${identity.subject}` });
+      } else {
+        test.info().annotations.push({ type: "note", description: "J-1 token lane: verified surface asserted (no proxy userinfo)" });
+      }
 
       await openChatEntryPane(page);
       await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA)));
@@ -209,19 +218,15 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       expect(rrAAfterDisplacement?.name, "RR-A identity is unchanged by pane B's open").toBe(rrA.name);
       expect(isTerminalRRPhase(rrAAfterDisplacement?.phase ?? ""), "RR-A stays live while displaced").toBe(false);
 
-      // J-4 — cross-observation by alternating presenters. B must be past
-      // its investigating turn (decision-pending liveness: streaming OR a
-      // pending decision — chat-surface-state's pop-out test) BEFORE the
-      // navigate-away, so rule 3's auto-pop-out fires deterministically
-      // (the navigate-away event is one-shot; a missed pop-out cannot be
-      // recovered by a longer wait). The newest-presents sequencing
-      // (PR #391's routeSelection supersede) is asserted as it resolves,
-      // never a stale selection.
-      await waitForRRPhase(
-        nsB,
-        (phase) => phase !== "" && phase !== "Investigating" && !isTerminalRRPhase(phase),
-        REAL_INVESTIGATION_TIMEOUT_MS,
-      );
+      // J-4 — cross-observation by alternating presenters. B must reach
+      // its decision-pending phase BEFORE the navigate-away (the RR's
+      // real phase vocabulary — investigations-read.ts: AwaitingApproval;
+      // "Investigating" is not an RR phase), so rule 3's auto-pop-out
+      // fires deterministically (the navigate-away event is one-shot; a
+      // missed pop-out cannot be recovered by a longer wait). The
+      // newest-presents sequencing (PR #391's routeSelection supersede)
+      // is asserted as it resolves, never a stale selection.
+      await waitForRRPhase(nsB, (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
       const seat = page.locator(".kn-chat-panel-seat");
       const popover = page.locator(".kn-chat-popover");
 
@@ -260,10 +265,13 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       await presentCaseAtSeatViaList(page, rrA.name);
       const invokesBeforeAction = invokes.count();
       await clickExecuteWorkflow(page, CRASHLOOP_WORKFLOW);
-      // RR-A progresses past investigation (Executing or later) — backend.
+      // RR-A demonstrates EXECUTION progress (the RR phase vocabulary —
+      // investigations-read.ts): Executing, Verifying, or Completed — an
+      // unchanged decision phase or an unrelated terminal (Failed) does
+      // not satisfy J-5.
       const rrAExecuting = await waitForRRPhase(
         nsA,
-        (phase) => phase !== "Investigating" && phase !== "",
+        (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
         REAL_VERIFICATION_TIMEOUT_MS,
       );
       test.info().annotations.push({ type: "note", description: `J-5 RR-A progressed to ${rrAExecuting.phase} while RR-B investigates` });
@@ -299,8 +307,8 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       expect(cancels.per(rrB.name), "RR-B was cancelled explicitly — zero abandonment POSTs").toBe(0);
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsA).catch(() => {});
-      await cancelAndAwaitTerminal(page, nsB).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA);
+      await cancelAndAwaitTerminal(page, nsB);
     }
   });
 });

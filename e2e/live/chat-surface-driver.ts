@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { type Page, expect } from "@playwright/test";
 
 import {
@@ -49,6 +50,81 @@ export type TerminalRRPhase = (typeof TERMINAL_RR_PHASES)[number];
 
 export function isTerminalRRPhase(phase: string): phase is TerminalRRPhase {
   return (TERMINAL_RR_PHASES as readonly string[]).includes(phase);
+}
+
+// ── Lane-aware authentication (CodeRabbit major: token-based live lane) ────
+
+/**
+ * The live suite runs against TWO lane shapes:
+ *  - **Proxy lane** (helios08 / Keycloak): oauth2-proxy in front of the
+ *    console; the browser authenticates with a session cookie and the
+ *    same-origin `/oauth2/userinfo` carries the verified claims
+ *    (`additionalClaims.{iss,sub,sid}`, display name in
+ *    `preferredUsername|user|name` — ProxyAuthProvider.ts).
+ *  - **Token lane** (playwright.live.config.ts's Dex-token Vite server):
+ *    no proxy, no `/oauth2/userinfo`; the app attaches
+ *    `VITE_LIVE_E2E_TOKEN` as `Authorization: Bearer` on every A2A/MCP
+ *    request (LiveE2EAuthProvider.ts). Cookie-authenticated `page.request`
+ *    calls carry no identity there — the harness fetches its own Dex
+ *    token the same way the webServer does (scripts/dex-token.mjs).
+ */
+type LaneAuth = { mode: "proxy" } | { mode: "token"; token: string };
+let laneAuth: LaneAuth | undefined;
+
+async function resolveLaneAuth(page: Page): Promise<LaneAuth> {
+  if (laneAuth) return laneAuth;
+  const probe = await page.request.get("/oauth2/userinfo");
+  if (probe.ok()) {
+    laneAuth = { mode: "proxy" };
+    return laneAuth;
+  }
+  // Token lane: fetch a Dex token with the same ROPC grant the webServer
+  // uses (e2e/live/scripts/dex-token.mjs; env overrides follow
+  // local-auth.setup's LIVE_E2E_DEX_* convention). Undefined overrides
+  // are stripped so dex-token.mjs's DEX_DEFAULTS stay in force. The .mjs
+  // module carries no type declarations — a bare import with the cast on
+  // the destructured function keeps the untyped boundary local.
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+  const dexTokenModule = (await import("./scripts/dex-token.mjs")) as unknown as {
+    fetchDexToken: (overrides?: Record<string, string>) => Promise<string>;
+  };
+  const overrides: Record<string, string> = {};
+  if (process.env.LIVE_E2E_DEX_URL) overrides.dexUrl = process.env.LIVE_E2E_DEX_URL;
+  if (process.env.LIVE_E2E_DEX_USERNAME) overrides.username = process.env.LIVE_E2E_DEX_USERNAME;
+  if (process.env.LIVE_E2E_DEX_PASSWORD) overrides.password = process.env.LIVE_E2E_DEX_PASSWORD;
+  const token = await dexTokenModule.fetchDexToken(overrides);
+  laneAuth = { mode: "token", token };
+  return laneAuth;
+}
+
+/**
+ * An authenticated same-origin request for BOTH lane shapes: plain on the
+ * proxy lane (session cookie), bearer-attached on the token lane.
+ */
+async function authedRequest(page: Page, method: "GET" | "POST", path: string): Promise<Awaited<ReturnType<Page["request"]["get"]>>> {
+  const auth = await resolveLaneAuth(page);
+  const headers = auth.mode === "token" ? { Authorization: `Bearer ${auth.token}` } : undefined;
+  return page.request.fetch(path, { method, headers });
+}
+
+/**
+ * A name-keyed RR phase read for teardown waits (CodeRabbit driver:288):
+ * polls THE named RR — never the newest-in-namespace proxy — and returns
+ * null when the RR is missing so the caller can treat absence as an error
+ * rather than terminal evidence. Mirrors helpers' execKube field paths.
+ */
+function readRrPhaseByName(rrName: string): string | null {
+  const kubeconfig = process.env.LIVE_E2E_HUB_KUBECONFIG ?? process.env.HUB_KUBECONFIG;
+  try {
+    const raw = execFileSync(
+      process.env.LIVE_E2E_KUBE_TOOL ?? "oc",
+      ["--request-timeout", "30s", ...(kubeconfig ? ["--kubeconfig", kubeconfig] : []), "get", "remediationrequests", rrName, "-n", "kubernaut-system", "-o", "jsonpath={.status.overallPhase}"],
+      { encoding: "utf-8", timeout: 45_000, killSignal: "SIGKILL" },
+    );
+    return raw.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 // ── Pane entry points (J-2 / J-3) ───────────────────────────────────────────
@@ -104,7 +180,17 @@ export async function openAdditionalChatEntryPane(page: Page): Promise<void> {
  */
 export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promise<void> {
   await spaGoto(page, "/investigations");
+  // The list renders one page at a time ("Load more cases" appends rows —
+  // investigations-page.tsx); walk the continuation until the target row
+  // appears or no more remain, SPA-only throughout (CodeRabbit driver:108).
   const row = page.locator("tr", { hasText: rrId });
+  const loadMore = page.getByRole("button", { name: "Load more cases" });
+  for (;;) {
+    if (await row.count() > 0) break;
+    if (!(await loadMore.isVisible().catch(() => false))) break;
+    await loadMore.click();
+    await page.waitForTimeout(1_000);
+  }
   await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1);
   await row.locator("button.kn-inv-chat-action").click();
   await page.locator(".kn-chat-panel-seat textarea").waitFor({ state: "visible" });
@@ -272,20 +358,26 @@ export async function hasNoInvestigationSession(rrName: string): Promise<void> {
 
 /**
  * Teardown discipline (J-7's no-orphans contract; review round 2, finding
- * 4): cancels the newest RR on `namespace` through the authenticated
- * session's own #2370 route and WAITS for the terminal phase. Every cell's
- * finally must leave its RRs terminal — a lagging ACTIVE RR trips the next
- * cell's KA per-target session_active dedup (early_rca instead of a fresh
+ * 4): cancels `rrName`'s RR through the authenticated session's own #2370
+ * route and WAITS for ITS terminal phase. Every cell's finally must leave
+ * its RRs terminal — a lagging ACTIVE RR trips the next cell's KA
+ * per-target session_active dedup (early_rca instead of a fresh
  * investigation) and makes the next cell's assertions read the WRONG RR.
+ *
+ * CodeRabbit round (driver:288): an RR whose status has not populated
+ * (`overallPhase` empty) is NOT terminal — the wait requires a real
+ * terminal phase on the NAMED RR (never the newest-in-namespace proxy,
+ * never an empty phase as success), and a missing RR is an error rather
+ * than terminal evidence.
  */
 export async function cancelAndAwaitTerminal(page: Page, namespace: string, timeoutMs = 120_000): Promise<void> {
   const rr = getRemediationRequestForTarget(namespace);
   if (!rr || isTerminalRRPhase(rr.phase)) return;
-  await page.request.post(`/api/v1/console/investigations/${encodeURIComponent(rr.name)}/cancel`).catch(() => {});
+  await authedRequest(page, "POST", `/api/v1/console/investigations/${encodeURIComponent(rr.name)}/cancel`).catch(() => {});
   await poll(
-    `terminal phase for ${rr.name} (${namespace}) after teardown cancel`,
-    () => getRemediationRequestForTarget(namespace)?.phase ?? "",
-    (phase) => phase === "" || isTerminalRRPhase(phase),
+    `terminal phase for RR ${rr.name} (${namespace}) after teardown cancel`,
+    () => readRrPhaseByName(rr.name),
+    (phase) => phase !== null && isTerminalRRPhase(phase),
     timeoutMs,
   );
 }
@@ -306,33 +398,55 @@ export async function fetchAuditLifecycle(
   const query = new URLSearchParams({ correlation_id: correlationId });
   if (options?.limit) query.set("limit", String(options.limit));
   if (options?.cursor) query.set("cursor", options.cursor);
-  const response = await page.request.get(`/api/v1/console/audit/lifecycle?${query.toString()}`);
+  const response = await authedRequest(page, "GET", `/api/v1/console/audit/lifecycle?${query.toString()}`);
   return { status: response.status(), body: (await response.json()) as Record<string, unknown> };
 }
 
 // ── Identity-anchor discipline (#309/#325) ─────────────────────────────────
 
 /**
- * Page-scoped identity authority (J-1): the proxy's same-origin
- * `/oauth2/userinfo` endpoint — the #309/#325 discipline's answer to the
- * mount-hidden `.kn-header-avatar` flap (class 3), and a BACKEND-first
- * identity observation (the proxy's session claims) rather than a UI
- * rendering. Returns the raw claims; J-1 asserts the verified subject and
- * the single `sid` both panes share.
+ * Page-scoped identity authority (J-1): on the PROXY lane the same-origin
+ * `/oauth2/userinfo` carries the verified claims exactly as the app's
+ * ProxyAuthProvider reads them (#309/#325 discipline — a backend
+ * observation of the proxy's session claims, never a UI rendering):
+ * `additionalClaims.{iss,sub,sid}` for the principal and
+ * `preferredUsername|user|name` for the display name. On the TOKEN lane
+ * no proxy exists (LiveE2EAuthProvider); the principal is the Dex token
+ * subject, and the caller asserts the verified app surface instead.
  */
 export async function fetchSessionIdentity(page: Page): Promise<{
+  mode: "proxy" | "token";
   status: number;
+  subject?: string;
+  sid?: string;
   claims: Record<string, unknown> | null;
 }> {
   const userinfo = await page.request.get("/oauth2/userinfo");
-  let claims: Record<string, unknown> | null = null;
-  try {
-    claims = (await userinfo.json()) as Record<string, unknown>;
-  } catch {
-    // A non-JSON body (e.g. a plain-text proxy error) leaves claims null;
-    // the caller asserts on the pair (status, claims).
+  if (!userinfo.ok()) {
+    return { mode: "token", status: userinfo.status(), claims: null };
   }
-  return { status: userinfo.status(), claims };
+  let record: Record<string, unknown> | null = null;
+  try {
+    record = (await userinfo.json()) as Record<string, unknown>;
+  } catch {
+    // A non-JSON body leaves record null; the caller asserts on the pair
+    // (mode, status/subject).
+  }
+  const claims =
+    record && typeof record.additionalClaims === "object" && record.additionalClaims !== null
+      ? (record.additionalClaims as Record<string, unknown>)
+      : null;
+  const name = typeof record?.preferredUsername === "string" ? record.preferredUsername
+    : typeof record?.user === "string" ? record.user
+    : typeof record?.name === "string" ? record.name
+    : undefined;
+  return {
+    mode: "proxy",
+    status: userinfo.status(),
+    subject: name ?? (typeof claims?.sub === "string" ? claims.sub : undefined),
+    sid: typeof claims?.sid === "string" ? claims.sid : undefined,
+    claims: record,
+  };
 }
 
 // ── Case-list reads + SPA navigation (J-3..J-7, M-matrix) ───────────────────
@@ -372,7 +486,9 @@ export async function fetchAllCases(page: Page): Promise<CaseSummary[]> {
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
   do {
-    const resp = await page.request.get(
+    const resp = await authedRequest(
+      page,
+      "GET",
       cursor === undefined
         ? "/api/v1/console/remediation-cases"
         : `/api/v1/console/remediation-cases?cursor=${encodeURIComponent(cursor)}`,
@@ -460,6 +576,24 @@ export function countKeepaliveCancels(page: Page): { per: (rrId: string) => numb
     if (match && req.method() === "POST") urls.push(decodeURIComponent(match[1]));
   });
   return { per: (rrId) => urls.filter((u) => u === rrId).length, urls: () => urls };
+}
+
+/**
+ * Counts session-scoped `DELETE /mcp` requests (McpClient.dispose's
+ * best-effort teardown — mcp-client.ts) per Mcp-Session-Id: P-3's
+ * close-time disposal evidence. A disposal that never fired (the client
+ * held no session id) simply records nothing — the cell asserts against
+ * the pane's CAPTURED id so a silent no-op fails loudly.
+ */
+export function countMcpDeletes(page: Page): { per: (sessionId: string) => number } {
+  const deleted: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/mcp") && req.method() === "DELETE") {
+      const header = req.headers()["mcp-session-id"];
+      if (header) deleted.push(header);
+    }
+  });
+  return { per: (sessionId) => deleted.filter((id) => id === sessionId).length };
 }
 
 /**
