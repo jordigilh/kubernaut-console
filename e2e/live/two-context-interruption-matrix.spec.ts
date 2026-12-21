@@ -233,9 +233,15 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       ]);
 
       // No auto-repeat: the console must not silently re-send the turn
-      // (O02/G1) — the invoke counter stays at the deliberate send.
-      await page.waitForTimeout(10_000);
-      expect(invokes.count(), "a dropped stream must not auto-repeat the send").toBe(1);
+      // (O02/G1) — the invoke counter must stay at the deliberate send
+      // across a SAMPLED window (OCR round 2: a single snapshot after a
+      // fixed 10s would miss a delayed retry; sample for 25s and fail on
+      // ANY increase above 1).
+      for (let sample = 0; sample < 12; sample++) {
+        await page.waitForTimeout(2_000);
+        expect(invokes.count(), "a dropped stream must not auto-repeat the send").toBeLessThanOrEqual(1);
+      }
+      expect(invokes.count(), "exactly the deliberate send — no auto-repeat").toBe(1);
 
       // Backend RR read: the RR exists and does not go terminal BECAUSE
       // of the browser-side drop (the drop is a transport event, not a
@@ -346,7 +352,11 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // {0, 1} and records the observed count.
       const preHidePhaseA = getRemediationRequestForTarget(nsA())?.phase ?? "";
       await dispatchPagehide(page);
-      await page.waitForTimeout(2_000);
+      // OCR round 2: the POST count is POLLED, not sampled after a fixed
+      // 2s window — the dispatch is async and a fixed window races it.
+      await expect
+        .poll(() => cancels.per(rrA.name), { timeout: 30_000 })
+        .toBe(1);
       const postHidePhaseA = getRemediationRequestForTarget(nsA())?.phase ?? "";
       const aFlippedTerminal = isTerminalRRPhase(postHidePhaseA) && !isTerminalRRPhase(preHidePhaseA);
       if (!aFlippedTerminal) {
@@ -374,7 +384,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // record it.
       const liveCountText = await page.locator(".kn-nav-live-count").textContent().catch(() => null);
       test.info().annotations.push({ type: "note", description: `M-4 post-close nav projection: ${liveCountText ?? "no live-count suffix"}` });
-      await expect(page.locator(".kn-nav-live-count")).not.toContainText("2 live");
+      await expect(page.locator(".kn-nav-live-count")).not.toHaveText(new RegExp("^\\s·\\s2\\slive$"));
       // Pane A's abandonment was dispatched exactly once — the discard of
       // B never re-walks A (per-pane disposal isolation, P-3's sibling).
       expect(cancels.per(rrA.name)).toBeLessThanOrEqual(1);
@@ -401,11 +411,13 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(isTerminalRRPhase(rrAfterStop?.phase ?? ""), "Stop must not terminate the RR").toBe(false);
 
       // Gates stay armed after Stop (IT-CONSOLE-340-015's live-lane
-      // analog): the later pagehide still fires the abandonment once.
+      // analog): the later pagehide still fires the abandonment once
+      // (OCR round 2: polled, not a fixed 2s window).
       const cancels = countKeepaliveCancels(page);
       await dispatchPagehide(page);
-      await page.waitForTimeout(2_000);
-      expect(cancels.per(rrA.name), "a stopped stream keeps the abandonment gate armed").toBe(1);
+      await expect
+        .poll(() => cancels.per(rrA.name), { timeout: 30_000 })
+        .toBe(1);
     } finally {
       stopScreenshots();
       await cancelAndAwaitTerminal(page, nsA());
@@ -659,11 +671,13 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(isTerminalRRPhase(rrAAfterBTerminal?.phase ?? ""), "pane A stays live through pane B's terminal transition").toBe(false);
       await expectNavLiveCount(page, 1);
 
-      // A's gates stay armed: its own abandonment still fires exactly once.
+      // A's gates stay armed: its own abandonment still fires exactly once
+      // (OCR round 2: polled, not a fixed 2s window).
       const cancels = countKeepaliveCancels(page);
       await dispatchPagehide(page);
-      await page.waitForTimeout(2_000);
-      expect(cancels.per(rrA.name)).toBe(1);
+      await expect
+        .poll(() => cancels.per(rrA.name), { timeout: 30_000 })
+        .toBe(1);
       expect(cancels.per(rrB.name), "the terminal pane's gates were released by its own cancel").toBe(0);
     } finally {
       stopScreenshots();
@@ -672,7 +686,10 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-9: approval deadline expiry mid-journey fails only the expired RR, with the Approval-phase failure recorded", async ({ page }) => {
-    test.setTimeout(approvalTtlBudgetMs);
+    // OCR round 2: the TTL wait gets its full budget — the whole-test
+    // timeout carries a 2-minute margin beyond it so a TTL-bound failure
+    // is attributed to the wait, not to the test timeout.
+    test.setTimeout(approvalTtlBudgetMs + 120_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m9");
     try {
       // The sibling RR (pane A) must be unaffected by B's expiry.
@@ -846,7 +863,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // the RR stops at the approval gate.
       await presentCaseAtSeatViaList(page, rrP.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const panePSessionId = sessionIds.last();
+      const panePSessionId = sessionIds.lastFor("kubernaut_select_workflow");
       expect(panePSessionId, "pane P's select_workflow must have dispatched through its own McpClient").toBeTruthy();
       await waitForRRPhase(nsP(), (phase) => phase === "AwaitingApproval", REAL_VERIFICATION_TIMEOUT_MS);
       // Pane Q untouched by P's dispatch: same RR, still at its own
@@ -861,7 +878,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // DISTINCT session id is the direct per-pane-client evidence.
       await presentCaseAtSeatViaList(page, rrQ.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneQSessionId = sessionIds.last();
+      const paneQSessionId = sessionIds.lastFor("kubernaut_select_workflow");
       expect(paneQSessionId, "pane Q's select_workflow must have dispatched through its own McpClient").toBeTruthy();
       expect(paneQSessionId, "the two panes must dispatch through DISTINCT transport sessions").not.toBe(panePSessionId);
       await waitForRRPhase(nsQ(), (phase) => phase === "AwaitingApproval", REAL_VERIFICATION_TIMEOUT_MS);
@@ -898,13 +915,13 @@ test.describe("#339 pane cells (ADR-014)", () => {
 
       await presentCaseAtSeatViaList(page, rrR.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneRSessionId = sessionIds.last();
+      const paneRSessionId = sessionIds.lastFor("kubernaut_select_workflow");
       expect(paneRSessionId, "pane R's Mcp-Session-Id must have been captured from its select_workflow dispatch").toBeTruthy();
       await waitForRRPhase(nsR(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
       await presentCaseAtSeatViaList(page, rrQ.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneQSessionId = sessionIds.last();
+      const paneQSessionId = sessionIds.lastFor("kubernaut_select_workflow");
       expect(paneQSessionId, "pane Q's Mcp-Session-Id must have been captured from its own dispatch").toBeTruthy();
       expect(paneQSessionId).not.toBe(paneRSessionId);
       await waitForRRPhase(nsQ(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
@@ -1013,13 +1030,13 @@ test.describe("#339 pane cells (ADR-014)", () => {
 
       await presentCaseAtSeatViaList(page, rrS.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneSSessionId = sessionIds.last();
+      const paneSSessionId = sessionIds.lastFor("kubernaut_select_workflow");
       expect(paneSSessionId, "pane S's Mcp-Session-Id must have been captured from its select_workflow dispatch").toBeTruthy();
       await waitForRRPhase(nsS(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
       await presentCaseAtSeatViaList(page, rrP.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const panePSessionId = sessionIds.last();
+      const panePSessionId = sessionIds.lastFor("kubernaut_select_workflow");
       expect(panePSessionId, "pane P's Mcp-Session-Id must have been captured from its own dispatch").toBeTruthy();
       expect(panePSessionId).not.toBe(paneSSessionId);
       await waitForRRPhase(nsP(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
@@ -1074,11 +1091,14 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // Open sessions up to the cap; each carries a real investigation so
       // the sessions are interactive (the KA Lease manager counts
       // interactive investigation sessions per (rr_id, username) —
-      // ADR-014 §7 — not browser MCP transport sessions). The two
-      // fixtures alternate per pane; KA's per-target session_active
-      // dedup means a reused target yields the OLD RR (early_rca)
-      // instead of a new session — the loud guard below fails the cell
-      // on exactly that, so a dedup-eaten open can never silently pass.
+      // ADR-014 §7 — not browser MCP transport sessions). OCR round 2:
+      // the targets CYCLE through all six #339 fixtures (a/b/p/q/r/s) —
+      // P-4 never approves or executes, so every RR is cancelled in
+      // teardown and no fixture is healed; cycling gives every pane an
+      // independent target up to the provisioned cap. KA's per-target
+      // session_active dedup still makes a reused ACTIVE target yield the
+      // OLD RR — the loud guard below fails the cell on exactly that.
+      const targets = [nsA(), nsB(), nsP(), nsQ(), nsR(), nsS()];
       const seenRrNames = new Set<string>();
       for (let i = 0; i < maxSessions; i++) {
         if (i === 0) {
@@ -1086,14 +1106,13 @@ test.describe("#339 pane cells (ADR-014)", () => {
         } else {
           await openAdditionalChatEntryPane(page);
         }
-        if (i % 2 === 0) {
-          await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
-          await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
+        const ns = targets[i % targets.length]!;
+        if (ns === nsA()) {
+          await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(ns)));
         } else {
-          await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
-          await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
+          await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(ns)));
         }
-        const ns = i % 2 === 0 ? nsA() : nsB();
+        await waitForRRPhase(ns, (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
         const rrName = getRemediationRequestForTarget(ns)?.name ?? "";
         expect(rrName, `pane ${i + 1}'s send must have produced its own RR (a repeated name means KA's session_active dedup ate the open — provision more fixtures or a smaller cap)`).not.toBe("");
         expect(seenRrNames.has(rrName), `RR ${rrName} was already driven by an earlier pane — dedup collision at pane ${i + 1}`).toBe(false);
@@ -1126,7 +1145,9 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await expectNavLiveCount(page, maxSessions);
     } finally {
       stopScreenshots();
-      await teardownAll(page, [nsA(), nsB()]);
+      // Every cycled target gets its teardown (P-4 never executes, so
+      // these are pure cancels).
+      await teardownAll(page, [nsA(), nsB(), nsP(), nsQ(), nsR(), nsS()]);
     }
   });
 });

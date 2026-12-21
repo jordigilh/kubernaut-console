@@ -481,9 +481,17 @@ export async function hasNoInvestigationSession(rrName: string): Promise<void> {
 export async function cancelAndAwaitTerminal(page: Page, namespace: string, timeoutMs = 120_000): Promise<void> {
   const rr = getRemediationRequestForTarget(namespace);
   if (!rr || isTerminalRRPhase(rr.phase)) return;
-  await authedRequest(page, "POST", `/api/v1/console/investigations/${encodeURIComponent(rr.name)}/cancel`).catch(() => {});
+  // OCR round 2: a failed cancel POST must not vanish — the failure is
+  // threaded into the poll's timeout message so an auth/lane problem
+  // surfaces with its cause instead of a bare phase-wait timeout.
+  let postFailure: unknown;
+  const response = await authedRequest(page, "POST", `/api/v1/console/investigations/${encodeURIComponent(rr.name)}/cancel`).catch((err) => {
+    postFailure = err;
+    return null;
+  });
+  if (response && response.status() >= 400) postFailure = `HTTP ${response.status()}`;
   await poll(
-    `terminal phase for RR ${rr.name} (${namespace}) after teardown cancel`,
+    `terminal phase for RR ${rr.name} (${namespace}) after teardown cancel${postFailure ? ` (cancel POST failed: ${String(postFailure)})` : ""}`,
     () => readRrPhaseByName(rr.name),
     (phase) => phase !== null && isTerminalRRPhase(phase),
     timeoutMs,
@@ -523,7 +531,15 @@ export async function fetchAuditLifecycle(
   if (options?.limit) query.set("limit", String(options.limit));
   if (options?.cursor) query.set("cursor", options.cursor);
   const response = await authedRequest(page, "GET", `/api/v1/console/audit/lifecycle?${query.toString()}`);
-  return { status: response.status(), body: (await response.json()) as Record<string, unknown> };
+  // OCR round 2: a non-JSON body (e.g. an HTML gateway error page) must
+  // not surface as a confusing JSON-parse error — the raw text is
+  // returned as { raw } alongside the status so callers see the truth.
+  const text = await response.text().catch(() => "");
+  try {
+    return { status: response.status(), body: JSON.parse(text) as Record<string, unknown> };
+  } catch {
+    return { status: response.status(), body: { raw: text.slice(0, 500) } };
+  }
 }
 
 // ── Identity-anchor discipline (#309/#325) ─────────────────────────────────
@@ -683,6 +699,7 @@ export interface McpPostObservation {
 
 export function captureMcpSessionIds(page: Page): {
   last: () => string | undefined;
+  lastFor: (method: string) => string | undefined;
   posts: () => McpPostObservation[];
   countFor: (sessionId: string) => number;
 } {
@@ -704,6 +721,16 @@ export function captureMcpSessionIds(page: Page): {
   });
   return {
     last: () => observations.at(-1)?.id,
+    // OCR round 2: a METHOD-scoped read is the race-free capture —
+    // `last()` right after a click races whatever POST happened to land
+    // last, while lastFor("kubernaut_select_workflow") identifies the
+    // dispatch the click actually performed.
+    lastFor: (method: string) => {
+      for (let i = observations.length - 1; i >= 0; i--) {
+        if (observations[i].method === method) return observations[i].id;
+      }
+      return undefined;
+    },
     posts: () => [...observations],
     countFor: (sessionId) => observations.filter((o) => o.id === sessionId).length,
   };
@@ -719,9 +746,8 @@ export function captureMcpSessionIds(page: Page): {
  */
 export function parseSseFrames(body: string): Array<Record<string, unknown>> {
   const frames: Array<Record<string, unknown>> = [];
-  const buffer = body;
+  let rest = body;
   let idx: number;
-  let rest = buffer;
   while ((idx = rest.indexOf("\n\n")) !== -1) {
     const frame = rest.slice(0, idx);
     rest = rest.slice(idx + 2);
