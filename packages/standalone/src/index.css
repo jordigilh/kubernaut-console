@@ -4,6 +4,7 @@
 @import "@kubernaut/ui-core/styles/console-foundation.css";
 @import "@kubernaut/ui-core/styles/workflows-page.css";
 @import "@kubernaut/ui-core/styles/executions-page.css";
+@import "@kubernaut/ui-core/styles/investigations-page.css";
 @import "@kubernaut/ui-core/styles/overview-page.css";
 /* #358 Rev 1 / #370: the investigation chat surface (panel attach seat +
  * single popover window). Dead-but-shipped until the #373 cutover mounts

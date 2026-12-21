@@ -29,6 +29,8 @@ GREEN_CSS = """.kn-console-screen{padding:1rem}
 .kn-executions-live .kn-executions-live-block>p{margin:0}
 .kn-exec-verification{display:grid}
 .kn-history-detail .kn-history-detail-view>p{margin:0}
+.kn-investigations-live table{width:100%}
+.kn-inv-workspace-view{display:grid}
 .kn-chat{color:red}
 .kn-inv-case{display:grid}
 .kn-scope-visual{display:block}
@@ -111,16 +113,14 @@ def evaluate(manifest, css, sources=None, screen_ids=None, css_files=None, reach
 
 class GreenPathTests(unittest.TestCase):
     def test_current_manifest_and_partial_bundle_pass_landing_green(self) -> None:
-        """Today's reality: 12 pending tokens remain (investigations
-        list/workspace, resources, policies hub/context/scope, audit
-        list/event, administration and both settings screens; all but
-        investigations.list have no CSS yet — investigations.list keeps
-        partial shipped CSS via the #355 dual-wrapper fixture scope).
-        investigations.case and clusters.list/detail graduated in #355;
-        the shared kn-console-screen shell in #399 (PR 1); the
-        workflows/executions family — workflows.catalog/detail (#356),
-        workflows.executions, executions.detail, outcomes.verification
-        and executions.history (#381) — in #401 (PR 2)."""
+        """Today's reality: 10 pending tokens remain (resources list/detail,
+        policies hub/context/scope, audit list/event, administration and
+        both settings screens; none has CSS yet). investigations.case and
+        clusters.list/detail graduated in #355; the shared kn-console-screen
+        shell in #399 (PR 1); the workflows/executions family in #401
+        (PR 2); investigations.list/workspace in PR 3 (their hooks now
+        carry screen-level rules in investigations-page.css, composed with
+        the #355 dual-wrapper fixture rules)."""
         self.assertEqual(evaluate(manifest_with(), GREEN_CSS), [])
 
     def test_fully_shipped_bundle_passes_without_pending(self) -> None:
