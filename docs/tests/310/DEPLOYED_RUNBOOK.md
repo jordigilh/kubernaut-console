@@ -4,9 +4,12 @@
 > Executes the plan's §4 run sequence as concrete commands. Everything runs
 > on the deployment host unless a step says *workstation*. The host address,
 > port-forwards, and credentials live in the working session — not here
-> (public-content policy). **The environment is KEPT**
-> (no teardown) — it is the owner's manual-validation stack, a snapshot at
-> the recorded revisions; do not use it as a test bed for later work.
+> (public-content policy). **The environment is TEMPORARY** —
+> deployed, verified, manually accepted, then torn down (scoped
+> `kind delete cluster -n <name>`); the documentation is the record.
+> (Supersedes this runbook's original keep-environment policy, changed by
+> the owner on 2026-12-16: "we won't be keeping the env when we close the
+> issue, only the documentation as record.")
 >
 > Owner decision record: issues/310#issuecomment-7711599415 (head-build
 > spike; formal release pending the pre-RC issues).
@@ -595,13 +598,15 @@ pnpm exec playwright test --config .scratch-flip-check.config.ts .scratch-flip-c
 rm -f .scratch-flip-check.config.ts .scratch-flip-check.spec.ts   # never kept
 ```
 
-## 7. Keep-environment closeout
+## 7. Closeout and teardown (environment is TEMPORARY — see §0)
 
 ```bash
 rm -f "${RUN_ROOT}/llm-credentials"     # never kept, never committed
 # The scanner takes PATHS positionally (no --root flag):
 python3 e2e/live/scripts/scan-live-artifacts.py \
   "${RUN_ROOT}/diagnostics" "${RUN_ROOT}/artifacts"   # every dir whose contents get posted to #310
+# After the owner's manual acceptance pass, tear down (scoped; NEVER --all):
+kind delete cluster -n "${CLUSTER}"
 ```
 
 Sanitize EVERYTHING posted to issue #310 with `scan-live-artifacts.py`
@@ -610,10 +615,10 @@ The scanner matches byte patterns in file contents; it does not decode
 image pixels, so a screenshot that visibly shows a credential, token, or
 other sensitive text can pass it. Before posting any screenshot, open it
 and visually inspect it for visible secrets or sensitive text.
-Do NOT run any teardown; the cluster `kubernaut-live-310` and its stack stay
-up. Record the drift caveat in the handoff: snapshot at the recorded SHAs,
-carries the disposable realm's demo credentials, must not be
-internet-exposed, not a test bed for later work.
+After the owner confirms the manual pass is done, run the scoped teardown
+above and leave only documentation-worthy outputs; the evidence record
+(`DEPLOYED_EVIDENCE.md`) is the durable record — no kept environment, no
+drift caveat.
 
 ## 8. Owner manual pass (port-forwards from the owner's machine)
 
