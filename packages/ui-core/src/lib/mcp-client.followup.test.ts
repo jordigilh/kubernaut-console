@@ -160,26 +160,31 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(fetchMock).toHaveBeenCalledTimes(1); // the one tools/call, no replay
   });
 
-  it("r5008585038: a stalled REQUEST error body keeps protection active — dispose aborts mid-read and returns stale, never a typed error", async () => {
-    // The gated body never settles until the test releases it; dispose()
-    // mid-read must (a) abort the captured request signal (cleanup had NOT
-    // removed the abort listener — the r5008585038 bug removed it early)
-    // and (b) resolve the call stale, never surfacing the typed
-    // "unauthenticated" body on a dead lifecycle.
-    let releaseBody: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => { releaseBody = resolve; });
-    const gated = new Response(
+  // r5008691593: the stalled body NEVER settles on its own — the stream
+  // only errors when the captured request signal aborts, mirroring how a
+  // real aborted fetch cancels its body. The cells therefore prove ABORT
+  // ALONE settles the read: no manual body release anywhere.
+  function stalledBodyResponse(signal: AbortSignal | undefined): Response {
+    return new Response(
       new ReadableStream({
-        async start(controller) {
-          await gate;
-          controller.enqueue(new TextEncoder().encode(JSON.stringify({
-            jsonrpc: "2.0", id: 1, error: { code: -32000, message: "unauthenticated" },
-          })));
-          controller.close();
+        start(controller) {
+          const abort = () => controller.error(new Error("aborted"));
+          if (signal?.aborted) { abort(); return; }
+          signal?.addEventListener("abort", abort, { once: true });
+          // Stalled on purpose: nothing is ever enqueued.
         },
       }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
+  }
+
+  it("r5008585038/r5008691593: a stalled REQUEST error body is settled by ABORT ALONE — dispose returns stale, never a typed error, with no manual release", async () => {
+    // The body never settles on its own; dispose() mid-read must (a) abort
+    // the captured request signal (cleanup had NOT removed the abort
+    // listener — the r5008585038 bug removed it early) and (b) settle the
+    // in-flight read via that abort alone, resolving the call stale — the
+    // typed "unauthenticated" body is never surfaced on a dead lifecycle.
+    // If protection had been dropped early, this await would hang.
     let capturedSignal: AbortSignal | undefined;
     const authRequired = vi.fn();
     let current = true;
@@ -189,43 +194,28 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     });
     const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
       capturedSignal = init?.signal;
-      return gated as Response;
+      return stalledBodyResponse(init?.signal);
     });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     const pending = client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // The read is in flight; the lifecycle dies (sign-out class), then the
-    // body settles LATE.
+    // The read is in flight; the lifecycle dies (sign-out class).
     current = false;
     client.dispose();
     expect(capturedSignal?.aborted).toBe(true);
-    releaseBody?.();
     const result = await pending;
     expect(result.stale).toBe(true);
     expect(result.authenticationRequired).toBeUndefined();
     expect(authRequired).not.toHaveBeenCalled();
   });
 
-  it("r5008585038: a stalled NOTIFICATION error body keeps protection active — a later call is never wedged behind initializingPromise", async () => {
-    // initialize succeeds; notifications/initialized returns a gated 400
-    // body. The notification read must keep its request protection, so
-    // dispose mid-read aborts it; the pending call resolves stale and a
-    // subsequent explicit call on a fresh client re-initializes instead of
-    // hanging on the dead initializingPromise.
-    let releaseBody: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => { releaseBody = resolve; });
-    const gatedNotification = new Response(
-      new ReadableStream({
-        async start(controller) {
-          await gate;
-          controller.enqueue(new TextEncoder().encode(JSON.stringify({
-            jsonrpc: "2.0", error: { code: -32000, message: "gate" },
-          })));
-          controller.close();
-        },
-      }),
-      { status: 400, headers: { "Content-Type": "application/json" } },
-    );
+  it("r5008585038/r5008691593: a stalled NOTIFICATION error body is settled by ABORT ALONE — a later call is never wedged behind initializingPromise", async () => {
+    // initialize succeeds; notifications/initialized returns a stalled 400
+    // body that only the abort can settle. The notification read keeps its
+    // request protection, so dispose mid-read aborts it; the pending call
+    // resolves stale with NO manual release, and a subsequent explicit call
+    // on a fresh client re-initializes instead of hanging on the dead
+    // initializingPromise.
     let current = true;
     const client = new McpClient({ lifecycle: { generation: 1, isCurrent: () => current } });
     let call = 0;
@@ -234,7 +224,7 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
       call += 1;
       capturedSignal = init?.signal;
       if (call === 1) return successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-fu");
-      return gatedNotification as Response;
+      return stalledBodyResponse(init?.signal);
     });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     const pending = client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
@@ -242,7 +232,6 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     current = false;
     client.dispose();
     expect(capturedSignal?.aborted).toBe(true);
-    releaseBody?.();
     const result = await pending;
     expect(result.stale).toBe(true);
     // The stale notification left sessionInitialized false — verify via a

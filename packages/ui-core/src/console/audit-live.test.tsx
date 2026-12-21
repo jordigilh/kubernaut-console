@@ -506,5 +506,8 @@ describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced r
     await waitFor(() => expect(screen.getByText("Event ID: evt-p3-1")).toBeVisible(), { timeout: 10_000 });
     expect(screen.getAllByText("Event ID: evt-1").length).toBe(1);
     expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { limit: 200 });
-  });
+    // Two full trails render 600 events in jsdom — under parallel-worker
+    // load the wall clock exceeds the 5s default (mirrors UT-033b's bound
+    // walk timeout).
+  }, 20_000);
 });
