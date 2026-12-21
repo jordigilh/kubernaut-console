@@ -4,15 +4,18 @@
    entry. Fixture-wave styles (fixture-workflows.css) are intentionally not
    reused: this page is not the isolated fixture preview. */
 
-.kn-workflows-page .kn-workflows-back {
-  display: inline-block;
-  margin-bottom: 0.5rem;
-}
+/* #354 shell composition: the screen section is a 1rem-gap grid, so the
+ * tablist no longer carries its own bottom margin (it would double the
+ * shell gap). The back link keeps no local box rules: the shell's chip
+ * treatment styles it (44px target) like every other screen's back link.
+ * As a direct grid child it would otherwise stretch to the full column
+ * (grid blockifies it), so it owns its content-width alignment
+ * (CodeRabbit r7899799338). */
+.kn-workflows-page .kn-workflows-back { justify-self: start; }
 
 .kn-workflows-page [role="tablist"] {
   display: flex;
   gap: 0.25rem;
-  margin-bottom: 0.75rem;
 }
 
 .kn-workflows-page [role="tab"] {
@@ -61,6 +64,12 @@
   overflow-x: auto;
 }
 
+/* #354 cascade note: these cell rules tie on specificity with the shell's
+ * `.kn-console-screen th, td` (foundation.css) and win only by import
+ * order (console-foundation.css is imported before workflows-page.css in
+ * BOTH entries — standalone index.css and the foundation.tsx-before-
+ * workflows-page.css import chain here). Do not reorder those imports;
+ * a swap silently replaces this padding with the shell's 15px/10px. */
 .kn-workflows-page table {
   border-collapse: collapse;
   min-width: 720px;

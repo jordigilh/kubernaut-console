@@ -1246,7 +1246,7 @@ export function ExecutionHistoryDetailPage({ route, navigate, readHistory }: Exe
       <p><a href={backHref} onClick={linkClickHandler(navigate)}>Back to reconstructed history</a></p>
       <p>Execution ID: {executionId}</p>
       {liveDetailHref !== undefined && (
-        <p><a href={liveDetailHref} onClick={linkClickHandler(navigate)}>Name lookup in the live executions for {executionId}</a> — the live read is keyed by execution name only and cannot be bound to this reconstruction's cluster, namespace or correlation; it may resolve a different live instance, and the original live record may no longer exist. The two dimensions are never merged.</p>
+        <p><a className="kn-console-inline-link" href={liveDetailHref} onClick={linkClickHandler(navigate)}>Name lookup in the live executions for {executionId}</a> — the live read is keyed by execution name only and cannot be bound to this reconstruction's cluster, namespace or correlation; it may resolve a different live instance, and the original live record may no longer exist. The two dimensions are never merged.</p>
       )}
       <ReadStatePanel state={state} label="Reconstructed execution read" onRetry={onRetry}>
         {current && (current.status === "ready" || current.status === "partial" || current.status === "stale") ? (

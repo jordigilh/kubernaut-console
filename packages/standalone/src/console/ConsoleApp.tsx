@@ -395,9 +395,10 @@ function LiveApprovalsSessionState({ approvals }: { approvals: ApprovalsSessionP
       <h1>Kubernaut console</h1>
       <p>{snapshot.message}</p>
       <p>Sign in to continue; no data from a previous session is shown.</p>
-      <button type="button" onClick={approvals.retryFence}>Re-verify</button>
-      {"\u00a0"}
-      <a href="/oauth2/sign_in">Sign in</a>
+      <p className="kn-console-screen-actions">
+        <button type="button" onClick={approvals.retryFence}>Re-verify</button>
+        <a href="/oauth2/sign_in">Sign in</a>
+      </p>
     </section>
   );
 }
@@ -458,9 +459,10 @@ function LiveApprovalsRoute({
           The approvals session is fenced until it is re-verified. Your place is preserved;
           no approval data from the previous session is shown.
         </p>
-        <button type="button" onClick={approvals.retryFence}>Re-verify</button>
-        {"\u00a0"}
-        <a href="/oauth2/sign_in">Sign in</a>
+        <p className="kn-console-screen-actions">
+          <button type="button" onClick={approvals.retryFence}>Re-verify</button>
+          <a href="/oauth2/sign_in">Sign in</a>
+        </p>
       </section>
     );
   }
