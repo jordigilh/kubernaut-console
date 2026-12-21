@@ -92,7 +92,7 @@ done
 for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
   console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
   console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
-  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q; do
+  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -443,6 +443,20 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_p \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_q \
   "$(fixture_ns console-e2e-339-q)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+# #339 P-cells (CodeRabbit round 3): executing a workflow heals its
+# target and RecentlyRemediated blocks the same workflow on the same
+# target for 5m (setup-fixtures.sh), so each EXECUTING P-cell needs its
+# own target: r (P-2's invalidation target), s (P-3's disposed pane;
+# select-only) — p/q carry the select-only panes and the survivor
+# executions land one-per-fixture across the cell order.
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_r \
+  "$(fixture_ns console-e2e-339-r)" StatefulSet kv-store apps/v1 \
+  fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_s \
+  "$(fixture_ns console-e2e-339-s)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 

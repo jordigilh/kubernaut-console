@@ -686,14 +686,36 @@ export async function abortNextMcpCallFor(page: Page, sessionId?: string): Promi
 }
 
 /**
+ * Captures the lane's CURRENT backend incarnation (`x-kubernaut-backend-
+ * incarnation` response header on /mcp) so fault-injection cells can
+ * preserve it: the standalone app enables `requireBackendIncarnation`
+ * (App.tsx), and McpClient treats a 404 WITHOUT a valid incarnation
+ * header as a BACKEND-lifecycle replacement (the whole chat fences),
+ * not a pane-local session reset (mcp-client.ts observeResponse). The
+ * session-invalidation injection must carry the lane's real value.
+ */
+export function captureBackendIncarnation(page: Page): { current: () => string | undefined } {
+  let incarnation: string | undefined;
+  page.on("response", (res) => {
+    if (!res.url().includes("/mcp")) return;
+    const header = res.headers()["x-kubernaut-backend-incarnation"];
+    if (header) incarnation = header;
+  });
+  return { current: () => incarnation };
+}
+
+/**
  * Session-INVALIDATION injection (P-2's real subject): fulfills the NEXT
  * `/mcp` POST carrying `sessionId` with the server's unknown-session
  * rejection (HTTP 404 + the JSON-RPC error frame AF returns for a session
- * the bridge no longer knows), then removes the route. Unlike
- * `abortNextMcpCallFor` this drives McpClient's session-reset path —
- * the pane must re-initialize (a FRESH Mcp-Session-Id) to recover.
+ * the bridge no longer knows), then removes the route. The response
+ * carries the lane's CURRENT backend incarnation (`incarnation` from
+ * captureBackendIncarnation) so McpClient's session-reset branch fires —
+ * without the header the client fences the whole chat on a backend
+ * lifecycle error instead (CodeRabbit round 3). The pane must
+ * re-initialize (a FRESH Mcp-Session-Id) to recover.
  */
-export async function invalidateNextMcpSession(page: Page, sessionId: string): Promise<void> {
+export async function invalidateNextMcpSession(page: Page, sessionId: string, incarnation: string | undefined): Promise<void> {
   await page.route("**/mcp*", async (route) => {
     const request = route.request();
     if (request.method() !== "POST") return route.continue();
@@ -703,6 +725,7 @@ export async function invalidateNextMcpSession(page: Page, sessionId: string): P
     return route.fulfill({
       status: 404,
       contentType: "application/json",
+      headers: incarnation ? { "x-kubernaut-backend-incarnation": incarnation } : {},
       body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "session not found or already closed" } }),
     });
   });

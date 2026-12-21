@@ -3,6 +3,7 @@ import {
   REAL_INVESTIGATION_TIMEOUT_MS,
   REAL_VERIFICATION_TIMEOUT_MS,
   CRASHLOOP_WORKFLOW,
+  STATEFULSET_PVC_WORKFLOW,
   crashloopInvestigateMessage,
   crashloopTarget,
   clickExecuteWorkflow,
@@ -219,14 +220,17 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       expect(rrAAfterDisplacement?.name, "RR-A identity is unchanged by pane B's open").toBe(rrA.name);
       expect(isTerminalRRPhase(rrAAfterDisplacement?.phase ?? ""), "RR-A stays live while displaced").toBe(false);
 
-      // J-4 — cross-observation by alternating presenters. B must reach
-      // its decision-pending phase BEFORE the navigate-away (the RR's
-      // real phase vocabulary — investigations-read.ts: AwaitingApproval;
-      // "Investigating" is not an RR phase), so rule 3's auto-pop-out
-      // fires deterministically (the navigate-away event is one-shot; a
-      // missed pop-out cannot be recovered by a longer wait). The
-      // newest-presents sequencing (PR #391's routeSelection supersede)
-      // is asserted as it resolves, never a stale selection.
+      // J-4 — cross-observation by alternating presenters. B is already
+      // presented at its seat (J-3): Execute its recommended workflow
+      // FIRST (CodeRabbit round 3 — the RAR only exists after
+      // kubernaut_select_workflow, which the Execute click dispatches;
+      // the statefulset class always requires approval, so B stops AT the
+      // gate, unapproved), THEN wait for AwaitingApproval. B is now
+      // decision-pending — the rule-3 pop-out liveness — so the
+      // navigate-away fires deterministically (one-shot event; the
+      // newest-presents sequencing from PR #391 is asserted as it
+      // resolves, never a stale selection).
+      await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
       await waitForRRPhase(nsB, (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
       const seat = page.locator(".kn-chat-panel-seat");
       const popover = page.locator(".kn-chat-popover");

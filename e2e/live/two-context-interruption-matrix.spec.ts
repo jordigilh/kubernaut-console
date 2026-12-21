@@ -27,6 +27,7 @@ import {
   fetchAuditLifecycle,
   fetchSessionIdentity,
   invalidateNextMcpSession,
+  captureBackendIncarnation,
   isTerminalRRPhase,
   openAdditionalChatEntryPane,
   openCaseRouteHistory,
@@ -105,14 +106,19 @@ import {
 const nsA = () => fixtureNamespace("console-e2e-339-a");
 const nsB = () => fixtureNamespace("console-e2e-339-b");
 /**
- * The P-cell fixtures (CodeRabbit round 1, owner option A 2026-12-21):
- * P-1..P-3 drive REAL MCP tool dispatches (select_workflow / approve) —
- * which heal their targets — so they run on matrix-only statefulset
- * fixtures; the journey's a/b fixtures stay unhealed for
- * two-context-journey.spec.ts, which sorts after this file.
+ * The P-cell fixtures (CodeRabbit round 1, owner option A 2026-12-21;
+ * round 3 extension): P-1..P-3 drive REAL MCP tool dispatches
+ * (select_workflow / approve) — an approved workflow EXECUTES and heals
+ * its target, and RecentlyRemediated blocks the same workflow on the
+ * same target for 5m — so each EXECUTING dispatch lands on its own
+ * fixture: r (P-2's invalidation target), p (P-3's survivor), q (P-2's
+ * sibling/survivor), s (P-3's disposed pane, select-only). The journey's
+ * a/b fixtures stay untouched.
  */
 const nsP = () => fixtureNamespace("console-e2e-339-p");
 const nsQ = () => fixtureNamespace("console-e2e-339-q");
+const nsR = () => fixtureNamespace("console-e2e-339-r");
+const nsS = () => fixtureNamespace("console-e2e-339-s");
 
 /** The deny persona is provisioned only on the Keycloak disposable lane (#215/#214 precedent). */
 const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_KEYCLOAK_USERNAME);
@@ -769,7 +775,10 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // is presented at its seat for its Execute — and that limitation
       // is recorded for #174; what the cell proves is that each pane's
       // dispatch went through its OWN client (distinct Mcp-Session-Ids)
-      // and affected ONLY its own RR.
+      // and affected ONLY its own RR. The statefulset class always
+      // requires approval (CodeRabbit round 3): Execute SELECTS the
+      // workflow and stops AT the gate — the cell is select-only and
+      // never executes a remediation, so no target is healed.
       await openChatEntryPane(page);
       const rrP = await startStatefulsetInvestigation(page, nsP());
 
@@ -778,22 +787,20 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await expectNavLiveCount(page, 2);
 
       // Pane P's dispatch: present P at its seat (decision controls are
-      // popover-suppressed, rule 6), Execute through P's own client.
+      // popover-suppressed, rule 6), Execute through P's own client —
+      // the RR stops at the approval gate.
       await presentCaseAtSeatViaList(page, rrP.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
       const panePSessionId = sessionIds.last();
       expect(panePSessionId, "pane P's select_workflow must have dispatched through its own McpClient").toBeTruthy();
-      const rrPExecuting = await waitForRRPhase(
-        nsP(),
-        (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
-        REAL_VERIFICATION_TIMEOUT_MS,
-      );
-      // Pane Q untouched by P's dispatch: same RR, still at its own phase.
+      await waitForRRPhase(nsP(), (phase) => phase === "AwaitingApproval", REAL_VERIFICATION_TIMEOUT_MS);
+      // Pane Q untouched by P's dispatch: same RR, still at its own
+      // pre-Execute phase (not yet at the gate).
       const rrQDuringP = getRemediationRequestForTarget(nsQ());
       expect(rrQDuringP?.name, "pane Q's RR keeps its identity through pane P's dispatch").toBe(rrQ.name);
-      expect(isTerminalRRPhase(rrQDuringP?.phase ?? "") || rrQDuringP?.phase === "Executing",
-        "pane Q stays at its own pre-dispatch phase while P executes").toBe(false);
-      test.info().annotations.push({ type: "note", description: `P-1 pane P dispatched (session ${panePSessionId?.slice(0, 8)}…): RR-P ${rrPExecuting.phase}; RR-Q ${rrQDuringP?.phase}` });
+      expect(rrQDuringP?.phase, "pane Q stays at its own pre-gate phase while P dispatches").not.toBe("AwaitingApproval");
+      expect(isTerminalRRPhase(rrQDuringP?.phase ?? "")).toBe(false);
+      test.info().annotations.push({ type: "note", description: `P-1 pane P dispatched (session ${panePSessionId?.slice(0, 8)}…): RR-P AwaitingApproval; RR-Q ${rrQDuringP?.phase}` });
 
       // Pane Q's dispatch: present Q, Execute through Q's own client — a
       // DISTINCT session id is the direct per-pane-client evidence.
@@ -802,19 +809,13 @@ test.describe("#339 pane cells (ADR-014)", () => {
       const paneQSessionId = sessionIds.last();
       expect(paneQSessionId, "pane Q's select_workflow must have dispatched through its own McpClient").toBeTruthy();
       expect(paneQSessionId, "the two panes must dispatch through DISTINCT transport sessions").not.toBe(panePSessionId);
-      const rrQExecuting = await waitForRRPhase(
-        nsQ(),
-        (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
-        REAL_VERIFICATION_TIMEOUT_MS,
-      );
+      await waitForRRPhase(nsQ(), (phase) => phase === "AwaitingApproval", REAL_VERIFICATION_TIMEOUT_MS);
       // P's RR is not disturbed by Q's dispatch (no cross-RR leakage).
-      const rrPFinal = getRemediationRequestForTarget(nsP());
-      expect(rrPFinal?.name).toBe(rrP.name);
-      test.info().annotations.push({ type: "note", description: `P-1 pane Q dispatched (session ${paneQSessionId?.slice(0, 8)}…): RR-Q ${rrQExecuting.phase}; RR-P ${rrPFinal?.phase}` });
+      expect(getRemediationRequestForTarget(nsP())?.phase, "pane P stays at its own gate through pane Q's dispatch").toBe("AwaitingApproval");
+      test.info().annotations.push({ type: "note", description: `P-1 pane Q dispatched (session ${paneQSessionId?.slice(0, 8)}…): RR-Q AwaitingApproval; RR-P unchanged` });
     } finally {
       stopScreenshots();
-      await cancelAndAwaitTerminal(page, nsP());
-      await cancelAndAwaitTerminal(page, nsQ());
+      await teardownAll(page, [nsP(), nsQ()]);
     }
   });
 
@@ -822,63 +823,80 @@ test.describe("#339 pane cells (ADR-014)", () => {
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2 + REAL_VERIFICATION_TIMEOUT_MS + 300_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-p2");
     const sessionIds = captureMcpSessionIds(page);
+    const incarnation = captureBackendIncarnation(page);
     try {
-      // Both panes reach an approval-gated decision FIRST (CodeRabbit
-      // round 2): each pane's McpClient holds a live, initialized
-      // transport session (its select_workflow + approval-fetch
-      // dispatches) before the fault lands, so the sibling has a real
-      // in-flight session to protect.
+      // Both panes reach the approval gate FIRST (CodeRabbit round 2/3):
+      // each pane's McpClient holds a live, initialized transport session
+      // (its select_workflow dispatch) before the fault lands. The
+      // targets are fixture-isolated: r is this cell's invalidation
+      // target (its recovery approval executes it), q is the sibling
+      // (its survival approval executes it) — no other P-cell executes
+      // on either target, so RecentlyRemediated cannot bite.
       await openChatEntryPane(page);
-      const rrP = await startStatefulsetInvestigation(page, nsP());
+      const rrR = await startStatefulsetInvestigation(page, nsR());
 
       await openAdditionalChatEntryPane(page);
       const rrQ = await startStatefulsetInvestigation(page, nsQ());
 
-      await presentCaseAtSeatViaList(page, rrP.name);
+      await presentCaseAtSeatViaList(page, rrR.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const panePSessionId = sessionIds.last();
-      expect(panePSessionId, "pane P's Mcp-Session-Id must have been captured from its select_workflow dispatch").toBeTruthy();
-      await waitForRRPhase(nsP(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
+      const paneRSessionId = sessionIds.last();
+      expect(paneRSessionId, "pane R's Mcp-Session-Id must have been captured from its select_workflow dispatch").toBeTruthy();
+      await waitForRRPhase(nsR(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
       await presentCaseAtSeatViaList(page, rrQ.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
       const paneQSessionId = sessionIds.last();
       expect(paneQSessionId, "pane Q's Mcp-Session-Id must have been captured from its own dispatch").toBeTruthy();
-      expect(paneQSessionId).not.toBe(panePSessionId);
+      expect(paneQSessionId).not.toBe(paneRSessionId);
       await waitForRRPhase(nsQ(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
-      // Session INVALIDATION, not a bare transport error (CodeRabbit
-      // round 2): the next /mcp POST on P's session is fulfilled with the
-      // server's unknown-session rejection, which drives McpClient's
-      // reset path — the pane must re-initialize (a FRESH session id) to
-      // recover. The pane stays presented at its seat for the approval.
-      await presentCaseAtSeatViaList(page, rrP.name);
-      await invalidateNextMcpSession(page, panePSessionId!);
+      // Session INVALIDATION with the lane's REAL backend incarnation
+      // (CodeRabbit round 3): the injected 404 must carry
+      // x-kubernaut-backend-incarnation, or McpClient fences the whole
+      // chat on a backend-lifecycle error instead of entering the
+      // pane-local session-reset branch.
+      await presentCaseAtSeatViaList(page, rrR.name);
+      await invalidateNextMcpSession(page, paneRSessionId!, incarnation.current());
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
       await approveButton.click().catch(() => {});
       await page.waitForTimeout(10_000);
 
-      // Sibling Q through P's reset window: same RR, same phase, its own
-      // session untouched.
+      // Sibling Q through R's reset window: same RR, still at its gate,
+      // its own session untouched.
       const rrQDuringReset = getRemediationRequestForTarget(nsQ());
-      expect(rrQDuringReset?.name, "pane Q's RR keeps its identity through pane P's reset").toBe(rrQ.name);
-      expect(rrQDuringReset?.phase, "pane Q stays decision-pending through pane P's reset").toBe("AwaitingApproval");
+      expect(rrQDuringReset?.name, "pane Q's RR keeps its identity through pane R's reset").toBe(rrQ.name);
+      expect(rrQDuringReset?.phase, "pane Q stays decision-pending through pane R's reset").toBe("AwaitingApproval");
 
-      // Pane P recovers: the reset path re-establishes its transport (a
-      // FRESH Mcp-Session-Id) and the approval lands — RR-P proceeds to
+      // Pane R recovers: the reset path re-establishes its transport (a
+      // FRESH Mcp-Session-Id) and the approval lands — RR-R proceeds to
       // execution. Re-issue the approval if the card re-arms.
       await approveButton.click().catch(() => {});
-      const rrPRecovered = await waitForRRPhase(
-        nsP(),
+      const rrRRecovered = await waitForRRPhase(
+        nsR(),
         (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
         REAL_VERIFICATION_TIMEOUT_MS,
       );
-      expect(sessionIds.last(), "the reset path must have re-initialized P's transport (a fresh session id)").not.toBe(panePSessionId);
-      test.info().annotations.push({ type: "note", description: `P-2 pane P recovered via a fresh transport session: RR-P ${rrPRecovered.phase}; RR-Q ${rrQDuringReset?.phase}` });
+      expect(sessionIds.last(), "the reset path must have re-initialized R's transport (a fresh session id)").not.toBe(paneRSessionId);
+      test.info().annotations.push({ type: "note", description: `P-2 pane R recovered via a fresh transport session: RR-R ${rrRRecovered.phase}` });
+
+      // Sibling Q's MCP CLIENT survived the reset (CodeRabbit round 3:
+      // an unchanged RR does not prove it — dispose changes transport
+      // state without cancelling the RR): Q's approval dispatch must
+      // succeed THROUGH Q's captured session and execute Q's RR.
+      await presentCaseAtSeatViaList(page, rrQ.name);
+      await approveButton.click().catch(() => {});
+      const rrQExecuting = await waitForRRPhase(
+        nsQ(),
+        (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
+        REAL_VERIFICATION_TIMEOUT_MS,
+      );
+      expect(sessionIds.last(), "Q's approval must have dispatched through Q's own captured session").toBe(paneQSessionId);
+      test.info().annotations.push({ type: "note", description: `P-2 sibling Q's client survived: Q's approval dispatched through its own session (RR-Q ${rrQExecuting.phase})` });
     } finally {
       stopScreenshots();
-      await teardownAll(page, [nsP(), nsQ()]);
+      await teardownAll(page, [nsR(), nsQ()]);
     }
   });
 
@@ -889,59 +907,61 @@ test.describe("#339 pane cells (ADR-014)", () => {
     const deletes = countMcpDeletes(page);
     const cancels = countKeepaliveCancels(page);
     try {
-      // Both panes' transports are INITIALIZED before the disposal
-      // (CodeRabbit round 2): Q's own select_workflow dispatch captures
-      // its session id, so Q's survival is provable through that session
-      // after P closes.
+      // Both panes' transports are INITIALIZED at the gate before the
+      // disposal (CodeRabbit round 2/3): the disposed pane is s (never
+      // executed anywhere — close fires before approval), the survivor
+      // is p (its survival approval executes it; no other cell executes
+      // on p).
       await openChatEntryPane(page);
-      const rrP = await startStatefulsetInvestigation(page, nsP());
+      const rrS = await startStatefulsetInvestigation(page, nsS());
 
       await openAdditionalChatEntryPane(page);
-      const rrQ = await startStatefulsetInvestigation(page, nsQ());
+      const rrP = await startStatefulsetInvestigation(page, nsP());
+
+      await presentCaseAtSeatViaList(page, rrS.name);
+      await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
+      const paneSSessionId = sessionIds.last();
+      expect(paneSSessionId, "pane S's Mcp-Session-Id must have been captured from its select_workflow dispatch").toBeTruthy();
+      await waitForRRPhase(nsS(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
       await presentCaseAtSeatViaList(page, rrP.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
       const panePSessionId = sessionIds.last();
-      expect(panePSessionId, "pane P's Mcp-Session-Id must have been captured from its select_workflow dispatch").toBeTruthy();
+      expect(panePSessionId, "pane P's Mcp-Session-Id must have been captured from its own dispatch").toBeTruthy();
+      expect(panePSessionId).not.toBe(paneSSessionId);
       await waitForRRPhase(nsP(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
-      await presentCaseAtSeatViaList(page, rrQ.name);
-      await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneQSessionId = sessionIds.last();
-      expect(paneQSessionId, "pane Q's Mcp-Session-Id must have been captured from its own dispatch").toBeTruthy();
-      expect(paneQSessionId).not.toBe(panePSessionId);
-      await waitForRRPhase(nsQ(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
-
-      // Dispose pane P at its seat: the close-time best-effort DELETE /mcp
-      // must carry P's session id — and only P's.
-      await presentCaseAtSeatViaList(page, rrP.name);
+      // Dispose pane S at its seat: the close-time best-effort DELETE /mcp
+      // must carry S's session id — and only S's.
+      await presentCaseAtSeatViaList(page, rrS.name);
       await closePresentedInvestigation(page);
       await expect
-        .poll(() => deletes.per(panePSessionId!), { timeout: 30_000 })
+        .poll(() => deletes.per(paneSSessionId!), { timeout: 30_000 })
         .toBe(1);
-      expect(deletes.per(paneQSessionId!), "P's close-time DELETE must never reach Q's session").toBe(0);
-      // The discard also fires the abandonment for P's live RR.
+      expect(deletes.per(panePSessionId!), "S's close-time DELETE must never reach P's session").toBe(0);
+      // The discard also fires the abandonment for S's live RR.
       await expect
-        .poll(() => cancels.per(rrP.name), { timeout: 30_000 })
+        .poll(() => cancels.per(rrS.name), { timeout: 30_000 })
         .toBe(1);
 
-      // Pane Q's client SURVIVES P's disposal: Q's approval dispatch
+      // Pane P's client SURVIVES S's disposal: P's approval dispatch
       // through its ESTABLISHED session succeeds and the RR proceeds to
       // execution.
-      await presentCaseAtSeatViaList(page, rrQ.name);
+      await presentCaseAtSeatViaList(page, rrP.name);
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
       await approveButton.click().catch(() => {});
-      const rrQExecuting = await waitForRRPhase(
-        nsQ(),
+      const rrPExecuting = await waitForRRPhase(
+        nsP(),
         (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
         REAL_VERIFICATION_TIMEOUT_MS,
       );
-      expect(deletes.per(paneQSessionId!), "no DELETE ever touched Q's session").toBe(0);
-      test.info().annotations.push({ type: "note", description: `P-3 disposal isolation: P's DELETE scoped to its session; Q dispatched successfully afterwards (RR-Q ${rrQExecuting.phase})` });
+      expect(sessionIds.last(), "P's approval must have dispatched through P's own captured session").toBe(panePSessionId);
+      expect(deletes.per(panePSessionId!), "no DELETE ever touched P's session").toBe(0);
+      test.info().annotations.push({ type: "note", description: `P-3 disposal isolation: S's DELETE scoped to its session; P dispatched successfully afterwards (RR-P ${rrPExecuting.phase})` });
     } finally {
       stopScreenshots();
-      await teardownAll(page, [nsP(), nsQ()]);
+      await teardownAll(page, [nsS(), nsP()]);
     }
   });
 

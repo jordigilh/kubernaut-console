@@ -35,3 +35,5 @@ console-e2e-339-a|crashloop
 console-e2e-339-b|statefulset-pvc-failure
 console-e2e-339-p|statefulset-pvc-failure
 console-e2e-339-q|statefulset-pvc-failure
+console-e2e-339-r|statefulset-pvc-failure
+console-e2e-339-s|statefulset-pvc-failure
