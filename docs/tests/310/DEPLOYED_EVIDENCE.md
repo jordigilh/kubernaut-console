@@ -25,10 +25,14 @@
   their main checkouts where no artifact at HEAD existed.
 - Owner lifecycle policy (2026-12-16): the environment is **temporary** —
   no keep-environment closeout; it is torn down after the manual acceptance
-  pass and the documentation is the record.
-- Runbook: `DEPLOYED_RUNBOOK.md` §0–§6 executed 2026-12-16 through
+  pass and the documentation is the record (in the current runbook,
+  teardown is §9, owner-gated).
+- Runbook: `DEPLOYED_RUNBOOK.md` §0–§6 sequence executed 2026-12-16 through
   2026-12-21 (multi-day: alert ingestion was blocked on an upstream gateway
-  bug, see §3.4); §7 keep-language superseded per the policy above.
+  bug, see §3.4) at the superseding revisions recorded in §2 (runbook §0/§1
+  pins describe the superseded 2026-12-14 run); §7 closeout, §8 owner pass
+  (§4 below), and §9 teardown followed per the amended runbook; §7
+  keep-language superseded per the policy above.
 
 ## 2. Provenance manifest
 

@@ -16,14 +16,22 @@
 
 ## 0. Constants (export once per shell)
 
+> The constants below describe the **superseded 2026-12-14 run** (upstream
+> run 49369782014). **THE** #310 deployment was executed at the revisions
+> and deviations recorded in `DEPLOYED_EVIDENCE.md` §2–§3 (fresh upstream
+> run 49707392075, locally built operator and console,
+> `setup-demo-infra -autonomous=true`). Step bodies are kept unchanged as
+> the historical companion to the superseded run. The environment is
+> **temporary** (owner policy, 2026-12-16 — see the preamble above).
+
 ```bash
 # All shells on the deployment host:
 export KUBERNAUT_SHA=0086417375052d098cbadc967bf7924bb30adaeb   # upstream kubernaut main HEAD (run 49369782014)
 export UPSTREAM_RUN_ID=49369782014
 export CONSOLE_SHA=ccde7eacadfb1fb187d49aacf2e26afd1a004c80     # kubernaut-console main HEAD (PR #308 wiring)
-export SCENARIOS_SHA=""   # fill the 40-char requal pin (record into the §1 manifest); the kept run recorded HEAD at clone time - §2 aborts while this is empty
+export SCENARIOS_SHA=""   # fill the 40-char requal pin (record into the §1 manifest); the superseded 2026-12-14 run recorded HEAD at clone time - §2 aborts while this is empty
 export IMAGE_TAG="main-${KUBERNAUT_SHA}"
-export RUN_ROOT="$HOME/keep-310"                                 # persistent — the env is kept
+export RUN_ROOT="$HOME/keep-310"                                 # TEMPORARY — torn down after acceptance (see preamble)
 export CLUSTER=kubernaut-live-310
 export SUFFIX=keep310                                            # fixture DNS label (regex: ^[a-z0-9][a-z0-9-]{0,24}[a-z0-9]$)
 export HUB_KUBECONFIG="${RUN_ROOT}/${CLUSTER}-config"
@@ -84,18 +92,18 @@ done
 # NOTE: this block ABORTS THE SHELL on failure (exit 1) - intended: a
 # failed fetch or checkout must never fall through to the old working
 # tree, and re-running §0 restores the exported pins.
-# Fresh host: the clones below create the checkouts. Reused kept checkout
-# (the usual requalification shape): the guards skip the clone - a plain
+# Fresh host: the clones below create the checkouts. Reused checkout
+# (a requalification shape): the guards skip the clone - a plain
 # clone fails on the existing directory.
 if [ ! -d kubernaut/.git ]; then git clone https://github.com/jordigilh/kubernaut.git; fi
 if [ ! -d kubernaut-demo-scenarios/.git ]; then git clone https://github.com/jordigilh/kubernaut-demo-scenarios.git; fi
 if [ ! -d kubernaut-console/.git ]; then git clone https://github.com/jordigilh/kubernaut-console.git; fi
-# A dirty kept tree would build local modifications at the pinned SHA -
+# A dirty reused tree would build local modifications at the pinned SHA -
 # abort per repo before fetching.
 for repo in kubernaut kubernaut-demo-scenarios kubernaut-console; do
   [ -z "$(git -C "$repo" status --porcelain)" ] || { echo "ERROR: $repo has uncommitted changes"; exit 1; }
 done
-# Fetch the pinned revisions (a kept clone may not contain the new SHAs),
+# Fetch the pinned revisions (a reused clone may not contain the new SHAs),
 # check them out, VERIFY HEAD, and abort BEFORE building (see the note
 # above).
 git -C kubernaut fetch origin "${KUBERNAUT_SHA}" \
@@ -251,18 +259,19 @@ From `kubernaut-console/` with the lane's env contract
 `KUBECONFIG=${HUB_KUBECONFIG}`.
 
 An ad-hoc Playwright script (kept in `${RUN_ROOT}/`, never committed — do
-NOT run the full live suite via `playwright.live-kind.config.ts` against the
-kept environment; this pass is a focused assertion script only)
+NOT run the full live suite via `playwright.live-kind.config.ts` against a
+live deployment; this pass is a focused assertion script only)
 asserts, for a server-verified case relationship from the fixtures state
 file:
 
 > **#389 requalification (2026-12-19):** the journeys below target a console
 > image built at `CONSOLE_SHA >= a386985` (the #373 chat-surface cutover:
 > `/chat` hard-404s, the investigation panel + single popover are the chat
-> surface). They are NOT executable against the kept snapshot
-> (`ccde7eac`, PR #308 wiring — pre-cutover): §7 forbids using it as a test
-> bed for later work, and the pre-cutover §6 journeys remain the executable
-> record of that environment (preserved in git history). Re-run the §4
+> surface). They are NOT executable against the superseded kept environment
+> (2026-12-14 run, `ccde7eac`, PR #308 wiring — pre-cutover): §0's temporary-environment
+> policy forbids using a live lane as a test bed, and the pre-cutover §6
+> journeys remain the executable record of that environment (preserved in
+> git history). Re-run the §4
 > head-build step at the new SHA on the NEXT deployment before this pass.
 > The journeys require the #389/#392 strand-1 surface - the per-case Chat
 > action, the terminal-history view, and the "Remediation phase:" line the
@@ -271,8 +280,8 @@ file:
 > merely the a386985 cutover.
 > For a requalification pass, RE-EXPORT the §0 pins before §2/§4:
 > `CONSOLE_SHA` at the qualifying SHA (≥ 27acc3f) and `SCENARIOS_SHA`
-> (pinned in §0 below) - the §0 values on record remain the KEPT
-> environment's and are not what this pass builds.
+> (pinned in §0 below) - the §0 values on record remain the superseded
+> 2026-12-14 run's and are not what this pass builds.
 
 1. **Open**: the Investigations list's per-case "Chat" action navigates to
    the case workspace and presents the conversation at the PANEL SEAT
@@ -386,8 +395,8 @@ test("deployed flip focused check (#389 panel/popover requalification)", async (
   // list shows the two fixture cases this check drives (§5 seeding, then
   // wait for alert ingestion; the lane provisions all 16 fixtures from
   // fixtures.list - this check deliberately drives two of them); never
-  // against a KEPT snapshot, where it would create new cases and violate
-  // the keep-caveat (§0/§7).
+  // against a live lane before the owner's acceptance pass is done, where it
+  // would create new cases and violate §0's temporary-environment policy.
 
   // 1. Sign in through the real Keycloak → oauth2-proxy session
   //    (same selectors as the live suite's loginAtIdp).
@@ -598,15 +607,14 @@ pnpm exec playwright test --config .scratch-flip-check.config.ts .scratch-flip-c
 rm -f .scratch-flip-check.config.ts .scratch-flip-check.spec.ts   # never kept
 ```
 
-## 7. Closeout and teardown (environment is TEMPORARY — see §0)
+## 7. Closeout and sanitization (environment is TEMPORARY — see §0)
 
 ```bash
-rm -f "${RUN_ROOT}/llm-credentials"     # never kept, never committed
+cd "${RUN_ROOT}/kubernaut-console"   # the scanner runs from the console checkout
+rm -f "${RUN_ROOT}/llm-credentials"     # never kept, never committed; consumed only at provisioning (§5), so deleting before §8 is safe
 # The scanner takes PATHS positionally (no --root flag):
 python3 e2e/live/scripts/scan-live-artifacts.py \
   "${RUN_ROOT}/diagnostics" "${RUN_ROOT}/artifacts"   # every dir whose contents get posted to #310
-# After the owner's manual acceptance pass, tear down (scoped; NEVER --all):
-kind delete cluster -n "${CLUSTER}"
 ```
 
 Sanitize EVERYTHING posted to issue #310 with `scan-live-artifacts.py`
@@ -615,10 +623,11 @@ The scanner matches byte patterns in file contents; it does not decode
 image pixels, so a screenshot that visibly shows a credential, token, or
 other sensitive text can pass it. Before posting any screenshot, open it
 and visually inspect it for visible secrets or sensitive text.
-After the owner confirms the manual pass is done, run the scoped teardown
-above and leave only documentation-worthy outputs; the evidence record
-(`DEPLOYED_EVIDENCE.md`) is the durable record — no kept environment, no
-drift caveat.
+A clean scan is a prerequisite for the §9 teardown — §9 re-runs this
+scanner and deletes only if it passes. Any scanner failure or missing
+input must be fixed (or the flagged artifact removed) and the scan
+re-run before teardown; live diagnostics cannot be recollected once the
+cluster is gone.
 
 ## 8. Owner manual pass (port-forwards from the owner's machine)
 
@@ -636,3 +645,24 @@ Then browse `https://kubernaut-console.local:8843`, sign in as `sre-user` /
 `password`, and run the acceptance journey (handoff note on issue #310 has
 the seeded case identity): conversation in workspace → reload → second tab
 sign-out fence → re-auth (session rotation) → navigation no-replay.
+
+## 9. Teardown (only on the owner's confirmation)
+
+Two prerequisites, both required: (i) the owner has confirmed the manual
+acceptance pass (§8) is done, and (ii) §7's evidence collection and scan
+verification are clean. The evidence record (`DEPLOYED_EVIDENCE.md`) is the
+durable record — no kept environment, no drift caveat; leave only
+documentation-worthy outputs under `RUN_ROOT`.
+
+```bash
+cd "${RUN_ROOT}/kubernaut-console"   # the scanner runs from the console checkout
+python3 e2e/live/scripts/scan-live-artifacts.py "${RUN_ROOT}/diagnostics" "${RUN_ROOT}/artifacts" \
+  && [ -n "$(ls -A "${RUN_ROOT}/diagnostics" 2>/dev/null)" ] \
+  && KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster -n "${CLUSTER}"   # scoped; NEVER --all
+```
+
+Deletion runs only if the scan passes AND the diagnostics directory is
+non-empty — the evidence-presence gate mirrors §7's requirement that
+evidence be collected before teardown. If the scan fails, fix or remove the
+flagged artifact and rescan before deleting. If the `cd` fails, re-run §2's
+checkout steps first.
