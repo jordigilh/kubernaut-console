@@ -17,6 +17,17 @@ import {
  * interruption-matrix specs) import from here and never touch the DOM
  * directly for entry points.
  *
+ * NAVIGATION DISCIPLINE (review round 1, finding 1): a real page
+ * navigation (`page.goto`/`page.reload`) fires a genuine `pagehide`, and
+ * ChatContainer's abandonment handler cancels every armed RR at that
+ * moment — the in-memory ADR-14 pane registry is also page-lifetime, so a
+ * navigation destroys every live pane. Therefore: exactly ONE real
+ * navigation opens the frame (`openChatEntryPane`); every later entry
+ * point, presenter swap, and pane open is an IN-APP SPA navigation
+ * (`spaGoto`) or an in-page affordance click. A reload is used
+ * deliberately ONLY by the M-1 cell, whose subject IS the reload's
+ * abandonment semantics.
+ *
  * Assertion discipline (IMPLEMENTATION_PLAN §5.1): assertions are
  * BACKEND-FIRST — RR phase, session lifecycle, and recovery are asserted
  * from backend-observable outcomes (RemediationRequest CRs, the #2749
@@ -42,59 +53,110 @@ export function isTerminalRRPhase(phase: string): phase is TerminalRRPhase {
 
 // ── Pane entry points (J-2 / J-3) ───────────────────────────────────────────
 
+/** The new-investigation affordance on the Investigations panel (rule 1). */
+const newInvestigationButton = (page: Page) => page.getByRole("button", { name: /new investigation/i }).first();
+
+/** The composer, in either mount (popover window or mobile bottom sheet). */
+const composer = (page: Page) =>
+  page.locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle").first();
+
 /**
- * Pane A — the chat-entry leg (J-2). Opens a fresh case-less conversation
- * from the Investigations panel's new-investigation affordance. The session
- * claims the floating chat popover (ADR-014 Rev 1 rule 2); the composer is
- * the visible surface in both desktop popover and mobile bottom-sheet form.
+ * Pane A — the chat-entry leg (J-2), FIRST entry: the one real navigation
+ * that opens the frame. Opens a fresh case-less conversation from the
+ * Investigations panel's new-investigation affordance. The session claims
+ * the floating chat popover (ADR-014 Rev 1 rule 2); the composer is the
+ * visible surface in both desktop popover and mobile bottom-sheet form.
  *
  * No /chat and no #310 dependency: this leg runs on any main-HEAD lane.
+ * MUST be called at most once per test — a second call re-navigates and
+ * destroys the registry (see the file's navigation discipline).
  */
 export async function openChatEntryPane(page: Page): Promise<void> {
   await page.goto("/investigations");
-  await page.getByRole("button", { name: /new investigation/i }).first().click();
-  await expect(page.locator(".kn-chat-popover textarea").first()).toBeVisible();
+  await newInvestigationButton(page).click();
+  await composer(page).waitFor({ state: "visible" });
+  // #358 (kept): wait for mount animations (axe phantom-contrast) and
+  // reset focus — same rationale as helpers' openInvestigationPane.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
 }
 
 /**
- * Pane B — the workspace leg (J-3). Navigates to the workspace of a
- * server-verified case relationship and opens a NEW investigation session
- * from the panel's "Open investigation in panel" affordance. The presented
- * session mounts in the center-column seat (`.kn-chat-panel-seat`); per
- * ADR-014 Rev 1 rule 7 the route wins the presenter, so any session in the
- * popover is displaced to the registry, still live.
+ * Opens the NEXT chat-entry pane WITHOUT navigating: the panel's
+ * new-investigation affordance is still mounted under the popover, and
+ * clicking it opens a new case-less pane which claims the presenter
+ * (newest-presents, PR #391); the previous pane stays live in the
+ * registry (rule 7/10). Use this for every pane after the first.
+ */
+export async function openAdditionalChatEntryPane(page: Page): Promise<void> {
+  await newInvestigationButton(page).click();
+  await composer(page).waitFor({ state: "visible" });
+}
+
+/**
+ * P-4's guarded variant: attempts the chat-entry open and reports whether
+ * a pane was created, instead of asserting the composer — an
+ * honestly-refused open (registry cap) renders NO composer, and the
+ * refusal must be observable rather than a helper timeout.
+ */
+export async function tryOpenChatEntryPane(page: Page): Promise<boolean> {
+  await newInvestigationButton(page).click();
+  const created = await page
+    .locator(".kn-chat-popover textarea, .kn-chat-popover-sheet-handle")
+    .first()
+    .isVisible({ timeout: 10_000 })
+    .catch(() => false);
+  return created;
+}
+
+/**
+ * Presents a live session at its panel seat through the case list's
+ * per-case chat action — the RECORDED intent path (#392 strand 1:
+ * `kn-inv-chat-action` → `requestWorkspaceOpen(caseId)`; the #310
+ * runbook's proven flow). SPA-navigation to the list keeps every mounted
+ * pane alive; the presented pane's session attaches at the center-column
+ * seat (`.kn-chat-panel-seat`), and any popover occupant is displaced
+ * still-live (rule 7). `rrId` is the case id from a backend read.
+ */
+export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promise<void> {
+  await spaGoto(page, "/investigations");
+  const row = page.locator("tr", { hasText: rrId });
+  await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1);
+  await row.locator("button.kn-inv-chat-action").click();
+  await page.locator(".kn-chat-panel-seat textarea").waitFor({ state: "visible" });
+}
+
+/**
+ * Pane B — the workspace leg (J-3): a server-verified case relationship.
+ * The seeded case for fixture B is resolved from the server-authoritative
+ * case list (matched by fixture identity, never by list order) and its
+ * session opens at the panel seat through the list's recorded chat-action
+ * path (`presentCaseAtSeatViaList`). The route carries the auto-opened
+ * session with the seeded "Investigate case" draft — the caller replaces
+ * the draft with the deliberate investigate message.
  *
- * Requires the #310 deployed flip (qualified workspace conversation host).
- * `rrId` is the server-verified case's RR id — the spec supplies it from a
- * seeded case / backend read, never from the UI.
+ * Requires the #310 deployed flip (qualified workspace conversation host)
+ * and a lane whose alert ingestion has created the fixture's case (the
+ * runbook's §5 seeding precondition).
  */
 export async function openWorkspaceCasePanel(page: Page, rrId: string): Promise<void> {
-  await page.goto(`/investigations/workspace/${encodeURIComponent(rrId)}`);
-  await expect(page.locator(".kn-inv-workspace-view[data-workspace-verified='true']")).toBeVisible();
-  await page.locator(".kn-inv-open-panel").click();
-  await expect(page.locator(".kn-chat-panel-seat textarea")).toBeVisible();
+  await presentCaseAtSeatViaList(page, rrId);
 }
 
 // ── Presenter alternation (J-4) ─────────────────────────────────────────────
 
-/** The popover's rule-6 CTA: re-attach the detached session at its panel. */
-export async function openPanelFromPopover(page: Page): Promise<void> {
-  await page.locator(".kn-chat-popover").getByRole("button", { name: /open panel/i }).click();
-  await expect(page.locator(".kn-chat-panel-seat textarea")).toBeVisible();
-}
-
-/** Rule-5 word-labelled WINDOW close (sticky dismissal; NOT a session close). */
-export async function returnToCaseFromPopover(page: Page): Promise<void> {
-  await page.locator(".kn-chat-popover").getByRole("button", { name: "Return to case" }).click();
-  await expect(page.locator(".kn-chat-popover")).not.toBeVisible();
-}
-
 /**
  * Rule-10 live-count projection: "Investigations · N live" in the nav.
  * The only registry-liveness UI signal the plan permits asserting — it is
- * ratified Rev 1 surface structure, not an owner-phase projection.
+ * ratified Rev 1 surface structure, not an owner-phase projection. At
+ * zero the suffix is not rendered at all (foundation.tsx), so the count-0
+ * shape asserts the element's ABSENCE.
  */
 export async function expectNavLiveCount(page: Page, count: number): Promise<void> {
+  if (count === 0) {
+    await expect(page.locator(".kn-nav-live-count")).toHaveCount(0);
+    return;
+  }
   await expect(page.locator(".kn-nav-live-count")).toContainText(`${count} live`);
 }
 
@@ -112,10 +174,13 @@ export async function cancelInvestigation(page: Page): Promise<void> {
 }
 
 /**
- * Pane close — the REAL discard (ADR-014 Rev 1 rule 5): word-labelled
- * "Close investigation" in the panel area, fires abandonment for a live RR,
- * and is neither Stop nor Cancel. Only reachable while the session is
- * presented at its panel seat.
+ * Pane close — the REAL discard (ADR-014 Rev 1 rule 5): the
+ * word-labelled close button in the workspace conversation area
+ * (`kn-inv-close-session`, investigations-page.tsx), reachable ONLY while
+ * the session is presented at its panel seat — present the pane first
+ * (`presentCaseAtSeatViaList`). Fires the abandonment for a live RR
+ * through the same idempotent gate as the pagehide path; is neither Stop
+ * nor Cancel.
  */
 export async function closePresentedInvestigation(page: Page): Promise<void> {
   await page.locator("button.kn-inv-close-session").click();
@@ -171,7 +236,7 @@ export async function waitForRRPhase(
 /**
  * §5.2 thin terminal assertion: RR terminal phase ONLY. Never asserts what a
  * terminal pane looks like — the kubernaut #2884 follow-up session class
- * changes that, and its qualification belongs in TP-2884, not here.
+ * changes that, and its qualification belongs to TP-2884, not here.
  */
 export async function waitForTerminalRR(namespace: string, timeoutMs: number): Promise<RRObservation> {
   return waitForRRPhase(namespace, (phase) => isTerminalRRPhase(phase), timeoutMs);
@@ -189,6 +254,42 @@ export async function expectInvestigationSessionExists(rrName: string): Promise<
     () => hasInvestigationSessionForRR(rrName),
     (exists) => exists,
     60_000,
+  );
+}
+
+/**
+ * The inverse marker (J-2's "no interactive session yet"): asserts the RR
+ * has NO InvestigationSession CR referencing it — the seeded alert case
+ * exists before any pane drives it, and the interactive path is what pane
+ * B's J-3 investigation opens on it (see the seeded-case reconciliation
+ * note on findCaseByTarget).
+ */
+export async function hasNoInvestigationSession(rrName: string): Promise<void> {
+  await poll(
+    `no InvestigationSession for ${rrName}`,
+    () => hasInvestigationSessionForRR(rrName),
+    (exists) => !exists,
+    30_000,
+  );
+}
+
+/**
+ * Teardown discipline (J-7's no-orphans contract; review round 2, finding
+ * 4): cancels the newest RR on `namespace` through the authenticated
+ * session's own #2370 route and WAITS for the terminal phase. Every cell's
+ * finally must leave its RRs terminal — a lagging ACTIVE RR trips the next
+ * cell's KA per-target session_active dedup (early_rca instead of a fresh
+ * investigation) and makes the next cell's assertions read the WRONG RR.
+ */
+export async function cancelAndAwaitTerminal(page: Page, namespace: string, timeoutMs = 120_000): Promise<void> {
+  const rr = getRemediationRequestForTarget(namespace);
+  if (!rr || isTerminalRRPhase(rr.phase)) return;
+  await page.request.post(`/api/v1/console/investigations/${encodeURIComponent(rr.name)}/cancel`).catch(() => {});
+  await poll(
+    `terminal phase for ${rr.name} (${namespace}) after teardown cancel`,
+    () => getRemediationRequestForTarget(namespace)?.phase ?? "",
+    (phase) => phase === "" || isTerminalRRPhase(phase),
+    timeoutMs,
   );
 }
 
@@ -261,9 +362,6 @@ export interface CaseSummary {
   phase?: string;
 }
 
-/** Server case phases matching the ratified terminal RR enum (§5.2). */
-export const TERMINAL_CASE_PHASES: readonly string[] = ["Completed", "Failed", "TimedOut", "Skipped", "Cancelled"];
-
 /**
  * Reads the whole remediation-case list through the page's authenticated
  * session (same-origin `/api/v1/console/remediation-cases`), following the
@@ -301,6 +399,10 @@ export async function fetchAllCases(page: Page): Promise<CaseSummary[]> {
  * signal_name) from the server-authoritative case list — never by list
  * order. The #310 runbook's matching discipline: `needle` is the fixture
  * namespace (suffixed), which appears in the case's target reference.
+ * NOTE: cases ARE RRs (the list is the rr_id-keyed remediation-case read),
+ * so a lane whose alert ingestion fired has a case for the fixture BEFORE
+ * any pane drives it — the journey's J-2 therefore asserts the absence of
+ * an interactive session on this case, never the absence of the case.
  */
 export async function findCaseByTarget(page: Page, needle: string): Promise<CaseSummary> {
   const all = await fetchAllCases(page);
@@ -315,7 +417,7 @@ export async function findCaseByTarget(page: Page, needle: string): Promise<Case
  * Counts deliberate `/a2a/invoke` sends (the G5 no-replay discipline from
  * the #310 runbook): install the listener, drive sends, and assert the
  * counter moved by exactly the deliberate count — opens/navigations and
- * seedDrafts perform zero invokes.
+ * seedDrafts never send.
  */
 export function countInvestigationInvokes(page: Page): { count: () => number } {
   let invokes = 0;
@@ -326,10 +428,33 @@ export function countInvestigationInvokes(page: Page): { count: () => number } {
 }
 
 /**
- * Captures keepalive/abandonment cancellation POSTs per rrId — the
+ * Captures the `Mcp-Session-Id` header of `/mcp` POSTs so fault-injection
+ * cells (M-2, P-2) can abort ONE pane's transport selectively — the
+ * methodology's key-scoped fault injection, never a global kill-switch.
+ * `last()` returns the most recent POST's session id: install the capture
+ * BEFORE the pane whose id you need starts streaming, and read it BEFORE
+ * the next pane sends (otherwise it belongs to the sibling).
+ */
+export function captureMcpSessionIds(page: Page): { last: () => string | undefined } {
+  let last: string | undefined;
+  page.on("request", (req) => {
+    if (req.url().includes("/mcp") && req.method() === "POST") {
+      const header = req.headers()["mcp-session-id"];
+      if (header) last = header;
+    }
+  });
+  return { last: () => last };
+}
+
+/**
+ * Counts keepalive/abandonment cancellation POSTs per rrId — the
  * `POST /api/v1/console/investigations/<rrId>/cancel` route (#2370 wiring,
  * the #340 abandonment path). M-4's one-pagehide-one-POST-per-active-RR and
- * the pane-close discard path both land here.
+ * the pane-close discard path both land here. CLIENT IDEMPOTENCE
+ * (abandonment-cancel.ts): the sender is once-per-rr_id-per-page-lifetime —
+ * the pane-close path deliberately reuses the pagehide path's gate, so a
+ * close after a pagehide dispatches ZERO additional POSTs; the observable
+ * close evidence is the registry removal (live count), not a second POST.
  */
 export function countKeepaliveCancels(page: Page): { per: (rrId: string) => number; urls: () => string[] } {
   const urls: string[] = [];
@@ -353,30 +478,12 @@ export async function dispatchPagehide(page: Page): Promise<void> {
 }
 
 /**
- * Captures the `Mcp-Session-Id` header of `/mcp` POSTs so fault-injection
- * cells (M-2, P-2) can abort ONE pane's transport selectively — the
- * methodology's key-scoped fault injection, never a global kill-switch.
- * `since` makes the capture window explicit: only requests arriving after
- * the marker is installed are recorded.
- */
-export function captureMcpSessionIds(page: Page): { last: () => string | undefined } {
-  let last: string | undefined;
-  page.on("request", (req) => {
-    if (req.url().includes("/mcp") && req.method() === "POST") {
-      const headers = req.headers();
-      const header = headers["mcp-session-id"];
-      if (header) last = header;
-    }
-  });
-  return { last: () => last };
-}
-
-/**
  * One-shot selective stream drop: aborts the NEXT `/mcp` POST carrying
  * `sessionId` (undefined = any /mcp POST), then removes the route — the
  * pane's sibling transport (different session id) is untouched. Used by
  * M-2 (SSE stream drop mid-turn) and P-2 (session-invalidation reset
- * fencing).
+ * fencing). Arm it BEFORE the turn whose stream you want to drop — a
+ * decision-pending pane issues no further /mcp POSTs to intercept.
  */
 export async function abortNextMcpCallFor(page: Page, sessionId?: string): Promise<void> {
   await page.route("**/mcp*", async (route) => {

@@ -314,7 +314,54 @@ The pyramid invariant is preserved by keeping production code untouched
 
 ### Loop records
 
-*(to be appended per review round)*
+**Round 1 (2026-12-20, post-implementation):** two fresh-context subagent
+reviews in parallel (harness-correctness charter; lane-mechanics charter),
+27 findings (16 + 11; 15 Major). All verified against current source
+before fixing. The load-bearing findings and their fixes:
+
+1. A real page navigation fires `pagehide` and abandonment-cancels every
+   armed RR, and destroys the page-lifetime pane registry — every
+   two-pane cell was re-driven SPA-only after one real entry
+   (`openAdditionalChatEntryPane`, `presentCaseAtSeatViaList`).
+2. M-1's plan text ("backend work continues" across a reload) inverts
+   against the #340 wiring: the reload cancels the armed RR and #392's
+   restore presents read-only terminal history. The cell now asserts the
+   source-true semantics; recorded as a deviation needing the #340 open
+   decision (see JOURNEY_RECORD.md).
+3. Cases ARE RRs: the lane's alert ingestion seeds the fixture case
+   before any pane drives it, so J-2's "RR-B does not exist yet" is
+   asserted as "no interactive session on the seeded case"
+   (`hasNoInvestigationSession`); J-3 opens pane B from that seeded case
+   through the list's recorded chat-action path (the direct workspace
+   `goto` renders neither `data-workspace-verified` nor the open-panel
+   affordance without a qualified binding).
+4. The pane-close path reuses the pagehide gate (client idempotence,
+   once-per-rr_id-per-page-lifetime) — M-4 now asserts the registry
+   removal, not a second POST; the close control requires the case seat,
+   so close cells present the pane via the list first.
+5. Execute clicks go through `clickExecuteWorkflow` (the #64 discipline:
+   expected-workflow pin + discovery-gate retry); no cell passively waits
+   on a decision-pending RR — teardowns cancel AND await terminal
+   (`cancelAndAwaitTerminal`) so KA's per-target session_active dedup
+   never bleeds across cells.
+6. P-2 captures pane A's `Mcp-Session-Id` BEFORE pane B streams and
+   drives A into a new turn to arm the injection; M-2 arms the drop
+   before the send. M-10 gates on `LIVE_E2E_KEYCLOAK_USERNAME` (the
+   #214 deny precedent). Live-count-0 asserts the element's absence.
+   `expectNavLiveCount`, `tryOpenChatEntryPane`, and the sign-out wait
+   handle both IdP lanes. Dead helpers removed; the J-4 alternation
+   deviation (case-less displaced panes are not re-presentable on Rev 1)
+   is recorded in JOURNEY_RECORD.md.
+
+**Owner dispositions folded (2026-12-20, interactive session; receipt
+#339 issuecomment 7898642744):** M-1 restore side implemented (its #392
+blocker landed); terminal-presentation cells stay held citing #397 (the
+newly-filed console consumption issue for kubernaut#2884 — the
+kubernaut#2884 → "kubernaut-console#388" pointer was stale, an unrelated
+closed docs issue); spec authoring proceeded pre-flip per the §7
+sequence. P-4 was retitled to its ratified observation-only scope (§10.3).
+
+*(round 2 to be appended per review round)*
 
 ## 9. Confidence score
 

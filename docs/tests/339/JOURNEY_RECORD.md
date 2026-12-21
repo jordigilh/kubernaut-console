@@ -40,18 +40,49 @@
 
 ## Results
 
-| Step/Cell | Outcome | Evidence sources (kept distinct) |
+Evidence classes — keep the three DISTINCT in every row: **S** = synthetic
+(mock-llm scripted-chain behavior at the console surface), **D** =
+deployed (real cluster/AF/KA state: CR reads, audit store, proxy claims),
+**U** = upstream-pinned (behavior already qualified by kubernaut's own
+suites, re-validated here only at the console surface).
+
+| Step/Cell | Outcome | Evidence sources (class) |
 |---|---|---|
-| J-1 identity | <result> | proxy userinfo read (deployed); audit attribution |
-| J-2 RR-A created | <result> | RR CR read (deployed); InvestigationSession CR |
-| J-3 RR-B created (flip-gated) | <result> | RR CR read; case-list read |
-| J-4 presenter alternation | <result> | seat/popover transcript isolation; backend RR reads |
-| J-5 bounded action on A | <result> | RR CR read; invoke-counter (G5) |
-| J-6 status observation | <result> | RR CR reads; #2749 audit-lifecycle correlation read |
-| J-7 cleanup | <result> | RR terminal phases; zero keepalive POSTs; lane teardown |
-| M-1..M-10 | <per-cell results> | backend RR reads; keepalive counters; audit refusals |
-| P-1..P-3 | <per-cell results> | RR CR reads; per-pane session identity |
-| P-4 capacity observation | <result; typed max_sessions recorded as capacity, never concurrency failure> | console registry projection; KA typed error |
+| J-1 identity | <result> | proxy userinfo read (D); audit attribution (D) |
+| J-2 RR-A created | <result> | RR CR read (D); InvestigationSession CR (D) |
+| J-3 RR-B created (flip-gated) | <result> | RR CR read (D); case-list read (D); mock-llm selector resolution (S) |
+| J-4 presenter alternation | <result> | seat/popover transcript isolation (S+D); backend RR reads (D) |
+| J-5 bounded action on A | <result> | RR CR read (D); invoke-counter G5 (D) |
+| J-6 status observation | <result> | RR CR reads (D); #2749 audit-lifecycle correlation read (D) |
+| J-7 cleanup | <result> | RR terminal phases (D); zero keepalive POSTs (D); lane teardown (D) |
+| M-1..M-10 | <per-cell results> | backend RR reads (D); keepalive counters (D); audit refusals (D); mock-llm chains (S) |
+| P-1..P-3 | <per-cell results> | RR CR reads (D); per-pane session identity (D) |
+| P-4 capacity observation | <result; typed max_sessions recorded as capacity, never concurrency failure> | console registry projection (D); KA typed error (D) |
+
+### Recorded deviations (findings against the plan/#174 text, kept visible)
+
+- **M-1 reload semantics:** the #340 abandonment wiring cancels the armed
+  RR at the reload's `pagehide` (one keepalive POST) and the #392 restore
+  presents the saved conversation as read-only terminal history — the
+  plan's "backend work continues" expectation from #174 §4 does not hold
+  on the current surface. The cell asserts the source-true semantics and
+  this deviation is input to the #340 open decision
+  (console #2785-wiring vs KA-inactivity).
+- **J-2 "RR-B does not exist yet":** cases are RRs and the lane's alert
+  ingestion seeds the fixture case before any pane drives it, so J-2
+  asserts the absence of an *interactive session* on the seeded case
+  (no InvestigationSession CR), not the absence of the case.
+- **J-4 alternation mechanism:** a case-less displaced pane has no
+  re-presentation affordance on the Rev 1 surface (the popover closes on
+  rule-7 route conflict; the registry has no switcher — Rev 2), so
+  cross-observation alternates presenters through the case list's
+  per-case chat action once each pane's RR exists — the plan's
+  "`openPanel` on A" is realized as the recorded intent path
+  (`requestWorkspaceOpen`), not a popover CTA.
+- **Rev 1 surface gap (recorded for #174):** a case-less chat-entry pane
+  displaced from the presenter by a route conflict is not re-presentable
+  until its RR binds a case route; its state remains reachable only
+  through its registry entry (backend-observable).
 
 ### Held cells (skip-marked; per plan §5.4)
 

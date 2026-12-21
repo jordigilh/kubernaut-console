@@ -2,8 +2,10 @@ import { test, expect } from "@playwright/test";
 import {
   REAL_INVESTIGATION_TIMEOUT_MS,
   REAL_VERIFICATION_TIMEOUT_MS,
+  CRASHLOOP_WORKFLOW,
   crashloopInvestigateMessage,
   crashloopTarget,
+  clickExecuteWorkflow,
   fixtureNamespace,
   getRemediationRequestForTarget,
   sendChatMessage,
@@ -12,15 +14,19 @@ import {
   statefulsetPvcFailureTarget,
 } from "./helpers";
 import {
+  cancelAndAwaitTerminal,
+  cancelInvestigation,
   countInvestigationInvokes,
   countKeepaliveCancels,
   expectInvestigationSessionExists,
   expectNavLiveCount,
   fetchSessionIdentity,
   findCaseByTarget,
+  hasNoInvestigationSession,
   isTerminalRRPhase,
   openChatEntryPane,
   openWorkspaceCasePanel,
+  presentCaseAtSeatViaList,
   spaGoto,
   waitForRRPhase,
   waitForTerminalRR,
@@ -48,6 +54,19 @@ import {
  * console consumption is tracked at #397, and its qualification travels
  * with that work, not here).
  *
+ * NAVIGATION DISCIPLINE: exactly ONE real navigation opens the frame;
+ * every later pane open and presenter swap is an in-app SPA action (see
+ * chat-surface-driver.ts) — a real navigation fires pagehide and
+ * abandonment-cancels every armed RR, destroying the journey under test.
+ *
+ * Seeded-case reconciliation (review round 1, finding 6): cases ARE RRs —
+ * the lane's alert ingestion creates the fixture's case BEFORE any pane
+ * drives it. J-2's "RR-B does not exist yet" is therefore asserted as
+ * "the seeded nsB case has NO interactive session yet"
+ * (hasNoInvestigationSession); pane B's J-3 investigation is what opens
+ * the interactive path on that case. The runbook's §5 alert-ingestion
+ * precondition applies (docs/tests/310/DEPLOYED_RUNBOOK.md).
+ *
  * Sequencing (plan §7): the J-1..J-2 chat-entry leg has no #310
  * dependency and runs on any main-HEAD lane. The J-3..J-7 two-pane leg
  * requires the #310 deployed flip (a release containing #308 qualified for
@@ -63,8 +82,10 @@ import {
  * (console_e2e_339_a / console_e2e_339_b, the #316 discipline). The
  * journey EXECUTES remediations (J-5/J-7), which heals both fixtures, so
  * this file MUST sort AFTER the interruption matrix
- * (two-context-interruption-matrix.spec.ts) in the same run: the matrix
- * never executes a workflow and must investigate unhealed fixtures.
+ * (two-context-interruption-matrix.spec.ts, which never executes a
+ * workflow) in the same run. Requires LIVE_E2E_NS_SUFFIX on repeat runs
+ * (RO's RecentlyRemediated/ConsecutiveFailures cooldowns key on the
+ * target identity).
  *
  * Control objectives carried by the assertions below:
  *   FedRAMP AU-2/AU-3 — every RR's lifecycle is observable end-to-end from
@@ -72,7 +93,7 @@ import {
  *                   CR), with the journey record's per-RR attribution
  *   FedRAMP AC-12  — session arbitration is explicit and observable: one
  *                   principal, two concurrent interactive sessions, each
-                   pane's gates acting only on its own RR
+ *                   pane's gates acting only on its own RR
  *   SOC2 CC6.1     — two same-principal dispatches through two per-pane
  *                   clients stay RR-correct (P-1 verification at the
  *                   deployed surface; ADR-014 §7)
@@ -82,9 +103,8 @@ import {
 const workspaceFlipEnabled = process.env.LIVE_E2E_310_WORKSPACE_FLIP === "1";
 
 test.describe("#339 two-context journey (J-1..J-7)", () => {
-  test("J-1..J-2: one verified principal; the chat-entry pane's investigation creates RR-A and only RR-A", async ({ page }) => {
+  test("J-1..J-2: one verified principal; the chat-entry pane's investigation creates RR-A", async ({ page }) => {
     const nsA = fixtureNamespace("console-e2e-339-a");
-    const nsB = fixtureNamespace("console-e2e-339-b");
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-journey-j2");
     try {
       // J-1 — the principal signs in once in the frame. Identity is
@@ -127,11 +147,12 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
 
       // Rule-10 live-count projection: exactly one live session.
       await expectNavLiveCount(page, 1);
-
-      // RR-B does not exist yet (backend).
-      expect(getRemediationRequestForTarget(nsB), "no RR may exist for pane B's target before J-3").toBeNull();
     } finally {
       stopScreenshots();
+      // J-7's no-orphans contract applies per leg too: RR-A must be
+      // terminal before this file's (or the lane's) next nsA cell runs,
+      // or KA's per-target session_active dedup eats the next send.
+      await cancelAndAwaitTerminal(page, nsA).catch(() => {});
     }
   });
 
@@ -164,10 +185,14 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       // J-3 — pane B (the workspace leg): a server-verified case
       // relationship. The seeded case for fixture B is resolved from the
       // server-authoritative case list (matched by fixture identity,
-      // never by list order); its workspace route carries the auto-opened
-      // session with the seeded "Investigate case" draft — the driver
-      // replaces the draft with the deliberate investigate message.
+      // never by list order); its workspace opens at the panel seat
+      // through the list's recorded chat-action path, carrying the
+      // seeded "Investigate case" draft — the driver replaces the draft
+      // with the deliberate investigate message. Before pane B's send,
+      // the seeded case carries NO interactive session (J-2's
+      // "RR-B does not exist yet", reconciled per the header note).
       const caseB = await findCaseByTarget(page, nsB);
+      await hasNoInvestigationSession(caseB.id);
       await openWorkspaceCasePanel(page, caseB.id);
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB)));
       const rrB = await waitForRRPhase(nsB, (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
@@ -184,47 +209,57 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       expect(rrAAfterDisplacement?.name, "RR-A identity is unchanged by pane B's open").toBe(rrA.name);
       expect(isTerminalRRPhase(rrAAfterDisplacement?.phase ?? ""), "RR-A stays live while displaced").toBe(false);
 
-      // J-4 — cross-observation by alternating presenters. The
-      // newest-presents sequencing (PR #391's routeSelection supersede,
-      // pinned by IT-CONSOLE-POPOVER-058/059) is asserted as it resolves,
-      // never a stale selection: navigating A's case route makes A the
-      // presented pane at the seat and auto-pops B out into the popover
-      // (rule 3); each presented surface carries ONLY its own RR's
-      // content (G4/G5 — no cross-RR bleed).
-      await spaGoto(page, `/investigations/workspace/${encodeURIComponent(rrA.name)}`);
+      // J-4 — cross-observation by alternating presenters. B must be past
+      // its investigating turn (decision-pending liveness: streaming OR a
+      // pending decision — chat-surface-state's pop-out test) BEFORE the
+      // navigate-away, so rule 3's auto-pop-out fires deterministically
+      // (the navigate-away event is one-shot; a missed pop-out cannot be
+      // recovered by a longer wait). The newest-presents sequencing
+      // (PR #391's routeSelection supersede) is asserted as it resolves,
+      // never a stale selection.
+      await waitForRRPhase(
+        nsB,
+        (phase) => phase !== "" && phase !== "Investigating" && !isTerminalRRPhase(phase),
+        REAL_INVESTIGATION_TIMEOUT_MS,
+      );
       const seat = page.locator(".kn-chat-panel-seat");
       const popover = page.locator(".kn-chat-popover");
-      await expect(seat).toContainText(crashloopInvestigateMessage(crashloopTarget(nsA)), { timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await expect(seat).not.toContainText(statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB)));
-      // B auto-popped-out into the popover (rule 3: navigate-away from a
-      // live investigation detaches it) and presents only its own content.
-      await expect(popover).toContainText(statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB)), { timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await expect(popover).not.toContainText(crashloopInvestigateMessage(crashloopTarget(nsA)));
 
-      // Back to B: the route wins again; A is displaced still live.
-      await spaGoto(page, `/investigations/workspace/${encodeURIComponent(rrB.name)}`);
-      await expect(seat).toContainText(statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB)), { timeout: REAL_INVESTIGATION_TIMEOUT_MS });
+      // Navigate away from B's workspace to the LIST (no other route
+      // opens): B auto-pops-out into the popover (rule 3).
+      await spaGoto(page, "/investigations");
+      await expect(popover).toContainText(statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB)), { timeout: 120_000 });
+      await expect(popover).not.toContainText(crashloopInvestigateMessage(crashloopTarget(nsA)));
+      await expectNavLiveCount(page, 2);
+
+      // Open A's case route from the list: the route wins the presenter;
+      // the popover closes (rule 7 window-close semantics) and B returns
+      // to its route still live.
+      await presentCaseAtSeatViaList(page, rrA.name);
+      await expect(seat).toContainText(crashloopInvestigateMessage(crashloopTarget(nsA)), { timeout: 120_000 });
+      await expect(seat).not.toContainText(statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB)));
+      await expect(popover).not.toBeVisible();
       await expectNavLiveCount(page, 2);
       const rrAAfterAlternation = getRemediationRequestForTarget(nsA);
       expect(rrAAfterAlternation?.name).toBe(rrA.name);
       expect(isTerminalRRPhase(rrAAfterAlternation?.phase ?? "")).toBe(false);
 
+      // Back to B: the route wins again; A is displaced still live.
+      await presentCaseAtSeatViaList(page, rrB.name);
+      await expect(seat).toContainText(statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB)), { timeout: 120_000 });
+      await expectNavLiveCount(page, 2);
+
       // J-5 — bounded action on A while B investigates. Present A at its
-      // seat, then Execute the recommended workflow on RR-A (approve if
-      // the gate requires it). RR-B's driver, stream, and status stay
+      // seat, then Execute the recommended workflow on RR-A through the
+      // #64-pinned driving helper (expected-workflow assertion +
+      // discovery-gate retry — the inline click races select_workflow's
+      // gates; see helpers.ts). RR-B's driver, stream, and status stay
       // live and untouched: both panes dispatch through their OWN
       // per-pane McpClient (P-1 verification at the deployed surface —
       // ADR-014 §7), so acting on A can never disturb B's session.
-      await spaGoto(page, `/investigations/workspace/${encodeURIComponent(rrA.name)}`);
-      await expect(seat).toContainText(crashloopInvestigateMessage(crashloopTarget(nsA)), { timeout: REAL_INVESTIGATION_TIMEOUT_MS });
+      await presentCaseAtSeatViaList(page, rrA.name);
       const invokesBeforeAction = invokes.count();
-      const executeButton = page.getByRole("button", { name: /^Execute /i });
-      await expect(executeButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await executeButton.click();
-      const confirmButton = page.getByRole("button", { name: /^Execute now/i });
-      if (await confirmButton.isVisible({ timeout: 3_000 }).catch(() => false)) {
-        await confirmButton.click();
-      }
+      await clickExecuteWorkflow(page, CRASHLOOP_WORKFLOW);
       // RR-A progresses past investigation (Executing or later) — backend.
       const rrAExecuting = await waitForRRPhase(
         nsA,
@@ -236,7 +271,7 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       // actions on A added ZERO /a2a/invoke sends for B (G5).
       const rrBDuringA = getRemediationRequestForTarget(nsB);
       expect(rrBDuringA?.name).toBe(rrB.name);
-      expect(isTerminalRRPhase(rrBDuringA?.phase ?? "")).toBe(false);
+      expect(isTerminalRRPhase(rrBDuringA?.phase ?? ""), "RR-B stays live while A is acted on").toBe(false);
       expect(invokes.count() - invokesBeforeAction, "acting on pane A must not send through pane B's session").toBe(0);
 
       // J-6 — status observation of both: each RR reports its own phase
@@ -256,14 +291,16 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       // Cancel releases B's driver and cascades terminal). No keepalive
       // POST may fire for either RR in this journey — every terminal path
       // here was explicit, never an abandonment (AC-12).
-      await spaGoto(page, `/investigations/workspace/${encodeURIComponent(rrB.name)}`);
-      await page.getByRole("button", { name: "Cancel investigation" }).click();
+      await presentCaseAtSeatViaList(page, rrB.name);
+      await cancelInvestigation(page);
       await waitForTerminalRR(nsB, REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 0);
       expect(cancels.per(rrA.name), "RR-A ended explicitly — zero abandonment POSTs").toBe(0);
       expect(cancels.per(rrB.name), "RR-B was cancelled explicitly — zero abandonment POSTs").toBe(0);
     } finally {
       stopScreenshots();
+      await cancelAndAwaitTerminal(page, nsA).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB).catch(() => {});
     }
   });
 });

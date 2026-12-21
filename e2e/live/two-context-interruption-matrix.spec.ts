@@ -1,6 +1,8 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import {
   REAL_INVESTIGATION_TIMEOUT_MS,
+  STATEFULSET_PVC_WORKFLOW,
+  clickExecuteWorkflow,
   crashloopInvestigateMessage,
   crashloopTarget,
   fixtureNamespace,
@@ -12,6 +14,8 @@ import {
 } from "./helpers";
 import {
   abortNextMcpCallFor,
+  cancelAndAwaitTerminal,
+  cancelInvestigation,
   captureMcpSessionIds,
   closePresentedInvestigation,
   countInvestigationInvokes,
@@ -22,7 +26,11 @@ import {
   fetchAuditLifecycle,
   fetchSessionIdentity,
   isTerminalRRPhase,
+  openAdditionalChatEntryPane,
   openChatEntryPane,
+  presentCaseAtSeatViaList,
+  stopStreamTurn,
+  tryOpenChatEntryPane,
   waitForRRPhase,
   waitForTerminalRR,
 } from "./chat-surface-driver";
@@ -31,7 +39,8 @@ import {
  * #339 — the interruption/status-observation/recovery matrix (M-1..M-10)
  * plus the ADR-014 pane cells (P-1..P-4), specced per
  * docs/tests/339/IMPLEMENTATION_PLAN.md §2 (plan v2, ratified 2026-12-20;
- * M-1 restore side implemented per the 2026-12-20 owner disposition).
+ * M-1 restore side implemented per the 2026-12-20 owner disposition,
+ * issuecomment 7898642744).
  *
  * Every cell asserts BACKEND-OBSERVABLE OUTCOMES ONLY (plan §5.1): RR
  * phase, session lifecycle, and recovery come from the RemediationRequest
@@ -47,20 +56,39 @@ import {
  * specifics and the terminal-presentation cells are HELD (skip-marked,
  * skip-allowlisted, citing #397 / the ADR-008 follow-up variant).
  *
+ * NAVIGATION DISCIPLINE: exactly one real navigation per cell
+ * (openChatEntryPane); the second pane opens WITHOUT navigating
+ * (openAdditionalChatEntryPane — a real navigation fires pagehide,
+ * abandonment-cancels every armed RR, and destroys the registry). The
+ * deliberate exception is M-1, whose subject IS the reload's pagehide.
+ *
+ * M-1 SEMANTICS (review round 1, finding 2 — recorded as a finding
+ * against the plan's M-1 text): a mid-investigation reload fires the
+ * #340 abandonment cancellation (one keepalive POST) and the RR settles
+ * terminal; the #392 restore then presents the saved conversation as
+ * READ-ONLY TERMINAL HISTORY at the case's route — not as a live
+ * composer (a restored investigating phase does not qualify for the
+ * popover). The cell asserts those source-true semantics; the plan's
+ * "backend work continues" expectation from #174 §4 is recorded in the
+ * journey record as a deviation needing the #340 open decision.
+ *
  * Concurrency without the #310 flip: every two-pane cell opens its second
  * pane through the panel's new-investigation affordance (the chat-entry
  * leg — no /chat, no workspace dependency), so the matrix runs on any
  * main-HEAD lane. The presented pane is the newest (PR #391
  * newest-presents); the displaced pane stays live in the registry and is
- * observed BACKEND-SIDE (a case-less displaced pane has no route to
- * re-present it — a Rev 1 surface fact recorded in the journey record).
+ * observed BACKEND-SIDE.
  *
  * Fixture budget: this file NEVER executes a remediation workflow, so the
  * two #339 fixtures stay unhealed for the journey, which MUST sort after
- * this file (two-context-journey.spec.ts) in the same run. Cells reuse
- * the two suffixed namespaces; every cell drives its RRs to a terminal
- * state (explicit cancel where the cell itself does not) so KA's
- * per-target session_active dedup never bleeds into the next cell.
+ * this file (two-context-journey.spec.ts — Playwright's default
+ * alphabetical file discovery holds on the lane, which runs the whole
+ * testDir; do NOT run the two files out of order). Cells reuse the two
+ * suffixed namespaces; every cell's teardown CANCELS AND AWAITS terminal
+ * so KA's per-target session_active dedup never bleeds into the next
+ * cell. Repeat runs REQUIRE LIVE_E2E_NS_SUFFIX (RO's
+ * RecentlyRemediated/ConsecutiveFailures cooldowns key on the target
+ * identity; M-9 deliberately fails one nsB RR per run).
  *
  * Control objectives carried by the assertions below:
  *   FedRAMP AC-12  — session arbitration: abandonment, Stop/Cancel/close
@@ -74,8 +102,8 @@ import {
 const nsA = () => fixtureNamespace("console-e2e-339-a");
 const nsB = () => fixtureNamespace("console-e2e-339-b");
 
-/** The deny persona (reader-user) is provisioned only on disposable lanes. */
-const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_DENY_USERNAME || process.env.LIVE_E2E_KEYCLOAK_URL);
+/** The deny persona is provisioned only on the Keycloak disposable lane (#215/#214 precedent). */
+const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_KEYCLOAK_USERNAME);
 
 /** The KA interactive-session capacity bound (ADR-014 §6 cap discovery). */
 const maxSessions = Number(process.env.LIVE_E2E_339_MAX_SESSIONS) || 0;
@@ -84,20 +112,10 @@ const maxSessions = Number(process.env.LIVE_E2E_339_MAX_SESSIONS) || 0;
 const approvalTtlBudgetMs = Number(process.env.LIVE_E2E_339_APPROVAL_TTL_MS) || 15 * 60_000 + REAL_INVESTIGATION_TIMEOUT_MS + 300_000;
 
 /**
- * Best-effort backend teardown (J-7's no-orphans contract): posts the
- * #2370 cancellation route directly through the page's authenticated
- * session. Used ONLY in finally blocks after a cell's own cancel-counter
- * assertions have settled — never as a driver inside a cell.
- */
-async function cancelRrViaApi(page: Page, rrName: string): Promise<void> {
-  await page.request.post(`/api/v1/console/investigations/${encodeURIComponent(rrName)}/cancel`);
-}
-
-/**
  * Starts an investigation on the crashloop fixture (pane A class) and
  * waits until its RR is live. Returns the RR observation.
  */
-async function startCrashloopInvestigation(page: Page): Promise<{ name: string; phase: string }> {
+async function startCrashloopInvestigation(page: import("@playwright/test").Page): Promise<{ name: string; phase: string }> {
   await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
   const rr = await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
   await expectInvestigationSessionExists(rr.name);
@@ -105,74 +123,69 @@ async function startCrashloopInvestigation(page: Page): Promise<{ name: string; 
 }
 
 test.describe("#339 interruption/status-observation/recovery matrix", () => {
-  test("M-1: reload mid-investigation — backend work continues, the restore side re-presents the saved conversation, no restart", async ({ page }) => {
+  test("M-1: reload mid-investigation — the abandonment fires once, the RR settles terminal, the restore presents read-only history", async ({ page }) => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m1");
     try {
       await openChatEntryPane(page);
-      const invokes = countInvestigationInvokes(page);
-      await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
-      const rrA = await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
-      const invokesBeforeReload = invokes.count();
+      const rrA = await startCrashloopInvestigation(page);
+      const cancels = countKeepaliveCancels(page);
 
-      // Reload mid-investigation (pane A, RR-A).
+      // The reload IS an abandonment event (ChatContainer's pagehide
+      // covers reload): one keepalive POST for the armed RR.
       await page.reload();
       await page.waitForLoadState("domcontentloaded");
+      await expect
+        .poll(() => cancels.per(rrA.name), { timeout: 30_000 })
+        .toBe(1);
 
-      // Restore side (#392 strand-1, implemented per the 2026-12-20 owner
-      // disposition): the latest-saved drawer becomes the active pane and
-      // the restored transcript carries the case's own prompt — cached
-      // text is presented as RESTORED conversation, never re-presented as
-      // a fresh send (G5: the invoke counter must not move across the
-      // reload; a restart would show up as a second RR or a re-send).
-      const composer = page.locator(".kn-chat-panel-seat textarea[aria-label='Type your message'], .kn-chat-popover textarea[aria-label='Type your message']").first();
-      await expect(composer).toBeVisible({ timeout: 120_000 });
-      const presented = page.locator(".kn-chat-panel-seat, .kn-chat-popover").first();
-      await expect(presented).toContainText(crashloopInvestigateMessage(crashloopTarget(nsA())), { timeout: 120_000 });
+      // Backend: the RR settles terminal (Cancelled by the abandonment
+      // wiring — the #340 open decision's console-side path).
+      const rrTerminal = await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS);
+      expect(rrTerminal.name, "the reload must not create a second RR").toBe(rrA.name);
+      test.info().annotations.push({ type: "note", description: `M-1 reload abandonment: RR ${rrA.name} → ${rrTerminal.phase} (one keepalive POST)` });
 
-      // Backend part: RR-A is the SAME RR, still progressing — the reload
-      // neither restarted nor terminated the backend investigation.
-      const rrAfterReload = getRemediationRequestForTarget(nsA());
-      expect(rrAfterReload?.name, "reload must not create a second RR").toBe(rrA.name);
-      expect(isTerminalRRPhase(rrAfterReload?.phase ?? "")).toBe(false);
-      await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS * 2);
-      expect(invokes.count(), "reload must not re-send the prompt").toBe(invokesBeforeReload);
+      // Restore side (#392 strand-1; owner disposition 2026-12-20): the
+      // case's route presents the SAVED conversation as read-only
+      // terminal history — cached text is labeled history, never
+      // re-presented as a live send (G5: same RR, no re-investigation).
+      await presentCaseAtSeatViaList(page, rrA.name);
+      const history = page.locator("[data-terminal-history]");
+      await expect(history).toBeVisible({ timeout: 120_000 });
+      await expect(history).toContainText(crashloopInvestigateMessage(crashloopTarget(nsA())), { timeout: 120_000 });
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsA());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
     }
   });
 
-  test("M-2: SSE stream drop mid-turn — reported interrupted, no auto-repeat, status/backend continue", async ({ page }) => {
+  test("M-2: SSE stream drop mid-turn — no auto-repeat, the backend RR is unaffected by the dropped browser stream", async ({ page }) => {
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m2");
     try {
       await openChatEntryPane(page);
       const invokes = countInvestigationInvokes(page);
-      const sessionIds = captureMcpSessionIds(page);
+
+      // Arm the one-shot, pane-scoped fault injection BEFORE the send —
+      // a decision-pending pane issues no further /mcp POSTs to
+      // intercept, so the drop must catch the investigate turn itself.
+      await abortNextMcpCallFor(page);
       await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       const rrA = await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
-
-      // Selective, key-scoped fault injection (the methodology's rule;
-      // never a global kill-switch): abort THIS pane's next /mcp POST —
-      // the SSE-framed stream turn — once, mid-investigation.
-      await abortNextMcpCallFor(page, sessionIds.last());
-      const invokesAtDrop = invokes.count();
 
       // No auto-repeat: the console must not silently re-send the turn
       // (O02/G1) — the invoke counter stays at the deliberate send.
       await page.waitForTimeout(10_000);
-      expect(invokes.count(), "a dropped stream must not auto-repeat the send").toBe(invokesAtDrop);
+      expect(invokes.count(), "a dropped stream must not auto-repeat the send").toBe(1);
 
-      // Backend RR read confirms work continues independent of the drop.
+      // Backend RR read: the RR keeps its identity and does not go
+      // terminal BECAUSE of the browser-side drop (the drop is a
+      // transport event, not a terminal event).
       const rrAfterDrop = getRemediationRequestForTarget(nsA());
       expect(rrAfterDrop?.name).toBe(rrA.name);
       expect(isTerminalRRPhase(rrAfterDrop?.phase ?? ""), "the stream drop must not terminate the backend RR").toBe(false);
-      await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS * 2);
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsA());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
     }
   });
 
@@ -197,31 +210,28 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
 
       // The reconnect must report the CURRENT phase (a fresh observation,
       // G1/O02 — not replay, not re-send, not a driver claim): the RR
-      // keeps its identity and continues progressing backend-side, and
-      // the pane keeps exactly one session.
-      const rrAfterReconnect = await waitForRRPhase(
-        nsA(),
-        (phase) => phase !== "" && !isTerminalRRPhase(phase),
-        REAL_INVESTIGATION_TIMEOUT_MS,
-      );
-      expect(rrAfterReconnect.name).toBe(rrA.name);
+      // keeps its identity and liveness, and the pane keeps exactly one
+      // session.
+      await page.waitForTimeout(5_000);
+      const rrAfterReconnect = getRemediationRequestForTarget(nsA());
+      expect(rrAfterReconnect?.name).toBe(rrA.name);
+      expect(isTerminalRRPhase(rrAfterReconnect?.phase ?? ""), "a status-channel drop must not terminate the RR").toBe(false);
       await expectInvestigationSessionExists(rrA.name);
-      await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS * 2);
+      await expect(page.locator(".kn-chat-popover textarea").first()).toBeVisible();
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsA());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
     }
   });
 
-  test("M-4: pane abandonment — one pagehide walks ALL live panes; pane close is the distinct third path", async ({ page }) => {
+  test("M-4: pane abandonment — one pagehide walks ALL live panes; pane close reuses the same idempotent gate", async ({ page }) => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m4");
     try {
       // Two live panes (both chat-entry; the presented one is the newest).
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
-      await openChatEntryPane(page);
+      await openAdditionalChatEntryPane(page);
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 2);
@@ -229,8 +239,11 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       const cancels = countKeepaliveCancels(page);
 
       // Armed-ness is established from a FRESH backend read immediately
-      // before pagehide (the #310 runbook discipline): a phase flipping
-      // inside the window is re-checked after pagehide.
+      // before pagehide (the #310 runbook discipline); a phase flipping
+      // inside the window is re-checked after pagehide. The client's own
+      // gate keys on its OBSERVED phase, so a server flip the client
+      // hasn't seen may still dispatch — the flipped branch accepts
+      // {0, 1} and records the observed count.
       const preHidePhaseA = getRemediationRequestForTarget(nsA())?.phase ?? "";
       await dispatchPagehide(page);
       await page.waitForTimeout(2_000);
@@ -239,25 +252,30 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       if (!aFlippedTerminal) {
         expect(cancels.per(rrA.name), "one keepalive POST per active RR — pane A").toBe(1);
       } else {
-        test.info().annotations.push({ type: "note", description: `RR ${rrA.name} flipped terminal inside the pagehide window; its zero-POST shape recorded as the #340 client-side no-op` });
+        test.info().annotations.push({ type: "note", description: `RR ${rrA.name} flipped terminal inside the pagehide window; observed POST count ${cancels.per(rrA.name)} recorded` });
+        expect(cancels.per(rrA.name)).toBeLessThanOrEqual(1);
       }
       expect(cancels.per(rrB.name), "one keepalive POST per active RR — pane B").toBe(1);
 
       // The third distinct path: pane close (the REAL discard —
-      // lease-gated, word-labelled, neither Stop nor Cancel) fires the
-      // abandonment for the PRESENTED pane's live RR. Pane B is the
-      // presented (newest) pane; pane A stays live in the registry.
+      // lease-gated, word-labelled, neither Stop nor Cancel) presented at
+      // its panel seat. The sender is idempotent per rr_id per page
+      // lifetime (abandonment-cancel.ts): after the dispatched pagehide
+      // the close dispatches ZERO additional POSTs — the observable
+      // discard evidence is the registry removal (the live count drops),
+      // and the RR is left to its abandonment-canceled trajectory.
+      await presentCaseAtSeatViaList(page, rrB.name);
       await closePresentedInvestigation(page);
-      await expect
-        .poll(() => cancels.per(rrB.name), { timeout: 30_000 })
-        .toBe(2);
+      await page.waitForTimeout(2_000);
+      expect(cancels.per(rrB.name), "the close path reuses the pagehide gate — no second POST").toBe(1);
+      await expectNavLiveCount(page, 1);
       // Pane A's abandonment was dispatched exactly once — the discard of
       // B never re-walks A (per-pane disposal isolation, P-3's sibling).
-      expect(cancels.per(rrA.name)).toBe(aFlippedTerminal ? 0 : 1);
+      expect(cancels.per(rrA.name)).toBeLessThanOrEqual(1);
     } finally {
       stopScreenshots();
-      const rrA = getRemediationRequestForTarget(nsA());
-      if (rrA && !isTerminalRRPhase(rrA.phase)) await cancelRrViaApi(page, rrA.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
     }
   });
 
@@ -271,7 +289,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
 
       // Stop: ends the active pane's stream turn only (O02) — the backend
       // RR keeps running.
-      await page.getByRole("button", { name: "Stop agent response" }).click();
+      await stopStreamTurn(page);
       await page.waitForTimeout(5_000);
       const rrAfterStop = getRemediationRequestForTarget(nsA());
       expect(rrAfterStop?.name).toBe(rrA.name);
@@ -283,14 +301,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await dispatchPagehide(page);
       await page.waitForTimeout(2_000);
       expect(cancels.per(rrA.name), "a stopped stream keeps the abandonment gate armed").toBe(1);
-
-      // Backend work continues to a real terminal phase independent of
-      // the stopped stream (thin terminal assertion: phase only).
-      await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS * 2);
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsA());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
     }
   });
 
@@ -301,7 +314,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
 
-      await page.getByRole("button", { name: "Cancel investigation" }).click();
+      await cancelInvestigation(page);
       const rrTerminal = await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS);
       expect(rrTerminal.name).toBe(rrA.name);
       test.info().annotations.push({ type: "note", description: `M-5b RR-A terminal via Cancel: ${rrTerminal.phase}` });
@@ -324,6 +337,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
 
+      // The close control exists only while the pane is presented at its
+      // case's panel seat — present it through the recorded list path.
+      await presentCaseAtSeatViaList(page, rrA.name);
       const cancels = countKeepaliveCancels(page);
       await closePresentedInvestigation(page);
       await expect
@@ -333,7 +349,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // The discard's abandonment cancels the live RR backend-side (the
       // #2785 wiring; the #340 KA-inactivity comparison stays an open
       // decision recorded in the journey record, not asserted here).
-      await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS);
+      const rrTerminal = await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS);
+      expect(rrTerminal.name).toBe(rrA.name);
     } finally {
       stopScreenshots();
     }
@@ -357,7 +374,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // handback, session_replay / BR-INTERACTIVE-010): the fresh pane's
       // message is reattached to the identity's already-active session —
       // no new RR, no second InvestigationSession, no content bleed.
-      await openChatEntryPane(page);
+      await openAdditionalChatEntryPane(page);
       await sendChatMessage(page, "Checking in on the pending decision for the kv-store case.");
       await page.waitForTimeout(15_000);
       const rrAfterReplay = getRemediationRequestForTarget(nsB());
@@ -367,8 +384,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       test.info().annotations.push({ type: "note", description: `M-6 handback observed on RR ${rrB.name} (phase ${rrAfterReplay?.phase})` });
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsB());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
     }
   });
 
@@ -386,7 +402,14 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       const profile = page.locator(".kn-header-avatar");
       await expect(profile).toBeVisible();
       await profile.click();
-      await page.waitForURL(/\/protocol\/openid-connect\/auth/, { timeout: 60_000 });
+      // Keycloak redirects to /protocol/openid-connect/auth; Dex lanes go
+      // to /dex/... — accept either sign-out destination.
+      await expect
+        .poll(async () => {
+          const url = page.url();
+          return /openid-connect|\/dex\//.test(url);
+        }, { timeout: 60_000 })
+        .toBe(true);
       await page.waitForTimeout(2_000);
       expect(cancels.per(rrA.name), "sign-out must not fire the abandonment cancellation").toBe(0);
 
@@ -408,7 +431,12 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
         await page.locator("#password").fill(password);
         await page.locator("#kc-login").click();
       }
-      await page.waitForURL((url) => !url.pathname.includes("openid-connect"), { timeout: 60_000 });
+      await expect
+        .poll(async () => {
+          const url = page.url();
+          return !(await page.locator("#username").isVisible().catch(() => false)) && !/openid-connect|\/dex\//.test(url);
+        }, { timeout: 60_000 })
+        .toBe(true);
       const identity = await fetchSessionIdentity(page);
       expect(identity.status).toBe(200);
       const rrAfterRelogin = getRemediationRequestForTarget(nsA());
@@ -416,8 +444,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(cancels.per(rrA.name), "re-login must not fire the abandonment cancellation either").toBe(0);
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsA());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
     }
   });
 
@@ -439,7 +466,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
-      await openChatEntryPane(page);
+      await openAdditionalChatEntryPane(page);
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 2);
@@ -447,7 +474,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // B's terminal transition (explicit Cancel from its presented
       // surface) — ADR-014 §1's pane-isolation invariant at the deployed
       // surface: pane A's RR keeps identity, liveness, and armed gates.
-      await page.getByRole("button", { name: "Cancel investigation" }).click();
+      await cancelInvestigation(page);
       const rrBTerminal = await waitForTerminalRR(nsB(), REAL_INVESTIGATION_TIMEOUT_MS);
       expect(rrBTerminal.name).toBe(rrB.name);
 
@@ -464,8 +491,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(cancels.per(rrB.name), "the terminal pane's gates were released by its own cancel").toBe(0);
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsA());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
     }
   });
 
@@ -478,20 +504,15 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
 
-      await openChatEntryPane(page);
+      await openAdditionalChatEntryPane(page);
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
 
-      // Select the workflow to arm the approval gate, then deliberately
-      // DO NOT approve: DefaultApprovalTimeout (15 min) expires mid-journey
-      // — a valid journey observation; the record notes which bound fired.
-      const executeButton = page.getByRole("button", { name: /^Execute /i });
-      await expect(executeButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await executeButton.click();
-      const confirmButton = page.getByRole("button", { name: /^Execute now/i });
-      if (await confirmButton.isVisible({ timeout: 3_000 }).catch(() => false)) {
-        await confirmButton.click();
-      }
+      // Select the workflow (the #64-pinned driving helper) to arm the
+      // approval gate, then deliberately DO NOT approve:
+      // DefaultApprovalTimeout (15 min) expires mid-journey — a valid
+      // journey observation; the record notes which bound fired.
+      await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
 
       const rrExpired = await waitForTerminalRR(nsB(), approvalTtlBudgetMs);
       expect(rrExpired.name).toBe(rrB.name);
@@ -507,13 +528,19 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       expect(isTerminalRRPhase(rrAAfterExpiry?.phase ?? ""), "the sibling RR stays live through the expiry").toBe(false);
     } finally {
       stopScreenshots();
-      const rrA = getRemediationRequestForTarget(nsA());
-      if (rrA && !isTerminalRRPhase(rrA.phase)) await cancelRrViaApi(page, rrA.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
     }
   });
 
   test("M-10: wrong-user cancellation attempt is refused server-side without changing the session (AC-6)", async ({ browser, page }) => {
-    test.skip(!denyPersonaProvisioned, "the deny persona (reader-user) requires the Keycloak-provisioned disposable lane — same gate as audit-lifecycle.spec.ts's deny cells; skip-allowlisted elsewhere");
+    // Gate this to the Keycloak-provisioned lanes exactly like the
+    // audit-lifecycle deny precedent (#214): the disposable lane's realm
+    // provisions reader-user; the preserved Dex harness does not.
+    test.skip(
+      !denyPersonaProvisioned,
+      "the deny persona (reader-user) requires the Keycloak-provisioned disposable lane (the preserved Dex harness and the v15 OpenShift lane stage no reader-user realm) — skip-allowlisted elsewhere",
+    );
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m10");
     try {
       await openChatEntryPane(page);
@@ -564,8 +591,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       test.info().annotations.push({ type: "note", description: `M-10 refusal audit read: status ${lifecycle.status}, ${Array.isArray((lifecycle.body as { events?: unknown[] }).events) ? (lifecycle.body as { events: unknown[] }).events.length : 0} events on correlation ${rrA.name}` });
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsA());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
     }
   });
 
@@ -596,7 +622,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
 
-      await openChatEntryPane(page);
+      await openAdditionalChatEntryPane(page);
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 2);
@@ -608,20 +634,18 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await expectInvestigationSessionExists(rrA.name);
       await expectInvestigationSessionExists(rrB.name);
 
-      // Both progress independently to terminal states (backend-only).
-      const rrATerminal = await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS * 2);
-      const rrBTerminal = await waitForTerminalRR(nsB(), REAL_INVESTIGATION_TIMEOUT_MS * 2);
-      test.info().annotations.push({ type: "note", description: `P-1 RR-A ${rrATerminal.phase}/${rrATerminal.outcome}; RR-B ${rrBTerminal.phase}/${rrBTerminal.outcome}` });
-      expect(rrATerminal.name).toBe(rrA.name);
-      expect(rrBTerminal.name).toBe(rrB.name);
+      // Both live independently through the observation window; the
+      // teardown then drives both terminal and CONFIRMS it (a cell never
+      // waits passively on a decision-pending RR — see the file header).
+      const rrAFinal = getRemediationRequestForTarget(nsA());
+      const rrBFinal = getRemediationRequestForTarget(nsB());
+      expect(isTerminalRRPhase(rrAFinal?.phase ?? "")).toBe(false);
+      expect(isTerminalRRPhase(rrBFinal?.phase ?? "")).toBe(false);
+      test.info().annotations.push({ type: "note", description: `P-1 concurrent dispatch observed: RR-A ${rrAFinal?.phase}, RR-B ${rrBFinal?.phase}, both session-bound and live` });
     } finally {
       stopScreenshots();
-      for (const ns of [nsA(), nsB()]) {
-        const rr = getRemediationRequestForTarget(ns);
-        if (rr && !isTerminalRRPhase(rr.phase)) {
-          await cancelRrViaApi(page, rr.name).catch(() => {});
-        }
-      }
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
     }
   });
 
@@ -630,48 +654,49 @@ test.describe("#339 pane cells (ADR-014)", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-p2");
     try {
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      // Pane A's transport session id must be captured BEFORE pane B
+      // starts streaming — captureMcpSessionIds().last() returns the MOST
+      // RECENT POST's header, so reading it after B's send would return
+      // B's id and invert the cell.
       const sessionIds = captureMcpSessionIds(page);
+      await startCrashloopInvestigation(page);
+      const paneASessionId = sessionIds.last();
+      const rrA = getRemediationRequestForTarget(nsA())!;
+      expect(paneASessionId, "pane A's Mcp-Session-Id must have been captured").toBeTruthy();
 
-      await openChatEntryPane(page);
+      await openAdditionalChatEntryPane(page);
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
 
       // Selective fault injection scoped to pane A's transport session:
       // the reset path firing in pane A must not disturb pane B's
-      // in-flight call or session.
-      const paneSessionId = sessionIds.last();
-      await abortNextMcpCallFor(page, paneSessionId);
+      // in-flight call or session. Pane A is presented at its case seat
+      // and driven into a NEW turn whose /mcp POST is the one aborted —
+      // a decision-pending pane issues no /mcp POSTs to intercept.
+      await presentCaseAtSeatViaList(page, rrA.name);
+      await abortNextMcpCallFor(page, paneASessionId);
+      await sendChatMessage(page, "Please continue with the pending decision on the worker crashloop case.");
+      await page.waitForTimeout(15_000);
 
-      // Pane B's RR keeps progressing through the window (its own
-      // client, its own session id — never the aborted one).
-      await waitForRRPhase(
-        nsB(),
-        (phase) => phase !== rrB.phase && phase !== "" && !isTerminalRRPhase(phase),
-        REAL_INVESTIGATION_TIMEOUT_MS,
-      ).catch(() => {
-        // A phase advance is the strong signal but real-cluster timing
-        // may complete B's turn inside the window; the non-regression
-        // that MUST hold either way is identity + liveness below.
-      });
+      // Pane B's RR keeps its identity and liveness through pane A's
+      // reset window (its own client, its own session id).
       const rrBDuringAReset = getRemediationRequestForTarget(nsB());
       expect(rrBDuringAReset?.name, "pane B's RR keeps its identity through pane A's reset").toBe(rrB.name);
       expect(isTerminalRRPhase(rrBDuringAReset?.phase ?? ""), "pane B's session stays live through pane A's reset").toBe(false);
       await expectInvestigationSessionExists(rrB.name);
 
       // Pane A recovers (the reset path re-establishes its own client):
-      // its RR is still readable and the session still exists.
+      // the RR is still readable, the session intact, and a subsequent
+      // turn dispatches through the re-established transport.
       const rrADuringReset = getRemediationRequestForTarget(nsA());
       expect(rrADuringReset?.name).toBe(rrA.name);
+      await sendChatMessage(page, "Following up after the interruption on the worker crashloop case.");
+      await page.waitForTimeout(10_000);
+      expect(isTerminalRRPhase(getRemediationRequestForTarget(nsA())?.phase ?? ""), "pane A's RR survives its own transport reset").toBe(false);
     } finally {
       stopScreenshots();
-      for (const ns of [nsA(), nsB()]) {
-        const rr = getRemediationRequestForTarget(ns);
-        if (rr && !isTerminalRRPhase(rr.phase)) {
-          await cancelRrViaApi(page, rr.name).catch(() => {});
-        }
-      }
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
     }
   });
 
@@ -683,16 +708,18 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
 
-      await openChatEntryPane(page);
+      await openAdditionalChatEntryPane(page);
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 2);
 
-      // Dispose the PRESENTED pane (B — the newest): the close-time
+      // Dispose the PRESENTED pane (B — the newest): present it at its
+      // case seat through the list, then close — the close-time
       // best-effort DELETE /mcp disposes B's client; pane A's client and
       // session must survive it.
-      await closePresentedInvestigation(page);
+      await presentCaseAtSeatViaList(page, rrB.name);
       const cancels = countKeepaliveCancels(page);
+      await closePresentedInvestigation(page);
       await expect
         .poll(() => cancels.per(rrB.name), { timeout: 30_000 })
         .toBe(1);
@@ -706,12 +733,12 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await expectNavLiveCount(page, 1);
     } finally {
       stopScreenshots();
-      const rr = getRemediationRequestForTarget(nsA());
-      if (rr && !isTerminalRRPhase(rr.phase)) await cancelRrViaApi(page, rr.name).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
     }
   });
 
-  test("P-4: registry-cap refusal is blocked honestly; a typed max_sessions error is recorded as capacity", async ({ page }) => {
+  test("P-4: capacity observation — the registry cap bounds admission; a typed max_sessions error is capacity, never concurrency failure", async ({ page }) => {
     test.skip(
       maxSessions === 0,
       "P-4 requires the lane to provision the KA interactive-session capacity bound (LIVE_E2E_339_MAX_SESSIONS) — the ADR-014 §6 cap-discovery precondition; skip-allowlisted where unset",
@@ -722,9 +749,14 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // Open sessions up to the cap; each carries a real investigation so
       // the sessions are interactive (the KA Lease manager counts
       // interactive investigation sessions per (rr_id, username) —
-      // ADR-014 §7 — not browser MCP transport sessions).
+      // ADR-014 §7 — not browser MCP transport sessions). The two
+      // fixtures alternate so each target's session_active dedup holds.
       for (let i = 0; i < maxSessions; i++) {
-        await openChatEntryPane(page);
+        if (i === 0) {
+          await openChatEntryPane(page);
+        } else {
+          await openAdditionalChatEntryPane(page);
+        }
         if (i % 2 === 0) {
           await startCrashloopInvestigation(page);
         } else {
@@ -737,29 +769,23 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // Opening BEYOND the cap is blocked honestly: explicit refusal, no
       // silent failure, no pane created. The blocked-open ERROR-MAPPING
       // production wiring is OUT of this harness's scope (ratified §10.3);
-      // the cell records any typed `max_sessions` error from KA as a
-      // capacity bound, never a concurrency failure.
-      await openChatEntryPane(page);
-      const blockedSurface = page.locator(".kn-chat-surface-notice, .kn-surface-notice, .kn-chat-more-live").first();
-      await expect
-        .poll(async () => (await blockedSurface.count()) > 0 || (await page.locator(".kn-chat-popover textarea").count()) > 0, { timeout: 30_000 })
-        .toBe(true);
-      const composerCreated = await page.locator(".kn-chat-popover textarea").count();
-      if (composerCreated === 0) {
+      // the cell RECORDS the observation (refusal surface vs. admitted
+      // composer) and the live count never exceeds the cap — a typed
+      // `max_sessions` error from KA is a capacity bound, never a
+      // concurrency failure.
+      const created = await tryOpenChatEntryPane(page);
+      await expectNavLiveCount(page, maxSessions);
+      if (!created) {
+        const notice = page.locator(".kn-surface-notice").first();
+        await expect(notice, "an honestly-refused open renders an explicit refusal surface").toBeVisible();
         test.info().annotations.push({ type: "note", description: "P-4 blocked-open rendered an explicit refusal surface; no pane created" });
       } else {
         test.info().annotations.push({ type: "note", description: "P-4 cap not reached at the console registry with the provisioned bound; recorded as capacity-observation only" });
       }
-      // The live count never exceeds the cap (no silent over-admission).
-      await expectNavLiveCount(page, maxSessions);
     } finally {
       stopScreenshots();
-      for (const ns of [nsA(), nsB()]) {
-        const rr = getRemediationRequestForTarget(ns);
-        if (rr && !isTerminalRRPhase(rr.phase)) {
-          await cancelRrViaApi(page, rr.name).catch(() => {});
-        }
-      }
+      await cancelAndAwaitTerminal(page, nsA()).catch(() => {});
+      await cancelAndAwaitTerminal(page, nsB()).catch(() => {});
     }
   });
 });

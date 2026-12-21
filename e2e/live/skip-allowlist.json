@@ -13,6 +13,6 @@
     "chromium:#339 interruption/status-observation/recovery matrix › M-7 surface: sign-out/`sid`-rotation fencing surface specifics (popover close, per-pane callback fencing)",
     "chromium:#339 interruption/status-observation/recovery matrix › terminal-presentation cells: what a terminal pane looks like beyond RR terminal phase",
     "chromium:#339 interruption/status-observation/recovery matrix › M-10: wrong-user cancellation attempt is refused server-side without changing the session (AC-6)",
-    "chromium:#339 pane cells (ADR-014) › P-4: registry-cap refusal is blocked honestly; a typed max_sessions error is recorded as capacity"
+    "chromium:#339 pane cells (ADR-014) › P-4: capacity observation — the registry cap bounds admission; a typed max_sessions error is capacity, never concurrency failure"
   ]
 }
