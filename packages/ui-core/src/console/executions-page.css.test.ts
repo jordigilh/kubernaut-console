@@ -76,7 +76,13 @@ describe("executions family composition (#354 / #381)", () => {
     // list/detail root, the verification view, the history detail — carries
     // rules in this sheet (the build tier proves the bundle side).
     expect(executionsRules).toMatch(
-      /\.kn-executions-live \.kn-foundation-read p\[role="note"\],\s*\n\.kn-history-detail \.kn-foundation-read p\[role="note"\]\s*\{[^}]*color: var\(--kn-muted, #526575\);/,
+      /\.kn-executions-live \.kn-foundation-read p\[role="note"\]:not\(\.kn-history-error\),\s*\n\.kn-history-detail \.kn-foundation-read p\[role="note"\]\s*\{[^}]*color: var\(--kn-muted, #526575\);/,
+    );
+    // No duplicate margin: 0 note rule may sit above the consolidated list:
+    // a hook-scoped leftover would out-specify it and flatten the note
+    // spacing (CodeRabbit r7913202808).
+    expect(executionsRules).not.toMatch(
+      /\.kn-executions-live \.kn-executions-live-block > p\s*\{/,
     );
     expect(executionsRules).toMatch(/\.kn-history-detail(?=[{,:.\s>+~)#])/);
   });

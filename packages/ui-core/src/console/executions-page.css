@@ -61,18 +61,6 @@
    sections sit inside the view div, not inside another scope. */
 .kn-exec-scope .kn-exec-scope { border: 0; border-radius: 0; padding: 0; margin: 0.75rem 0 0; }
 
-/* The live dimension's own annotation lines — "not live-ready in this
-   deployment" and the applied-filter scope note — render with the same
-   honesty-note treatment as the loaded/continuation notes below, scoped
-   under the screen's mount hook (the list/detail root section). */
-.kn-executions-live .kn-executions-live-block > p {
-  color: var(--kn-muted, #526575);
-  font-size: 0.875rem;
-  border-left: 3px solid var(--kn-primary, #087f8c);
-  padding-left: 12px;
-  margin: 0;
-}
-
 /* Honesty notes: the family's annotation vocabulary — not-a-total counts,
    continuation state, verification contract note, missing dimensions, the
    two dimensions' not-ready/scoped lines, the window qualification and the
@@ -80,10 +68,10 @@
    treatment: muted small text with a primary accent bar, demarcated from
    recorded content (FedRAMP AU-2/AU-3 presentation adjunct: the honesty
    markers stay distinguishable from the audit-reconstructed rows). The
-   #381 warning markers (.kn-history-warning) keep their stronger amber
-   treatment and are explicitly excluded. Both dimension sections live in
-   normal flow inside the screen section (not grid children), so the notes
-   keep a bottom margin. */
+   #381 warning/error markers (.kn-history-warning/-error) keep their
+   stronger treatments and are explicitly excluded. Both dimension sections
+   live in normal flow inside the screen section (not grid children), so
+   the notes keep a bottom margin. */
 .kn-executions-live-block > p,
 .kn-history-section > p:not(.kn-history-warning),
 .kn-exec-loaded-note,
@@ -99,8 +87,11 @@
 
 /* Notes inside the read panels (partial-read qualifications, "not
    reconstructed" fallbacks, the loading line) carry the same annotation
-   treatment, scoped under the family's mount hooks. */
-.kn-executions-live .kn-foundation-read p[role="note"],
+   treatment, scoped under the family's mount hooks. The #381 row-error
+   marker (.kn-history-error) is excluded: its red-edge treatment is
+   stronger than an annotation accent and this sheet never restyles the
+   history markers. */
+.kn-executions-live .kn-foundation-read p[role="note"]:not(.kn-history-error),
 .kn-history-detail .kn-foundation-read p[role="note"] {
   color: var(--kn-muted, #526575);
   font-size: 0.875rem;
