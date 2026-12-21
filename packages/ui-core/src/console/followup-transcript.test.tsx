@@ -181,6 +181,34 @@ describe("UT-CONSOLE-397-023b: record-anomaly honesty arms", () => {
   });
 });
 
+describe("UT-CONSOLE-397-020c: carried-question outcomes never consume an unrelated pending query (CodeRabbit PR #407 architecture)", () => {
+  it("question A pending, question B answered carrying B's text: A stays unanswered, B's answer shows B", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-qa", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "question A", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-qb", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "question B", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-ab", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "question B", answer: "B's answer", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read).toEqual({
+      status: "ready",
+      exchanges: [
+        expect.objectContaining({ question: "question A", answerNotRecorded: true }),
+        expect.objectContaining({ question: "question B", answer: "B's answer", anchorEventId: "evt-ab" }),
+      ],
+    });
+  });
+
+  it("a carried question matching its own query row still dedups it (no phantom unanswered duplicate)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:02:00Z" }),
+    ]);
+    expect(read).toEqual({
+      status: "ready",
+      exchanges: [expect.objectContaining({ question: "what changed?", answer: "scaled to 3" })],
+    });
+  });
+});
+
 describe("UT-CONSOLE-397-024: projection-level dedup of re-served event ids (insert-induced re-serve)", () => {
   it("a re-served event id projects exactly one exchange", () => {
     const query = followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?" });

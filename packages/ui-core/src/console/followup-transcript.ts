@@ -157,7 +157,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
 
   const exchanges: FollowupExchange[] = [];
   const consumedQueries = new Set<string>();
-  const takeQuery = (event: AuditEventRecord): AuditEventRecord | undefined => {
+  const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed query of the same session.
     const buckets = event.mcpSessionId === undefined
@@ -169,7 +169,8 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // answer fabricates a pairing. Unmatched outcomes stay unpaired.
     for (const bucket of buckets) {
       const match = bucket.find((candidate) =>
-        !consumedQueries.has(candidate.id) && byTime(candidate, event) <= 0);
+        !consumedQueries.has(candidate.id) && byTime(candidate, event) <= 0
+        && (requireQuestionText === undefined || candidate.question === requireQuestionText));
       if (match) {
         consumedQueries.add(match.id);
         return match;
@@ -180,7 +181,14 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
 
   for (const event of ordered) {
     if (event.type === FOLLOWUP_EVENT_TYPES.answerDelivered) {
-      const query = takeQuery(event);
+      // CodeRabbit PR #407 (architecture): an outcome that CARRIES its own
+      // question text is self-contained — it must not consume an unrelated
+      // query row (a pending earlier question would otherwise be silently
+      // answered by it and render as unanswered). Only an outcome WITHOUT
+      // its question text pairs with a recorded query.
+      const query = event.question === undefined
+        ? takeQuery(event)
+        : takeQuery(event, event.question);
       const question = event.question ?? query?.question;
       const mcpSessionId = event.mcpSessionId ?? query?.mcpSessionId;
       exchanges.push({
@@ -196,7 +204,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         answerEmptyOnRecord: event.answer === undefined,
       });
     } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
-      const query = takeQuery(event);
+      const query = event.question === undefined
+        ? takeQuery(event)
+        : takeQuery(event, event.question);
       exchanges.push({
         question: event.question ?? query?.question,
         refused: true,
