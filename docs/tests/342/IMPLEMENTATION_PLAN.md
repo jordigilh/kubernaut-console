@@ -154,6 +154,29 @@ suites; coverage ≥90/90 verified on the changed files by probe P3.
   and expects none). Environment note: local `pnpm build` needs CI-style env
   (pnpm deps-status check); invoke vite directly for local probes.
 
+- **Implementation receipts (2026-12-20):**
+  - All 9 files + tsconfig + gate implemented on `fix/342-dts-strict-debt`.
+  - P3: `tsc -b` (ui-core) = **173 errors / 15 files, all `*.test.*`** — exactly
+    the §4 arithmetic; the 9 touched files drop to zero; no file gains errors.
+  - P3: ui-core vitest full run **2883 passed / 2 skipped**; overall coverage
+    93.42% statements / 90.46% branches. eslint 0 errors (5 pre-existing
+    warnings on untouched effect lines, pattern-consistent with the host).
+    `verify:declarations` green; `verify:oas` green (declarations reproduce
+    byte-for-byte). Gated `vite build` exit 0 with **zero** dts diagnostics.
+  - P4 (gate RED receipt): scratch strict error (`const x: string = undefined`
+    in fixture-scope.tsx) → `vite build` **exit 1** with
+    `[dts] 1 TypeScript diagnostic error(s) — failing the build (#342 strict-mode gate):`
+    and the TS2322 detail; scratch reverted, build re-verified green.
+  - **Owner decision (coverage gate, 2026-12-20):** type-only changed lines in
+    `useChat.ts` (1435/1437, the skipped-peer / skipped-unreadable discard
+    branches) were uncovered — and equally uncovered on main. Owner chose to
+    **add two cells** rather than waive: `UT-CONSOLE-199-022` (skipped-peer →
+    onPeerKept notice, not onDegraded; reset proceeds) and
+    `UT-CONSOLE-199-023` (skipped-unreadable → onDegraded notice, not
+    onPeerKept; reset proceeds), pinning the #167 discard tri-state routing
+    (SOC2 CC6.1 pinned in comments). Both green; changed-line coverage now
+    7/7 executable changed lines.
+
 - P1 receipt: `pnpm build` on 4248643 exits 0; dts logs 42 errors (TS1009 ×1,
   TS18048 ×27, TS2322 ×5, TS2339 ×3, TS2345 ×6) across fixture-scope.tsx (35),
   useChat.ts (3), approvals-session.ts, clusters-read.ts, clusters-page.tsx,
