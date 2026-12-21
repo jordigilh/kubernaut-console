@@ -527,15 +527,19 @@ export interface ChatHistoryStore {
   /**
    * #340 M-6: records that rr_id's investigation had a cancellation
    * requested on abandonment, appending `abandonmentCancelledRrIds` to the
-   * currently stored snapshot. Called from the unload handler (after the
-   * draft-flush save when that ran first), so it re-reads the store's own storage,
-   * refuses when closed or tombstoned, bounds the serialized size, and
-   * refreshes savedAt — the same write discipline as save() (one exception:
-   * a storage-denial or unparsable read returns false WITHOUT degrade(),
-   * because the unload context cannot usefully notify and the next live
-   * save()/load() degrades). Best-effort: returns false without throwing.
+   * currently stored snapshot — but only that SAME conversation's snapshot
+   * (a failed clear or a second tab's foreign snapshot is never amended;
+   * same guard as the save-time carry-forward). Called from the unload
+   * handler (after the draft-flush save when that ran first), so it
+   * re-reads the store's own storage, refuses when closed or tombstoned,
+   * bounds the serialized size, and refreshes savedAt — the same write
+   * discipline as save() (with one exception: a storage-denial,
+   * unparsable, oversized, or foreign-conversation read returns false
+   * WITHOUT degrade(), because the unload context cannot usefully notify
+   * and the next live save()/load() degrades). Best-effort: returns false
+   * without throwing.
    */
-  recordAbandonmentCancelled(rrId: string): boolean;
+  recordAbandonmentCancelled(rrId: string, conversationId: string): boolean;
   /** False when storage denied the removal (callers must not report a
    * successful reset). */
   clearConversationSnapshot(): boolean;
@@ -767,8 +771,8 @@ export function createChatHistoryStore(options: {
     }
   };
 
-  const recordAbandonmentCancelled = (rrId: string): boolean => {
-    if (closed || !rrId) return false;
+  const recordAbandonmentCancelled = (rrId: string, conversationId: string): boolean => {
+    if (closed || !rrId || !conversationId) return false;
     if (hasChatHistoryTombstone(storage, keys.snapshot)) {
       closed = true;
       return false;
@@ -778,16 +782,24 @@ export function createChatHistoryStore(options: {
       if (raw === null) return false; // nothing to record against
       // Same oversized-raw guard as load(): a tampered multi-megabyte entry
       // under this key must not be parsed and re-serialized synchronously
-      // inside the unload handler.
+      // inside the unload handler. No degrade() here — the unload context
+      // cannot usefully notify (see the interface doc); the next live
+      // save()/load() degrades for its own condition.
       if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) {
-        degrade();
         return false;
       }
       const parsed: unknown = JSON.parse(raw);
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
       const snapshot = parsed as StoredSnapshot & { abandonmentCancelledRrIds?: unknown };
-      // Minimal identity guard: only the store's own shape is amended.
-      if (snapshot.version !== CHAT_HISTORY_VERSION || typeof snapshot.conversationId !== "string") return false;
+      // Identity guard: only the store's own shape is amended, and only the
+      // SAME conversation's snapshot — a failed clear (denied removal) or a
+      // second tab's snapshot must never receive this conversation's marker
+      // (same guard as carriedAbandonmentCancelledRrIds; OCR review).
+      if (
+        snapshot.version !== CHAT_HISTORY_VERSION ||
+        typeof snapshot.conversationId !== "string" ||
+        snapshot.conversationId !== conversationId
+      ) return false;
       const existing = Array.isArray(snapshot.abandonmentCancelledRrIds)
         ? snapshot.abandonmentCancelledRrIds.filter((id): id is string => typeof id === "string")
         : [];
@@ -798,7 +810,9 @@ export function createChatHistoryStore(options: {
       snapshot.savedAt = now();
       const serialized = JSON.stringify(parsed);
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES) {
-        degrade();
+        // No degrade() on the unload path (OCR review): the host callback
+        // has no observable effect during teardown and its latch would
+        // suppress the notification a later live save()/load() issues.
         return false;
       }
       storage.setItem(keys.snapshot, serialized);

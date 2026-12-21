@@ -19,7 +19,7 @@ import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
-import { abandonmentCancelPath } from "../lib/abandonment-cancel";
+import { abandonmentCancelPath, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
@@ -344,5 +344,56 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // The rest of the flushed snapshot is intact — the record appends to the
     // final state, it does not race or truncate it.
     expect(Array.isArray(stored.messages)).toBe(true);
+  });
+
+  it("IT-CONSOLE-340-011c [AC-6]: a FOREGROUND long-armed investigation re-prewarms on the interval — visibilitychange never fires, the token still refreshes (OCR review)", async () => {
+    vi.useFakeTimers();
+    try {
+      const getToken = vi.fn(async () => "token-1");
+      activeInvestigationStream();
+      mockFetchSpy();
+      const { unmount } = render(
+        <AuthContext.Provider value={{ ...authValue, provider: { ...authValue.provider, getToken } }}>
+          <Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
+        </AuthContext.Provider>,
+      );
+
+      submit("investigate redis");
+      await act(async () => {});
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const prewarmsAtArm = getToken.mock.calls.length;
+      expect(prewarmsAtArm).toBeGreaterThan(0);
+
+      // Foreground tab, hours pass with no visibilitychange: the interval
+      // keeps the prewarmed credential fresh.
+      await act(async () => { await vi.advanceTimersByTimeAsync(ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS + 1_000); });
+      expect(getToken.mock.calls.length).toBeGreaterThan(prewarmsAtArm);
+      await act(async () => { await vi.advanceTimersByTimeAsync(ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS); });
+      expect(getToken.mock.calls.length).toBeGreaterThan(prewarmsAtArm + 1);
+
+      // Unmount clears the interval — no prewarm churn after teardown.
+      const afterUnmount = getToken.mock.calls.length;
+      unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS * 3); });
+      expect(getToken.mock.calls.length).toBe(afterUnmount);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("IT-CONSOLE-340-020 [M-6, AC-12]: a restored cancellation record is seeded during render — a pagehide flush fires with the markers in its save input (OCR review)", async () => {
+    // Seed a snapshot carrying the abandonment markers, restore it, and
+    // fire pagehide immediately: the render-time lazy seed (not a post-mount
+    // effect) means the flush's save input carries the restored record even
+    // if no effect ever ran between mount and unload.
+    const keys = await seedSnapshot(SCOPE_A, [{ id: "m1", role: "user", text: "Investigate", timestamp: 1 }], ["rr-restored-1"]);
+    activeInvestigationStream();
+    mockFetchSpy();
+    render(<Chat.ScopedChatOwnerProvider scope={SCOPE_A}><Chat.ChatPresenter /></Chat.ScopedChatOwnerProvider>);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+
+    pagehide();
+    const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(stored.abandonmentCancelledRrIds).toEqual(["rr-restored-1"]);
   });
 });
