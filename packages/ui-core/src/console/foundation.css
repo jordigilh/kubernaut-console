@@ -109,7 +109,11 @@
  * load-more button sit OUTSIDE the section (audit-live.tsx) and are
  * covered by the audit screen's own stylesheet (PR 4). */
 .kn-console-screen { display: grid; gap: 1rem; align-content: start; min-width: 0; }
-.kn-console-screen > * { margin: 0; }
+/* Grid items default to min-width: auto, so a wide table would blow out
+ * the document instead of scrolling inside its wrapper (the #175 reflow
+ * suite, E2E-CONSOLE-175-010/012). min-width: 0 hands overflow ownership
+ * back to the scroll wrappers. */
+.kn-console-screen > * { margin: 0; min-width: 0; }
 /* #381 rhythm: the executions history divider is a direct child of the
  * screen section; restore its designed breathing (the > * reset above is
  * the same specificity but earlier in the file). */

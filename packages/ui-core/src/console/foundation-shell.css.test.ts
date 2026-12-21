@@ -144,7 +144,9 @@ describe("console-screen shell mock look-and-feel (#354)", () => {
     expect(foundationRules).toMatch(
       /\.kn-console-screen \{[^}]*display: grid;[^}]*gap: 1rem;/,
     );
-    expect(foundationRules).toMatch(/\.kn-console-screen > \* \{ margin: 0; \}/);
+    expect(foundationRules).toMatch(
+      /\.kn-console-screen > \* \{ margin: 0; min-width: 0; \}/,
+    );
     // The shell's own spacing must not double with per-screen margins on
     // the section's DIRECT children: the workflows tablist/back-link
     // bottom margins were removed when the grid landed. The filters form
