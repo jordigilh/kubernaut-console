@@ -27,6 +27,10 @@
     "./styles/workflows-page.css": "./src/console/workflows-page.css",
     "./styles/executions-page.css": "./src/console/executions-page.css",
     "./styles/investigations-page.css": "./src/console/investigations-page.css",
+    "./styles/policies-page.css": "./src/console/policies-page.css",
+    "./styles/policy-context-page.css": "./src/console/policy-context-page.css",
+    "./styles/policies-scope-page.css": "./src/console/policies-scope-page.css",
+    "./styles/audit-screen.css": "./src/console/audit-screen.css",
     "./styles/overview-page.css": "./src/console/overview-page.css",
     "./styles/fixture-investigations.css": "./src/console/fixture-investigations.css",
     "./styles/fixture-scope-visual.css": "./src/console/fixture-scope-visual.css"
