@@ -652,28 +652,33 @@ export function captureMcpSessionIds(page: Page): {
 }
 
 /**
- * Parses a COMPLETED SSE wire body into its JSON frames —
- * sse-reader-tolerant (CodeRabbit round 7 / synthesis A): events are
- * blank-line separated, each event's `data:` lines are joined with
- * "\n", `\r` is stripped, and non-JSON frames (keep-alives, comments)
- * are skipped rather than fatal.
+ * Parses a COMPLETED SSE wire body into its JSON frames, mirroring the
+ * client's readSSEStream EXACTLY (sse-reader.ts:88-102, CodeRabbit round
+ * 8 correction): frames split on LF-only "\n\n" (no CRLF tolerance), and
+ * EACH `data:` line is parsed SEPARATELY (never joined) with
+ * slice(5).trimStart(); non-JSON lines are skipped. A frame this parser
+ * accepts is therefore exactly a frame the client consumed.
  */
 export function parseSseFrames(body: string): Array<Record<string, unknown>> {
   const frames: Array<Record<string, unknown>> = [];
-  for (const event of body.split(/\r?\n\r?\n/)) {
-    const data = event
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => (line[5] === " " ? line.slice(6) : line.slice(5)))
-      .join("\n");
-    if (!data) continue;
-    try {
-      const parsed = JSON.parse(data) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        frames.push(parsed as Record<string, unknown>);
+  const buffer = body;
+  let idx: number;
+  let rest = buffer;
+  while ((idx = rest.indexOf("\n\n")) !== -1) {
+    const frame = rest.slice(0, idx);
+    rest = rest.slice(idx + 2);
+    for (const line of frame.split("\n")) {
+      if (!line.startsWith("data:")) continue;
+      const json = line.slice(5).trimStart();
+      if (!json) continue;
+      try {
+        const parsed = JSON.parse(json) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          frames.push(parsed as Record<string, unknown>);
+        }
+      } catch {
+        // Non-JSON data lines are skipped — same as the client.
       }
-    } catch {
-      // Non-JSON frames (keep-alives, comments) are skipped.
     }
   }
   return frames;
