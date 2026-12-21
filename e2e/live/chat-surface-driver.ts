@@ -54,6 +54,14 @@ export function isTerminalRRPhase(phase: string): phase is TerminalRRPhase {
 
 // ── Lane-aware authentication (CodeRabbit major: token-based live lane) ────
 
+/** Picks the first string value (OCR finding 4: no nested ternaries). */
+function pickFirstString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string") return value;
+  }
+  return undefined;
+}
+
 /**
  * The live suite runs against TWO lane shapes:
  *  - **Proxy lane** (helios08 / Keycloak): oauth2-proxy in front of the
@@ -71,23 +79,50 @@ export function isTerminalRRPhase(phase: string): phase is TerminalRRPhase {
 type LaneAuth = { mode: "proxy" } | { mode: "token"; token: string };
 let laneAuth: LaneAuth | undefined;
 
+/**
+ * The ONE lane classifier (OCR finding 6: lane detection was implemented
+ * twice with divergent failure semantics). Both resolveLaneAuth and
+ * fetchSessionIdentity consume this probe, so the lane classification is
+ * decided exactly once:
+ *  - a JSON body carrying the additionalClaims envelope → the proxy lane;
+ *  - a non-2xx response, or a 200 whose body is HTML (the token lane's
+ *    Vite dev-server SPA fallback serves index.html for unknown routes)
+ *    → the token lane;
+ *  - a 200 with a non-JSON, non-HTML body, or JSON without the envelope
+ *    → a misconfigured proxy (loud failure — never a silent guess).
+ */
+async function probeUserinfo(page: Page): Promise<
+  | { kind: "envelope"; record: Record<string, unknown>; status: number }
+  | { kind: "tokenLane"; status: number }
+> {
+  const response = await page.request.get("/oauth2/userinfo");
+  if (!response.ok()) return { kind: "tokenLane", status: response.status() };
+  const contentType = response.headers()["content-type"] ?? "";
+  let record: Record<string, unknown> | null;
+  try {
+    record = (await response.json()) as Record<string, unknown>;
+  } catch {
+    // A non-JSON body falls through to the content-type check below.
+    record = null;
+  }
+  if (record && typeof record.additionalClaims === "object" && record.additionalClaims !== null) {
+    return { kind: "envelope", record, status: response.status() };
+  }
+  if (contentType.includes("text/html")) {
+    // The token lane's Vite dev-server SPA fallback — not a broken proxy.
+    return { kind: "tokenLane", status: response.status() };
+  }
+  throw new Error(
+    `/oauth2/userinfo returned HTTP ${response.status()} without the verified additionalClaims envelope (content-type ${contentType || "unknown"}) — the proxy identity endpoint is misconfigured; refusing to guess the lane mode`,
+  );
+}
+
 async function resolveLaneAuth(page: Page): Promise<LaneAuth> {
   if (laneAuth) return laneAuth;
-  const probe = await page.request.get("/oauth2/userinfo");
-  // Proxy mode requires a VERIFIED envelope, not just a 200 (CodeRabbit
-  // round 2): a dev-server HTML body for /oauth2/userinfo must not select
-  // proxy mode, and a 200-with-garbage is a loud failure rather than a
-  // silent cookie-auth assumption.
-  if (probe.ok()) {
-    try {
-      const record = (await probe.json()) as Record<string, unknown>;
-      if (record && typeof record.additionalClaims === "object" && record.additionalClaims !== null) {
-        laneAuth = { mode: "proxy" };
-        return laneAuth;
-      }
-    } catch {
-      // fall through to the token lane probe below
-    }
+  const probe = await probeUserinfo(page);
+  if (probe.kind === "envelope") {
+    laneAuth = { mode: "proxy" };
+    return laneAuth;
   }
   // Token lane: fetch a Dex token with the same ROPC grant the webServer
   // uses (e2e/live/scripts/dex-token.mjs; env overrides follow
@@ -112,31 +147,55 @@ async function resolveLaneAuth(page: Page): Promise<LaneAuth> {
 
 /**
  * An authenticated same-origin request for BOTH lane shapes: plain on the
- * proxy lane (session cookie), bearer-attached on the token lane.
+ * proxy lane (session cookie), bearer-attached on the token lane. A 401
+ * on the token lane refreshes the Dex token ONCE (OCR finding 3: the
+ * cached token never refreshed, so a mid-suite expiry silently 401'd
+ * every teardown/audit request).
  */
 async function authedRequest(page: Page, method: "GET" | "POST", path: string): Promise<Awaited<ReturnType<Page["request"]["get"]>>> {
   const auth = await resolveLaneAuth(page);
   const headers = auth.mode === "token" ? { Authorization: `Bearer ${auth.token}` } : undefined;
-  return page.request.fetch(path, { method, headers });
+  const response = await page.request.fetch(path, { method, headers });
+  if (response.status() === 401 && auth.mode === "token") {
+    laneAuth = undefined; // token expired — refetch once and retry
+    const retry = await resolveLaneAuth(page);
+    if (retry.mode === "token") {
+      return page.request.fetch(path, { method, headers: { Authorization: `Bearer ${retry.token}` } });
+    }
+  }
+  return response;
 }
 
 /**
  * A name-keyed RR phase read for teardown waits (CodeRabbit driver:288):
  * polls THE named RR — never the newest-in-namespace proxy — and returns
- * null when the RR is missing so the caller can treat absence as an error
- * rather than terminal evidence. Mirrors helpers' execKube field paths.
+ * null when the RR does not exist yet. OCR findings 1 + 9: the namespace
+ * follows helpers' PLATFORM_NS (kept in sync by comment), and the
+ * not-found case is DISTINGUISHED from a broken read — a missing RR
+ * returns null, while a misconfigured kube tool/kubeconfig throws loudly
+ * with context instead of surfacing as a misleading "RR missing" timeout.
  */
+// Same value as helpers.ts's PLATFORM_NS — the RR CRs always live on the
+// hub; kept local so this driver stays import-only from helpers.
+const PLATFORM_NS = "kubernaut-system";
+
 function readRrPhaseByName(rrName: string): string | null {
   const kubeconfig = process.env.LIVE_E2E_HUB_KUBECONFIG ?? process.env.HUB_KUBECONFIG;
   try {
     const raw = execFileSync(
       process.env.LIVE_E2E_KUBE_TOOL ?? "oc",
-      ["--request-timeout", "30s", ...(kubeconfig ? ["--kubeconfig", kubeconfig] : []), "get", "remediationrequests", rrName, "-n", "kubernaut-system", "-o", "jsonpath={.status.overallPhase}"],
+      ["--request-timeout", "30s", ...(kubeconfig ? ["--kubeconfig", kubeconfig] : []), "get", "remediationrequests", rrName, "-n", PLATFORM_NS, "-o", "jsonpath={.status.overallPhase}"],
       { encoding: "utf-8", timeout: 45_000, killSignal: "SIGKILL" },
     );
     return raw.trim() || null;
-  } catch {
-    return null;
+  } catch (err) {
+    const failure = err as { message?: string; stderr?: string };
+    const text = `${failure.message ?? ""} ${failure.stderr ?? ""}`;
+    if (/not found/i.test(text)) return null; // the RR does not exist yet
+    throw new Error(
+      `kube read for RemediationRequest ${rrName} failed (check LIVE_E2E_KUBE_TOOL/kubeconfig/RBAC): ${text.slice(0, 300)}`,
+      { cause: err },
+    );
   }
 }
 
@@ -219,7 +278,11 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
     await loadMore.click().catch(() => {}); // a transient mid-swap detach is retried by the next loop iteration
     await settled(); // the continuation finished (or the list exhausted)
   }
-  await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1);
+  // OCR finding 5: a mid-swap detach can make the loop's isVisible probe
+  // read false before settled() ran — give the final row assertion its
+  // own retry budget so a still-settling continuation completes rather
+  // than failing with a missing row.
+  await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1, { timeout: 60_000 });
   await row.locator("button.kn-inv-chat-action").click();
   await page.locator(".kn-chat-panel-seat textarea").waitFor({ state: "visible" });
 }
@@ -268,7 +331,12 @@ export async function expectNavLiveCount(page: Page, count: number): Promise<voi
     await expect(page.locator(".kn-nav-live-count")).toHaveCount(0);
     return;
   }
-  await expect(page.locator(".kn-nav-live-count")).toContainText(`${count} live`);
+  // OCR finding 7: ANCHORED text — an unanchored toContainText("1 live")
+  // also matched "11 live"/"21 live", so a registry-count bug could pass
+  // as the wrong count. The span renders "\u00a0· N live".
+  await expect(page.locator(".kn-nav-live-count")).toHaveText(
+    new RegExp(`^\\s·\\s${count}\\slive$`),
+  );
 }
 
 // ── Pane actions (M-5 three-way distinctness) ───────────────────────────────
@@ -314,15 +382,27 @@ async function poll<T>(
   timeoutMs: number,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
-  let last: T = read();
-  while (!accept(last)) {
+  let last: T | undefined;
+  let lastError: unknown;
+  for (;;) {
+    // OCR finding 8: the sync kube read can throw on a transient CLI/API
+    // hiccup — absorb it and keep polling until the deadline (the retry
+    // loop exists for exactly this), surfacing the last error in the
+    // timeout message instead of aborting the whole backend wait.
+    try {
+      last = read();
+      lastError = undefined;
+    } catch (err) {
+      lastError = err;
+    }
+    if (lastError === undefined && accept(last as T)) return last as T;
     if (Date.now() >= deadline) {
-      throw new Error(`backend wait for ${what} timed out after ${timeoutMs}ms (last: ${JSON.stringify(last)})`);
+      throw new Error(
+        `backend wait for ${what} timed out after ${timeoutMs}ms (last: ${JSON.stringify(last)}, lastError: ${String(lastError)})`,
+      );
     }
     await new Promise((resolve) => setTimeout(resolve, 2_000));
-    last = read();
   }
-  return last;
 }
 
 /**
@@ -468,38 +548,24 @@ export async function fetchSessionIdentity(page: Page): Promise<{
   sid?: string;
   claims: Record<string, unknown> | null;
 }> {
-  const userinfo = await page.request.get("/oauth2/userinfo");
-  if (!userinfo.ok()) {
-    return { mode: "token", status: userinfo.status(), claims: null };
+  // The ONE lane classifier decides (OCR finding 6): an HTML 200 is the
+  // token lane's Vite SPA fallback (mode "token"), a misconfigured proxy
+  // throws loudly, and only the verified envelope selects the proxy mode.
+  const probe = await probeUserinfo(page);
+  if (probe.kind === "tokenLane") {
+    return { mode: "token", status: probe.status, claims: null };
   }
-  const jsonText = await userinfo.text();
-  let record: Record<string, unknown>;
-  try {
-    record = JSON.parse(jsonText) as Record<string, unknown>;
-  } catch {
-    // A 200 whose body is not the proxy's JSON envelope is a proxy
-    // misconfiguration, not the token lane — fail loudly (CodeRabbit
-    // round 2) instead of silently skipping the identity assertions.
+  const record = probe.record;
+  const claims = record.additionalClaims as Record<string, unknown>;
+  if (typeof claims.sub !== "string" || typeof claims.sid !== "string") {
     throw new Error(
-      `/oauth2/userinfo returned HTTP ${userinfo.status()} with a non-JSON body — the proxy identity endpoint is misconfigured; refusing to guess the lane mode`,
+      `/oauth2/userinfo returned HTTP ${probe.status} without the verified additionalClaims.{sub,sid} envelope ProxyAuthProvider requires; refusing to guess the lane mode`,
     );
   }
-  const claims =
-    record && typeof record.additionalClaims === "object" && record.additionalClaims !== null
-      ? (record.additionalClaims as Record<string, unknown>)
-      : null;
-  if (!claims || typeof claims.sub !== "string" || typeof claims.sid !== "string") {
-    throw new Error(
-      `/oauth2/userinfo returned HTTP ${userinfo.status()} without the verified additionalClaims.{sub,sid} envelope ProxyAuthProvider requires; refusing to guess the lane mode`,
-    );
-  }
-  const name = typeof record.preferredUsername === "string" ? record.preferredUsername
-    : typeof record.user === "string" ? record.user
-    : typeof record.name === "string" ? record.name
-    : undefined;
+  const name = pickFirstString(record.preferredUsername, record.user, record.name);
   return {
     mode: "proxy",
-    status: userinfo.status(),
+    status: probe.status,
     // The SUBJECT is the verified sub claim; the display name is
     // annotation-only (CodeRabbit round 2: the subject assertion must
     // not pass on a display name without a subject claim).
@@ -601,14 +667,6 @@ export function countInvestigationInvokes(page: Page): { count: () => number } {
   return { count: () => invokes };
 }
 
-/**
- * Captures the `Mcp-Session-Id` header of `/mcp` POSTs so fault-injection
- * cells (M-2, P-2) can abort ONE pane's transport selectively — the
- * methodology's key-scoped fault injection, never a global kill-switch.
- * `last()` returns the most recent POST's session id: install the capture
- * BEFORE the pane whose id you need starts streaming, and read it BEFORE
- * the next pane sends (otherwise it belongs to the sibling).
- */
 /**
  * Captures every `/mcp` POST: its Mcp-Session-Id, a monotonic sequence
  * number, and the JSON-RPC method name when the postData parses. Fault
@@ -783,15 +841,19 @@ export async function invalidateNextMcpSession(
   page: Page,
   sessionId: string,
   incarnation: string | undefined,
-): Promise<{ fired: () => number; faultedMethod: () => string | null }> {
+): Promise<{ fired: () => number; faultedMethod: () => string | null; dispose: () => Promise<void> }> {
   let faultHits = 0;
   let faultedMethod: string | null = null;
-  await page.route("**/mcp*", async (route) => {
+  // OCR findings 11 + 10: the route is removed BY HANDLER (a bare glob
+  // unroute would disarm every other "**/mcp*" route on the page), and a
+  // dispose() exists so a fault that never fired cannot outlive the cell
+  // as a zombie continue() hop shadowing later routes.
+  const handler = async (route: import("@playwright/test").Route) => {
     const request = route.request();
     if (request.method() !== "POST") return route.continue();
     const header = request.headers()["mcp-session-id"];
     if (header !== sessionId) return route.continue();
-    await page.unroute("**/mcp*");
+    await page.unroute("**/mcp*", handler); // removes ONLY this route
     faultHits += 1;
     try {
       const body = request.postData();
@@ -806,10 +868,15 @@ export async function invalidateNextMcpSession(
       headers: incarnation ? { "x-kubernaut-backend-incarnation": incarnation } : {},
       body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "session not found or already closed" } }),
     });
-  });
+  };
+  await page.route("**/mcp*", handler);
   // The caller asserts `fired()` so the cell cannot pass on a reset the
   // injection never caused (CodeRabbit round 6): a page-wide
   // fresh-session-id observation alone is not proof the fault hit R's
-  // session.
-  return { fired: () => faultHits, faultedMethod: () => faultedMethod };
+  // session. `dispose()` removes the route when the fault never fired.
+  return {
+    fired: () => faultHits,
+    faultedMethod: () => faultedMethod,
+    dispose: () => page.unroute("**/mcp*", handler),
+  };
 }

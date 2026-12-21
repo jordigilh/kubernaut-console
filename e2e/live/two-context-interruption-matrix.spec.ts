@@ -879,6 +879,9 @@ test.describe("#339 pane cells (ADR-014)", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-p2");
     const sessionIds = captureMcpSessionIds(page);
     const incarnation = captureBackendIncarnation(page);
+    // Hoisted so the finally can dispose a fault route that never fired
+    // (OCR finding 10: a zombie route would shadow later injections).
+    let fault: Awaited<ReturnType<typeof invalidateNextMcpSession>> | undefined;
     try {
       // Both panes reach the approval gate FIRST (CodeRabbit round 2/3):
       // each pane's McpClient holds a live, initialized transport session
@@ -922,16 +925,16 @@ test.describe("#339 pane cells (ADR-014)", () => {
         "the lane must expose x-kubernaut-backend-incarnation on /mcp responses before the injection is armed",
       ).toBeTruthy();
       await presentCaseAtSeatViaList(page, rrR.name);
-      const fault = await invalidateNextMcpSession(page, paneRSessionId!, incarnation.current());
+      fault = await invalidateNextMcpSession(page, paneRSessionId!, incarnation.current());
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
       await approveIfRequested(page);
       await expect
-        .poll(() => fault.fired(), { timeout: 60_000 })
+        .poll(() => fault!.fired(), { timeout: 60_000 })
         .toBe(1);
       test.info().annotations.push({
         type: "note",
-        description: `P-2 fault consumed a ${fault.faultedMethod() ?? "unknown"} dispatch on R's session (a poll consumption still exercises the reset; one-shot injection)`,
+        description: `P-2 fault consumed a ${fault!.faultedMethod() ?? "unknown"} dispatch on R's session (a poll consumption still exercises the reset; one-shot injection)`,
       });
       await page.waitForTimeout(10_000);
 
@@ -981,6 +984,10 @@ test.describe("#339 pane cells (ADR-014)", () => {
       ).toBeGreaterThan(qDispatchesBefore);
       test.info().annotations.push({ type: "note", description: `P-2 sibling Q's client survived: Q's approval dispatched through its own session (RR-Q ${rrQExecuting.phase})` });
     } finally {
+      // OCR finding 10: dispose a fault route that never fired (or already
+      // fired — handler-scoped unroute is idempotent) so no zombie
+      // continue() hop outlives the cell.
+      if (fault) await fault.dispose().catch(() => {});
       stopScreenshots();
       await teardownAll(page, [nsR(), nsQ()]);
     }
