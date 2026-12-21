@@ -724,6 +724,7 @@ export async function waitForInvestigationSummaryOrFailure(page: Page): Promise<
 // that script directly rather than guessed. Kind runs select `kubectl`; an
 // OpenShift run can select `oc` with LIVE_E2E_KUBE_TOOL.
 const PLATFORM_NS = "kubernaut-system";
+export { PLATFORM_NS };
 // Keep the API request and the child process bounded independently. The
 // request deadline does not cover a wedged kubectl/oc client or exec plugin.
 const KUBE_REQUEST_TIMEOUT = "30s";

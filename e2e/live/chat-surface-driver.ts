@@ -4,6 +4,7 @@ import { type Page, expect } from "@playwright/test";
 import {
   getRemediationRequestForTarget,
   hasInvestigationSessionForRR,
+  PLATFORM_NS,
 } from "./helpers";
 
 /**
@@ -175,9 +176,8 @@ async function authedRequest(page: Page, method: "GET" | "POST", path: string): 
  * returns null, while a misconfigured kube tool/kubeconfig throws loudly
  * with context instead of surfacing as a misleading "RR missing" timeout.
  */
-// Same value as helpers.ts's PLATFORM_NS — the RR CRs always live on the
-// hub; kept local so this driver stays import-only from helpers.
-const PLATFORM_NS = "kubernaut-system";
+// Same value as helpers.ts's PLATFORM_NS — imported from helpers so the
+// namespace can never drift (OCR round 3).
 
 function readRrPhaseByName(rrName: string): string | null {
   const kubeconfig = process.env.LIVE_E2E_HUB_KUBECONFIG ?? process.env.HUB_KUBECONFIG;
@@ -479,8 +479,26 @@ export async function hasNoInvestigationSession(rrName: string): Promise<void> {
  * than terminal evidence.
  */
 export async function cancelAndAwaitTerminal(page: Page, namespace: string, timeoutMs = 120_000): Promise<void> {
-  const rr = getRemediationRequestForTarget(namespace);
-  if (!rr || isTerminalRRPhase(rr.phase)) return;
+  let rr: ReturnType<typeof getRemediationRequestForTarget> = getRemediationRequestForTarget(namespace);
+  if (!rr) {
+    // OCR round 3 teardown race: a missing RR may mean the cell's send is
+    // still propagating (the RR appears moments later) — silently
+    // returning would orphan a live RR for the next cell's dedup. Poll
+    // briefly for it to appear; only a namespace the cell never used
+    // stays empty and legitimately returns as nothing-to-clean.
+    try {
+      rr = await poll(
+        `an RR to appear for target namespace ${namespace} (teardown)`,
+        () => getRemediationRequestForTarget(namespace),
+        (candidate) => candidate !== null,
+        20_000,
+      );
+    } catch {
+      return; // nothing was ever created on this target — nothing to clean
+    }
+  }
+  if (!rr) return; // narrows the poll's union type; unreachable by construction
+  if (isTerminalRRPhase(rr.phase)) return;
   // OCR round 2: a failed cancel POST must not vanish — the failure is
   // threaded into the poll's timeout message so an auth/lane problem
   // surfaces with its cause instead of a bare phase-wait timeout.
@@ -492,7 +510,7 @@ export async function cancelAndAwaitTerminal(page: Page, namespace: string, time
   if (response && response.status() >= 400) postFailure = `HTTP ${response.status()}`;
   await poll(
     `terminal phase for RR ${rr.name} (${namespace}) after teardown cancel${postFailure ? ` (cancel POST failed: ${String(postFailure)})` : ""}`,
-    () => readRrPhaseByName(rr.name),
+    () => readRrPhaseByName(rr!.name),
     (phase) => phase !== null && isTerminalRRPhase(phase),
     timeoutMs,
   );
@@ -536,7 +554,13 @@ export async function fetchAuditLifecycle(
   // returned as { raw } alongside the status so callers see the truth.
   const text = await response.text().catch(() => "");
   try {
-    return { status: response.status(), body: JSON.parse(text) as Record<string, unknown> };
+    const parsed = JSON.parse(text) as unknown;
+    // OCR round 3: the parsed value must be a plain object — an array or
+    // a primitive body would masquerade as the lifecycle read.
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { status: response.status(), body: parsed as Record<string, unknown> };
+    }
+    return { status: response.status(), body: { raw: text.slice(0, 500) } };
   } catch {
     return { status: response.status(), body: { raw: text.slice(0, 500) } };
   }

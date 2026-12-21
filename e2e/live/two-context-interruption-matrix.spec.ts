@@ -380,11 +380,16 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // B is gone from the registry; A's projection depends on whether
       // its owner has observed its own abandonment-canceled terminal
       // phase yet (liveCount counts non-terminal sessions only) — the
-      // cell owns B's removal, so accept A's either transition state and
-      // record it.
+      // cell owns B's removal, so the count must be BELOW 2 (OCR round 3:
+      // a weak not-2-live negative also passed for "3 live").
+      await expect
+        .poll(async () => {
+          const liveText = await page.locator(".kn-nav-live-count").textContent().catch(() => null);
+          return liveText ? Number(liveText.replace(/[^0-9]/g, "")) : 0;
+        }, { timeout: 30_000 })
+        .toBeLessThan(2);
       const liveCountText = await page.locator(".kn-nav-live-count").textContent().catch(() => null);
       test.info().annotations.push({ type: "note", description: `M-4 post-close nav projection: ${liveCountText ?? "no live-count suffix"}` });
-      await expect(page.locator(".kn-nav-live-count")).not.toHaveText(new RegExp("^\\s·\\s2\\slive$"));
       // Pane A's abandonment was dispatched exactly once — the discard of
       // B never re-walks A (per-pane disposal isolation, P-3's sibling).
       expect(cancels.per(rrA.name)).toBeLessThanOrEqual(1);
@@ -762,10 +767,15 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // precedent): a manual browser.newContext() inherits
       // use.storageState — without the override the deny persona would
       // silently BE the lane owner (cookie inherited), skipping the login
-      // and cancelling rrA as the owner.
+      // and cancelling rrA as the owner. OCR round 3: the context also
+      // carries the CONSOLE ORIGIN as its baseURL — unlike the test
+      // fixtures, a manual context has no config `use` options, so a bare
+      // relative goto would resolve against about:blank.
+      const origin = new URL(page.url()).origin;
       const denyContext = await browser.newContext({
         ignoreHTTPSErrors: true,
         storageState: { cookies: [], origins: [] },
+        baseURL: origin,
       });
       try {
         const denyPage = await denyContext.newPage();
@@ -1139,7 +1149,12 @@ test.describe("#339 pane cells (ADR-014)", () => {
         await expect(blockedNotice, "an honestly-refused open renders an explicit refusal surface").toBeVisible();
         test.info().annotations.push({ type: "note", description: "P-4 blocked-open rendered an explicit refusal surface; no pane created" });
       } else {
-        test.info().annotations.push({ type: "note", description: "P-4 cap not reached at the console registry with the provisioned bound; recorded as capacity-observation only" });
+        // OCR round 3: no refusal surfaced means the open was ADMITTED —
+        // that is OVER-ADMISSION beyond the provisioned cap, and the live
+        // count assertion below treats it as a failure (the count would
+        // read maxSessions + 1). The old "cap not reached" wording
+        // mis-recorded that shape; this cell fails loudly on it.
+        test.info().annotations.push({ type: "note", description: "P-4 open beyond the cap was ADMITTED with no refusal surface — the live-count assertion below fails as over-admission" });
       }
       // The live count never exceeds the cap (no silent over-admission).
       await expectNavLiveCount(page, maxSessions);
