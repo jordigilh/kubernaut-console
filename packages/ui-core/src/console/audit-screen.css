@@ -1,0 +1,95 @@
+/* #354 (PR 4): the governance family — the audit screens (governance.audit
+   list + audit.event detail, owner ruling §5-C: attribute selectors, the
+   declared hooks stay kn-audit-query). The shell (PR 1) themes everything
+   INSIDE the .kn-console-screen sections; the live screen's query form,
+   load-more button and continuation-error note render OUTSIDE the section
+   (audit-live.tsx:159/:176/:179 — siblings, not children), so this sheet
+   carries the full control treatment for them (the #175 UA-palette
+   fallthrough class: WCAG 1.4.3, FedRAMP AU-2/AU-3 + AC-6/AC-12
+   presentation adjuncts, SOC2 CC6.1, OWASP ASVS V14.1). */
+
+/* The query form: the mock's .table-tools row — label wrapping the input,
+   the submit button inline. The controls carry the shell-equivalent token
+   treatment and 44px targets (WCAG 2.5.5 / AC-12) because no
+   .kn-console-screen ancestor reaches them. */
+.kn-audit-query {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: end;
+  margin-bottom: 0.75rem;
+}
+.kn-audit-query label {
+  flex: 1;
+  min-width: min(100%, 240px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+}
+.kn-audit-query input,
+.kn-audit-query button,
+.kn-audit-load-more {
+  font: inherit;
+  color: var(--kn-text, #172b3a);
+  background: var(--kn-surface, #fff);
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 6px;
+  min-height: 44px;
+  padding: 8px 10px;
+}
+/* The correlation-ID input sits inside the 0.875rem label; the control
+   itself keeps the page size (the in-section shell controls render at
+   page size — one control vocabulary, review r(PR4)-6). */
+.kn-audit-query input { font-size: 1rem; }
+/* The load-more button follows the section as a sibling in the route
+   root (no grid gap there); it owns its spacing (review r(PR4)-1). */
+.kn-audit-load-more { margin: 0.75rem 0 0; }
+
+/* The continuation error keeps the #381 error-marker treatment (red-edge
+   surface, both themes carry their own err tokens) — an audit continuity
+   failure must not read as an annotation. */
+.kn-audit-more-error {
+  background: var(--kn-err-bg, #fdecec);
+  border: 1px solid var(--kn-err-edge, #a83226);
+  border-radius: 6px;
+  padding: 0.45rem 0.7rem;
+  margin: 0.75rem 0 0;
+}
+
+/* The phase groups render as the mock's stacked cards inside the read
+   panel; each event row separates with hairlines, links keep the shell's
+   chip treatment. */
+.kn-console-screen[data-audit-screen] .kn-audit-phase {
+  margin-top: 1rem;
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 9px;
+  padding: 1rem;
+}
+.kn-console-screen[data-audit-screen] .kn-audit-phase > h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.5rem;
+}
+.kn-console-screen[data-audit-screen] .kn-audit-phase ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.kn-console-screen[data-audit-screen] .kn-audit-phase li {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--kn-edge, #d9e2ee);
+}
+.kn-console-screen[data-audit-screen] .kn-audit-phase li:last-child {
+  border-bottom: none;
+}
+
+/* The idle/qualification notes and the honest no-lifecycle line read as
+   annotations (the #353 overview note treatment). */
+.kn-console-screen[data-audit-screen] > p[role="note"],
+.kn-console-screen[data-audit-screen] .kn-console-requested-reference {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0 0 0.75rem;
+}
