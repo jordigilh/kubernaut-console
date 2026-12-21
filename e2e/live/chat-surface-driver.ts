@@ -171,7 +171,14 @@ async function authedRequest(page: Page, method: "GET" | "POST", path: string): 
     laneAuth = undefined; // token expired — refetch once and retry
     const retry = await resolveLaneAuth(page);
     if (retry.mode === "token") {
-      return page.request.fetch(path, { method, headers: { Authorization: `Bearer ${retry.token}` } });
+      const retryResponse = await page.request.fetch(path, { method, headers: { Authorization: `Bearer ${retry.token}` } });
+      // OCR round 6: a SECOND 401 after a fresh token is a lane failure,
+      // not a silently-returned error response — fail loudly with the
+      // path so the caller's own context (teardown/audit) names it.
+      if (retryResponse.status() === 401) {
+        throw new Error(`authenticated request to ${path} stayed 401 after a fresh Dex token — the lane's AF/authorization is rejecting the harness identity`);
+      }
+      return retryResponse;
     }
   }
   return response;
@@ -346,9 +353,12 @@ export async function expectNavLiveCount(page: Page, count: number): Promise<voi
   }
   // OCR finding 7: ANCHORED text — an unanchored toContainText("1 live")
   // also matched "11 live"/"21 live", so a registry-count bug could pass
-  // as the wrong count. The span renders "\u00a0· N live".
+  // as the wrong count. OCR round 6: toHaveText NORMALIZES whitespace
+  // (collapsed, trimmed) before matching, so the pattern matches the
+  // NORMALIZED text — "· N live" with plain spaces, no leading \s (the
+  // raw nbsp is normalized away).
   await expect(page.locator(".kn-nav-live-count")).toHaveText(
-    new RegExp(`^\\s·\\s${count}\\slive$`),
+    new RegExp(`^· ${count} live$`),
     { timeout: 30_000 },
   );
 }
@@ -493,7 +503,17 @@ export async function hasNoInvestigationSession(rrName: string): Promise<void> {
  * than terminal evidence.
  */
 export async function cancelAndAwaitTerminal(page: Page, namespace: string, timeoutMs = 120_000): Promise<void> {
-  let rr: ReturnType<typeof getRemediationRequestForTarget> = getRemediationRequestForTarget(namespace);
+  // OCR round 6: the INITIAL sync read sits inside the same error
+  // tolerance as the poll — a transient kube hiccup at this instant is
+  // absorbed (treated as not-visible-yet) and the appearance poll below
+  // re-reads; only a namespace with no RR ever created returns as
+  // nothing-to-clean.
+  let rr: ReturnType<typeof getRemediationRequestForTarget>;
+  try {
+    rr = getRemediationRequestForTarget(namespace);
+  } catch {
+    rr = null; // transient read failure — re-read inside the poll below
+  }
   if (!rr) {
     // OCR round 3 teardown race: a missing RR may mean the cell's send is
     // still propagating (the RR appears moments later) — silently
@@ -705,6 +725,18 @@ export async function findCaseByTarget(page: Page, needle: string): Promise<Case
   return hit;
 }
 
+
+/** Precise /mcp endpoint match (OCR round 6): a substring includes()
+ * would also match /mcp-status, /api/v1/console/mcp-anything, etc. */
+function isMcpEndpoint(url: string): boolean {
+  try {
+    const pathname = new URL(url).pathname;
+    return pathname === "/mcp" || pathname.endsWith("/mcp");
+  } catch {
+    return false;
+  }
+}
+
 // ── Wire observation (M-4/P-cells: selective, never global kill-switches) ───
 
 /**
@@ -742,7 +774,7 @@ export function captureMcpSessionIds(page: Page): {
 } {
   const observations: McpPostObservation[] = [];
   page.on("request", (req) => {
-    if (!req.url().includes("/mcp") || req.method() !== "POST") return;
+    if (!isMcpEndpoint(req.url()) || req.method() !== "POST") return;
     const header = req.headers()["mcp-session-id"];
     if (!header) return;
     let method: string | null;
@@ -845,7 +877,7 @@ export function countKeepaliveCancels(page: Page): { per: (rrId: string) => numb
 export function countMcpDeletes(page: Page): { per: (sessionId: string) => number } {
   const deleted: string[] = [];
   page.on("request", (req) => {
-    if (req.url().includes("/mcp") && req.method() === "DELETE") {
+    if (isMcpEndpoint(req.url()) && req.method() === "DELETE") {
       const header = req.headers()["mcp-session-id"];
       if (header) deleted.push(header);
     }
@@ -877,7 +909,7 @@ export async function dispatchPagehide(page: Page): Promise<void> {
 export function captureBackendIncarnation(page: Page): { current: () => string | undefined } {
   let incarnation: string | undefined;
   page.on("response", (res) => {
-    if (!res.url().includes("/mcp")) return;
+    if (!isMcpEndpoint(res.url())) return;
     const header = res.headers()["x-kubernaut-backend-incarnation"];
     if (header) incarnation = header;
   });
