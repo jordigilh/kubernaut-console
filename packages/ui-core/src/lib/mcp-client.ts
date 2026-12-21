@@ -121,12 +121,15 @@ export async function nonOkMcpResult(response: Response): Promise<McpResult> {
     const body = JSON.parse(text) as unknown;
     if (body !== null && typeof body === "object" && !Array.isArray(body)) {
       const record = body as { error?: unknown; result?: unknown };
-      // CodeRabbit PR #407: a contradictory envelope (BOTH a non-null
-      // result and an error) normalizes to the unknown outcome — surfacing
-      // its error member as definitive would hand a whitelist code (e.g.
-      // -32602) to the approval release path on a failed call, mirroring
-      // the 4982606535 rule on the success envelope.
-      if (record.result !== undefined && record.result !== null) return fallback;
+      // CodeRabbit PR #407 round 2: a contradictory envelope (BOTH a
+      // non-null result and an error) normalizes to the UNKNOWN outcome
+      // (-1), mirroring the 4981715904 malformed-envelope rule — NOT the
+      // HTTP-status fallback, whose 4xx code the approval path treats as
+      // pre-execution, releasing the decision latch on a possibly-recorded
+      // action.
+      if (record.result !== undefined && record.result !== null) {
+        return { error: { code: -1, message: `Malformed MCP response (result and error members both present): ${text.slice(0, 120)}` } };
+      }
       const error = record.error;
       if (error !== undefined && error !== null && typeof error === "object"
         && typeof (error as { code?: unknown }).code === "number"
@@ -322,7 +325,16 @@ export class McpClient {
         // error body is read — a plain `return` ran cleanup before the
         // body read completed, stalling every later call behind
         // initializingPromise on a hung error body.
-        return await this.nonOkResult(response);
+        const parsed = await this.nonOkResult(response);
+        // CodeRabbit PR #407 round 2: the follow-up class's typed
+        // `unauthenticated` initialize gate can arrive as a non-2xx BODY
+        // (not only a 401/403 status) — route it through the authentication
+        // rejection so the lifecycle fence invalidates instead of a generic
+        // per-send error. Typed gate codes written by the handler are
+        // wire-level signals; the never-trust-tool-result-text rule does
+        // not apply to them.
+        if (parsed.error?.message === "unauthenticated") return this.authenticationRejection(parsed.error);
+        return parsed;
       }
       let text: string;
       try {

@@ -82,6 +82,32 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
   beforeEach(() => { fetchMock = vi.fn(); globalThis.fetch = fetchMock as unknown as typeof fetch; });
   afterEach(() => { globalThis.fetch = originalFetch; });
 
+  it("a contradictory non-2xx envelope (result+error) normalizes to the -1 unknown outcome, never a whitelist/HTTP code", async () => {
+    // CodeRabbit PR #407 round 2: the HTTP-status fallback carried a 4xx
+    // code the approval path treats as pre-execution (latch release on a
+    // possibly-recorded action) — mirror the 4981715904 malformed rule.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      jsonrpc: "2.0", id: 1, result: {}, error: { code: -32602, message: "bad params" },
+    }), { status: 503, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernait_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/result and error members both present/);
+  });
+
+  it("the typed unauthenticated gate on a non-2xx body routes through the authentication rejection", async () => {
+    // CodeRabbit PR #407 round 2: `unauthenticated` can arrive as a 400
+    // body, not only a 401/403 status — the lifecycle fence must engage
+    // (authenticationRequired), not a generic per-send error.
+    fetchMock.mockResolvedValueOnce(typedRejectionResponse("unauthenticated"));
+    const client = new McpClient({
+      initializeMeta: { kubernaut_session_type: "followup", kubernaut_followup_context: { rr_id: "rr-42" } },
+    });
+    const result = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
+    expect(result.authenticationRequired).toBe(true);
+    expect(result.error?.message).toBe("unauthenticated");
+  });
+
   it("surfaces the HTTP-400 body's JSON-RPC error (not the generic HTTP line) and parses the carried session id", async () => {
     fetchMock.mockResolvedValueOnce(reuseRejectionResponse("sess-existing"));
     const client = new McpClient({

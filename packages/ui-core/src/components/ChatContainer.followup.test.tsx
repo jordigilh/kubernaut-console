@@ -143,6 +143,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     cleanup();
   });
 
@@ -242,6 +243,61 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     });
     await waitFor(() => expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(2));
     expect(mockStreamA2A.mock.calls.length).toBe(a2aBefore);
+  });
+
+  it("IT-CONSOLE-397-010d: a failed clear then the empty-conversation retry disarms follow-up mode (CodeRabbit PR #407 round 2 Major)", async () => {
+    const transport = followupTransport();
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+    // The follow-up session is live and latched.
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "what changed?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
+
+    // First clear FAILS at fresh-context allocation — messages are already
+    // wiped locally (useChat clears them before the failure), and the
+    // confirmClear success branch (which resets the latch) does not run.
+    const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementationOnce(() => {
+      throw new Error("randomness unavailable");
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Clear history" }));
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    await waitFor(() => expect(screen.getByText(/Unable to clear conversation history|fresh conversation context/i)).toBeVisible());
+    await act(async () => { void vi.advanceTimersByTimeAsync(600); });
+
+    // The RETRY lands in the empty-conversation branch (messages.length===0)
+    // and SUCCEEDS — it must reset the latched terminal binding exactly
+    // like confirmClear. Without the fix the latch survives over the wiped
+    // transcript and the next send would route to the follow-up session.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    const a2aBefore = mockStreamA2A.mock.calls.length;
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "a brand new investigation" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(mockStreamA2A.mock.calls.length).toBeGreaterThan(a2aBefore);
+    expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(1);
+    randomUUID.mockRestore();
   });
 
   it("IT-CONSOLE-397-012: a not-found RR never arms follow-up mode", async () => {

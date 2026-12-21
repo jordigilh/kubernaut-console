@@ -197,6 +197,20 @@ describe("UT-CONSOLE-397-020c: carried-question outcomes never consume an unrela
     });
   });
 
+  it("semantically equal timestamps of different precision stay pairing-eligible (CodeRabbit PR #407 round 2)", () => {
+    // "10:00:00Z" and "10:00:00.000Z" are the SAME instant — the string
+    // fallback used to order the Z form after the .000Z form, making the
+    // query ineligible for its own answer.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, mcpSessionId: undefined, answer: "scaled to 3", time: "2026-02-01T10:00:00.000Z" }),
+    ]);
+    expect(read).toEqual({
+      status: "ready",
+      exchanges: [expect.objectContaining({ question: "what changed?", answer: "scaled to 3" })],
+    });
+  });
+
   it("a carried question matching its own query row still dedups it (no phantom unanswered duplicate)", () => {
     const read = projectFollowupTranscript([
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),

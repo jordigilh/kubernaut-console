@@ -94,6 +94,25 @@ const byTime = (a: { time: string }, b: { time: string }): number =>
   timeKey(a.time) - timeKey(b.time) || fraction(a.time) - fraction(b.time) || a.time.localeCompare(b.time);
 
 /**
+ * CodeRabbit PR #407 round 2: pairing ELIGIBILITY must not inherit byTime's
+ * string fallback — "10:00:00Z" vs "10:00:00.000Z" is the SAME instant, but
+ * the fallback ordered the Z form after the .000Z form, making the query
+ * ineligible for its own answer. Semantically equal timestamps (equal key
+ * and fraction) are eligible; the string comparison applies only when BOTH
+ * keys are unparseable.
+ */
+const notAfter = (a: { time: string }, b: { time: string }): boolean => {
+  const keyDiff = timeKey(a.time) - timeKey(b.time);
+  if (keyDiff !== 0) return keyDiff <= 0;
+  const fracDiff = fraction(a.time) - fraction(b.time);
+  if (fracDiff !== 0) return fracDiff <= 0;
+  if (Number.isNaN(Date.parse(a.time)) && Number.isNaN(Date.parse(b.time))) {
+    return a.time.localeCompare(b.time) <= 0;
+  }
+  return true;
+};
+
+/**
  * Project the follow-up Q&A transcript from a loaded lifecycle's events.
  * Pure and total: it never throws and never fabricates — every degradation
  * is named. Re-served event ids (insert-induced re-serve across cursor
@@ -169,7 +188,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // answer fabricates a pairing. Unmatched outcomes stay unpaired.
     for (const bucket of buckets) {
       const match = bucket.find((candidate) =>
-        !consumedQueries.has(candidate.id) && byTime(candidate, event) <= 0
+        !consumedQueries.has(candidate.id) && notAfter(candidate, event)
         && (requireQuestionText === undefined || candidate.question === requireQuestionText));
       if (match) {
         consumedQueries.add(match.id);

@@ -1693,6 +1693,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // (the empty conversation is not restored). The live-RR guard
           // (sessionResetRef) keeps restored rrIds inert until re-observed.
           setRestoredReadOnly(false);
+          // CodeRabbit PR #407 round 2 (Major): a failed first clear wipes
+          // messages locally, so the RETRY lands here — this branch must
+          // reset the follow-up state exactly like confirmClear, or the
+          // latched terminal binding survives over a wiped transcript with
+          // a fresh context.
+          setTerminalRrId(undefined);
+          setFollowupBlocked(undefined);
         }
       } catch {
         // #294: the only throwable here is the #167 scoped-history sweep;
