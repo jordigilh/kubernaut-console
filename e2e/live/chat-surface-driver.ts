@@ -97,6 +97,16 @@ async function probeUserinfo(page: Page): Promise<
   | { kind: "tokenLane"; status: number }
 > {
   const response = await page.request.get("/oauth2/userinfo");
+  // OCR round 5: a 401/403 from the proxy's identity endpoint is a
+  // proxy-lane session failure (expired/forbidden mid-run) — classifying
+  // it as the token lane would send the harness chasing a Dex token that
+  // doesn't exist there. Only the token lane's actual shapes (a non-2xx
+  // miss or the Vite SPA-fallback 200-HTML) select the token lane.
+  if (response.status() === 401 || response.status() === 403) {
+    throw new Error(
+      `/oauth2/userinfo returned HTTP ${response.status()} — the proxy lane's session expired or was forbidden mid-run; the harness cannot re-login interactively (see local-auth.setup). Failing loudly instead of guessing the lane mode.`,
+    );
+  }
   if (!response.ok()) return { kind: "tokenLane", status: response.status() };
   const contentType = response.headers()["content-type"] ?? "";
   let record: Record<string, unknown> | null;

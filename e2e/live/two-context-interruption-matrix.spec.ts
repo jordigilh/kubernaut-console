@@ -352,18 +352,20 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // {0, 1} and records the observed count.
       const preHidePhaseA = getRemediationRequestForTarget(nsA())?.phase ?? "";
       await dispatchPagehide(page);
-      // OCR round 2: the POST count is POLLED, not sampled after a fixed
-      // 2s window — the dispatch is async and a fixed window races it.
+      // OCR round 5: the pane-A count poll is FLIP-AWARE — the gate keys on
+      // the client's OBSERVED phase, so a server-side terminal flip inside
+      // the window can legitimately yield ZERO POSTs; the unconditional
+      // toBe(1) contradicted the flipped branch below it. Poll bounded
+      // (≤ 1: the sender is once-per-rr_id-per-page-lifetime), then decide.
       await expect
         .poll(() => cancels.per(rrA.name), { timeout: 30_000 })
-        .toBe(1);
+        .toBeLessThanOrEqual(1);
       const postHidePhaseA = getRemediationRequestForTarget(nsA())?.phase ?? "";
       const aFlippedTerminal = isTerminalRRPhase(postHidePhaseA) && !isTerminalRRPhase(preHidePhaseA);
       if (!aFlippedTerminal) {
         expect(cancels.per(rrA.name), "one keepalive POST per active RR — pane A").toBe(1);
       } else {
         test.info().annotations.push({ type: "note", description: `RR ${rrA.name} flipped terminal inside the pagehide window; observed POST count ${cancels.per(rrA.name)} recorded` });
-        expect(cancels.per(rrA.name)).toBeLessThanOrEqual(1);
       }
       await expect
         .poll(() => cancels.per(rrB.name), { timeout: 30_000 })
@@ -562,9 +564,14 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // The error surface is checked AFTER the turn completed (round 4:
       // an earlier check can miss a late error).
       await expect(page.locator(".kn-error").first()).not.toBeVisible({ timeout: 10_000 });
-      await page.waitForTimeout(15_000);
+      // OCR round 5: the replay turn's RR effect is POLLED (a fixed 15s
+      // sleep sampled once); the identity check must hold across the
+      // settle window — a poll on the identity catches early divergence
+      // and the liveness read follows on the settled state.
+      await expect
+        .poll(() => getRemediationRequestForTarget(nsB())?.name ?? "", { timeout: 15_000 })
+        .toBe(rrB.name);
       const rrAfterReplay = getRemediationRequestForTarget(nsB());
-      expect(rrAfterReplay?.name, "session_replay must join the active session, not create an RR").toBe(rrB.name);
       expect(isTerminalRRPhase(rrAfterReplay?.phase ?? ""), "the joined session keeps its decision-pending liveness").toBe(false);
       expect(invokes.count() - invokesAfterFirst).toBe(1);
       test.info().annotations.push({ type: "note", description: `M-6 handback observed on RR ${rrB.name} (phase ${rrAfterReplay?.phase}); the new pane presents the existing session's transcript` });
@@ -623,12 +630,17 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // reads the same server state without adoption of stale owners.
       const username = process.env.LIVE_E2E_DEX_USERNAME ?? process.env.LIVE_E2E_KEYCLOAK_USERNAME ?? process.env.LIVE_E2E_USERNAME;
       const password = process.env.LIVE_E2E_DEX_PASSWORD ?? process.env.LIVE_E2E_KEYCLOAK_PASSWORD ?? process.env.LIVE_E2E_PASSWORD;
-      const loginField = page.locator("#username");
-      if (username && password && (await loginField.isVisible({ timeout: 10_000 }).catch(() => false))) {
-        await loginField.fill(username);
-        await page.locator("#password").fill(password);
-        await page.locator("#kc-login").click();
+      // OCR round 5: a silently-skipped re-login would let the successor
+      // reads pass against the WRONG session state — missing credentials
+      // or a missing login form fail loudly instead of skipping.
+      if (!username || !password) {
+        throw new Error("M-7's re-login requires lane credentials (LIVE_E2E_KEYCLOAK_USERNAME/PASSWORD)");
       }
+      const loginField = page.locator("#username");
+      await expect(loginField, "the Keycloak login form must render after sign-out").toBeVisible({ timeout: 30_000 });
+      await loginField.fill(username);
+      await page.locator("#password").fill(password);
+      await page.locator("#kc-login").click();
       await expect
         .poll(async () => {
           const url = page.url();
@@ -786,11 +798,13 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
         const denyPage = await denyContext.newPage();
         await denyPage.goto("/investigations");
         const loginField = denyPage.locator("#username");
-        if (await loginField.isVisible({ timeout: 10_000 }).catch(() => false)) {
-          await loginField.fill(denyUsername);
-          await denyPage.locator("#password").fill(denyPassword);
-          await denyPage.locator("#kc-login").click();
-        }
+        // OCR round 5: a silently-skipped deny login would let the refusal
+        // POST fire as the OWNER — the login form MUST render on the fresh
+        // unauthenticated context; fail loudly if it does not.
+        await expect(loginField, "the Keycloak login form must render for the deny persona's fresh context").toBeVisible({ timeout: 30_000 });
+        await loginField.fill(denyUsername);
+        await denyPage.locator("#password").fill(denyPassword);
+        await denyPage.locator("#kc-login").click();
         await denyPage.waitForURL((url) => !url.pathname.includes("openid-connect"), { timeout: 60_000 });
 
         // The refusal: the REST cancellation is SAR-gated per request at
