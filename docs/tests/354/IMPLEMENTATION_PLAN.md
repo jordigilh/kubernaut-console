@@ -27,7 +27,8 @@
   PR #361): scoped stylesheets under the screen's live mount hook in
   `packages/ui-core/src/console/`, every color resolving through the paired
   light/dark `--kn-*` tokens (the #175 WCAG 1.4.3 dark-canvas rationale),
-  44px minimum touch targets on interactive elements, source-level
+  44px minimum touch targets on form controls and primary-action links,
+  source-level
   `<file>.css.test.ts` pin files with control objectives in comments
   (FedRAMP AC-6/AC-12 presentation adjuncts, SOC2 CC6.1, OWASP ASVS V14.1,
   WCAG 1.4.3/2.5.5), comment-stripped rule scans, and the token-bypass pin
@@ -109,11 +110,13 @@ attention; governance and the three low-traffic screens close out).
   scope but the token is NOT pending (it is NOT in the pending map —
   verified: `investigations.case` has no pending entry; its hook
   `kn-inv-case` has rules in the bundle from fixture-investigations.css).
-- **Measured gaps match the issue**: deployed `h1` renders 14px/400
-  (PatternFly base reset) vs the mock's 29px/600 Red Hat Display;
+- **Measured gaps match the issue's direction** (round-1 review finding 2
+  corrects the baseline): PatternFly's base.css was removed in #271, so the
+  deployed `h1` renders at the **UA default** (~2em/700), not 14px/400 —
+  either way it is not the mock's 29px/600 Red Hat Display treatment;
   `.kn-foundation-read` has 0 border, transparent background, 0 padding vs
   the mock `.card` (padding, 1px `--edge`, 9px radius, surface background);
-  native controls on all 15 screens fall back to UA/PF light palettes
+  native controls on all 15 screens fall back to **UA light palettes**
   (unreadable on the paired dark canvas — the #175 failure class); the
   workflows table cells render at 6px vertical padding vs the mock's
   roomier cell treatment.
@@ -126,10 +129,12 @@ attention; governance and the three low-traffic screens close out).
     `.kn-inv-chat-action`, `.kn-inv-close-session`, `.kn-inv-open-panel`,
     terminal-history classes (partially styled by
     investigation-chat-surface.css).
-  - `executions-page.tsx:463` `.kn-console-screen.kn-executions-live` (list
-    AND outcomes.verification root); verification content
-    `div.kn-exec-verification` :1593; history detail root
-    `.kn-history-detail` :1244 (#381). Only foundation.css:84-90 rules ship.
+  - `executions-page.tsx:463` `.kn-console-screen.kn-executions-live` is
+    the **list + executions.detail** root (`ExecutionsPage`); the
+    **outcomes.verification** root is `VerificationPage`'s section at
+    **:1540** with content `div.kn-exec-verification` :1593; history detail
+    root `.kn-history-detail` :1244 (folded into PR 2 per §5-D). Only
+    foundation.css:84-90 rules ship.
   - `resources-page.tsx:265` plain `div.kn-console-resources` — **no
     `.kn-console-screen` section** (same for policies-hub:47,
     policy-context:139, policies-scope:226, administration:40,
@@ -173,25 +178,40 @@ attention; governance and the three low-traffic screens close out).
 ### 3.1 Shared shell lives in foundation.css, scoped `.kn-console-screen`
 
 The `.kn-console-screen` class is the semantic "live screen" wrapper
-(screen-content/console-screens/renderers mount it; approvals, chat and the
-console-status routes use their own wrappers and are untouched). The shared
-mock primitives (h1, intro, `.kn-foundation-read` card, control theming,
-table surface) are added to `foundation.css` scoped under it. Overview
-already mounts `.kn-console-screen`, so its h1 gains the mock heading —
-`overview-page.css`'s own higher-specificity rules are unaffected (verified:
-no h1 rule exists there). This graduates the `kn-console-screen` pending
-token without a new exports entry (foundation.css is already bundled via
+(screen-content/console-screens/renderers mount it). **Round-1 review
+finding 1 (verified): the six standalone session-state surfaces in
+`ConsoleApp.tsx` (:368/:378/:386/:394/:437/:445/:454 — verifying /
+preparing / retryable / fenced, for the landing and approvals routes) also
+mount `.kn-console-screen` and contain `h1`/`p`/`button`/`a`.** The shell
+treatment therefore restyles them too; this is ACCEPTED — they are console
+surfaces and get the same L&F — and PR 1's pin file explicitly covers the
+session-state restyle. Approval *content* screens and the chat surfaces use
+their own wrappers (`kn-approval-console`, `kn-console-chat`,
+`kn-chat`) and are untouched. **Review finding 6 (NIT): the audit query
+form (`.kn-audit-query`, audit-live.tsx:159) and `.kn-audit-load-more`
+(:176) sit OUTSIDE the `.kn-console-screen` section as siblings — the
+shell's control rules do not reach them; PR 4's `audit-screen.css` carries
+them.** The shared mock primitives (h1, intro, `.kn-foundation-read` card,
+control theming, table surface) are added to `foundation.css` scoped under
+`.kn-console-screen`. Overview already mounts `.kn-console-screen`, so its
+h1 gains the mock heading — `overview-page.css`'s own higher-specificity /
+later-cascade rules are unaffected (verified: no h1 rule exists there;
+overview.css is imported after foundation.css and carries identical card
+values). This graduates the `kn-console-screen` pending token without a new
+exports entry (foundation.css is already bundled via
 `console-foundation.css`).
 
 ### 3.2 Plain-div screens join the `.kn-console-screen` contract
 
 resources, policies hub/context/scope, administration and settings mount
-plain `div.<hook>` roots with no `.kn-console-screen` section. Phase 1 adds
-the `kn-console-screen` class to those six roots (markup-only, additive,
-matches every other live screen's `section.kn-console-screen` convention;
-the per-screen hooks stay the scope for screen-specific rules). Without
-this, the shared primitives would silently miss six screens — the exact
-#353/#354 failure class the hook contract exists to prevent.
+plain `div.<hook>` roots with no `.kn-console-screen` class. Phase 1 adds
+the `kn-console-screen` CLASS ONLY to those six roots (the elements stay
+`<div>`s; every existing mount is a `<section>`, and changing element
+semantics is out of scope — review finding 7). Without this, the shared
+primitives would silently miss six screens — the exact #353/#354 failure
+class the hook contract exists to prevent. Verified: no test in ui-core or
+standalone asserts these roots' classNames, and the #357 checker's
+`mounted()` needs only the class token.
 
 ### 3.3 Per-screen files duplicate nothing the shell provides
 
@@ -237,13 +257,17 @@ not trigger — no storage/security-boundary/async-state surface is touched).
   workflows.catalog/detail (pending 356) + workflows.executions,
   executions.detail, outcomes.verification (pending 354).
 - **PR 3**: `investigations-page.css`; compose-with-fixture note; graduate
-  investigations.list/workspace (+ verify investigations.case stays
-  green — its hook ships via the dual-wrapper rules).
+  investigations.list/workspace (2 tokens; `investigations.case` is not
+  pending — its hook ships via the dual-wrapper rules).
 - **PR 4**: `policies-page.css`, `policy-context-page.css`,
   `policies-scope-page.css`, `audit-screen.css`; graduate 5 tokens.
 - **PR 5**: `resources-page.css`, `administration-page.css`,
-  `settings-screens.css`; graduate 4 tokens; manifest `notes` cleanup;
-  README/design-doc reconciliation.
+  `settings-screens.css`; graduate 5 tokens (resources.list,
+  resources.detail, administration, settings.console, settings.access);
+  manifest `notes` cleanup; README/design-doc reconciliation (review
+  finding 8: `scripts/check-console-design.py:50-55` link-checks every
+  markdown link in `docs/design/console/*.md` — PR 5's doc edits must keep
+  those targets resolvable or the design check fails).
 
 ## 5. Owner rulings (2026-12-20, interactive session)
 
@@ -280,7 +304,12 @@ not trigger — no storage/security-boundary/async-state surface is touched).
 - The #357 checker's per-hook accounting means each phase's build must
   actually contain the new files (a forgotten `index.css` import fails the
   `unbundled` rule loudly — the #355 failure class cannot silently recur).
-- CSS files are not coverage-instrumented; the ≥90% gates apply to the
-  changed `.test.ts`/`.tsx` lines, so pin files must be the substantive
-  test surface (no synthetic coverage tests — pyramid invariant holds:
-  pins verify the presentation contract, mirroring the overview tier).
+- **Coverage gate mechanics (round-1 review finding 5):** the repo gate is
+  `packages/ui-core/vitest.config.ts:55-58`'s package-wide thresholds
+  (statements/lines/functions/branches ≥90) plus the standing changed-line
+  discipline; the config's own comment records a ~20-branch cushion
+  (90.23% at the #314 head), so branches added by the six `.tsx` class
+  additions spend from that cushion. CSS files are not coverage-instrumented
+  (`include: src/**/*.{ts,tsx}`), so pin files are the substantive test
+  surface (no synthetic coverage tests — pyramid invariant holds: pins
+  verify the presentation contract, mirroring the overview tier).
