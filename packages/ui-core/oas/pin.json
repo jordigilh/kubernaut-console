@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "44c62c8133cda105f92f476aa8fc0e8eb91a6df7",
-  "branch": "main (merge of PR #2879 — docs(oas): execution-history wording, Fixes kubernaut#2874 — on top of #2842's executionId-keyed query + row-qualified effectiveness scores, which landed after the #2837 pin)",
-  "upstream": "kubernaut PR #2879 merged 2026-12-18; description-only delta vs the previous pin (008641737): 77 lines inside description blocks — the execution-history list/detail route descriptions, the detail 200 response, ConsoleExecutionHistoryVerification, ConsoleExecutionHistoryDetail and the shared ConsoleExecutionEffectiveness now state that observed_at rides the envelope and that the effectiveness dimension carries the #2842 row-qualified score riding the DS reconstruction row (per-case missing_fields marker when absent); no schema, example, or response-shape changes (4135 -> 4152 lines).",
-  "fetched": "2026-12-19",
-  "spec_sha256": "1010643ef01139c8af043b231484e08b6510c4b5f33c232985302e4e00afb4a5",
+  "commit": "c84b591c7a34dfd1121f3d22adeb7f7fbd5458fc",
+  "branch": "feat/2903-console-contract (pre-merge pin per the #2903 parallel-work agreement: the console builds the adapter against the branch commit while the upstream PR merges; repin to main is required when #2903 lands)",
+  "upstream": "kubernaut#2903 spec commit c84b591c7 (issuecomment-7918891252): +272 lines — GET /api/v1/console/sessions/{sessionID}/events with SessionTranscriptPage/SessionEvent/state schemas, tail 1-500/default 200, deterministic composite message_id, approval_ref shape for console#406; on top of the #2879 execution-history pin (44c62c813)",
+  "fetched": "2026-12-21",
+  "spec_sha256": "c0c1ba4c4d564f977ce37818e3bc99c2ddbad9ba4de8f2d92b32fa5edbee7f13",
   "openapi-typescript": "7.13.0"
 }

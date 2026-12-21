@@ -482,6 +482,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/console/sessions/{sessionID}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the console-typed session-transcript projection for one session
+         * @description Returns the sanitized, console-typed projection of one interactive
+         *     session's stored transcript events (Issue #2903, BR-INTERACTIVE-013):
+         *     a resync read that restores durable-content parity (Q&A turns, tool
+         *     results, decisions) — never ephemeral progress. Strictly read-only
+         *     (FedRAMP AU-9): GET is the only method; no mutation, delete, clear
+         *     or export surface exists on this path.
+         *
+         *     Authorization (AC-6) is the narrow
+         *     `kubernaut_get_session_transcript` capability SAR plus session
+         *     ownership: the caller must be the session's owning user; service
+         *     accounts are rejected. The check runs fail-closed before the session
+         *     source is queried (an authorizer infrastructure failure is
+         *     `unavailable`, never an allowed or ambiguous read).
+         *
+         *     Filter composition (execution-verified against the ADK store):
+         *     `tail` selects the most recent N stored events FIRST; `after`
+         *     (RFC3339, inclusive: events with Timestamp >= after) applies INSIDE
+         *     that window. Events older than the tail window are unreachable by
+         *     design.
+         *
+         *     No backward paging is deliberate: remediation turns are bounded by
+         *     the 60m default session timeout and RCA is bounded (5-10 minutes,
+         *     finds-it-or-doesn't, no conversation carried), so a resync delta
+         *     exceeding the tail bound is unlikely; only user-initiated
+         *     post-remediation discussion grows it. Backward paging is deferred to
+         *     a future from-scratch history view, revisited on customer feedback.
+         *
+         *     `message_id` is a server-assigned deterministic composite of
+         *     invocation_id, event timestamp and per-invocation sequence. It is
+         *     stable across reads and restarts of the process-bound store, always
+         *     present, and opaque; clients must not parse it. Pre-change live
+         *     sessions never received the composite on the stream, so console
+         *     stitching for them falls back to timestamp dedup with same-timestamp
+         *     tie ambiguity (forward-only bridge; console tolerates).
+         *
+         *     Honest limits (documented, never silent): the store is process-bound
+         *     — a restart loses every session, and a resync of a lost session is
+         *     `not_found`, never an empty page; terminal retention deletion is
+         *     likewise `not_found`. Ephemeral progress (live status metadata such
+         *     as investigation or verification-step indicators) is stream-only and
+         *     never reconstructable from this read. Oversized tool results are
+         *     trimmed at storage before this read; model text and user messages
+         *     are stored untrimmed.
+         *
+         *     Approvals carry only a durable lightweight `approval_ref` reference
+         *     marker inside the payload when recorded; the approval action surface
+         *     is never part of this transcript (RAR-08 independent approval
+         *     journey, NAV-04 approval-only routes).
+         *
+         *     `kind` is an open string: clients must render unknown kinds as
+         *     opaque generic messages, never drop them. The projection is an
+         *     allowlist (`additionalProperties: false` on every schema): internal
+         *     storage-assigned event IDs, state deltas, branch and isolation-scope
+         *     metadata never cross the wire. The serialized response is bounded
+         *     server-side; an over-budget projection fails closed `unavailable`.
+         */
+        get: operations["getConsoleSessionEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/console/clusters": {
         parameters: {
             query?: never;
@@ -1054,6 +1128,64 @@ export interface components {
             retention: components["schemas"]["AuditLifecycleRetention"];
             paging: components["schemas"]["AuditLifecyclePaging"];
             events: components["schemas"]["AuditLifecycleEvent"][];
+        };
+        /** @description Typed structured content per kind; a client unable to render a payload shape degrades to the sibling `text` field, never fails. */
+        SessionEventPayload: {
+            /** @description Tool name (tool_call/tool_result kinds) */
+            tool_name?: string;
+            /** @description Tool call arguments as recorded (tool_call kind) */
+            tool_args?: {
+                [key: string]: unknown;
+            };
+            /** @description Tool result as recorded, already trimmed at storage when oversized (tool_result kind) */
+            tool_result?: string | {
+                [key: string]: unknown;
+            };
+            /** @description RCA causal-chain entries (decision kind; summary-shaped message payloads) */
+            causal_chain?: string[];
+            /** @description Number of tool calls backing a summary (decision; summary-shaped message payloads) */
+            tool_calls_count?: number;
+            /** @description Candidate workflows surfaced with a decision */
+            workflow_options?: {
+                name: string;
+                confidence?: number;
+                description?: string;
+            }[];
+            /** @description Durable lightweight approval reference marker, derived projection-side from the stored decision structure (the recorded present_decision function call), consistent with the deterministic message_id derivation model. A reference marker only: the approval card, its payload and its action surface are never part of this transcript (RAR-08 independent approval journey, NAV-04 approval-only routes) */
+            approval_ref?: string;
+        };
+        SessionEvent: {
+            /** @description Server-assigned deterministic composite of invocation_id, event timestamp and per-invocation sequence. Stable across reads and restarts of the process-bound store, always present, opaque; clients must not parse it. Internal storage-assigned event IDs never cross the wire. */
+            message_id: string;
+            /** @description The invocation (turn) this event belongs to */
+            invocation_id: string;
+            /** @description Event author as recorded (e.g. user, model, service identity) */
+            author: string;
+            /**
+             * Format: date-time
+             * @description Event timestamp, RFC3339 UTC
+             */
+            time: string;
+            /** @description Open kind string. Documented values: message, reasoning, tool_call, tool_result, decision. Clients must render unknown kinds as opaque generic messages, never drop them. */
+            kind: string;
+            /** @description Always-present degraded text rendering of the event */
+            text: string;
+            payload?: components["schemas"]["SessionEventPayload"];
+        };
+        SessionTranscriptPage: {
+            /** @constant */
+            apiVersion: "console.kubernaut.ai/v1";
+            /** @constant */
+            kind: "SessionTranscriptList";
+            state: components["schemas"]["ConsoleReadState"];
+            /** @description The session ID this read was scoped to, echoed for verification */
+            session_id: string;
+            /**
+             * @description truncated when the tail window cut events that satisfy the after floor (those events are unreachable; no backward paging exists); complete otherwise. Never-emitted state subset for this read: loading (client-only), partial and stale (this read has no paging or freshness semantics).
+             * @enum {string}
+             */
+            completeness: "complete" | "truncated";
+            events: components["schemas"]["SessionEvent"][];
         };
         ManagedScope: {
             included: boolean;
@@ -2960,6 +3092,79 @@ export interface operations {
                 };
             };
             /** @description Required source is unavailable, the authorization check failed (fail-closed), or the correlation exceeds the 20,000-event case-uniqueness scan bound (reads of such correlations fail closed on every page). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleStateEnvelope"];
+                };
+            };
+        };
+    };
+    getConsoleSessionEvents: {
+        parameters: {
+            query?: {
+                /** @description Inclusive RFC3339 timestamp floor (events with Timestamp >= after). Composes AFTER the tail window: tail selects the most recent N events first, then the floor applies inside that window. Omitted means no floor. */
+                after?: string;
+                /** @description Most-recent-N window applied before the `after` floor; defaults to 200 and cannot exceed 500. The bound is deliberate and justified by the bounded remediation session (60m default timeout, bounded 5-10m RCA): a resync delta exceeding it is unlikely outside user-initiated post-remediation discussion. Events outside the window are unreachable (no backward paging exists). */
+                tail?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Exact session ID (no name, partial or latest resolution); an empty-value reference is invalid */
+                sessionID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Transcript window; state=success with events, state=empty for a resolvable session with zero events after the floor (never an empty stand-in for a missing session) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTranscriptPage"];
+                };
+            };
+            /** @description Invalid, duplicated or unsupported query parameter, a supplied-but-empty value, a malformed query encoding, or a malformed session reference */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Missing or invalid authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Transcript capability denied, service-account identity rejected, or the caller is not the session's owning user */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleStateEnvelope"];
+                };
+            };
+            /** @description Session is absent (unknown, never created, lost to a restart of the process-bound store, or deleted by terminal retention) — fail closed, never another session's events */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleStateEnvelope"];
+                };
+            };
+            /** @description Session source unwired, the authorization check failed (fail-closed), or the serialized response exceeds the response budget (an over-budget read can be retried with a smaller tail). */
             503: {
                 headers: {
                     [name: string]: unknown;
