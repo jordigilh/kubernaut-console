@@ -1,0 +1,115 @@
+/* #354 (PR 2) / #381: the executions family — workflows.executions,
+   executions.detail, outcomes.verification, executions.history.
+   The shared console-screen shell (foundation.css, PR 1) provides the
+   page heading, the read-panel card, native control theming and the
+   table surface (hairline row separators, thead-scoped header); this
+   sheet adds the family's own composition: filter form rows, the
+   recorded-phase pill, scope-block cards and the honesty notes. It
+   composes with foundation.css's #381 history markers
+   (.kn-history-divider/tag/qualifier/warning/error) and never restyles
+   them. Every color resolves through the paired light/dark --kn-* tokens
+   (the #175 dark-canvas rationale: WCAG 1.4.3, FedRAMP AC-6/AC-12
+   presentation adjuncts, SOC2 CC6.1, OWASP ASVS V14.1). */
+
+/* Filter forms (live + history): the mock's .table-tools row — label over
+   input, controls inline at the row's end. The shell themes the
+   input/buttons themselves. The bottom margin is REQUIRED: both forms sit
+   inside their dimension sections (not direct grid children of the screen
+   section), so the shell gap never reaches them — without it the 44px
+   controls stack flush against the table below. */
+.kn-executions-filter { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin-bottom: 0.75rem; }
+.kn-executions-filter label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.875rem; }
+
+/* The recorded phase renders as the mock's .pill (tint background, link
+   ink, primary edge) — the same treatment the family's history tag
+   carries (foundation.css #381), so live rows and reconstructed rows read
+   with one vocabulary. */
+.kn-exec-phase {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 0.1rem 0.45rem;
+  border-radius: 4px;
+  background: var(--kn-tint, #e4f7f7);
+  color: var(--kn-link, #06636d);
+  border: 1px solid var(--kn-primary, #087f8c);
+}
+
+/* Wide tables scroll inside their wrapper; the action cell keeps multiple
+   controls on one line until the column is genuinely narrow. */
+.kn-exec-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+/* Detail, verification and reconstructed-history views stack their
+   qualified dimensions: each scope block renders as the mock's stacked
+   card (hairline edge, 9px radius, breathing room) — no surface fill,
+   the read panel already carries it. Headings inside follow the family's
+   h2 rhythm (foundation.css sizes the section h2s; the scope blocks carry
+   their own). */
+.kn-exec-detail,
+.kn-history-detail-view,
+.kn-exec-verification { display: grid; gap: 1rem; }
+.kn-exec-scope { border: 1px solid var(--kn-edge, #d9e2ee); border-radius: 9px; padding: 1rem; }
+.kn-exec-scope > h2,
+.kn-exec-scope > h3 { font-size: 1.05rem; margin: 0 0 0.5rem; }
+/* A scope block nested inside another (the detail screens wrap the
+   verification projection in a "Verification & outcome" scope card, and the
+   reconstructed-verification block nests its dimension sections) renders
+   flat — hairline sections, no box-in-box-in-box; the standalone
+   verification screen keeps its stacked cards because its dimension
+   sections sit inside the view div, not inside another scope. */
+.kn-exec-scope .kn-exec-scope { border: 0; border-radius: 0; padding: 0; margin: 0.75rem 0 0; }
+
+/* Honesty notes: the family's annotation vocabulary — not-a-total counts,
+   continuation state, verification contract note, missing dimensions, the
+   two dimensions' not-ready/scoped lines, the window qualification and the
+   read-state qualification — all render with the #353 overview note
+   treatment: muted small text with a primary accent bar, demarcated from
+   recorded content (FedRAMP AU-2/AU-3 presentation adjunct: the honesty
+   markers stay distinguishable from the audit-reconstructed rows). The
+   #381 warning/error markers (.kn-history-warning/-error) keep their
+   stronger treatments and are explicitly excluded. Both dimension sections
+   live in normal flow inside the screen section (not grid children), so
+   the notes keep a bottom margin. */
+.kn-executions-live-block > p,
+.kn-history-section > p:not(.kn-history-warning),
+.kn-exec-loaded-note,
+.kn-exec-continuation-note,
+.kn-exec-verification-note,
+.kn-exec-missing-fields {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0 0 0.75rem;
+}
+
+/* Notes inside the read panels (partial-read qualifications, "not
+   reconstructed" fallbacks, the loading line) carry the same annotation
+   treatment, scoped under the family's mount hooks. The #381 row-error
+   marker (.kn-history-error) is excluded: its red-edge treatment is
+   stronger than an annotation accent and this sheet never restyles the
+   history markers. */
+.kn-executions-live .kn-foundation-read p[role="note"]:not(.kn-history-error),
+.kn-history-detail .kn-foundation-read p[role="note"] {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0 0 0.75rem;
+}
+
+/* #381 graduation (executions.history): the reconstructed-history detail's
+   provenance line reads as an annotation — time of reconstruction, not
+   observation. The same selector also mutes the LIVE detail's "Execution
+   ID" lead line (deliberate: both are single-line qualifiers above the
+   dimension cards, not recorded content). The .kn-history-detail scope
+   carries this sheet's scope-card, flatten and note rules (the view nests
+   .kn-history-detail-view inside the section). */
+.kn-history-detail .kn-history-detail-view > p:first-child,
+.kn-exec-detail > p:first-child {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  margin: 0;
+}

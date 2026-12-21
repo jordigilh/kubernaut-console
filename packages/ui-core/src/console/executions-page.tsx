@@ -1671,7 +1671,7 @@ function ExecutionDetailView({ record, verification, verificationHref, onNavigat
           <p>{record.failure.wasExecutionFailure ? "The workflow ran and failed." : "Pre-execution failure (the workflow did not run)."}</p>
         </section>
       ) : (
-        <p className="kn-exec-scope">Structured failure: not recorded.</p>
+        <p role="note">Structured failure: not recorded.</p>
       )}
       <section className="kn-exec-scope" aria-label="Verification and outcome">
         <h2>Verification &amp; outcome</h2>
