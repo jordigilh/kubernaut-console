@@ -146,8 +146,7 @@
 /* Primary-action and navigation links carry the mock's chip treatment —
  * the #353 overview precedent (.study-queue chip): the interactive
  * element gets the 44px minimum target, hairline border and radius
- * (WCAG 2.5.5 / AC-12). Links inside table cells stay the mock's plain
- * row links (navigation.html td a): chips would balloon every row. */
+ * (WCAG 2.5.5 / AC-12). */
 .kn-console-screen a {
   display: inline-flex;
   align-items: center;
@@ -157,8 +156,15 @@
   border-radius: 6px;
 }
 .kn-console-screen a:hover { background: var(--kn-tint, #e4f7f7); }
+/* Table-cell links and inline prose references (the class markup opts
+ * into) stay the mock's plain row links (navigation.html td a): chips
+ * would balloon every row and break mid-sentence references. The hover
+ * tint deliberately survives this reset (higher specificity), matching
+ * the chip hover; the UA underline is kept — affordance over the mock's
+ * text-decoration: none (WCAG 1.4.1). */
 .kn-console-screen td a,
-.kn-console-screen th a {
+.kn-console-screen th a,
+.kn-console-screen .kn-console-inline-link {
   display: inline;
   min-height: 0;
   padding: 0;

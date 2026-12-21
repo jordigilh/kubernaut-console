@@ -52,8 +52,14 @@ describe("console-screen shell paired-theme tokens (#354)", () => {
       /\.kn-console-screen a\s*\{[^}]*min-height: 44px;[^}]*padding: 8px 10px;[^}]*border: 1px solid var\(--kn-edge, #d9e2ee\);[^}]*border-radius: 6px;/,
     );
     expect(foundationRules).toMatch(
-      /\.kn-console-screen td a,\s*\n\.kn-console-screen th a\s*\{[^}]*min-height: 0;[^}]*padding: 0;[^}]*border: 0;/,
+      /\.kn-console-screen td a,\s*\n\.kn-console-screen th a,\s*\n\.kn-console-screen \.kn-console-inline-link\s*\{[^}]*min-height: 0;[^}]*padding: 0;[^}]*border: 0;/,
     );
+    // The two mid-sentence prose references opt out of the chip via the
+    // class (a chip would inflate the line box and orphan the sentence).
+    const historyDetail = readFileSync(resolve(process.cwd(), "src/console/executions-page.tsx"), "utf8");
+    expect(historyDetail).toMatch(/<a className="kn-console-inline-link" href=\{liveDetailHref\}/);
+    const policyContext = readFileSync(resolve(process.cwd(), "src/console/policy-context-page.tsx"), "utf8");
+    expect(policyContext).toMatch(/<a className="kn-console-inline-link" href=\{auditHref\(caseId\)\}/);
     expect(foundationRules).toMatch(
       /\.kn-console-screen a:hover\s*\{[^}]*background: var\(--kn-tint, #e4f7f7\);/,
     );

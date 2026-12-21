@@ -5,12 +5,10 @@
    reused: this page is not the isolated fixture preview. */
 
 /* #354 shell composition: the screen section is a 1rem-gap grid, so the
- * tablist and back-link no longer carry their own bottom margins (they
- * would double the shell gap). */
-.kn-workflows-page .kn-workflows-back {
-  display: inline-block;
-}
-
+ * tablist no longer carries its own bottom margin (it would double the
+ * shell gap). The back-link keeps no local rules: the shell's chip
+ * treatment styles it (inline-flex, 44px target) like every other
+ * screen's back link. */
 .kn-workflows-page [role="tablist"] {
   display: flex;
   gap: 0.25rem;
@@ -62,6 +60,12 @@
   overflow-x: auto;
 }
 
+/* #354 cascade note: these cell rules tie on specificity with the shell's
+ * `.kn-console-screen th, td` (foundation.css) and win only by import
+ * order (console-foundation.css is imported before workflows-page.css in
+ * BOTH entries — standalone index.css and the foundation.tsx-before-
+ * workflows-page.css import chain here). Do not reorder those imports;
+ * a swap silently replaces this padding with the shell's 15px/10px. */
 .kn-workflows-page table {
   border-collapse: collapse;
   min-width: 720px;
