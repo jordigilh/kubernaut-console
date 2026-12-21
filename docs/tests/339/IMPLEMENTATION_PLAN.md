@@ -361,7 +361,39 @@ kubernaut#2884 → "kubernaut-console#388" pointer was stale, an unrelated
 closed docs issue); spec authoring proceeded pre-flip per the §7
 sequence. P-4 was retitled to its ratified observation-only scope (§10.3).
 
-*(round 2 to be appended per review round)*
+**Round 2 (2026-12-20, synthesis pass over the cumulative diff):** one
+fresh-context subagent received the round-1 fix shapes plus the full diff;
+verified all seven fix shapes landed and hunted second-order
+interactions. 4 findings (2 Major deterministic, 1 Major racy,
+1 Minor/QUESTION), all fixed:
+
+1. **Popover decision-suppression (ADR-014 rule 6):** M-9's Execute click
+   could never land while pane B was presented in the popover
+   (`AgentBubble` renders WorkflowCards only in panel mode) — M-9 now
+   presents B at its case seat before `clickExecuteWorkflow`. Verified
+   harmless for M-8's Cancel (a header button, not suppressed).
+2. **M-1's restore leg:** the list's chat action fails closed on terminal
+   rows and a terminal case mounts no seat — new
+   `openCaseRouteHistory` (the #310 runbook step-7 direct-route pattern)
+   awaits the `[data-terminal-history]` view instead of the composer.
+3. **M-4's post-close projection race:** the dispatched pagehide
+   abandonment-cancels pane A too, and `liveCount` flips when A's owner
+   observes the terminal phase — the cell now asserts B's removal (never
+   "2 live") and records the observed projection instead of pinning 1.
+4. **P-4's dedup inversion:** alternating two fixtures across >2 panes
+   collides with KA's per-target `session_active` dedup — the loop now
+   carries a loud guard (each pane's send must produce a NEW RR name),
+   so a dedup-eaten open fails the cell rather than silently passing.
+
+Hunts that came back clean: seat-transcript presentation for chat-entry
+panes via the by-rrId seat resolution; no strict-mode multi-match from
+hidden panes (inactive owners render no presenter); the synthetic
+pagehide does not close panes (close-path registry removal is sound);
+cross-cell state (M-5b/M-5c terminal in-cell; M-6/M-7 clean); route
+unrouting, skip-before-await, idempotent teardowns; allowlist titles
+match character-for-character; self-test PASS.
+
+*(round 3 to be appended per review round)*
 
 ## 9. Confidence score
 

@@ -127,6 +127,19 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
 }
 
 /**
+ * Presents a TERMINAL case's saved conversation as read-only history at
+ * its route — the #310 runbook step-7 pattern (direct SPA route open; the
+ * list's chat action fails closed on terminal rows). Awaits the
+ * `[data-terminal-history]` view, NOT the seat composer: a terminal case
+ * with no live session renders the history branch and mounts NO seat
+ * (investigations-page.tsx; pinned by investigations-page.test.tsx).
+ */
+export async function openCaseRouteHistory(page: Page, rrId: string): Promise<void> {
+  await spaGoto(page, `/investigations/workspace/${encodeURIComponent(rrId)}`);
+  await page.locator("[data-terminal-history]").waitFor({ state: "visible", timeout: 120_000 });
+}
+
+/**
  * Pane B — the workspace leg (J-3): a server-verified case relationship.
  * The seeded case for fixture B is resolved from the server-authoritative
  * case list (matched by fixture identity, never by list order) and its

@@ -27,6 +27,7 @@ import {
   fetchSessionIdentity,
   isTerminalRRPhase,
   openAdditionalChatEntryPane,
+  openCaseRouteHistory,
   openChatEntryPane,
   presentCaseAtSeatViaList,
   stopStreamTurn,
@@ -148,9 +149,11 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // case's route presents the SAVED conversation as read-only
       // terminal history — cached text is labeled history, never
       // re-presented as a live send (G5: same RR, no re-investigation).
-      await presentCaseAtSeatViaList(page, rrA.name);
+      // Direct route open: the list's chat action fails closed on
+      // terminal rows, and a terminal case mounts NO seat (history view
+      // only — the #310 runbook step-7 pattern).
+      await openCaseRouteHistory(page, rrA.name);
       const history = page.locator("[data-terminal-history]");
-      await expect(history).toBeVisible({ timeout: 120_000 });
       await expect(history).toContainText(crashloopInvestigateMessage(crashloopTarget(nsA())), { timeout: 120_000 });
     } finally {
       stopScreenshots();
@@ -268,7 +271,14 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await closePresentedInvestigation(page);
       await page.waitForTimeout(2_000);
       expect(cancels.per(rrB.name), "the close path reuses the pagehide gate — no second POST").toBe(1);
-      await expectNavLiveCount(page, 1);
+      // B is gone from the registry; A's projection depends on whether
+      // its owner has observed its own abandonment-canceled terminal
+      // phase yet (liveCount counts non-terminal sessions only) — the
+      // cell owns B's removal, so accept A's either transition state and
+      // record it.
+      const liveCountText = await page.locator(".kn-nav-live-count").textContent().catch(() => null);
+      test.info().annotations.push({ type: "note", description: `M-4 post-close nav projection: ${liveCountText ?? "no live-count suffix"}` });
+      await expect(page.locator(".kn-nav-live-count")).not.toContainText("2 live");
       // Pane A's abandonment was dispatched exactly once — the discard of
       // B never re-walks A (per-pane disposal isolation, P-3's sibling).
       expect(cancels.per(rrA.name)).toBeLessThanOrEqual(1);
@@ -511,7 +521,12 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // Select the workflow (the #64-pinned driving helper) to arm the
       // approval gate, then deliberately DO NOT approve:
       // DefaultApprovalTimeout (15 min) expires mid-journey — a valid
-      // journey observation; the record notes which bound fired.
+      // journey observation; the record notes which bound fired. The
+      // pane MUST be presented at its panel seat first: decision controls
+      // are suppressed in popover mode (ADR-014 rule 6; AgentBubble
+      // renders WorkflowCards only in panel mode), so the Execute click
+      // can never land while pane B is in the popover.
+      await presentCaseAtSeatViaList(page, rrB.name);
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
 
       const rrExpired = await waitForTerminalRR(nsB(), approvalTtlBudgetMs);
@@ -750,7 +765,11 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // the sessions are interactive (the KA Lease manager counts
       // interactive investigation sessions per (rr_id, username) —
       // ADR-014 §7 — not browser MCP transport sessions). The two
-      // fixtures alternate so each target's session_active dedup holds.
+      // fixtures alternate per pane; KA's per-target session_active
+      // dedup means a reused target yields the OLD RR (early_rca)
+      // instead of a new session — the loud guard below fails the cell
+      // on exactly that, so a dedup-eaten open can never silently pass.
+      const seenRrNames = new Set<string>();
       for (let i = 0; i < maxSessions; i++) {
         if (i === 0) {
           await openChatEntryPane(page);
@@ -758,11 +777,17 @@ test.describe("#339 pane cells (ADR-014)", () => {
           await openAdditionalChatEntryPane(page);
         }
         if (i % 2 === 0) {
-          await startCrashloopInvestigation(page);
+          await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
+          await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
         } else {
           await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
           await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
         }
+        const ns = i % 2 === 0 ? nsA() : nsB();
+        const rrName = getRemediationRequestForTarget(ns)?.name ?? "";
+        expect(rrName, `pane ${i + 1}'s send must have produced its own RR (a repeated name means KA's session_active dedup ate the open — provision more fixtures or a smaller cap)`).not.toBe("");
+        expect(seenRrNames.has(rrName), `RR ${rrName} was already driven by an earlier pane — dedup collision at pane ${i + 1}`).toBe(false);
+        seenRrNames.add(rrName);
       }
       await expectNavLiveCount(page, maxSessions);
 
