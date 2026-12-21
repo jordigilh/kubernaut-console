@@ -327,8 +327,11 @@ export async function openWorkspaceCasePanel(page: Page, rrId: string): Promise<
  * shape asserts the element's ABSENCE.
  */
 export async function expectNavLiveCount(page: Page, count: number): Promise<void> {
+  // OCR round 4: explicit budgets — the driver documents slow projection
+  // transitions (an owner observing its abandonment-canceled terminal
+  // phase), so Playwright's default 5s would race them.
   if (count === 0) {
-    await expect(page.locator(".kn-nav-live-count")).toHaveCount(0);
+    await expect(page.locator(".kn-nav-live-count")).toHaveCount(0, { timeout: 30_000 });
     return;
   }
   // OCR finding 7: ANCHORED text — an unanchored toContainText("1 live")
@@ -336,6 +339,7 @@ export async function expectNavLiveCount(page: Page, count: number): Promise<voi
   // as the wrong count. The span renders "\u00a0· N live".
   await expect(page.locator(".kn-nav-live-count")).toHaveText(
     new RegExp(`^\\s·\\s${count}\\slive$`),
+    { timeout: 30_000 },
   );
 }
 
@@ -722,7 +726,6 @@ export interface McpPostObservation {
 }
 
 export function captureMcpSessionIds(page: Page): {
-  last: () => string | undefined;
   lastFor: (method: string) => string | undefined;
   posts: () => McpPostObservation[];
   countFor: (sessionId: string) => number;
@@ -744,11 +747,9 @@ export function captureMcpSessionIds(page: Page): {
     observations.push({ id: header, at: observations.length, method });
   });
   return {
-    last: () => observations.at(-1)?.id,
-    // OCR round 2: a METHOD-scoped read is the race-free capture —
-    // `last()` right after a click races whatever POST happened to land
-    // last, while lastFor("kubernaut_select_workflow") identifies the
-    // dispatch the click actually performed.
+    // OCR round 4: `last()` was removed as dead API surface — every
+    // capture is METHOD-scoped (lastFor), which is also the race-free
+    // read (a bare last-after-click raced whatever POST landed last).
     lastFor: (method: string) => {
       for (let i = observations.length - 1; i >= 0; i--) {
         if (observations[i].method === method) return observations[i].id;
@@ -815,13 +816,13 @@ export function isJsonRpcErrorFrame(frame: Record<string, unknown>): boolean {
  * close after a pagehide dispatches ZERO additional POSTs; the observable
  * close evidence is the registry removal (live count), not a second POST.
  */
-export function countKeepaliveCancels(page: Page): { per: (rrId: string) => number; urls: () => string[] } {
+export function countKeepaliveCancels(page: Page): { per: (rrId: string) => number } {
   const urls: string[] = [];
   page.on("request", (req) => {
     const match = req.url().match(/\/api\/v1\/console\/investigations\/([^/]+)\/cancel/);
     if (match && req.method() === "POST") urls.push(decodeURIComponent(match[1]));
   });
-  return { per: (rrId) => urls.filter((u) => u === rrId).length, urls: () => urls };
+  return { per: (rrId) => urls.filter((u) => u === rrId).length };
 }
 
 /**

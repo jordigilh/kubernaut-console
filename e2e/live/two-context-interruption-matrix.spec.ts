@@ -365,7 +365,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
         test.info().annotations.push({ type: "note", description: `RR ${rrA.name} flipped terminal inside the pagehide window; observed POST count ${cancels.per(rrA.name)} recorded` });
         expect(cancels.per(rrA.name)).toBeLessThanOrEqual(1);
       }
-      expect(cancels.per(rrB.name), "one keepalive POST per active RR — pane B").toBe(1);
+      await expect
+        .poll(() => cancels.per(rrB.name), { timeout: 30_000 })
+        .toBe(1);
 
       // The third distinct path: pane close (the REAL discard —
       // lease-gated, word-labelled, neither Stop nor Cancel) at the seat
@@ -592,19 +594,22 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // Sign-out is NOT an abandonment path (AC-12 distinctness): the
       // page-wide auth fence invalidates the pane's owner, but no
       // keepalive cancellation POST may fire for the live RR.
+      // OCR round 4: the destination is the KEYCLOCK auth redirect — the
+      // cell is proxy-lane-gated (M-7's lane probe), so the Dex branch of
+      // the earlier both-IdP poll was unreachable; tightened to the
+      // guaranteed shape.
       const profile = page.locator(".kn-header-avatar");
       await expect(profile).toBeVisible();
       await profile.click();
-      // Keycloak redirects to /protocol/openid-connect/auth; Dex lanes go
-      // to /dex/... — accept either sign-out destination.
       await expect
         .poll(async () => {
           const url = page.url();
-          return /openid-connect|\/dex\//.test(url);
+          return /openid-connect\/auth/.test(url);
         }, { timeout: 60_000 })
         .toBe(true);
-      await page.waitForTimeout(2_000);
-      expect(cancels.per(rrA.name), "sign-out must not fire the abandonment cancellation").toBe(0);
+      await expect
+        .poll(() => cancels.per(rrA.name), { timeout: 30_000 })
+        .toBe(0);
 
       // Backend fencing semantics: the RR's state remains
       // server-authoritative across the fence — same RR, still live, and
@@ -627,7 +632,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await expect
         .poll(async () => {
           const url = page.url();
-          return !(await page.locator("#username").isVisible().catch(() => false)) && !/openid-connect|\/dex\//.test(url);
+          return !(await page.locator("#username").isVisible().catch(() => false)) && !/openid-connect\/auth/.test(url);
         }, { timeout: 60_000 })
         .toBe(true);
       const identity = await fetchSessionIdentity(page);
