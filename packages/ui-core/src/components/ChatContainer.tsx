@@ -303,25 +303,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // from a restored snapshot and threaded through saves so the record
   // survives subsequent persistence of the same conversation.
   const abandonmentCancelledRef = useRef<string[] | null>(null);
-  // Render-time lazy seed (OCR review): a pagehide draft-flush firing between
-  // mount and an effect flush would otherwise read null and drop the restored
-  // marker from its save input. Deliberate deviation from the effect-only ref
-  // discipline — the null-guard write is idempotent (the value derives from
-  // the committed history memo, so a discarded concurrent render writes the
-  // same content) and re-runs until a restore exists, covering the
-  // history-arrives-later case a useState lazy initializer cannot.
-  // Once-per-owner semantics hold because clearConversation resets the ref
-  // to [] (never null), so a later history-memo rebuild on a degradation
-  // flip cannot resurrect the restored markers after a clear.
-  if (abandonmentCancelledRef.current === null && history?.restored) {
-    abandonmentCancelledRef.current = [...history.restored.abandonmentCancelledRrIds];
-  }
   const persistSnapshot = useCallback(() => {
     if (!history?.store) return;
     // Minimization guard (CodeRabbit round 4): an untouched empty tab must
     // never flush an empty snapshot over another tab's saved history —
     // same rule as the message-change save effect.
     if (messages.length === 0 && draftRef.current === "") return;
+    // Lazy seed at READ time (OCR review): seeding on first flush instead
+    // of during render keeps ref writes out of the render phase entirely
+    // while still closing the mount-to-unload window — any pagehide flush
+    // seeds before it reads. Once-per-owner semantics hold because
+    // clearConversation resets the ref to [] (never null), so a later
+    // history-memo rebuild on a degradation flip cannot resurrect the
+    // restored markers after a clear.
+    if (abandonmentCancelledRef.current === null && history.restored) {
+      abandonmentCancelledRef.current = [...history.restored.abandonmentCancelledRrIds];
+    }
     const conversationId = getConversationId();
     if (conversationId) history.store.save({
       conversationId,
@@ -1010,11 +1007,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // M-6: a restored transcript whose investigation had a cancellation
   // requested on abandonment renders that fact honestly; the restore path
   // itself already attempts nothing (presentation-only rrIds).
-  // Seeded lazily DURING RENDER at the ref's declaration (see the
-  // #340 M-6 comment there): the null-guard keeps once-per-owner semantics —
-  // clearConversation resets the ref to [] (never null), so a later
-  // history-memo rebuild on a degradation flip cannot resurrect the
-  // restored markers after a clear, and no post-mount latch is needed.
+  // The marker ref needs no post-mount latch: persistSnapshot lazy-seeds it
+  // at read time (see the #340 M-6 comment there), and clearConversation's
+  // [] reset keeps once-per-owner semantics across a degradation flip.
   const restoredAbandonmentCancelled = useMemo(() => {
     if (!history?.restored) return false;
     const cancelled = history.restored.abandonmentCancelledRrIds;
