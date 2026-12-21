@@ -196,25 +196,28 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
   // The list renders one page at a time ("Load more cases" appends rows —
   // investigations-page.tsx); walk the continuation until the target row
   // appears or no more remain, SPA-only throughout (CodeRabbit round 1).
-  // Round 2 timing: settle the INITIAL page before probing the button
-  // (isVisible() is instantaneous and races the first render), and after
-  // each click wait for the continuation to settle — the button reads
-  // "Loading more…" while in flight and returns to "Load more cases"
-  // (or disappears at exhaustion).
+  // Round 5: the button's label flips to "Loading more…" AND becomes
+  // disabled while a continuation is in flight, then disappears at
+  // exhaustion — the locator matches BOTH labels and the settle waits on
+  // the ENABLED state (or disappearance), so an in-flight continuation
+  // can never read as "absent".
   const row = page.locator("tr", { hasText: rrId });
-  const loadMore = page.getByRole("button", { name: "Load more cases" });
+  const loadMore = page.getByRole("button", { name: /Load more cases|Loading more/ });
+  const settled = () =>
+    expect
+      .poll(async () => {
+        const visible = await loadMore.isVisible().catch(() => false);
+        if (!visible) return true; // exhausted
+        return !(await loadMore.isDisabled().catch(() => true)); // ready when enabled
+      }, { timeout: 60_000 })
+      .toBe(true);
   await page.locator("tr").first().waitFor({ state: "visible", timeout: 60_000 });
   for (let attempt = 0; attempt < 50; attempt++) {
     if ((await row.count()) > 0) break;
-    if (!(await loadMore.isVisible().catch(() => false))) break;
-    await loadMore.click();
-    await expect
-      .poll(async () => {
-        const visible = await loadMore.isVisible().catch(() => false);
-        if (!visible) return true;
-        return (await loadMore.textContent()) === "Load more cases";
-      }, { timeout: 60_000 })
-      .toBe(true);
+    if (!(await loadMore.isVisible().catch(() => false))) break; // exhausted
+    await settled(); // never click a disabled/in-flight button
+    await loadMore.click().catch(() => {});
+    await settled(); // the continuation finished (or the list exhausted)
   }
   await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1);
   await row.locator("button.kn-inv-chat-action").click();
