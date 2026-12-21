@@ -1,0 +1,60 @@
+/* #354 (PR 3): the investigations family — investigations.list (the live
+   case table), investigations.case (the recorded case view) and
+   investigations.workspace (the relationship-gated workspace view).
+   The shared console-screen shell (foundation.css, PR 1) provides the
+   page heading, the read-panel card, control theming and the table
+   surface. This sheet composes with — never restyles — the sheets that
+   already own parts of these surfaces: fixture-investigations.css's
+   #355 dual-wrapper rules (:is(.kn-investigation-fixture,
+   .kn-investigations-live) scope: .kn-inv-phase, .kn-inv-case,
+   .kn-inv-scope) and investigation-chat-surface.css's terminal-history
+   rules (.kn-inv-terminal-history and its transcript classes). Every
+   color resolves through the paired light/dark --kn-* tokens (#175
+   dark-canvas rationale: WCAG 1.4.3, FedRAMP AC-6/AC-12 presentation
+   adjuncts, SOC2 CC6.1, OWASP ASVS V14.1). */
+
+/* The list screen's primary affordance (New investigation) sits in a
+   direct-child paragraph the shell mutes as an intro line; the action
+   itself keeps the body size — it is an action, not an annotation. */
+.kn-inv-new-investigation { font-size: 1rem; }
+
+/* The live list table takes the shell's surface (hairline row
+   separators, thead-scoped header); the wide-table contract stays local:
+   the min-width that makes the scroll wrapper own the overflow (#175
+   reflow), matching the fixture list's contract. */
+.kn-inv-table-scroll { width: 100%; overflow-x: auto; }
+.kn-investigations-live table { border-collapse: collapse; min-width: 720px; width: 100%; }
+
+/* Row action cells keep multiple controls on one line until the column
+   is genuinely narrow (the fixture list styles its own copy under
+   .kn-investigation-fixture; this is the live screen's). */
+.kn-investigations-live .kn-inv-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+/* Honesty notes (not-a-total counts, continuation state, not-supplied
+   lines, withheld-outcome and not-live-ready qualifications) render with
+   the #353 overview note treatment: muted small text with a primary
+   accent bar — demarcated from recorded content (FedRAMP AU-2/AU-3
+   presentation adjunct). Normal flow inside the read panel: the notes
+   keep a bottom margin. */
+.kn-inv-loaded-note,
+.kn-inv-continuation-note,
+.kn-inv-not-supplied,
+.kn-investigations-live .kn-foundation-read p[role="note"] {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0 0 0.75rem;
+}
+
+/* The workspace view (#238): the server-verified context lines stack
+   above the Conversation scope section (the dual-wrapper rules style the
+   section itself); the conversation region keeps its own seam styling
+   (standalone index.css centers the panel seat; chat-surface css styles
+   the terminal history view). */
+.kn-inv-workspace-view { display: grid; gap: 0.75rem; }
+.kn-inv-workspace-view > * { margin: 0; }
+
+/* The case view's own lead lines (RR ID, lifecycle, target) ride the
+   dual-wrapper grid (.kn-inv-case); nothing local to add — the scope
+   sections and phase chips are the fixture sheet's contract. */
