@@ -148,11 +148,11 @@ function unavailable(message: string, mayRetryWithSmallerTail = false): SessionT
  * carried by the call site's belt-and-braces timedOut check, gate round). */
 function transportStateMessage(outerAborted: boolean): string {
   if (outerAborted) return ABORTED_MESSAGE;
-  // NO timedOut arm (gate round: provably dead by the same invariant that
-  // removed the || timedOut disjuncts — a fired deadline always wins the
-  // race it fires in, and no macrotask boundary exists between races for
-  // the timer to fire in; reaching this return means the deadline had NOT
-  // fired, so the failure is genuinely a transport failure).
+  // NO timedOut arm in the HELPER (gate round): the transport sentinel's
+  // call site carries the timeout classification as belt-and-braces
+  // (see the TRANSPORT_FAILURE branch — a redundant guard there is
+  // cheaper than a misclassified timeout); reaching this return means the
+  // failure is genuinely a transport failure.
   return "The session transcript read could not be reached.";
 }
 
@@ -314,12 +314,12 @@ export const TRANSCRIPT_KIND = "SessionTranscriptList";
  * hand-built 1/9_999 split duplicated the pinned default — a default
  * change would silently break the cell's arithmetic). */
 export const DEFAULT_TRANSCRIPT_TIMEOUT_MS = 10_000;
-/** #402: the forbidden fallback shared by the 403 handler and mapPage (gate finding: the duplication invited drift). */
-const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include session transcript read access.";
-/** #402: the deadline message used by every timeout exit (transportStateMessage and the race checks). */
-const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
-/** #402: the abort message shared by the race exits (transportStateMessage + the guarded json path). */
-const ABORTED_MESSAGE = "The session transcript read was aborted.";
+/** #402: the forbidden fallback shared by the 403 handler and mapPage (gate finding: the duplication invited drift). Exported so no test hand-builds the user-facing string. */
+export const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include session transcript read access.";
+/** #402: the deadline message used by every timeout exit (transportStateMessage and the race checks). Exported so no test hand-builds the user-facing string. */
+export const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
+/** #402: the abort message shared by the race exits (transportStateMessage + the guarded json path). Exported so no test hand-builds the user-facing string. */
+export const ABORTED_MESSAGE = "The session transcript read was aborted.";
 /** #402: the 404 envelope's pinned fallback (mapNotFound; mapPage's
  * state-only labels are rejected as contract violations since the
  * in-scope fix) — exported so no test hand-builds the user-facing string

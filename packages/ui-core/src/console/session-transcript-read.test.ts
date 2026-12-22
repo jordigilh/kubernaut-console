@@ -246,6 +246,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     // The MESSAGE names the cause (gate round: status-only assertions
     // pass for any unavailable path — the message discriminates).
     expect(result.message).toContain("malformed page");
+    // The TRUNCATED half of the zero-events boundary (gate round): a cut
+    // that removed EVERY event is as malformed as a complete zero — the
+    // pairing check runs before per-event validation in BOTH cases.
+    const truncatedEmpty = pageFetch(apiPage({ completeness: "truncated", events: [] }));
+    const truncatedEmptyResult = await readWith(truncatedEmpty);
+    expect(truncatedEmptyResult.status).toBe("unavailable");
+    expect(truncatedEmptyResult.message).toContain("malformed page");
   });
 
   it("empty with one event is a malformed page ⇒ whole-read unavailable", async () => {
@@ -335,6 +342,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     // The MESSAGE names the cause (gate round: status-only passes for any
     // unavailable path).
     expect(result.message).toContain("unknown state");
+    // The WIRE-LABEL near-miss (gate round): the INTERNAL status name
+    // "missing" is NOT a wire label — a 200 page carrying it fails closed
+    // as unknown exactly like any other non-contract value.
+    const internalLabel = pageFetch(apiPage({ state: "missing" }));
+    const internalLabelResult = await readWith(internalLabel);
+    expect(internalLabelResult.status).toBe("unavailable");
+    expect(internalLabelResult.message).toContain("unknown state");
   });
 
   it("state-only envelopes keep their honest labels: 403 forbidden, 404 not_found ⇒ missing, 503 unavailable with the heuristic retry flag (AC-2, AC-7)", async () => {
