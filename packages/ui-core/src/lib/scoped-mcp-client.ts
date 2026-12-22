@@ -1,5 +1,5 @@
 import type { McpClientOptions, McpResult } from "./mcp-client";
-import { isUnauthenticatedTypedGate, nonOkMcpResult } from "./mcp-client";
+import { normalizeNonOkMcpResult, nonOkMcpResult } from "./mcp-client";
 import { parseMcpResponse, parseScopedMcpMessage, readScopedMessages, type ScopedMcpServerRequest } from "./mcp-wire";
 
 type TransportOptions = Pick<McpClientOptions, "baseUrl"> & {
@@ -441,24 +441,18 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
         // invalidated result.
         const parsed = (await whileActive(nonOkMcpResult(response))) as McpResult | typeof STOPPED;
         if (parsed === STOPPED) return invalidated();
-        // OCR round-2 525ae529: epoch re-check AFTER the read (parity with
-        // McpClient's r5008585038 currency recheck); then 404-expiry
-        // preservation and the unified typed-unauthenticated gate
-        // (ee34ded0) — the scoped seam surfaces the typed gate as
-        // authenticationRequired so the host can fence its own lifecycle.
-        const postReadFence = fenceError(epoch);
-        if (postReadFence) return postReadFence;
-        if (response.status === 404 && parsed.error?.code !== 404) {
-          return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
-        }
-        // OCR round-4: a plain-text 401 body ("Unauthorized") never parses into
-        // a typed envelope, so the typed gate alone would miss the MOST
-        // common unauthenticated shape — HTTP 401 is the gate's wire-level
-        // sibling.
-        if (response.status === 401 || isUnauthenticatedTypedGate(parsed.error)) {
-          return { authenticationRequired: true, error: parsed.error! };
-        }
-        return parsed;
+        // Grounded round-5: the shared non-ok tail (normalizeNonOkMcpResult)
+        // — ONE ordering across both clients: epoch fence AFTER the read
+        // (525ae529 parity with r5008585038), unauthenticated gate BEFORE
+        // the 404 rewrite, then 404-expiry normalization. This seam
+        // contributes its epoch fence and its authenticationRequired
+        // surfacing so the host can fence its own lifecycle; the 401 clause
+        // is reachable HERE (no responseAuthenticationRejection pre-check)
+        // and dead in McpClient, as documented at the core.
+        return normalizeNonOkMcpResult(response, parsed, {
+          stale: () => fenceError(epoch),
+          authenticationRequired: (error) => ({ authenticationRequired: true, error }),
+        });
       }
 
       const nextSession = response.headers.get("mcp-session-id") ?? undefined;

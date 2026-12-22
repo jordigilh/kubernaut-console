@@ -25,11 +25,16 @@ export const AUDIT_PAGING_BOUND = 100;
 /**
  * OCR round-4 (medium): ONE continuation test — the short-page stop, the
  * bound retirement, and the Load-more render gate all require a page that
- * OFFERS a continuation (hasMore === true AND a nextCursor); no site can
- * drift on the shape.
+ * OFFERS a continuation; no site can drift on the shape.
+ * Grounded round-5: a continuation requires a USABLE cursor — `hasMore`
+ * with an empty-string cursor is a rejected shape (a truthy-only check
+ * would pass it onward, and `load("", …)` treats the falsy cursor as a
+ * fresh load, silently DISCARDING the paged trail). `hasMore` without a
+ * usable cursor is surfaced honestly as a note, never as a partial read
+ * with no affordance.
  */
 function offersContinuation(page: { hasMore?: boolean; nextCursor?: string }): boolean {
-  return page.hasMore === true && page.nextCursor !== undefined;
+  return page.hasMore === true && typeof page.nextCursor === "string" && page.nextCursor !== "";
 }
 
 export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; adapter?: AuditLifecycleAdapter }) {
@@ -136,6 +141,13 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         setBoundHit(true);
         setPagingNote(`Paging bound reached (${AUDIT_PAGING_BOUND} pages); loaded events are kept.`);
       }
+      // Grounded round-5: `hasMore` WITHOUT a usable cursor is a rejected
+      // shape — the server claimed more records but offered no way to read
+      // them. Name the incompleteness honestly (no partial status, no
+      // retry affordance that can never succeed).
+      if (result.hasMore === true && !offersContinuation(result)) {
+        setPagingNote("The server indicated more records without a usable continuation cursor; the loaded trail may be incomplete.");
+      }
     } catch {
       if (current !== revision.current) return;
       // A rejected continuation must not discard the loaded events either:
@@ -218,7 +230,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
             // more pages stays stale rather than being coerced to partial.
             // A defensively stopped or bound trail keeps the page's own
             // status — never "partial" with a suppressed Load-more button.
-            status: page.hasMore === true && !pagingStopped && !boundHit && page.status !== "stale" ? ("partial" as const) : page.status,
+            status: offersContinuation(page) && !pagingStopped && !boundHit && page.status !== "stale" ? ("partial" as const) : page.status,
             lifecycle: page.lifecycle ? { ...page.lifecycle, events } : undefined,
           }
         : { status: "unavailable" as const, message: "The audit lifecycle read did not complete." };
@@ -243,7 +255,7 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
             route={{ ...route, query: { ...route.query, correlation: submitted } }}
             read={read}
             auditAccess
-            trailIncomplete={pagingStopped || boundHit || (page !== undefined && offersContinuation(page))}
+            trailIncomplete={pagingStopped || boundHit || page?.hasMore === true}
           />
           {/* #397: the paging note renders outside the hasMore conditional so
               the short-page/bound honesty survives Load-more retirement. */}
@@ -301,7 +313,9 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         }
         const event = page.lifecycle.events.find((item) => item.id === eventId);
         if (event) {
-          setRead({ ...page, status: page.hasMore === true && page.status !== "stale" ? "partial" : page.status, event });
+          // Grounded round-5: partial only when a usable continuation was
+          // offered — same predicate as the trail path, no site drift.
+          setRead({ ...page, status: offersContinuation(page) && page.status !== "stale" ? "partial" : page.status, event });
           return;
         }
         // Drift BEFORE every terminal/short-page stop (#397 ordering pin,
@@ -319,13 +333,13 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
           // Store finding 7: a short page WITH an offered continuation means
           // the scan stopped defensively — name the incompleteness instead
           // of asserting a definitive missing the read cannot prove.
-          const defensiveStop = page.hasMore === true && Boolean(page.nextCursor);
+          const defensiveStop = offersContinuation(page);
           setRead({ status: "missing", message: defensiveStop
             ? "Paging stopped on a short page; the event may exist beyond the loaded records."
             : "The event is not among the records for this correlation ID." });
           return;
         }
-        if (page.hasMore !== true || !page.nextCursor) {
+        if (!offersContinuation(page)) {
           setRead({ status: "missing", message: "The event is not among the records for this correlation ID." });
           return;
         }

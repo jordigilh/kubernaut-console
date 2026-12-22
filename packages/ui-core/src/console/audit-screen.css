@@ -68,6 +68,34 @@
   margin: 0.75rem 0 0;
 }
 
+/* Grounded round-5: the follow-up transcript section (FollowupTranscriptSection,
+   className kn-audit-followup) shipped with NO rule — a #354 CSS-parity gap.
+   It renders INSIDE the .kn-console-screen section, but it is a sibling card
+   of the phase groups, so it carries the same stacked-card vocabulary
+   (attribute selector per the #354 owner ruling §5-C). */
+.kn-console-screen[data-audit-screen] .kn-audit-followup {
+  margin-top: 1rem;
+  border: 1px solid var(--kn-edge, #d9e2ee);
+  border-radius: 9px;
+  padding: 1rem;
+}
+.kn-console-screen[data-audit-screen] .kn-audit-followup > h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.5rem;
+}
+.kn-console-screen[data-audit-screen] .kn-audit-followup ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.kn-console-screen[data-audit-screen] .kn-audit-followup li {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--kn-edge, #d9e2ee);
+}
+.kn-console-screen[data-audit-screen] .kn-audit-followup li:last-child {
+  border-bottom: none;
+}
+
 /* The phase groups render as the mock's stacked cards inside the read
    panel; each event row separates with hairlines, links keep the shell's
    chip treatment. */

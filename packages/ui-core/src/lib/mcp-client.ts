@@ -56,9 +56,15 @@ export function isFollowupBlockingRejection(message: string): boolean {
  * `unauthenticated`). Both are wire-level signals written by AF's handlers,
  * never tool-result text (which is not trusted as an auth signal).
  */
-export function isUnauthenticatedTypedGate(error: McpResult["error"] | undefined): boolean {
+export function isUnauthenticatedTypedGate(error: McpResult["error"] | undefined, status?: number): boolean {
   if (!error) return false;
   if (error.code === MCP_AUTHENTICATION_REJECTION_CODE) return true;
+  // Grounded round-5: the prose-prefix arm is 4xx-only — a 5xx body whose
+  // text happens to start with "unauthenticated" is a transient
+  // server/proxy artifact and must never fence the lifecycle permanently.
+  // The structured -32002 code arm above stays status-blind: it is a
+  // wire-level signal AF wrote deliberately, not ambient text.
+  if (status !== undefined && status >= 500) return false;
   return error.message === "unauthenticated"
     || error.message.startsWith("unauthenticated:")
     || error.message.startsWith("unauthenticated ");
@@ -183,6 +189,34 @@ export async function nonOkMcpResult(response: Response): Promise<McpResult> {
     // Not JSON — the generic HTTP error is the honest fallback.
   }
   return fallback;
+}
+
+/**
+ * Grounded round-5: the shared non-ok tail — one ordering across McpClient
+ * and createScopedMcpClient (stale fence → unauthenticated gate → 404-expiry
+ * normalization; see McpClient.normalizeNonOkResult for the recorded
+ * contract). The fences are injectable: McpClient contributes its lifecycle
+ * currency check and authenticationRejection; the scoped client contributes
+ * its epoch fence and its authenticationRequired surfacing.
+ */
+export function normalizeNonOkMcpResult(
+  response: Response,
+  parsed: McpResult,
+  fences: {
+    stale(): McpResult | undefined;
+    authenticationRequired(error: { code: number; message: string }): McpResult;
+  },
+): McpResult {
+  const stale = fences.stale();
+  if (stale) return stale;
+  if (response.status === 401 || isUnauthenticatedTypedGate(parsed.error, response.status)) {
+    const gateError = parsed.error ?? { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` };
+    return fences.authenticationRequired(gateError);
+  }
+  if (response.status === 404 && parsed.error?.code !== 404) {
+    return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
+  }
+  return parsed;
 }
 
 export interface McpLifecycle {
@@ -343,7 +377,9 @@ export class McpClient {
       // genuine fresh initialize still lands normally.
       if (sessionHeader !== this.mcpSessionId) {
         if (this.adopted) return true;
-        this.adopted = false;
+        // A differing header on a client that is NOT adopted learns a NEWLY
+        // OWNED session (a fresh initialize after a 404 reset) — `adopted`
+        // is already false here; no assignment is needed.
       }
       this.mcpSessionId = sessionHeader;
     }
@@ -352,23 +388,27 @@ export class McpClient {
 
   /**
    * #397: shared non-2xx typed-error surfacing (see nonOkMcpResult).
-   */
-  /**
-   * OCR round-4: the shared non-ok tail — currency recheck AFTER the body
-   * read (r5008585038: a stale lifecycle never surfaces a typed error),
-   * 404-expiry normalization (5de7f164: HTTP 404 IS the session-expiry
-   * signal; a typed body code must not mask the 404-keyed reset; the typed
-   * body message survives), and the unified unauthenticated gate
-   * (9780e23e/1f32a037 + round-4: HTTP 401 is the wire-level sibling of
-   * the typed gate — a plain-text 401 body never parses into an envelope).
+   *
+   * Grounded round-5: ONE non-ok tail shared by McpClient and the scoped
+   * client. Ordering is the recorded contract (plan §12.4):
+   * 1. stale fence — currency rechecked AFTER the body read (r5008585038:
+   *    a stale lifecycle never surfaces a typed error).
+   * 2. unauthenticated gate — BEFORE the 404 rewrite: a typed auth body on
+   *    a 404 fences the lifecycle (the stronger, honest fence) instead of
+   *    being masked by the expiry normalization. The status === 401 clause
+   *    is REACHABLE ONLY on the scoped client, which has no
+   *    responseAuthenticationRejection pre-check; McpClient pre-empts
+   *    401/403 via isAuthenticationRejectionStatus on both paths before
+   *    this tail runs (verified grounded round-5).
+   * 3. 404-expiry normalization (5de7f164): HTTP 404 IS the session-expiry
+   *    signal; a typed body code must not mask the 404-keyed reset; the
+   *    typed body message survives.
    */
   private normalizeNonOkResult(response: Response, parsed: McpResult): McpResult {
-    if (!this.isCurrent()) return staleResult();
-    if (response.status === 404 && parsed.error?.code !== 404) {
-      return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
-    }
-    if (response.status === 401 || isUnauthenticatedTypedGate(parsed.error)) return this.authenticationRejection(parsed.error!);
-    return parsed;
+    return normalizeNonOkMcpResult(response, parsed, {
+      stale: () => (this.isCurrent() ? undefined : staleResult()),
+      authenticationRequired: (error) => this.authenticationRejection(error),
+    });
   }
 
   private nonOkResult(response: Response): Promise<McpResult> {

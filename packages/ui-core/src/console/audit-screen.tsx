@@ -268,7 +268,17 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
     );
   }
   if (exchange.refused) {
-    return <p role="alert">Refused: {exchange.refusalReason || "the question is outside the recorded as-of-terminal context."}</p>;
+    // Grounded round-5: the adapter PRESERVES an empty-string refusal
+    // reason as a record anomaly — the `||` fallback collapsed it back to
+    // the generic prose and masked the anomaly. Mirror the answer arm's
+    // honesty: a present-but-empty reason gets its own named note.
+    if (exchange.refusalReason !== undefined && exchange.refusalReason !== "") {
+      return <p role="alert">Refused: {exchange.refusalReason}</p>;
+    }
+    if (exchange.refusalReason === "") {
+      return <p role="alert">Refused: the refusal reason is empty on the record.</p>;
+    }
+    return <p role="alert">Refused: the question is outside the recorded as-of-terminal context.</p>;
   }
   if (exchange.answerEmptyOnRecord) {
     return <p role="alert">The answer content is empty on the record.</p>;

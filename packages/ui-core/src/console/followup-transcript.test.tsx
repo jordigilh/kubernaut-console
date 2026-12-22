@@ -16,7 +16,7 @@ const followupEvent = (id: string, type: string, overrides: Partial<AuditEventRe
   ...overrides,
 });
 
-describe("UT-CONSOLE-397-020: pairs query/answer by session binding, newest-last, honest unpaired degradation (AU-2/AU-3)", () => {
+describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-first, honest unpaired degradation (AU-2/AU-3)", () => {
   it("pairs within one follow-up session and orders oldest-first", () => {
     const read = projectFollowupTranscript([
       followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:02:00Z", question: "what changed?", answer: "the deployment scaled to 3", contextAsOf: "2026-02-01T09:55:00Z" }),
