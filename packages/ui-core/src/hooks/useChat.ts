@@ -1950,8 +1950,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // is allocated ONCE outside the updater; the updater only indexes.
       // The marker's display timestamp is likewise computed OUTSIDE (Date.now()
       // inside an updater is impure under double-invocation).
+      // Index mapping (gate round): projectedIds[i] serves unknown[i] (the
+      // projections index their own loop counter) and the LAST slot is the
+      // marker's dedicated id — when unknown ⊂ ordered (exact-mode skips),
+      // the ordered-allocated ids the projections never consumed are simply
+      // unused, never aliased.
       const projectedIds = ordered.map(() => nextId());
       projectedIds.push(nextId());
+      const markerId = projectedIds[projectedIds.length - 1]!;
       const markerTimestamp = Date.now();
       setMessages((prev) => {
         // Precedence stream > snapshot > tail: events whose key the snapshot
@@ -2004,7 +2010,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // appended entry (tracked by client id — keys may be stripped above);
         // if the boundary were ever unfindable the marker appends at the end
         // rather than being silently dropped (gate finding).
-        const marker: ChatMessage = { id: projectedIds[unknown.length]!, role: "agent", text: RESYNC_MARKER_TEXT, timestamp: markerTimestamp, resyncMarker: true };
+        const marker: ChatMessage = { id: markerId, role: "agent", text: RESYNC_MARKER_TEXT, timestamp: markerTimestamp, resyncMarker: true };
         const firstIdx = out.findIndex((m) => m.id === projectedIds[0]!);
         return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
       });

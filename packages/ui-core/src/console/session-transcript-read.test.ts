@@ -241,6 +241,32 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect((fetchImpl.mock.calls[2][0] as string)).toContain("after=2026-12-21T09%3A00%3A00Z");
   });
 
+  it("the token race: an outer ABORT during acquisition rejects immediately with the aborted message; a STALLED token falls to the deadline (gate round — both paths now exercised)", async () => {
+    // Abort path: the token never resolves; the outer signal aborts.
+    const neverToken = () => new Promise<string>(() => {});
+    const fetchImpl = vi.fn(async () => jsonResponse(apiPage()));
+    const adapter = createSessionTranscriptAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken: neverToken });
+    const controller = new AbortController();
+    const pending = adapter.read("sess-1", { signal: controller.signal });
+    await new Promise((r) => setTimeout(r, 0));
+    controller.abort();
+    const aborted = await pending;
+    expect(aborted.status).toBe("unavailable");
+    expect(aborted.message).toContain("aborted");
+
+    // Deadline path: the token stalls; the budget fires the honest timeout.
+    const shortAdapter = createSessionTranscriptAdapter({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      getToken: neverToken,
+      timeoutMs: 20,
+    });
+    const timedOut = await shortAdapter.read("sess-1");
+    expect(timedOut.status).toBe("unavailable");
+    expect(timedOut.message).toContain("timed out");
+    // The transport never fired in either path.
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("the budget clamp: NaN/Infinity/zero/negative degrade to the 10s default; a finite positive value passes through (gate round)", async () => {
     vi.useFakeTimers();
     try {
@@ -253,10 +279,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         // clamped-to-1ms budget would have settled by now.
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
-        // The DEFAULT budget fires: advancing to 10s resolves the read as
-        // the honest timeout — pinning the actual clamp value (the
-        // pre-advance pendingness is implicit: a 1ms budget would have
-        // settled BEFORE the 10s advance produced the timeout message).
+        // Pin the clamp in two steps: after 1ms the read is STILL PENDING
+        // (a 1ms-clamped budget would have settled — fetchImpl being called
+        // alone proves nothing); at 10s the DEFAULT budget fires the honest
+        // timeout.
+        await vi.advanceTimersByTimeAsync(1);
+        const after1ms = await Promise.race([pending.then(() => "resolved" as const), Promise.resolve("pending" as const)]);
+        expect(after1ms).toBe("pending");
         await vi.advanceTimersByTimeAsync(10_000);
         const settledResult = await pending;
         expect(settledResult.status).toBe("unavailable");
@@ -312,6 +341,17 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     expect((await readWith(drifted)).status).toBe("unavailable");
     const wrongKind = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ kind: "SomethingElse" })));
     expect((await readWith(wrongKind)).status).toBe("unavailable");
+  });
+
+  it("EMPTY-string author and kind are accepted per the schema (type string, no minLength): empty kind renders opaquely, empty author maps to the agent role", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, author: "", kind: "", text: "" }],
+    })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("ready");
+    expect(result.events?.[0]?.author).toBe("");
+    expect(result.events?.[0]?.kind).toBe("");
+    expect(result.events?.[0]?.text).toBe("");
   });
 
   it("an unknown-but-valid message_id and kind are NOT failures — they are the new content the read exists to fetch (D5: append is the point)", async () => {

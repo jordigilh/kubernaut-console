@@ -275,11 +275,13 @@ const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include
 const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
 /** #402: the abort message shared by the race exits (transportStateMessage + the guarded json path). */
 const ABORTED_MESSAGE = "The session transcript read was aborted.";
-/** #402: the missing-session fallback shared by mapNotFound and mapPage (gate finding: verbatim duplication). */
+/** #402: the missing-session fallback used by mapNotFound (mapPage's state-only
+ * labels are rejected as contract violations since the in-scope fix). */
 const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
 /** #402: the auth-required fallback used by the 401 handler and the token-race catch. */
 const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
-/** #402: the generic unavailable message used by mapPage's fallback, the 503 fallback and the catch-all. */
+/** #402: the generic unavailable message used by the 503 fallback and the resync
+ * hook's unavailable-note default (mapPage's state-only labels are rejected). */
 const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
 /** #402: the malformed-page message shared by mapPage's rejection paths (gate finding: four verbatim copies). */
 const MALFORMED_PAGE_MESSAGE = "The session transcript read returned a malformed page.";
@@ -380,7 +382,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             }
             token = acquired;
           } catch {
-            if (outerAborted) return unavailable("The session transcript read was aborted.");
+            if (outerAborted) return unavailable(ABORTED_MESSAGE);
             if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
             return { status: "forbidden", message: AUTH_REQUIRED_MESSAGE };
           }
