@@ -308,8 +308,10 @@ const ABORTED_MESSAGE = "The session transcript read was aborted.";
 const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
 /** #402: the auth-required fallback used by the 401 handler and the token-race catch. */
 const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
-/** #402: the generic unavailable message used by the 503 fallback and the resync
- * hook's unavailable-note default (mapPage's state-only labels are rejected). */
+/** #402: the generic unavailable message used by the 503 handler's fallback
+ * (the resync hook's unavailable-note default is its OWN constant in useChat
+ * — this one never crosses the seam; gate round: the prose misattributed
+ * it). */
 const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
 /** #402: the malformed-page message shared by mapPage's rejection paths (gate finding: four verbatim copies). */
 const MALFORMED_PAGE_MESSAGE = "The session transcript read returned a malformed page.";
@@ -489,10 +491,11 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // honest aborted state (gate round: the non-ok path had no guard).
         if (outerAborted && response.status !== 200) return unavailable(ABORTED_MESSAGE);
         if (response.status === 404) return mapNotFound(errorBody);
-        // The envelope's own message wins when present (message, then the
-        // ProblemDetail detail/title per the pinned spec), the honest
-        // fallbacks cover the rest — the same shared precedence both
-        // handlers implement (gate finding: sibling consistency).
+        // The envelope's own message wins when present, then the
+        // ProblemDetail detail/title per the pinned spec, then the honest
+        // fallback — the precedence problemDetailMessage implements
+        // (message → detail → title → fallback; gate round: the prose
+        // misnamed the order).
         if (response.status === 403) return { status: "forbidden", message: problemDetailMessage(errorBody, FORBIDDEN_FALLBACK_MESSAGE) };
         if (response.status === 401) return { status: "forbidden", message: problemDetailMessage(errorBody, AUTH_REQUIRED_MESSAGE) };
         if (response.status === 400) {

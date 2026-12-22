@@ -330,6 +330,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(budgetResult.mayRetryWithSmallerTail).toBe(true);
     // The envelope's message is carried through (gate finding: asserted).
     expect(budgetResult.message).toBe("budget guard fired");
+    // The trim gate's precedence boundary (gate round): a WHITESPACE-ONLY
+    // envelope message is as empty as an absent one — the precedence falls
+    // to the title (nonEmptyString is trim-gated, never a blank rendering).
+    const blankMessage = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Service Unavailable", status: 503, state: "unavailable", message: "   " }, 503));
+    const blankMessageResult = await readWith(blankMessage);
+    expect(blankMessageResult.status).toBe("unavailable");
+    expect(blankMessageResult.message).toBe("Service Unavailable");
   });
 
   it("the GENERIC non-ok fallback (gate round): any other status reports the honest unavailable with the code — never a misclassified state", async () => {
@@ -532,6 +539,31 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
     expect(result.message).toContain("malformed event");
+  });
+
+  it("the per-event TYPE matrix: NON-STRING author/kind/text fail the whole read (gate round: only the missing-field half was probed)", async () => {
+    for (const [field, value] of [["author", 42], ["kind", 42], ["text", 42]] as const) {
+      const fetchImpl = pageFetch(apiPage({
+        events: [{ ...apiEvent, [field]: value }],
+      }));
+      const typeResult = await readWith(fetchImpl);
+      expect(typeResult.status).toBe("unavailable");
+      expect(typeResult.message).toContain("malformed event");
+    }
+  });
+
+  it("the IDENTITY fields' trim gate (gate round): a whitespace-only message_id or invocation_id is as unkeyable as an empty one", async () => {
+    // mapEvent is deliberately STRICTER than the schema here (no minLength
+    // on the identity fields per the spec, but an unkeyable blank fails
+    // the whole read — the D5 disposition).
+    for (const field of ["message_id", "invocation_id"] as const) {
+      const fetchImpl = pageFetch(apiPage({
+        events: [{ ...apiEvent, [field]: "   " }],
+      }));
+      const blankResult = await readWith(fetchImpl);
+      expect(blankResult.status).toBe("unavailable");
+      expect(blankResult.message).toContain("malformed event");
+    }
   });
 
   it("an unparseable time fails the whole read (orderability is load-bearing for the seam marker)", async () => {
