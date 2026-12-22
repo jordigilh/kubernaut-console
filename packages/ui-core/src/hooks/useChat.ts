@@ -2128,12 +2128,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return;
         }
         if (result.status === "empty") {
-          // Zero-delta only on empty + zero events + complete; any other
-          // event-count pairing (including empty + truncated — nothing
-          // satisfying the floor was cut) is malformed per the adapter. The
-          // bypass of truncatedOutcome is DELIBERATE: an empty read is the
-          // zero-delta APPLIED outcome in BOTH modes (truncatedOutcome would
-          // mislabel a pre-change zero-delta as "recorded").
+          // Zero-delta only on empty + zero events + complete — the ADAPTER
+          // guarantees the pairing (its malformed-page discrimination
+          // rejects empty + truncated and empty + events BEFORE this
+          // branch can see them), so "applied" is the ONLY reachable
+          // rendering here. The bypass of truncatedOutcome is DELIBERATE:
+          // an empty read is the zero-delta APPLIED outcome in BOTH modes
+          // (truncatedOutcome would mislabel a pre-change zero-delta as
+          // "recorded").
           setResyncOutcome({ kind: "applied" });
           return;
         }
