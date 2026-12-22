@@ -143,7 +143,7 @@ rule is a GROUP-level post-pass:
 
 | Requirement | Code location | Probe/evidence | Observed result + command/hash |
 |---|---|---|---|
-| R1 ambiguity predicate (group two-pass) | `followup-transcript.ts` pass 2 + both branches | P1, P2, P3, P5, P7, P10, P12, P13, P14, P15, P16, P18 | 49/49 green — `npx vitest run src/console/followup-transcript.test.tsx` (P16 pins defect-1 exclusion; P15/P18 pin defect-2 demand rule); _hash after push_ |
+| R1 ambiguity predicate (group two-pass) | `followup-transcript.ts` pass 2 + both branches | P1, P2, P3, P5, P7, P10, P12, P13, P14, P15, P16, P18 | 49/49 green — `npx vitest run src/console/followup-transcript.test.tsx` (P16 pins defect-1 exclusion; P15/P18 pin defect-2 demand rule); pushed `a5753e3` |
 | R2 visible note | `audit-screen.tsx` FollowupTranscriptSection `<li>` body | P9, P11, P17 | 49/49 green — same command; P11 negative guard renders zero notes |
 | R3 upstream record | `IMPLEMENTATION_PLAN.md` residual §5 amendment | doc diff | Amendment names the repeated-text sub-case, the textless residual (pinned UT-CONSOLE-397-025/P18), and the zero-consumer caveat |
 | R4 no-regression guards | same | P2, P4, P6, P8, P11 | 49/49 green — same command |
