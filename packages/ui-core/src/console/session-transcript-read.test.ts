@@ -168,6 +168,8 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const budgetResult = await readWith(budget);
     expect(budgetResult.status).toBe("unavailable");
     expect(budgetResult.mayRetryWithSmallerTail).toBe(true);
+    // The envelope's message is carried through (gate finding: asserted).
+    expect(budgetResult.message).toBe("The session transcript read is unavailable.");
   });
 
   it("a non-envelope 404 is an undeployed endpoint, not a missing session (audit-adapter:208-216 pattern)", async () => {
@@ -177,8 +179,26 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(result.mayRetryWithSmallerTail).toBeUndefined();
   });
 
-  it("401 maps to forbidden (audit-adapter:296 precedent; round-3 N4)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Unauthorized", status: 401, detail: "unauthenticated" }, 401));
+  it("401 maps to forbidden through the four-step message precedence: envelope message, ProblemDetail detail, title, then the fallback (audit-adapter:296 precedent)", async () => {
+    const fromMessage = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Unauthorized", status: 401, state: "forbidden", message: "session expired" }, 401));
+    expect((await readWith(fromMessage)).message).toBe("session expired");
+    const fromDetail = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Unauthorized", status: 401, detail: "token rejected" }, 401));
+    expect((await readWith(fromDetail)).message).toBe("token rejected");
+    const fromTitle = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Unauthorized", status: 401 }, 401));
+    expect((await readWith(fromTitle)).message).toBe("Unauthorized");
+    const bare = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({}, 401));
+    const bareResult = await readWith(bare);
+    expect(bareResult.status).toBe("forbidden");
+    expect(bareResult.message).toContain("Authentication is required");
+  });
+
+  it("the 403 handler shares the same precedence (envelope message, detail, title, then the fallback)", async () => {
+    const fromDetail = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Forbidden", status: 403, detail: "capability revoked" }, 403));
+    expect((await readWith(fromDetail)).message).toBe("capability revoked");
+  });
+
+  it("the defensive state-only branch maps a 200-body forbidden to its honest label (documented defensive breadth, gate finding)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "forbidden", events: [], completeness: undefined })));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("forbidden");
   });

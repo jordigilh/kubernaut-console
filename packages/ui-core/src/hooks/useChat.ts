@@ -603,6 +603,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? []);
   const [isStreaming, setIsStreaming] = useState(false);
+  // #402: a ref mirror of isStreaming — the resync commit fence must see the
+  // CURRENT streaming state, and the effect's closure would hold a stale one
+  // (gate finding: abortRef.current persists AFTER a stream completes, so
+  // abortRef alone cannot distinguish an active stream from a finished one).
+  const isStreamingRef = useRef(false);
   const initialContext = loadContextId(storage);
   const contextIdRef = useRef<string | undefined>(initialContext);
   const [error, setError] = useState<string | null>(initialContext ? null : FRESH_CONTEXT_ERROR);
@@ -699,6 +704,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   useEffect(() => {
     savePersistedPhase(currentPhase, storage);
   }, [currentPhase, storage]);
+
+  // #402: the streaming-state mirror for the resync commit fence (see
+  // isStreamingRef above).
+  useEffect(() => {
+    isStreamingRef.current = isStreaming;
+  }, [isStreaming]);
 
   useEffect(() => {
     return () => {
@@ -1849,10 +1860,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         return;
       }
       // The send-overlap fence (gate round-3): a send does NOT bump the
-      // generation, so the fences above cannot see it. An active stream
-      // (abortRef set by the send) means the resync would interleave with the
-      // live projection — the honest outcome is the note, never a merge.
-      if (abortRef.current !== null) {
+      // generation, so the fences above cannot see it. An ACTIVE stream —
+      // abortRef set AND isStreaming current — means the resync would
+      // interleave with the live projection; the honest outcome is the note,
+      // never a merge. abortRef alone is NOT the signal: it persists after a
+      // stream completes (only cancel/clear paths null it), so the streaming
+      // ref disambiguates active from finished.
+      if (abortRef.current !== null && isStreamingRef.current) {
         setResyncOutcome({ kind: "unavailable", message: "Recorded progress could not be merged while a message was being sent. Reload to resync." });
         return;
       }

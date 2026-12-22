@@ -14,6 +14,11 @@
 // and a 404 that is not the contract's state-only JSON is reported as
 // unavailable rather than "session not found".
 //
+// Query COMPOSITION (server-side semantics): the tail window selects the
+// most recent N events FIRST, then the inclusive after floor applies INSIDE
+// that window. Query SERIALIZATION (the wire order of the two keys) is the
+// generated client's detail and carries no semantic meaning.
+//
 // The 503 outcome carries mayRetryWithSmallerTail: true — a HEURISTIC, not a
 // contract fact (the envelope cannot discriminate response-budget rejection
 // from an unwired source or a fail-closed authorization check), so the
@@ -368,10 +373,11 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         }
         const { response, errorBody } = read;
         if (response.status === 404) return mapNotFound(errorBody);
-        // The envelope's own message wins when present; the honest hardcoded
-        // fallback covers an envelope without one (the state keeps its label
-        // either way).
-        if (response.status === 403) return { status: "forbidden", message: string((errorBody as ApiSessionTranscriptPage | undefined)?.message) ?? FORBIDDEN_FALLBACK_MESSAGE };
+        // The envelope's own message wins when present (message, then the
+        // ProblemDetail detail/title per the pinned spec), the honest
+        // fallbacks cover the rest — the same four-step precedence the 401
+        // handler implements (gate finding: sibling consistency).
+        if (response.status === 403) return { status: "forbidden", message: string((errorBody as { message?: unknown } | undefined)?.message) ?? string((errorBody as { detail?: unknown } | undefined)?.detail) ?? string((errorBody as { detail?: unknown; title?: unknown } | undefined)?.title) ?? FORBIDDEN_FALLBACK_MESSAGE };
         if (response.status === 401) return { status: "forbidden", message: string((errorBody as { detail?: unknown; title?: unknown; message?: unknown } | undefined)?.message) ?? string((errorBody as { detail?: unknown; title?: unknown } | undefined)?.detail) ?? string((errorBody as { detail?: unknown; title?: unknown } | undefined)?.title) ?? "Authentication is required for the session transcript read." };
         if (response.status === 400) {
           const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
@@ -409,7 +415,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         }
         return mapPage(body as ApiSessionTranscriptPage);
       } catch {
-        return unavailable("The session transcript read could not be reached.");
+        return unavailable(transportStateMessage(outerAborted, timedOut));
       } finally {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
         if (signal) {

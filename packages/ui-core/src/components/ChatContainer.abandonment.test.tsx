@@ -21,7 +21,7 @@ import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { abandonmentCancelPath } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
-import { expectedReadUrl } from "./resync-test-utils";
+import { expectedReadUrl, settleResync } from "./resync-test-utils";
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
@@ -356,10 +356,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // Capture the pre-unload call set, then unload.
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
-    await act(async () => {
-      await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await settleResync();
     // #402 amendment: the resync read (GET .../sessions/.../events) may have
     // fired on restore; the unload must contribute exactly ONE call — the
     // cancellation request — and nothing else. The cancellation call is

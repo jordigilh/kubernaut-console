@@ -212,6 +212,24 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
 });
 
+it("IT-CONSOLE-402-023: the echo-verification fence — a mismatched session_id echo fails the whole read visibly (gate round)", async () => {
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+    ],
+  });
+  // The page is well-formed EXCEPT the echoed session_id names a different
+  // session — the echo check must fail it closed.
+  fetchMock.mockImplementation(async () => jsonResponse(apiPage({ session_id: "some-other-session", events: [apiEvent({ message_id: "mid-9", text: "should never render" })] })));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await settleResync();
+  expect(screen.queryByText("should never render")).not.toBeInTheDocument();
+  expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument();
+  expect(screen.getByText(/could not be loaded/i)).toBeInTheDocument();
+});
+
 it("IT-CONSOLE-402-022: partial/stale never-emitted pages render the incomplete note and merge NOTHING (the deliberate withhold)", async () => {
   await seedSnapshot();
   fetchMock.mockImplementation(async () => jsonResponse(apiPage({ state: "partial" })));

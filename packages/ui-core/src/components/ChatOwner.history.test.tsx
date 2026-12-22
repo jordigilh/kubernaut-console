@@ -71,8 +71,9 @@ beforeEach(() => {
   // #402 sibling sweep (gate finding): EVERY restored snapshot in this
   // suite now triggers the resync read — a default stub keeps the
   // un-stubbed cells deterministic (the honest state-only unavailable
-  // envelope) instead of relying on jsdom's fetch rejection.
-  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", state: "unavailable", session_id: "stub", message: "stubbed default" })));
+  // envelope with its real message) instead of relying on jsdom's fetch
+  // rejection.
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", state: "unavailable", session_id: "stub", message: "The session transcript read is unavailable." })));
 });
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); cleanup(); });

@@ -1758,8 +1758,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // says why (#167 is the tracked fix). #402 (plan §8): the catch-up-read
     // sentence is CONDITIONAL on a resync having actually run — an outcome
     // of "none" never mentions it (gate finding: the unconditional append
-    // claimed a read that never happened). Resynced content stays recorded
-    // and its rrIds are still not live-observed (D10): a resync never arms
+    // claimed a read that never happened). "applied" includes the zero-delta
+    // case (a read ran and loaded nothing new) — the sentence states the
+    // read's CONTENT never counts as live-observed, true for zero-delta too.
+    // Resynced rrIds are still not live-observed (D10): a resync never arms
     // follow-up mode.
     followupRestoredNotice: restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined
       ? "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167)."
