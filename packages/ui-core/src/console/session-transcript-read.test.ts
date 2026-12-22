@@ -141,10 +141,10 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const fetchImpl = pageFetch(apiPage({ session_id: "" }));
     const adapter = adapterWith(fetchImpl);
     const result = await adapter.read("");
-    // The read FIRED with the empty segment; the ECHO CHECK fails it
-    // closed (the echoed id is empty, the requested id is empty — the
-    // hook-level check is the boundary; the adapter itself returns the
-    // page whose echo the orchestrator rejects).
+    // The read FIRED with the empty path segment; the adapter's own
+    // nonEmptyString rejects the EMPTY echo — the malformed-page state,
+    // failing closed at the adapter (there is no orchestrator-level echo
+    // check to defer to; the single boundary is right here).
     expect((fetchImpl.mock.calls[0][0] as string).startsWith(expectedReadUrl("") + "?")).toBe(true);
     // The ADAPTER fails the empty echo closed (the malformed-page state —
     // nonEmptyString rejects the empty session_id): the honest outcome at

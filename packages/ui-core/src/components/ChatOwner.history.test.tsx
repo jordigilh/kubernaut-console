@@ -115,8 +115,10 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   // Stubbed transport pins the one-read bound the title claims (gate finding:
   // the title asserted a bound the body never checked). The shared,
   // route-anchored helper (gate round: this local override answered EVERY
-  // URL with a page, masking stray requests).
-  const fetchMock = vi.fn(transcriptRouteStub(() => zeroDeltaPage(CONVERSATION)));
+  // URL with a page, masking stray requests). The stub echoes the
+  // REQUESTED id (gate round: the hardcoded CONVERSATION would have passed
+  // for a wrong-session read).
+  const fetchMock = vi.fn(transcriptRouteStub((id) => zeroDeltaPage(id)));
   vi.stubGlobal("fetch", fetchMock);
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigate the alert")).toBeInTheDocument());

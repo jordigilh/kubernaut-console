@@ -2064,7 +2064,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
           // Fence-check BEFORE re-issuing (gate round: the retry re-issued
           // an authenticated read even after a rotation/sign-out) — a stale
-          // context must not spend the retry.
+          // context must not spend the retry. The retry is ONE bounded
+          // re-read (no loop); its result flows through the SAME commit
+          // fences and status branches as the first read's — the contract
+          // below is shared, not per-read (gate round: the drift hazard).
           if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
           result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
           if (controller.signal.aborted) return;
@@ -2200,13 +2203,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             out = out.concat(projected);
           }
           // The seam marker labels the boundary (D7): recorded content, stored
-          // form — never a stream-parity claim. Placed before the first
-          // appended entry (tracked by client id — keys may be stripped above);
-          // if the boundary were ever unfindable the marker appends at the end
-          // rather than being silently dropped (gate finding).
+          // form — never a stream-parity claim. The boundary is a STRUCTURAL
+          // index, not a lookup (gate HIGH: the previous id-lookup form read
+          // as fragile, and its -1 fallback would have MISPLACED the marker
+          // after the appended entries): the projections append after
+          // `prev`, so the first appended entry sits at prev.length BY
+          // CONSTRUCTION — the marker goes there, before every appended
+          // entry regardless of which tail events exact mode skipped (pinned
+          // positionally by IT-402-012).
           const marker: ChatMessage = { id: markerId, role: "agent", text: RESYNC_MARKER_TEXT, timestamp: markerTimestamp, resyncMarker: true };
-          const firstIdx = out.findIndex((m) => m.id === projectedIds[0]!);
-          return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
+          const firstIdx = prev.length;
+          return out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
         });
         setResyncOutcome(truncatedOutcome(result, exact));
       } catch (error) {

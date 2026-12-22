@@ -24,8 +24,12 @@ import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { expectedReadUrl, settleResync, installScrollStubs, restoreScrollStubs, seedRawSnapshot } from "../lib/resync-test-utils";
 import { SESSION_EVENTS_PATH } from "../console/session-transcript-read";
 /** The session-route prefix, composed ONCE from the pinned path constant
- * (gate round: two cells each derived it inline — one definition now). */
-const SESSION_ROUTE_PREFIX = SESSION_EVENTS_PATH.slice(0, SESSION_EVENTS_PATH.indexOf("{sessionID}"));
+ * (gate round: two cells each derived it inline — one definition now). The
+ * template segment is GUARDED (gate round: an unguarded indexOf(-1) would
+ * silently slice the WHOLE path as the prefix). */
+const SESSION_ID_SEGMENT = SESSION_EVENTS_PATH.indexOf("{sessionID}");
+if (SESSION_ID_SEGMENT < 0) throw new Error("pinned route lost its {sessionID} template");
+const SESSION_ROUTE_PREFIX = SESSION_EVENTS_PATH.slice(0, SESSION_ID_SEGMENT);
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),

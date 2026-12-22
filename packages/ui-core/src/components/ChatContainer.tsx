@@ -2291,7 +2291,10 @@ export function ChatPresenter() {
             // sibling needs marker handling; restored marker messages from
             // the snapshot flow through this same branch (the store
             // round-trips resyncMarker: true).
-            if (msg.resyncMarker === true) {
+            if (msg.resyncMarker === true && msg.role === "agent") {
+              // Role-guarded (gate round): the marker is agent-only by
+              // construction; a corrupted snapshot putting the flag on a
+              // user entry must not render a note in its place.
               return (
                 <div key={msg.id} className="kn-resync-marker" role="note">
                   <p>{msg.text}</p>
