@@ -408,4 +408,277 @@ describe("UT-CONSOLE-397-024: projection-level dedup of re-served event ids (ins
   });
 });
 
+describe("UT-CONSOLE-397-025: repeated identical question text is attribution-ambiguous, never a determinate per-attempt claim (round-12, CodeRabbit review 6461539705; AU-2/AU-3, CC7.2)", () => {
+  it("P1 — the finding's exact scenario: two identical-text attempts, one answered outcome carrying its text — the outcome AND the leftover attempt are flagged", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const answered = read.exchanges.find((e) => e.answer !== undefined);
+    expect(answered).toMatchObject({ question: "what changed?", answer: "scaled to 3", anchorEventId: "evt-a", attributionAmbiguous: true });
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(unanswered).toMatchObject({ question: "what changed?", attributionAmbiguous: true });
+  });
+
+  it("P2 — every attempt answered: NO flag (a perfect matching consumes all attempts)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+  });
+
+  it("P3 — three attempts, two outcomes: both outcomes and the leftover attempt are flagged", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const answered = read.exchanges.filter((e) => e.answer !== undefined);
+    expect(answered).toHaveLength(2);
+    for (const exchange of answered) {
+      expect(exchange.attributionAmbiguous).toBe(true);
+    }
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)?.attributionAmbiguous).toBe(true);
+  });
+
+  it("P4 — identical text across two sessions: session scoping keeps each group 1-to-1, no flag", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", mcpSessionId: "sess-one", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "one", mcpSessionId: "sess-one", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", mcpSessionId: "sess-two", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "two", mcpSessionId: "sess-two", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+  });
+
+  it("P5 — refusal branch parity: one refusal among two identical-text attempts is flagged", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the recorded context", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const refused = read.exchanges.find((e) => e.refused === true);
+    expect(refused).toMatchObject({ refused: true, attributionAmbiguous: true });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)?.attributionAmbiguous).toBe(true);
+  });
+
+  it("P6 — distinct texts: no flag (regression guard on the unambiguous case)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-qa", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "question A", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-qb", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "question B", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-ab", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "question B", answer: "B's answer", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+  });
+
+  it("P7 — partial page: only the later identical-text attempt and the outcome loaded — no flag, consumed per the partial-page rule", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0].attributionAmbiguous).toBeUndefined();
+  });
+
+  it("P8 — an outcome carrying its text with zero eligible candidates is self-contained, unflagged", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0].attributionAmbiguous).toBeUndefined();
+  });
+
+  it("P10 — mixed kinds: one answer + one refusal among three identical-text attempts — all three exchanges flagged", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "what changed?", refusalReason: "outside the recorded context", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBe(true);
+    }
+  });
+
+  it("P12 — interleaving: an identical-text attempt BETWEEN two same-text outcomes — both outcomes and the leftover flagged", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    const answered = read.exchanges.filter((e) => e.answer !== undefined);
+    expect(answered).toHaveLength(2);
+    for (const exchange of answered) {
+      expect(exchange.attributionAmbiguous).toBe(true);
+    }
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)?.attributionAmbiguous).toBe(true);
+  });
+
+  it("P13 — empty-string question text is a valid group key: repeated \"\" attempts flag like any text", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const answered = read.exchanges.find((e) => e.answer !== undefined);
+    expect(answered?.attributionAmbiguous).toBe(true);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)?.attributionAmbiguous).toBe(true);
+  });
+
+  it("P14 — an UNPARSEABLE-time outcome never consumes and never inflates demand: the parseable outcome flags, the orphan does not", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-o", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "orphan answer", time: "not-a-timestamp" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const answered = read.exchanges.find((e) => e.anchorEventId === "evt-a");
+    expect(answered?.attributionAmbiguous).toBe(true);
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-o");
+    expect(orphan?.attributionAmbiguous).toBeUndefined();
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)?.attributionAmbiguous).toBe(true);
+  });
+
+  it("P18 — the owner-dispositioned textless residual: a textless outcome among repeated text with NO text-bearing outcome stays unflagged (round-2 FIFO rule)", () => {
+    // The residual in IMPLEMENTATION_PLAN §5: the textless fallback keeps
+    // the round-2 owner-accepted chronological-precedence rule — the
+    // finding scopes the flag to the text-bearing arm. The FIFO choice
+    // (q1 consumed) renders unflagged.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-at", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "textless answer", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+    const consumed = read.exchanges.find((e) => e.answer !== undefined);
+    expect(consumed).toMatchObject({ question: "what changed?", answer: "textless answer" });
+  });
+
+  it("P15 — fresh-eyes defect 2: a TEXTLESS consumer does not suppress the flag — its exchange is flagged alongside the text-bearing one", () => {
+    // FIFO pass 1: the textless answer consumes q1 (round-2 rule), the
+    // text-bearing answer consumes q2 — both attempts consumed, none
+    // rendered unanswered. Demand counts ONLY the text-bearing consumer
+    // (1) against 2 attempts → ambiguous: both exchanges flag, disclosing
+    // that the textless pairing is itself a guess.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-at", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "textless answer", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second answer", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const textless = read.exchanges.find((e) => e.anchorEventId === "evt-at");
+    expect(textless?.attributionAmbiguous).toBe(true);
+    const textBearing = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
+    expect(textBearing?.attributionAmbiguous).toBe(true);
+  });
+
+  it("P16 — fresh-eyes defect 1: a temporally unreachable attempt is determinate — no flag", () => {
+    // q2 POSTDATES the answer: no consistent matching answers q2 with evt-a,
+    // so attribution is derivable and the group must not flag.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+  });
+
+  it("P17 — render: the ambiguity note co-renders with the incomplete-trail hedge on a flagged partial trail", () => {
+    const events = [
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+    ];
+    const { container } = render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess trailIncomplete read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText(/may exist beyond the loaded records/)).toBeVisible();
+    expect(container.querySelectorAll('[data-followup-ambiguity="true"]')).toHaveLength(2);
+    cleanup();
+  });
+
+  it("P9 — render: the ambiguity note is visible on every flagged exchange, naming the cause and the upstream link", () => {
+    const events = [
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+    ];
+    const { container } = render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    const notes = container.querySelectorAll('[data-followup-ambiguity="true"]');
+    expect(notes).toHaveLength(2);
+    expect(screen.getAllByText(/not derivable from the loaded trail/)).toHaveLength(2);
+    expect(screen.getAllByText(/kubernaut#2899/)).toHaveLength(2);
+    expect(screen.getByText(/this outcome belongs to/)).toBeVisible();
+    expect(screen.getByText(/this unanswered entry belongs to/)).toBeVisible();
+    cleanup();
+  });
+
+  it("P11 — negative render guard: the fully-answered repeated-text fixture renders NO ambiguity note", () => {
+    const events = [
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second", time: "2026-02-01T10:04:00Z" }),
+    ];
+    const { container } = render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(container.querySelector('[data-followup-ambiguity="true"]')).toBeNull();
+    cleanup();
+  });
+});
+
 afterEach(() => cleanup());

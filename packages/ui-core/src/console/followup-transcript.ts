@@ -10,9 +10,13 @@
 // the lifecycle scope itself), dedups re-served ids, and fails closed —
 // an unpaired question renders the honest "no answer recorded"
 // degradation and a content-less followup event set renders the
-// version-skew note, never fabricated content. (OCR round-3:
-// requested_rr_id / bound_principal are persisted and mapped but not read
-// here.)
+// version-skew note, never fabricated content. Round-12: repeated
+// identical question text is attribution-ambiguous when a group's
+// demand-eligible attempts outnumber its text-bearing consumers —
+// flagged and rendered as such, never presented as a determinate
+// per-attempt attribution.
+// (OCR round-3: requested_rr_id / bound_principal are persisted and
+// mapped but not read here.)
 //
 // FedRAMP AU-2/AU-3: the Q&A exchange is reconstructable from the audit
 // store (CC7.2 projection parity). AC-6: refusals render as refusals, and
@@ -66,6 +70,23 @@ export interface FollowupExchange {
    *  event — the unanswered note then names disposal instead of hedging
    *  ("may still be open") against the record on screen. Grounded round-9. */
   sessionDisposed?: true;
+  /**
+   * Round-12 (CodeRabbit review 6461539705): true when the exchange belongs
+   * to a (question-text, session-bucket) group whose demand-eligible
+   * attempts outnumber its text-bearing consumers — the record carries no
+   * exchange-level link, so WHICH attempt an outcome answers (or which
+   * attempt is the unanswered one) is not derivable from the loaded trail. Present ONLY
+   * when the ambiguity holds (no hard-false noise), on both carriers: the
+   * outcome exchanges that consumed an attempt of the group AND the leftover
+   * answerNotRecorded attempt. Durable fix: upstream exchange-level link
+   * (kubernaut#2899). Fresh-eyes caveats: (a) an attempt notAfter-eligible
+   * for no consumer of its group is determinately unanswered and never
+   * counts toward the ambiguity; (b) a TEXTLESS consumer is not demand —
+   * its pairing is the guess the flag discloses; (c) with zero consumers
+   * the group never flags (outside the finding's one-session scope;
+   * residual §5 names it).
+   */
+  attributionAmbiguous?: true;
 }
 
 export type FollowupTranscriptRead =
@@ -262,6 +283,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
 
   const exchanges: FollowupExchange[] = [];
   const consumedQueries = new Set<string>();
+  // Round-12: the pass-1 query each outcome CONSUMED (query id → the
+  // outcome event and its exchange index), for the group-ambiguity
+  // post-pass. An outcome that found no candidate (self-contained,
+  // orphaned, or unparseable-time fail-closed) consumed nothing and maps
+  // to no group.
+  const consumedBy = new Map<string, { outcome: AuditEventRecord; exchangeIndex: number }>();
   const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed PRECEDING query of the same
@@ -273,14 +300,21 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // falls back to a session-LESS query (the former asymmetry left such a
     // query unconsumed and fabricated a phantom "answerNotRecorded"
     // exchange for a question that was in fact answered).
-    const candidates = event.mcpSessionId === undefined
+    // Round-12: candidate ENUMERATION is hoisted (find → filtered list) —
+    // pairing semantics unchanged; the list feeds the group accounting.
+    // The group-ambiguity post-pass below flags exchanges whose repeated
+    // identical question text outnumbers its text-bearing consumers;
+    // TEXTLESS pairings made here are not demand for that count (the
+    // finding scopes the flag to the text-bearing arm).
+    const candidateScope = event.mcpSessionId === undefined
       ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
       : (crossBucketSafe
         ? orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined)
         : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId));
-    const match = candidates.find((candidate) =>
+    const candidates = candidateScope.filter((candidate) =>
       !consumedQueries.has(candidate.id) && notAfter(candidate, event)
       && (requireQuestionText === undefined || candidate.question === requireQuestionText));
+    const match = candidates[0];
     if (match) {
       consumedQueries.add(match.id);
       return match;
@@ -303,7 +337,8 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // question text is self-contained — it must not consume an unrelated
       // query row (a pending earlier question would otherwise be silently
       // answered by it and render as unanswered). Only an outcome WITHOUT
-      // its question text pairs with a recorded query.
+      // its question text pairs with a recorded query. Round-12: whatever it
+      // consumes feeds the group-ambiguity accounting below.
       const query = event.question === undefined
         ? takeQuery(event)
         : takeQuery(event, event.question);
@@ -312,6 +347,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // branch and its disposed-flag derivation share it, no re-evaluation
       // drift.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
+      if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length });
       exchanges.push({
         question,
         answer: event.answer,
@@ -336,6 +372,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // Grounded round-11 (O1): the same one-home hoist as the answer
       // branch — no triple re-evaluation, no non-null assertions.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
+      if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length });
       exchanges.push({
         question: event.question ?? query?.question,
         refused: true,
@@ -350,9 +387,15 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   }
 
   // Unpaired queries render the honest degradation entry — the question
-  // was asked and recorded, but no answer/refusal event exists for it.
+  // was asked and recorded, and no outcome event determinately answers THIS
+  // attempt. (Round-12 rewording: under group ambiguity an outcome may in
+  // fact exist for the identical-text attempt; the ambiguity flag below
+  // discloses that the attempt-level attribution is underdetermined, so the
+  // prose claims only what the record shows.)
+  const unansweredIndices = new Map<string, number>();
   for (const event of ordered) {
     if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived || consumedQueries.has(event.id)) continue;
+    unansweredIndices.set(event.id, exchanges.length);
     exchanges.push({
       question: event.question,
       mcpSessionId: event.mcpSessionId,
@@ -361,6 +404,93 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       answerNotRecorded: true,
       ...(event.mcpSessionId !== undefined && disposedSessions.has(event.mcpSessionId) ? { sessionDisposed: true as const } : {}),
     });
+  }
+
+  // Round-12 group-ambiguity post-pass (CodeRabbit review 6461539705):
+  // attempts are grouped by (question text, session bucket); a group is
+  // ambiguous when its DEMAND-ELIGIBLE attempts OUTNUMBER its text-bearing
+  // consumers (with at least one consumer) — the record carries no
+  // exchange-level link, so which attempt an outcome answers is
+  // underdetermined. Every exchange of an ambiguous group then carries the
+  // ambiguity flag: the outcome exchanges (via consumedBy) AND the leftover
+  // unanswered attempts (via unansweredIndices).
+  // Fresh-eyes round-12, defect 1 (false positive): an attempt that no
+  // consumer could temporally claim (notAfter-eligible for no consumer of
+  // the group) is DETERMINATELY unanswered — it never counts toward the
+  // ambiguity (q1, a, q2: q2 postdates the answer; attribution is
+  // derivable, the group must not flag).
+  // Fresh-eyes round-12, defect 2 (false negative): a TEXTLESS consumer
+  // (outcome without its own question text, paired by the round-2
+  // chronological-precedence rule) does not count toward a text group's
+  // demand — its pairing is itself the guess the flag exists to disclose;
+  // counting it would bake the guess in and suppress the flag. Its exchange
+  // is still FLAGGED below when the group is ambiguous.
+  // When eligible attempts ≤ consumers, some perfect matching consumes every
+  // attempt and the rendered multiset is identical under every consistent
+  // matching (identical text) — no flag, no noise. A query with
+  // `question === undefined` joins no group: the textless fallback keeps the
+  // round-2 owner-accepted chronological-precedence rule (the finding itself
+  // scopes the fix to the text-bearing arm; the textless-only arm is pinned
+  // UNFLAGGED by P18). The bucket mirrors the pass-1
+  // candidate-pool scope: "*" when crossBucketSafe, else the event's own
+  // session id (session-less → "").
+  // Fresh-eyes round-12, defect 3 (scope caveat, recorded as a plan
+  // residual): with ZERO consumers (e.g. a session-less outcome on a
+  // multi-session trail that cannot cross-pair), repeated-text attempts
+  // render determinately unanswered alongside the orphan outcome — outside
+  // the finding's "twice in one session" scope; named in residual §5.
+  const bucketOf = (event: AuditEventRecord): string =>
+    crossBucketSafe ? "*" : (event.mcpSessionId ?? "");
+  const groupKey = (event: AuditEventRecord): string =>
+    `${JSON.stringify(event.question)}\u0000${bucketOf(event)}`;
+  const ambiguousGroupKeys = new Set<string>();
+  {
+    const attemptsByKey = new Map<string, AuditEventRecord[]>();
+    const consumersByKey = new Map<string, AuditEventRecord[]>();
+    const push = (map: Map<string, AuditEventRecord[]>, key: string, event: AuditEventRecord): void => {
+      const list = map.get(key);
+      if (list === undefined) map.set(key, [event]);
+      else list.push(event);
+    };
+    for (const event of ordered) {
+      if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived || event.question === undefined) continue;
+      push(attemptsByKey, groupKey(event), event);
+    }
+    for (const [queryId, { outcome }] of consumedBy) {
+      // consumedBy keys are query ids; find the query row to read its text.
+      const query = orderedQueries.find((q) => q.id === queryId);
+      // A consumed query always exists in orderedQueries (takeQuery drew
+      // from it); undefined only if ids collided, which the dedup prevents.
+      // Defect 2: only outcomes CARRYING their own question text are
+      // demand — a textless consumer's exchange still flags below.
+      if (query !== undefined && query.question !== undefined && outcome.question !== undefined) {
+        push(consumersByKey, groupKey(query), outcome);
+      }
+    }
+    for (const [key, attempts] of attemptsByKey) {
+      const consumers = consumersByKey.get(key) ?? [];
+      if (consumers.length < 1) continue;
+      // Defect 1: only attempts notAfter-eligible for at least one consumer
+      // count — a temporally unreachable attempt is determinately
+      // unanswered, never ambiguity.
+      const eligibleAttempts = attempts.filter((attempt) =>
+        consumers.some((consumer) => notAfter(attempt, consumer)));
+      if (eligibleAttempts.length > consumers.length) ambiguousGroupKeys.add(key);
+    }
+  }
+  const isAmbiguousAttempt = (event: AuditEventRecord): boolean =>
+    event.question !== undefined && ambiguousGroupKeys.has(groupKey(event));
+  for (const [queryId, { exchangeIndex }] of consumedBy) {
+    const query = orderedQueries.find((q) => q.id === queryId);
+    if (query !== undefined && isAmbiguousAttempt(query)) {
+      exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
+    }
+  }
+  for (const [queryId, exchangeIndex] of unansweredIndices) {
+    const query = ordered.find((q) => q.id === queryId);
+    if (query !== undefined && isAmbiguousAttempt(query)) {
+      exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
+    }
   }
 
   // Store finding 4: unpaired queries appended after answers broke

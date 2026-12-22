@@ -263,6 +263,20 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
             {/* Grounded round-8: the empty-string anomaly rule applies here too — a preserved "" question is named, never masked as Unknown (Field value || "Unknown"). */}
             {exchange.question === "" ? <p>Question: empty on the record</p> : <Field label="Question" value={exchange.question} />}
             {renderFollowupAnswer(exchange, incomplete)}
+            {/* Round-12 (CodeRabbit review 6461539705): explicit ambiguity
+             * presentation — an identical-text group whose demand-eligible
+             * attempts outnumber its text-bearing consumers has no derivable
+             * per-attempt attribution (no exchange-level link in this read).
+             * Tests SELECT by the dedicated data attribute; role="note" is
+             * kept for a11y (the incomplete hedge and unanswered prose
+             * already use the role). */}
+            {exchange.attributionAmbiguous === true && (
+              <p role="note" data-followup-ambiguity="true">
+                The identical question text was attempted more times than it is determinately answered on the record; which attempt this{" "}
+                {exchange.answerNotRecorded === true ? "unanswered entry" : "outcome"} belongs to is not derivable from
+                the loaded trail (no exchange-level link in this read — kubernaut#2899).
+              </p>
+            )}
             {/* Grounded round-9: the empty-string anomaly rule — a preserved ""
                 contextAsOf/mcpSessionId is NAMED, never masked as absent. */}
             {exchange.contextAsOf !== undefined && <Field label="Context as of" value={followupValue(exchange.contextAsOf)} />}
