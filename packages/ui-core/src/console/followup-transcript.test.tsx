@@ -53,6 +53,23 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
   });
 
+  it("Grounded round-11 (O7): an UNPARSEABLE OUTCOME time fails to pair — the full two-sided degradation, never a fabricated order", () => {
+    // The malformed answer row is not provably after its query (the
+    // timeKey asymmetry note): the answer renders as an orphan exchange
+    // and the query degrades to answerNotRecorded.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "not-a-timestamp", question: undefined, answer: "scaled to 3" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "scaled to 3", question: undefined });
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(unanswered).toMatchObject({ question: "what changed?" });
+  });
+
   it("Grounded round-10: BOTH-unparseable times fall to the STRING order — no NaN leak, no mutual-eligibility masquerade", () => {
     const read = projectFollowupTranscript([
       followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "zzz-answer", question: "what changed?", answer: "scaled to 3" }),
@@ -67,6 +84,24 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
   });
 
+  it("Grounded round-11 (O5): the bare \"apifronted.followup.\" (empty suffix) is NOT a family member — absent, never family", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-bare", "apifronted.followup." as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
+    ]);
+    expect(read).toEqual({ status: "absent" });
+  });
+
+  it("Grounded round-11 (CR2): an UNKNOWN content-bearing subtype degrades naming the type — never a ready-but-empty transcript", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-f", "apifronted.followup.future_subtype" as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
+    ]);
+    expect(read).toMatchObject({
+      status: "degraded",
+      message: expect.stringContaining("does not recognize the recorded follow-up event type \"apifronted.followup.future_subtype\""),
+      followupEventCount: 1,
+    });
+  });
+
   it("Grounded round-10: a lifecycle-ONLY trail (session opened and disposed, no Q&A) is absent — never a spurious version-skew note", () => {
     const read = projectFollowupTranscript([
       followupEvent("evt-s", FOLLOWUP_EVENT_TYPES.sessionStarted, { time: "2026-02-01T09:00:00Z" }),
@@ -79,8 +114,11 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     // The former asymmetry left the session-less query unconsumed and
     // fabricated a phantom answerNotRecorded exchange for an answered
     // question.
+    // Grounded round-11 (CR1, CodeRabbit): the QUERY is session-less
+    // (followupEvent's default sess-fu-1 would make the strict filter
+    // alone pair them — the fallback arm would stay unpinned).
     const read = projectFollowupTranscript([
-      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?", mcpSessionId: undefined }),
       followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:01:00Z", question: "what changed?", answer: "scaled to 3", mcpSessionId: "sess-fu-1" }),
     ]);
     expect(read.status).toBe("ready");

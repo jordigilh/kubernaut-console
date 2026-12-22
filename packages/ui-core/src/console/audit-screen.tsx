@@ -285,17 +285,17 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
   // so the attribute and the rendered prose cannot drift apart.
   switch (followupExchangeKind(exchange)) {
     case "unanswered":
+      // Grounded round-11 (O2): the incomplete hedge hoisted ABOVE the
+      // sessionDisposed split — one copy of the prose, no drift.
+      if (incomplete) {
+        return <p role="note">The trail is not fully loaded; the answer may exist beyond the loaded records.</p>;
+      }
       // Grounded round-9: when the loaded trail carries the session's
       // disposal, name it — never hedge ("may still be open") against the
       // record on screen (AC-6 honesty).
-      if (exchange.sessionDisposed) {
-        return <p role="note">{incomplete
-          ? "The trail is not fully loaded; the answer may exist beyond the loaded records."
-          : "No answer is recorded for this question in the loaded trail; the follow-up session was disposed."}</p>;
-      }
       return (
-        <p role="note">{incomplete
-          ? "The trail is not fully loaded; the answer may exist beyond the loaded records."
+        <p role="note">{exchange.sessionDisposed
+          ? "No answer is recorded for this question in the loaded trail; the follow-up session was disposed."
           : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
       );
     case "refused": {

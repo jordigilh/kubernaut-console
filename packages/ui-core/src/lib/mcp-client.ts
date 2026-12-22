@@ -127,6 +127,10 @@ export const MAX_MCP_BODY_BYTES = 2 * 1024 * 1024;
 export async function boundedBodyText(response: Response, limit: number = MAX_MCP_BODY_BYTES): Promise<string> {
   const declaredLength = Number(response.headers.get("content-length"));
   if (Number.isFinite(declaredLength) && declaredLength > limit) {
+    // Grounded round-11 (CR4): cancel the body — the caller's cleanup
+    // removes the abort listener in finally, so an unread slow body must
+    // not keep consuming the socket after this throw.
+    void response.body?.cancel?.().catch(() => { /* best-effort */ });
     throw new Error(`MCP response exceeds the ${limit}-byte read bound`);
   }
   const reader = response.body?.getReader?.();
@@ -414,8 +418,16 @@ export class McpClient {
     });
   }
 
-  private observeResponse(response: Response): boolean {
+  private observeResponse(response: Response, requestEpoch = this.initEpoch): boolean {
     if (!this.isCurrent()) return false;
+    // Grounded round-11 (CR5, CodeRabbit major): the REQUEST-EPOCH fence —
+    // a response whose request was dispatched BEFORE the last adoption
+    // (adoptSession bumps initEpoch) is stale WHOLE: rejecting only its
+    // header would still let it mutate backendIncarnation and feed a stale
+    // body to a severed round. Only a pre-adoption round can carry a stale
+    // epoch (callTool serializes behind initializingPromise), so
+    // whole-response rejection cannot break a legitimate flow.
+    if (requestEpoch !== this.initEpoch) return false;
     const incarnation = response.headers.get("x-kubernaut-backend-incarnation");
     if (this.options.requireBackendIncarnation && (!incarnation || !isValidBackendIncarnation(incarnation))) {
       this.options.onBackendIncarnation?.(null);
@@ -479,6 +491,9 @@ export class McpClient {
 
   private async sendMcpRequest(method: string, params?: Record<string, unknown>, externalSignal?: AbortSignal): Promise<McpResult> {
     if (!this.isCurrent()) return staleResult();
+    // Grounded round-11 (CR5): the request's epoch — observeResponse fences
+    // stale (pre-adoption) responses against it.
+    const requestEpoch = this.initEpoch;
     const id = this.nextId();
     const headers = await this.headers();
     if (!headers || !this.isCurrent()) return staleResult();
@@ -500,7 +515,7 @@ export class McpClient {
       if (!this.isCurrent()) return staleResult();
       const responseAuthError = this.responseAuthenticationRejection(response);
       if (responseAuthError) return responseAuthError;
-      if (!this.observeResponse(response)) return staleResult();
+      if (!this.observeResponse(response, requestEpoch)) return staleResult();
       if (!response.ok) {
         // CodeRabbit PR #407: `return await` keeps the finally's request
         // protection (timeout + lifecycle-abort listener) active while the
@@ -634,6 +649,7 @@ export class McpClient {
    */
   private async sendMcpNotification(method: string): Promise<McpResult> {
     if (!this.isCurrent()) return staleResult();
+    const requestEpoch = this.initEpoch;
     const headers = await this.headers();
     if (!headers || !this.isCurrent()) return staleResult();
     const requestSignal = this.makeRequestSignal();
@@ -647,7 +663,7 @@ export class McpClient {
       if (!this.isCurrent()) return staleResult();
       const responseAuthError = this.responseAuthenticationRejection(response);
       if (responseAuthError) return responseAuthError;
-      if (!this.observeResponse(response)) return staleResult();
+      if (!this.observeResponse(response, requestEpoch)) return staleResult();
       if (!response.ok) {
         // r5008585038: protection stays active through the body read (the
         // finally below runs only after it settles); currency re-checked

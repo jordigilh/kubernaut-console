@@ -443,6 +443,29 @@ describe("UT-CONSOLE-397-030: full-page terminal behavior stays terminal (GREEN-
     expect(screen.queryByText(/short page/)).not.toBeInTheDocument();
   });
 
+  it("Grounded round-11 (O4): a short CONTINUATION page stops paging mid-trail — events kept, Load-more retired, note rendered", async () => {
+    // The stop rule also fires on a short page 2 (a full 200-event first
+    // page, then <200 with hasMore:true + cursor) — the accumulated events
+    // are kept and the composed read keeps the page's own status.
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      if (call === 1) return page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-p1") } });
+      return page({ hasMore: true, nextCursor: "cur-3", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 50 }, (_, i) => ({ ...event, id: `evt-p2-${i}`, time: "2026-02-01T09:10:00Z" })) } });
+    });
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByText(/short page despite the offered continuation/)).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    // The accumulated trail is kept: page 1 + page 2 both render.
+    expect(screen.getByText("Event ID: evt-p1-0")).toBeVisible();
+    expect(screen.getByText("Event ID: evt-p2-0")).toBeVisible();
+    expect(adapter.read).toHaveBeenCalledTimes(2);
+  });
+
   it("Grounded round-10: scan loop — a SHORT page with hasMore:true and no usable cursor also fails closed (the combined shape)", async () => {
     // The round-9 order bug: this shape previously fell into the
     // short-page branch's definitive "missing". The no-cursor check must

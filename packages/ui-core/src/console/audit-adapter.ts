@@ -168,7 +168,13 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // WITHOUT a followup type (a redaction layer dropping the discriminator)
   // is malformed — it would silently vanish the transcript's exchanges.
   const typeText = typeof api.type === "string" ? api.type : undefined;
-  const isFollowupTyped = typeText !== undefined && typeText.startsWith("apifronted.followup.");
+  // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
+  // "apifronted.followup." (trailing dot, empty subtype) is malformed,
+  // not a family member; a payload-carrying row under it fails the page
+  // closed. Sibling gate: followup-transcript.ts isFollowupEvent.
+  const isFollowupTyped = typeText !== undefined
+    && typeText.startsWith("apifronted.followup.")
+    && typeText.length > "apifronted.followup.".length;
   // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a
   // column must not bypass the fail-closed gate; only null/undefined are
   // absent.
@@ -179,11 +185,8 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   const followupPayloadPresent = FOLLOWUP_PAYLOAD_KEYS
     .some((key) => api[key] !== undefined && api[key] !== null);
   if (followupPayloadPresent && !isFollowupTyped) throw new Error("malformed followup payload");
-  // Grounded round-10: the optionalString arm was UNREACHABLE — the
-  // presence gate above throws for ANY present value on a non-followup
-  // row, so non-followup rows only ever carry undefined/null here (where
-  // both functions behave identically); followup rows never used it.
-  const payloadString = followupString;
+
+
   // Frozen contract: actor.kind "human" ⟺ actor_type=user and actor.name IS
   // the acting user identity. acting_user is payload lineage (acting_user/
   // created_by/delegated_user) and is additionally set for service actors
@@ -216,7 +219,10 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
     legalHold: typeof api.legal_hold === "boolean" ? api.legal_hold : undefined,
     retentionDays: typeof api.retention_days === "number" ? api.retention_days : undefined,
     // #397 follow-up payload columns: scoped validate-and-throw (see above).
-    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => [recordKey, payloadString(api[wireKey])])) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
+    // Grounded round-10/11 (O6): always followupString — the gate above
+    // throws for ANY present value on a non-followup row, so the optional
+    // arm was unreachable; the mapping names the function directly.
+    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => [recordKey, followupString(api[wireKey])])) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
   };
 }
 

@@ -896,12 +896,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             m.id === agentMsgId && m.isStreaming
               ? { ...m, isStreaming: false, text: m.text || "The follow-up question was not delivered." }
               : m));
-          // Grounded round-9: a send that ends non-owner because the
-          // LIFECYCLE RETIRED mid-flight (no supersede, no cancelStream)
-          // strands the hook-level state — nothing else will reset it.
-          // Scoped to the retired arm: a merely-superseded send must not
-          // clobber its successor's streaming/status state.
-          if (!isCurrentConversation() || !(authCtx?.lifecycle?.isCurrent() ?? true)) {
+          // Grounded round-9/11 (CR3): a send that ends non-owner because
+          // the LIFECYCLE RETIRED mid-flight (no supersede, no cancelStream)
+          // strands the hook-level state — nothing else will reset it. The
+          // reset requires CONTROLLER OWNERSHIP TOO: a late send from a
+          // superseded conversation must never clear the flags a successor
+          // send in the current conversation still owns.
+          if (abortRef.current === controller && (!isCurrentConversation() || !(authCtx?.lifecycle?.isCurrent() ?? true))) {
             setIsStreaming(false);
             setConnectionStatus("idle");
           }

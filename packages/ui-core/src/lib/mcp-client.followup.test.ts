@@ -555,6 +555,17 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     expect((await c4).result).toBeDefined();
     expect((await c1).stale).toBe(true);
     expect(methods.filter((m) => m === "initialize")).toHaveLength(2);
+    // Grounded round-11 (CR5, adversarial amendment): the DISCRIMINATING
+    // pin — after the stale round A is fenced, the next call's
+    // Mcp-Session-Id REQUEST header carries round B's session id (the
+    // clobber would have replaced it with A's "sess-a"). The response arm
+    // carries no session header, so the request header is unmasked.
+    const beforeC5 = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
+    const c5 = await client.callTool("kubernaut_dummy", {});
+    expect(c5.result).toBeDefined();
+    const c5Headers = ((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[beforeC5][1]?.headers ?? {}) as Record<string, string>;
+    expect(c5Headers["Mcp-Session-Id"]).not.toBe("sess-a");
+    expect(methods.filter((m) => m === "initialize")).toHaveLength(2);
   });
 });
 

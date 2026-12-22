@@ -83,15 +83,24 @@ export type FollowupTranscriptRead =
  * toward degraded, never silently absent).
  */
 const isFollowupEvent = (event: AuditEventRecord): boolean =>
-  event.type !== undefined && event.type.startsWith("apifronted.followup.");
+  // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
+  // "apifronted.followup." (trailing dot, empty subtype) is a malformed
+  // type, not a family member. All five known types have suffixes.
+  event.type !== undefined
+  && event.type.startsWith("apifronted.followup.")
+  && event.type.length > "apifronted.followup.".length;
 
 /**
  * Chronological ordering key (post-implementation review, store finding 5):
  * Date.parse handles timezone offsets that lexicographic localeCompare
  * mis-orders (".500Z" sorts before "Z"). An UNPARSEABLE (NaN) time maps to
- * -Infinity: it sorts before every parseable event (key order) and, in
- * pairing eligibility, is treated as preceding every parseable outcome —
- * the honest conservative posture for a malformed but storable row.
+ * -Infinity: it sorts before every parseable event (key order). Grounded
+ * round-11 (O7): this is ASYMMETRIC in pairing eligibility — an
+ * unparseable QUERY is pairing-eligible (it precedes every outcome), but
+ * an unparseable OUTCOME is not provably after its query and FAILS TO
+ * PAIR (fail-closed, mirroring the fabricated-pairing guard): the answer
+ * renders as an orphan exchange and the query degrades to
+ * answerNotRecorded. Never fabricate a temporal order on a malformed row.
  */
 const timeKey = (time: string): number => {
   const parsed = Date.parse(time);
@@ -143,7 +152,8 @@ const byTime = (a: { time: string }, b: { time: string }): number => {
  * "10:00:00Z" vs "10:00:00.000Z") are eligible; BOTH-unparseable times
  * fall to the string order (the -Infinity keys would subtract to NaN,
  * which must never leak into a boolean); a single unparseable side keeps
- * the -Infinity key semantics above (sorts first, eligible).
+ * the -Infinity key semantics above (sorts first; eligible only as the
+ * QUERY side — see the asymmetry note at timeKey, grounded round-11 O7).
  */
 /**
  * OCR round-4 (medium): notAfter DERIVES from byTime — one comparison
@@ -211,6 +221,25 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     || (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused && event.reason !== undefined));
   if (!carriesContent) {
     return { status: "degraded", message: FOLLOWUP_CONTENT_UNAVAILABLE_NOTE, followupEventCount: followup.length };
+  }
+
+  // Grounded round-11 (CR2): an UNKNOWN followup subtype that carries
+  // content must degrade — the read DID carry the payload columns; the
+  // console projection does not know the subtype, and rendering a
+  // ready-but-empty transcript would silently hide recorded Q&A. The note
+  // names the CONSOLE-side gap (distinct from the pre-extension reader's
+  // version-skew framing above).
+  const knownTypes = new Set<string>(Object.values(FOLLOWUP_EVENT_TYPES));
+  const unknownContentBearing = contentEvents.find(
+    (event) => event.type !== undefined && !knownTypes.has(event.type)
+      && (event.question !== undefined || event.answer !== undefined || event.refusalReason !== undefined
+        || (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused && event.reason !== undefined)));
+  if (unknownContentBearing !== undefined) {
+    return {
+      status: "degraded",
+      message: `This console build does not recognize the recorded follow-up event type "${unknownContentBearing.type}" — the Q&A transcript cannot be reconstructed. Upgrade the console.`,
+      followupEventCount: followup.length,
+    };
   }
 
   // Pair queries with their answer/refusal within the same follow-up MCP
@@ -304,15 +333,18 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       const query = event.question === undefined
         ? takeQuery(event)
         : takeQuery(event, event.question);
+      // Grounded round-11 (O1): the same one-home hoist as the answer
+      // branch — no triple re-evaluation, no non-null assertions.
+      const session = event.mcpSessionId ?? query?.mcpSessionId;
       exchanges.push({
         question: event.question ?? query?.question,
         refused: true,
         refusalReason: event.refusalReason ?? event.reason,
         contextAsOf: event.contextAsOf,
-        mcpSessionId: event.mcpSessionId ?? query?.mcpSessionId,
+        mcpSessionId: session,
         anchorEventId: event.id,
         time: event.time,
-        ...((event.mcpSessionId ?? query?.mcpSessionId) !== undefined && disposedSessions.has((event.mcpSessionId ?? query?.mcpSessionId)!) ? { sessionDisposed: true as const } : {}),
+        ...(session !== undefined && disposedSessions.has(session) ? { sessionDisposed: true as const } : {}),
       });
     }
   }

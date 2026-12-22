@@ -93,7 +93,10 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     // "apifronted.followup" (no trailing dot) and "apifronted.followupX"
     // are NOT family members — payload-carrying rows under them are the
     // discriminator-dropped shape, not a followup row.
-    for (const nearMiss of ["apifronted.followup", "apifronted.followupX"]) {
+    // Grounded round-11 (O5): the empty-suffix boundary joins the pinned
+    // near-misses — "apifronted.followup." (trailing dot) is malformed,
+    // not a family member.
+    for (const nearMiss of ["apifronted.followup", "apifronted.followupX", "apifronted.followup."]) {
       const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
         events: [{ ...apiEvent, id: `evt-nearmiss-${nearMiss}`, type: nearMiss, question: "what changed?" }],
       })));

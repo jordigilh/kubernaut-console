@@ -134,11 +134,16 @@ describe("UT-CONSOLE-397-006: scoped client parity — initializeMeta + non-2xx 
   it("parity: a stalled error body never outlives invalidate() (epoch re-check after the read)", async () => {
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const request = capture(input, init);
-      if (request.body.method === "initialize") return Promise.resolve(success(INITIALIZE_RESULT, request.body.id));
+      // Grounded round-11 (CR6, CodeRabbit): the stall is served on the
+      // INITIALIZE call — the original cell stalled only tools/call, which
+      // runs after the 300ms init wait, so invalidate() landed BEFORE the
+      // error read ever started and the cell pinned nothing. Stalling the
+      // initialize body puts the read in flight when invalidate lands.
+      if (request.body.method === "initialize") {
+        return Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start() { /* never enqueue */ } }), { status: 400 }));
+      }
       if (request.body.method === "notifications/initialized") return Promise.resolve(new Response("{}", { status: 200 }));
-      // A 400 whose body NEVER arrives — the read must not hang past
-      // invalidate(); the honest invalidated result converts STOPPED.
-      return Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start() { /* never enqueue */ } }), { status: 400 }));
+      return Promise.resolve(success({ value: "ok" }, request.body.id));
     }));
     const client = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
     const pending = client.call("kubernaut_dummy", {});

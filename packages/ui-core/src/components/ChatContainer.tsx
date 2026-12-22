@@ -839,6 +839,31 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
   }, []);
 
+  // Grounded round-11 (O3): the shared dispatch tail. Clears the composer,
+  // anchors the scroll, restores the draft when the send did NOT dispatch
+  // (pre-dispatch bail: rate limit, stale lifecycle, the SI-10 byte
+  // refusal) AND when the dispatch REJECTS (wired-callback failures —
+  // never unhandled, always logged for diagnosability before the
+  // user-facing message). logLabel/userMessage are parameterized so the
+  // follow-up and A2A branches keep their distinct surfaces without
+  // duplicating the contract.
+  const dispatchWithDraftRestore = (text: string, dispatch: () => Promise<boolean>, logLabel: string, userMessage: string): void => {
+    setInput("");
+    if (inputRef.current) inputRef.current.style.height = "auto";
+    userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
+    void dispatch()
+      .then((dispatched) => { if (!dispatched) setInput(text); })
+      .catch((err: unknown) => {
+        console.error(logLabel, err);
+        setInput(text);
+        setError(userMessage);
+      });
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
+  };
+
   const submitInput = (text: string) => {
     if (!canSendMessage()) {
       setError(FRESH_CONTEXT_ERROR);
@@ -869,31 +894,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setRestoredReadOnly(false);
         setCurrentPhase(undefined);
       }
-      setInput("");
-      if (inputRef.current) inputRef.current.style.height = "auto";
-      userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
-      // #397 (post-implementation review, async-lifecycle finding 4): a
-      // pre-dispatch bail (stale lifecycle, the 500ms rate limit) must not
-      // silently lose the typed question — restore the draft.
-      void sendMessage(text, { followup: { client: followupClient, rrId: terminalRrId!, onOutcome: handleFollowupOutcome } })
-        .then((dispatched) => { if (!dispatched) setInput(text); })
-        .catch((err: unknown) => {
-          // OCR round-2 16894b4: wired-callback failures must not become
-          // unhandled rejections — the operator sees the honest retryable
-          // error instead of a stuck streaming bubble.
-          // Grounded round-8: the draft-restore contract holds on the
-          // REJECTION path too — submitInput already cleared the composer;
-          // losing the typed question here is the exact failure mode the
-          // contract exists to prevent. The underlying error is logged for
-          // diagnosability before the user-facing message replaces it.
-          console.error("follow-up dispatch failed", err);
-          setInput(text);
-          setError("The follow-up query failed unexpectedly; ask again in a moment.");
-        });
-      requestAnimationFrame(() => {
-        const el = scrollRef.current;
-        if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-      });
+      // Grounded round-11 (O3): ONE dispatch tail — the follow-up and A2A
+      // branches share dispatchWithDraftRestore (clear, scroll, draft
+      // restore on pre-dispatch bail AND on rejection, diagnosable error
+      // logging) so the contract cannot drift between siblings.
+      dispatchWithDraftRestore(
+        text,
+        () => sendMessage(text, { followup: { client: followupClient, rrId: terminalRrId!, onOutcome: handleFollowupOutcome } }),
+        "follow-up dispatch failed",
+        "The follow-up query failed unexpectedly; ask again in a moment.",
+      );
       return;
     }
     setInvestigationCancelled(false);
@@ -904,28 +914,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setRestoredReadOnly(false);
       setCurrentPhase(undefined);
     }
-    setInput("");
-    if (inputRef.current) inputRef.current.style.height = "auto";
-    userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
-    // OCR round-3 39595504: same draft-restore contract as the follow-up
-    // branch — a pre-dispatch bail (rate limit/stale lifecycle) must not
-    // silently discard the typed message. OCR round-4 (sibling parity): the
-    // follow-up dispatch arms .then + .catch; this A2A dispatch arms the
-    // same .catch shape so a wired-callback failure cannot become an
-    // unhandled rejection here either.
-    void sendMessage(text)
-      .then((dispatched) => { if (!dispatched) setInput(text); })
-      .catch((err: unknown) => {
-        // Grounded round-8: same draft-restore + diagnosability contract
-        // as the follow-up chain — the A2A sibling cannot drift from it.
-        console.error("message dispatch failed", err);
-        setInput(text);
-        setError("The message failed to send; try again.");
-      });
-    requestAnimationFrame(() => {
-      const el = scrollRef.current;
-      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    });
+    // Grounded round-11 (O3): the A2A sibling routes through the SAME
+    // dispatchWithDraftRestore — one contract, two branch-specific
+    // messages.
+    dispatchWithDraftRestore(
+      text,
+      () => sendMessage(text),
+      "message dispatch failed",
+      "The message failed to send; try again.",
+    );
   };
 
   const handleSubmit = (e: FormEvent) => {
