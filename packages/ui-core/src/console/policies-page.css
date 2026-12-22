@@ -1,13 +1,14 @@
 /* #354 (PR 4): the governance family — the policies hub screen.
    The shared console-screen shell (foundation.css, PR 1) provides the page
-   heading, the read-panel card, control theming and link chips; this sheet
-   adds the hub's card grid. The .kn-console-card treatment is defined HERE
-   unscoped: the class is the governance family's shared card vocabulary and
-   also mounts on the policy-context engine cards and (PR 5) the
-   administration grid — one definition, every mount, no per-screen drift.
-   Every color resolves through the paired light/dark --kn-* tokens (#175
-   dark-canvas rationale: WCAG 1.4.3, FedRAMP AC-6/AC-12 presentation
-   adjuncts, SOC2 CC6.1, OWASP ASVS V14.1). */
+   heading, the read-panel card, control theming, link chips and the shared
+   .kn-console-card vocabulary (the class mounts on the hub, the
+   policy-context engine cards and the administration grid — its single
+   definition lives in the shell sheet, where every host that styles any
+   screen already loads it; moved from this sheet in PR 5's OCR round so a
+   host importing only administration-page.css is not dependent on
+   import-order luck). This sheet adds the hub grid. Token discipline as
+   the family (#175: WCAG 1.4.3, FedRAMP AC-6/AC-12 presentation adjuncts,
+   SOC2 CC6.1, OWASP ASVS V14.1). */
 
 /* The mock's card grid (navigation.html .metrics / .context-grid): cards
    flow into as many equal columns as the width allows, collapsing to one
@@ -16,20 +17,4 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 1rem;
-}
-
-/* The mock's .card treatment on the hub's own card sections. */
-.kn-console-card {
-  background: var(--kn-surface, #fff);
-  border: 1px solid var(--kn-edge, #d9e2ee);
-  border-radius: 9px;
-  padding: 1rem;
-}
-.kn-console-card > h2 {
-  font-size: 1.05rem;
-  margin: 0 0 0.5rem;
-}
-.kn-console-card > h3 {
-  font-size: 1rem;
-  margin: 0.75rem 0 0.25rem;
 }

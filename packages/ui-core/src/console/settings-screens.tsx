@@ -114,7 +114,13 @@ export function SettingsAccessScreen({ route, access, navigate, readAccessContex
         <p>Trusted principal: {data.principalKey}</p>
         <p>Verified session generation: {data.authSessionRecorded ? "recorded" : "not recorded"}</p>
         <p>Trusted capabilities: Unknown — no trusted capability source is wired yet.</p>
-        <p>Display name: {data.displayName ?? "not supplied"} · Email: {data.email ?? "not supplied"} — display fields are not trusted identity or capability evidence.</p>
+        <p>Display name: {data.displayName ?? "not supplied"} · Email: {data.email ?? "not supplied"}</p>
+        {/* #354 PR 5 (OCR review): the disclaimer is its own closing note —
+         * mixing recorded display values into the qualification paragraph
+         * painted the values with the annotation treatment, inverting the
+         * family's AU-2/AU-3 demarcation (recorded content must not read
+         * as an honesty note). */}
+        <p>Display fields are not trusted identity or capability evidence.</p>
       </>}
     </ReadStatePanel>
     <p>No role assignment, token or credential management exists here. Sign-out is owned by the host session, not this screen.</p>
