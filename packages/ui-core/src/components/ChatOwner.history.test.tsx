@@ -384,7 +384,12 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   const randomUUID = vi.spyOn(crypto, "randomUUID");
   const rotationsBeforeTerminal = randomUUID.mock.calls.length;
   act(() => status!.onTerminal!("Completed"));
-  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
+  // #420: baseline-relative — the former toBeGreaterThanOrEqual(1) was
+  // vacuous (the initial submit already made the count 1). The terminal
+  // reset never dispatches A2A (#397 supersession), so the count must not
+  // grow off this baseline.
+  const a2aBeforeTerminal = vi.mocked(buildStreamRequest).mock.calls.length;
+  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aBeforeTerminal));
   const rotationsAfterFirstTerminal = randomUUID.mock.calls.length;
   expect(rotationsAfterFirstTerminal).toBe(rotationsBeforeTerminal + 1);
   const a2aAfterReset = vi.mocked(buildStreamRequest).mock.calls.length;

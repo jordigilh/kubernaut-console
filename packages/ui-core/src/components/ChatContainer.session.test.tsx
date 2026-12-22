@@ -196,7 +196,10 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
       });
     });
     expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aCallsAfterTerminal);
-    expect((followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments.question).not.toContain("<previous_investigation>");
+    // #420: dropped the former `not.toContain("<previous_investigation>")`
+    // assertion here — the exact toMatchObject pin above already fixes the
+    // question to "show audit traces", so the substring check could never
+    // fail (vacuous after the exact pin).
     randomUUID.mockRestore();
   });
 
@@ -223,10 +226,6 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     await act(async () => { vi.advanceTimersByTime(600); });
     // The rotation fired on terminal (fresh UUID context — hygiene).
     expect(rotationCount).toBeGreaterThan(0);
-    // #420 (low, sig 628aad659ec3161a): baseline-relative A2A count — the
-    // former absolute `toBe(1)` asserted TOTAL lifetime calls including
-    // setup, coupling this cell to unrelated setup-side call changes.
-    const a2aCallsBeforeFollowup = vi.mocked(buildStreamRequest).mock.calls.length;
 
     // The terminal composer send never reaches A2A: the rotated context is
     // not observable on the wire because the pane's composer is now the
@@ -240,7 +239,10 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
       expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1);
       expect((followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments.question).toBe("follow-up");
     });
-    expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aCallsBeforeFollowup);
+    // #420: kept the absolute lifetime count per the grounded re-triage
+    // (the baseline-relative variant was superseded) — the pane's only
+    // A2A dispatch is the initial investigation send.
+    expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(1);
     randomUUID.mockRestore();
   });
 
@@ -276,10 +278,11 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     });
     const args = (followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments;
     // Exact question, no deferred-context inflation (plan §1.5: the branch
-    // splits before the pendingContext merge).
+    // splits before the pendingContext merge). #420: the exact toBe pin
+    // makes any further substring checks vacuous — removed the former
+    // not.toContain("<previous_investigation>") / not.toContain("rr_id:")
+    // pair (same finding class as the :199 pin).
     expect(args.question).toBe("show audit traces");
-    expect(args.question).not.toContain("<previous_investigation>");
-    expect(args.question).not.toContain("rr_id:");
   });
 
   it("IT-CONSOLE-SESSION-004: every post-terminal send routes to the follow-up session — the A2A count never grows (#397 supersession of the consume-once flow)", async () => {

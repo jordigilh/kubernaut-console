@@ -448,10 +448,21 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     const transport = followupTransport();
     // The first tools/call hangs until the test resolves it.
     let resolveFirst: ((value: Response) => void) | undefined;
+    // #420 (medium): the hanging wire request HONORS the threaded per-send
+    // signal — the abort is recorded when the superseding send fires it, so
+    // the abort fence is observable ON THE WIRE, not just in the transcript.
+    // (The rejection-side semantics of an aborted fetch are pinned in
+    // mcp-client.followup.test.ts's r5008691593 stalled-body cells; here the
+    // hang is deliberately KEPT alive past the abort so the fence's
+    // late-result discard half below stays discriminating.)
+    let firstCallAborted = false;
     const firstCall = new Promise<Response>((resolve) => { resolveFirst = resolve; });
     const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if (body.method === "tools/call" && (body.params as { arguments?: { question?: string } })?.arguments?.question === "slow question") {
+        const signal = init?.signal as AbortSignal | undefined;
+        if (signal?.aborted) firstCallAborted = true;
+        else signal?.addEventListener("abort", () => { firstCallAborted = true; }, { once: true });
         return firstCall;
       }
       return transport.fetchMock(url, init);
@@ -481,6 +492,9 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
       await vi.advanceTimersByTimeAsync(1500);
     });
     await waitFor(() => expect(screen.getByText(/second answer/)).toBeVisible());
+    // #420: the wire-abort half of the pin — the superseding send's abort
+    // fence fired the in-flight request's per-send signal.
+    await waitFor(() => expect(firstCallAborted).toBe(true));
 
     // The first query resolves LATE with its own answer — the abort fence
     // keeps it out of the transcript entirely.
@@ -601,8 +615,12 @@ describe("UT-CONSOLE-397-040b: follow-up class disposal mirrors the investigatio
     await waitFor(() => expect(screen.getByText(/as of terminal: the pod restarted/)).toBeVisible());
     transport.requests.length = 0;
 
-    // Pane close: BOTH session classes dispose; the follow-up class's
-    // DELETE carries its own held id (sess-fu-1) on a current lifecycle.
+    // #420: pane close tears down BOTH session classes, but only the
+    // follow-up class is wire-observable here — the investigation client
+    // rides the module-mocked callMcpTool (its fetch is never stubbed into
+    // this transport), so exactly ONE DELETE can appear on the wire: the
+    // follow-up class's own disposal, carrying its held id (sess-fu-1) on
+    // a current lifecycle.
     unmount();
     const deletes = transport.requests.filter((r) => r.method === "DELETE");
     expect(deletes).toHaveLength(1);

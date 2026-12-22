@@ -771,12 +771,9 @@ describe("Chat Integration", () => {
     expect(userBubbles.length).toBe(1);
     // OCR round-3 39595504: a rate-limited (pre-dispatch) rejection now
     // RESTORES the draft instead of silently discarding it — the second
-    // message lives in the composer (toHaveValue), never as a chat bubble.
-    // #420 (low, sig 615483d0a72a7364), empirical fact: in jsdom the
-    // textarea's value SURFACES to text matching (testing-library matches
-    // the textarea's value property as its text), so the bubble check must
-    // exclude TEXTAREA nodes — otherwise the composer's restored draft
-    // would masquerade as a chat bubble.
+    // message lives in the composer (toHaveValue), never as a chat bubble
+    // (in jsdom queryByText DOES match the textarea, so the bubble check
+    // excludes the composer element).
     expect(screen.queryAllByText("Second message").filter((el) => el.tagName !== "TEXTAREA")).toHaveLength(0);
     expect(input).toHaveValue("Second message");
   });
