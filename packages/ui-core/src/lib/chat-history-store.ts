@@ -266,7 +266,9 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   // finite timestamp (a tampered non-timestamp value must not silently
   // become a floor candidate).
   if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.length === 0)) return false;
-  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || m.serverTime.length === 0 || !Number.isFinite(Date.parse(m.serverTime)))) return false;
+  // serverTime must be a full RFC3339 TIMESTAMP (gate round: Date.parse
+  // accepts date-only near-misses like "2026-12-21" — not floor candidates).
+  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(m.serverTime) || !Number.isFinite(Date.parse(m.serverTime)))) return false;
   if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }
@@ -370,9 +372,13 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
  * never stamps.
  */
 function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "serverTime">): boolean {
+  // RFC3339 timestamp SHAPE, not just parseability (gate round: Date.parse
+  // accepts near-misses like "2026" or "2026-12-21" — date-only strings that
+  // parse fine but are not timestamps and must not become floor candidates).
+  const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
   return (
     typeof message.serverMessageId === "string" && message.serverMessageId.length > 0 &&
-    typeof message.serverTime === "string" && message.serverTime.length > 0 &&
+    typeof message.serverTime === "string" && RFC3339_SHAPE.test(message.serverTime) &&
     Number.isFinite(Date.parse(message.serverTime))
   );
 }

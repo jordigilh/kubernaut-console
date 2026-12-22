@@ -3103,5 +3103,39 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(savedRaw2.stitchingProvenance).toBeUndefined();
     // The snapshot the strict save wrote still loads.
     expect(createChatHistoryStore({ keys, storage, now: clock }).load()).not.toBeNull();
+
+    // The RESTORE-TRIM re-derivation (gate round: no probe existed): a
+    // stamped snapshot whose keyed pair sits in the OLDEST (trimmed) region
+    // re-derives to UNSTAMPED on restore — exact mode is never armed against
+    // a floor the trim removed.
+    const bulkMessages = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
+      id: `bulk-${i}`, role: "agent" as const, text: `bulk ${i}`, timestamp: i,
+    }));
+    bulkMessages[0] = { ...bulkMessages[0]!, serverMessageId: "mid-trimmed", serverTime: "2026-12-21T10:00:00Z" };
+    write(base(bulkMessages, { stitchingProvenance: "bridge" }));
+    const trimmedRestored = store.load();
+    expect(trimmedRestored).not.toBeNull();
+    // The trim removed the only pair — the restored provenance is GONE
+    // (the re-derivation branch: exact mode is never armed against a floor
+    // the trim removed).
+    expect(trimmedRestored!.stitchingProvenance).toBeUndefined();
+    expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(trimmedRestored!.messages.some((m) => m.serverMessageId !== undefined)).toBe(false);
+
+    // The SIZE-CAP EVICTION boundary (gate round): a save whose only keyed
+    // pair would be evicted by the message cap ends UNSTAMPED (the stamp
+    // derives from the final, trimmed array).
+    const evictStore = createChatHistoryStore({ keys, storage, now: clock });
+    evictStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [
+        message({ serverMessageId: "mid-evicted", serverTime: "2026-12-21T10:00:00Z" }),
+        ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => message({ id: `fill-${i}`, text: `fill ${i}`, timestamp: i + 1 })),
+      ],
+      draft: "",
+      phase: undefined,
+    });
+    const evictRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    expect(evictRaw.stitchingProvenance).toBeUndefined();
   });
 });

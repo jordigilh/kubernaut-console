@@ -26,6 +26,17 @@ vi.mock("../lib/auth-notifications", () => ({
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "./resync-test-utils";
 
+/** The contract-clean zero-delta page (gate round: the body was duplicated
+ * verbatim between the stub and its consumer cells). */
+const zeroDeltaPage = (sessionId: string): Record<string, unknown> => ({
+  apiVersion: "console.kubernaut.ai/v1",
+  kind: "SessionTranscriptList",
+  state: "empty",
+  session_id: sessionId,
+  completeness: "complete",
+  events: [],
+});
+
 const ScopedOwner = Chat.ScopedChatOwnerProvider;
 const CONVERSATION = "44444444-4444-4444-8444-444444444444";
 const SCOPE_A: ChatHistoryScope = { source: "https://af-a.example", principal: "issuer\u0000jane", session: "sess-a" };
@@ -71,7 +82,7 @@ beforeEach(() => {
   // zero-delta page (empty + complete + no events): one read, applied
   // outcome, no notes — the least-invasive deterministic shape (a
   // state-only 200 body is a contract violation the adapter rejects).
-  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", state: "empty", session_id: CONVERSATION, completeness: "complete", events: [] })));
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(zeroDeltaPage(CONVERSATION))));
 });
 
 afterEach(() => {

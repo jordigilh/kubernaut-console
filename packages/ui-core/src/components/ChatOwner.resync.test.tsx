@@ -80,7 +80,11 @@ let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Prom
 beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();
-  vi.mocked(streamA2A).mockClear();
+  // The default stream mock NEVER RESOLVES (gate round: a bare mockClear
+  // kept the module factory's undefined-returning implementation — a send
+  // "completed" immediately and IT-026's isStreaming premise was
+  // timing-dependent). Cells override with mockImplementationOnce as needed.
+  vi.mocked(streamA2A).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(subscribeRRStatus).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(callMcpTool).mockReset();
   installScrollStubs();
@@ -200,9 +204,10 @@ it("IT-CONSOLE-402-026: a read resolving while a stream is ACTIVE renders the se
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
-  // Start a send — the default streamA2A mock (reset in beforeEach to a
-  // never-resolving promise) keeps the stream ACTIVE, so isStreaming is
-  // true when the read resolves: the fence fires the honest note.
+  // Start a send: the never-resolving default stream mock keeps the
+  // stream ACTIVE, so isStreaming is true when the read resolves — the
+  // fence fires the honest note (the first send is the reconnect path for
+  // a restored pane, so it is not refused).
   const input = screen.getByRole("textbox", { name: /type your message/i });
   fireEvent.change(input, { target: { value: "a message while resyncing" } });
   fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
