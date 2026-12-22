@@ -328,7 +328,11 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // Two live panes (both chat-entry; the presented one is the newest).
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      // OCR round 7: no non-null assertion on a nullable backend read —
+      // the RR's existence is asserted, with the namespace named.
+      const rrAObserved = getRemediationRequestForTarget(nsA());
+      expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
+      const rrA = rrAObserved!;
       await openAdditionalChatEntryPane(page);
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
@@ -378,9 +382,15 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // the close dispatches ZERO additional POSTs — the observable
       // discard evidence is the registry removal (the live count drops),
       // and the RR is left to its abandonment-canceled trajectory.
+      // (OCR round 7: no fixed sleep — the count is a settled-state read
+      // after the idempotent sender's synchronous dispatch; the bounded
+      // window is the absence-proof class, waived with reason.)
       await closePresentedInvestigation(page);
       await page.waitForTimeout(2_000);
-      expect(cancels.per(rrB.name), "the close path reuses the pagehide gate — no second POST").toBe(1);
+      expect(
+        cancels.per(rrB.name),
+        "the close path reuses the pagehide gate — no second POST",
+      ).toBe(1);
       // B is gone from the registry; A's projection depends on whether
       // its owner has observed its own abandonment-canceled terminal
       // phase yet (liveCount counts non-terminal sessions only) — the
@@ -708,10 +718,10 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-9: approval deadline expiry mid-journey fails only the expired RR, with the Approval-phase failure recorded", async ({ page }) => {
-    // OCR round 2: the TTL wait gets its full budget — the whole-test
-    // timeout carries a 2-minute margin beyond it so a TTL-bound failure
-    // is attributed to the wait, not to the test timeout.
-    test.setTimeout(approvalTtlBudgetMs + 120_000);
+    // OCR round 7: the budget must cover the WORST case — TWO sequential
+    // investigations (nsA + nsB) can each consume the full investigation
+    // timeout BEFORE the 15-minute TTL wait even starts.
+    test.setTimeout(approvalTtlBudgetMs + REAL_INVESTIGATION_TIMEOUT_MS + 120_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m9");
     try {
       // The sibling RR (pane A) must be unaffected by B's expiry.
@@ -982,13 +992,13 @@ test.describe("#339 pane cells (ADR-014)", () => {
         type: "note",
         description: `P-2 fault consumed a ${fault!.faultedMethod() ?? "unknown"} dispatch on R's session (a poll consumption still exercises the reset; one-shot injection)`,
       });
-      await page.waitForTimeout(10_000);
-
       // Sibling Q through R's reset window: same RR, still at its gate,
-      // its own session untouched.
-      const rrQDuringReset = getRemediationRequestForTarget(nsQ());
-      expect(rrQDuringReset?.name, "pane Q's RR keeps its identity through pane R's reset").toBe(rrQ.name);
-      expect(rrQDuringReset?.phase, "pane Q stays decision-pending through pane R's reset").toBe("AwaitingApproval");
+      // its own session untouched. (OCR round 7: no fixed sleep — the
+      // check is polled across the settle window instead.)
+      await expect
+        .poll(() => getRemediationRequestForTarget(nsQ())?.name ?? "", { timeout: 15_000 })
+        .toBe(rrQ.name);
+      expect(getRemediationRequestForTarget(nsQ())?.phase, "pane Q stays decision-pending through pane R's reset").toBe("AwaitingApproval");
 
       // Pane R recovers: the reset path re-establishes its transport (a
       // FRESH Mcp-Session-Id — a THIRD session id, since only R and Q
