@@ -2097,7 +2097,6 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
   );
 }
 
-/** Presentation may unmount while its owning provider remains mounted. */
 /** #402 (D7): one resync honest note — the shared surface for the
  * unavailable/failed, truncated and recorded notes (role=status, announced
  * text per WCAG 1.3.1/4.1.2; the composer stays usable in every state). */

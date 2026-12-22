@@ -310,7 +310,6 @@ export function mergeServerKeyedMessage(prev: ChatMessage[], next: ChatMessage):
   return out;
 }
 
-
 // kubernaut#2096 follow-up (2026-08-11): a stream dropped after the server
 // had already started this investigation must not be silently retried with
 // an identical request -- see StreamOptions.onStreamInterrupted's doc
