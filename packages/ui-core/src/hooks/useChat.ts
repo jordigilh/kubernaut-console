@@ -544,6 +544,9 @@ export type ResyncOutcome =
   | { kind: "unavailable"; message: string }
   | { kind: "failed"; message: string };
 
+// AC-7's ONE bounded retry tail: half TAIL_DEFAULT (the 503 heuristic —
+// the response-budget read may fit at a smaller window; one retry, never
+// a loop). Colocated with the resync text constants it serves.
 const RESYNC_TAIL_RETRY = 100;
 const RESYNC_OVERLAP_TEXT = "Recorded progress could not be merged while a message was being sent. Reload to resync.";
 const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";
@@ -2001,7 +2004,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // load-side cross-check rejects an unstamped snapshot carrying ids),
           // so there is nothing to skip — the whole tail appends. Truncated
           // pages invalidate every key (the tie-group renumbering), so they
-          // append everything too, unkeyed.
+          // append everything too, unkeyed. The skip domain is ALL previous
+          // messages DELIBERATELY (gate round): an id already carried by ANY
+          // entry — restored OR live-stamped by the stream — means that
+          // event's content is already rendered, whichever path recorded it;
+          // skipping on both paths is what makes the merge idempotent.
           const seen = exact && !keysInvalid
             ? new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
             : undefined;

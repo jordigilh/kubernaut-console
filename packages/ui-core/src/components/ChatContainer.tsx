@@ -2373,7 +2373,11 @@ export function ChatPresenter() {
       {/* #402 (D7): the resync honest notes — every unreachable or
        * unrecoverable state renders its note; the chat is never shown as an
        * empty-but-successful transcript, and the composer stays usable in
-       * every state. */}
+       * every state. DELIBERATELY not gated on restoredReadOnly (gate
+       * round): the outcome describes the conversation's recorded-progress
+       * state and stays TRUE after the user reconnects (a live send does
+       * not retroactively make the unavailable tail available); the note
+       * retires with the conversation (IT-402-024's reset probe). */}
       {(resyncOutcome?.kind === "unavailable" || resyncOutcome?.kind === "failed") && (
         <ResyncNote title="Recorded progress unavailable" text={resyncOutcome.message} />
       )}

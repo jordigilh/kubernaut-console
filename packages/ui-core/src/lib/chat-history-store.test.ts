@@ -3247,12 +3247,15 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(byteStore.save({
       conversationId: CONVERSATION_A,
       messages: [message({ serverMessageId: "mid-byte", serverTime: "2026-12-21T10:00:00Z" })],
-      draft: "x".repeat(CHAT_HISTORY_MAX_BYTES + 1024),
+      draft: "x".repeat(CHAT_HISTORY_MAX_BYTES * 2),
       phase: undefined,
     })).toBe(true);
     const byteRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { draft?: string; stitchingProvenance?: string };
-    // The shrink loop actually ran (the draft came down) and the stamp held.
-    expect((byteRaw.draft ?? "").length).toBeLessThan(CHAT_HISTORY_MAX_BYTES + 1024);
+    // The shrink loop ran MULTIPLE halvings (seeded at 2× the cap — gate
+    // round: the previous MAX+1024 seed crossed the boundary in one step)
+    // and converged UNDER the cap; the stamp held through the byte path.
+    expect((byteRaw.draft ?? "").length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
+    expect((byteRaw.draft ?? "").length).toBeGreaterThan(0);
     expect(byteRaw.stitchingProvenance).toBe("bridge");
     const byteRestored = byteStore.load();
     expect(byteRestored).not.toBeNull();

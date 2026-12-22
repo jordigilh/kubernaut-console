@@ -269,7 +269,9 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   // stream and adapter's non-empty requirement; serverTime must parse as a
   // finite timestamp (a tampered non-timestamp value must not silently
   // become a floor candidate).
-  if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.length === 0)) return false;
+  // TRIM-gated id (gate round: a whitespace-only id is an unkeyable blank —
+  // the same predicate isCompleteBridgePair enforces, kept in lockstep).
+  if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.trim().length === 0)) return false;
   // serverTime must be a full RFC3339 TIMESTAMP — the SAME shape the
   // bridge-pair predicate enforces (gate round: the inlined duplication
   // invited drift; isCompleteBridgePair is the one definition).
