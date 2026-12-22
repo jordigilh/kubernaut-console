@@ -13,8 +13,10 @@ import {
   startPeriodicScreenshots,
   statefulsetPvcFailureInvestigateMessage,
   statefulsetPvcFailureTarget,
+  waitForInvestigationSummaryOrFailure,
 } from "./helpers";
 import {
+  awaitToolDispatch,
   cancelAndAwaitTerminal,
   cancelInvestigation,
   captureMcpSessionIds,
@@ -333,7 +335,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       const rrAObserved = getRemediationRequestForTarget(nsA());
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
       const rrA = rrAObserved!;
-      await openAdditionalChatEntryPane(page);
+      await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 2);
@@ -511,6 +513,13 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       const invokes = countInvestigationInvokes(page);
       const invokesAfterFirst = invokes.count();
 
+      // CodeRabbit round 11: the handback target must be DECISION-PENDING
+      // before the replay is sent — the mock chain's present_decision has
+      // to complete, so the joined session carries the pending decision
+      // (the plan's BR-INTERACTIVE-010 shape), not a still-investigating
+      // turn.
+      await waitForInvestigationSummaryOrFailure(page);
+
       // A NEW conversation from the SAME principal (the reconnect
       // handback, session_replay / BR-INTERACTIVE-010): the fresh pane's
       // message is reattached to the identity's already-active session —
@@ -521,7 +530,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // The binding evidence is the new pane presenting the EXISTING
       // session's transcript (the original investigate message), plus a
       // rendered agent response and no error surface.
-      await openAdditionalChatEntryPane(page);
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const replayAccepted = page.waitForResponse(
         (r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST",
         { timeout: 120_000 },
@@ -689,7 +698,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
-      await openAdditionalChatEntryPane(page);
+      await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 2);
@@ -732,7 +741,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await startCrashloopInvestigation(page);
       const rrA = getRemediationRequestForTarget(nsA())!;
 
-      await openAdditionalChatEntryPane(page);
+      await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
 
@@ -896,7 +905,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await openChatEntryPane(page);
       const rrP = await startStatefulsetInvestigation(page, nsP());
 
-      await openAdditionalChatEntryPane(page);
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsR())));
       const rrQ = await startStatefulsetInvestigation(page, nsQ());
       await expectNavLiveCount(page, 2);
 
@@ -904,8 +913,9 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // popover-suppressed, rule 6), Execute through P's own client —
       // the RR stops at the approval gate.
       await presentCaseAtSeatViaList(page, rrP.name);
+      const panePSessionIdBaseline = sessionIds.countTool("kubernaut_select_workflow");
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const panePSessionId = sessionIds.lastFor("kubernaut_select_workflow");
+      const panePSessionId = await awaitToolDispatch(sessionIds, "kubernaut_select_workflow", panePSessionIdBaseline);
       expect(panePSessionId, "pane P's select_workflow must have dispatched through its own McpClient").toBeTruthy();
       await waitForRRPhase(nsP(), (phase) => phase === "AwaitingApproval", REAL_VERIFICATION_TIMEOUT_MS);
       // Pane Q untouched by P's dispatch: same RR, still at its own
@@ -919,8 +929,9 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // Pane Q's dispatch: present Q, Execute through Q's own client — a
       // DISTINCT session id is the direct per-pane-client evidence.
       await presentCaseAtSeatViaList(page, rrQ.name);
+      const paneQSessionIdBaseline = sessionIds.countTool("kubernaut_select_workflow");
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneQSessionId = sessionIds.lastFor("kubernaut_select_workflow");
+      const paneQSessionId = await awaitToolDispatch(sessionIds, "kubernaut_select_workflow", paneQSessionIdBaseline);
       expect(paneQSessionId, "pane Q's select_workflow must have dispatched through its own McpClient").toBeTruthy();
       expect(paneQSessionId, "the two panes must dispatch through DISTINCT transport sessions").not.toBe(panePSessionId);
       await waitForRRPhase(nsQ(), (phase) => phase === "AwaitingApproval", REAL_VERIFICATION_TIMEOUT_MS);
@@ -952,18 +963,20 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await openChatEntryPane(page);
       const rrR = await startStatefulsetInvestigation(page, nsR());
 
-      await openAdditionalChatEntryPane(page);
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsS())));
       const rrQ = await startStatefulsetInvestigation(page, nsQ());
 
       await presentCaseAtSeatViaList(page, rrR.name);
+      const paneRSessionIdBaseline = sessionIds.countTool("kubernaut_select_workflow");
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneRSessionId = sessionIds.lastFor("kubernaut_select_workflow");
+      const paneRSessionId = await awaitToolDispatch(sessionIds, "kubernaut_select_workflow", paneRSessionIdBaseline);
       expect(paneRSessionId, "pane R's Mcp-Session-Id must have been captured from its select_workflow dispatch").toBeTruthy();
       await waitForRRPhase(nsR(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
       await presentCaseAtSeatViaList(page, rrQ.name);
+      const paneQSessionIdBaseline = sessionIds.countTool("kubernaut_select_workflow");
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneQSessionId = sessionIds.lastFor("kubernaut_select_workflow");
+      const paneQSessionId = await awaitToolDispatch(sessionIds, "kubernaut_select_workflow", paneQSessionIdBaseline);
       expect(paneQSessionId, "pane Q's Mcp-Session-Id must have been captured from its own dispatch").toBeTruthy();
       expect(paneQSessionId).not.toBe(paneRSessionId);
       await waitForRRPhase(nsQ(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
@@ -1067,18 +1080,20 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await openChatEntryPane(page);
       const rrS = await startStatefulsetInvestigation(page, nsS());
 
-      await openAdditionalChatEntryPane(page);
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsP())));
       const rrP = await startStatefulsetInvestigation(page, nsP());
 
       await presentCaseAtSeatViaList(page, rrS.name);
+      const paneSSessionIdBaseline = sessionIds.countTool("kubernaut_select_workflow");
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const paneSSessionId = sessionIds.lastFor("kubernaut_select_workflow");
+      const paneSSessionId = await awaitToolDispatch(sessionIds, "kubernaut_select_workflow", paneSSessionIdBaseline);
       expect(paneSSessionId, "pane S's Mcp-Session-Id must have been captured from its select_workflow dispatch").toBeTruthy();
       await waitForRRPhase(nsS(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
 
       await presentCaseAtSeatViaList(page, rrP.name);
+      const panePSessionIdBaseline = sessionIds.countTool("kubernaut_select_workflow");
       await clickExecuteWorkflow(page, STATEFULSET_PVC_WORKFLOW);
-      const panePSessionId = sessionIds.lastFor("kubernaut_select_workflow");
+      const panePSessionId = await awaitToolDispatch(sessionIds, "kubernaut_select_workflow", panePSessionIdBaseline);
       expect(panePSessionId, "pane P's Mcp-Session-Id must have been captured from its own dispatch").toBeTruthy();
       expect(panePSessionId).not.toBe(paneSSessionId);
       await waitForRRPhase(nsP(), (phase) => phase === "AwaitingApproval", REAL_INVESTIGATION_TIMEOUT_MS);
@@ -1142,18 +1157,23 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // OLD RR — the loud guard below fails the cell on exactly that.
       const targets = [nsA(), nsB(), nsP(), nsQ(), nsR(), nsS()];
       const seenRrNames = new Set<string>();
+      let previousPaneText: string | undefined;
       for (let i = 0; i < maxSessions; i++) {
         if (i === 0) {
           await openChatEntryPane(page);
         } else {
-          await openAdditionalChatEntryPane(page);
+          // CodeRabbit round 11: wait for the committed NEW pane — the
+          // previous pane's message must be gone from the presented
+          // surface before the next send.
+          await openAdditionalChatEntryPane(page, previousPaneText);
         }
         const ns = targets[i % targets.length]!;
         if (ns === nsA()) {
-          await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(ns)));
+          previousPaneText = crashloopInvestigateMessage(crashloopTarget(ns));
         } else {
-          await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(ns)));
+          previousPaneText = statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(ns));
         }
+        await sendChatMessage(page, previousPaneText);
         await waitForRRPhase(ns, (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
         const rrName = getRemediationRequestForTarget(ns)?.name ?? "";
         expect(rrName, `pane ${i + 1}'s send must have produced its own RR (a repeated name means KA's session_active dedup ate the open — provision more fixtures or a smaller cap)`).not.toBe("");
@@ -1171,21 +1191,46 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // (InvestigationChatHost.tsx). The blocked-open ERROR-MAPPING
       // production wiring is OUT of this harness's scope (ratified
       // §10.3); the cell RECORDS the observation (refusal surface vs.
-      // admitted open) and the live count never exceeds the cap — a
-      // typed `max_sessions` error from KA is a capacity bound, never a
-      // concurrency failure.
+      // admitted open). CodeRabbit round 11: the open's OUTCOME is AWAITED
+      // before any count check — the commit runs key derivation BEFORE
+      // the cap precheck (InvestigationChatHost.tsx), so a 10s notice
+      // probe can expire while derivation is still in flight and the
+      // committed count still reads maxSessions; an admitted pane would
+      // raise the count only afterwards. The poll waits for EITHER the
+      // refusal notice OR the count exceeding the cap, with a budget that
+      // covers derivation, and never accepts "pending" as settled.
       await page.getByRole("button", { name: /new investigation/i }).first().click();
       const blockedNotice = page.locator(".kn-surface-notice[role='alert']");
-      const refused = await blockedNotice.isVisible({ timeout: 10_000 }).catch(() => false);
-      if (refused) {
+      let outcome: "refused" | "admitted" = "refused";
+      {
+        const deadline = Date.now() + REAL_INVESTIGATION_TIMEOUT_MS;
+        for (;;) {
+          if (await blockedNotice.isVisible().catch(() => false)) {
+            outcome = "refused";
+            break;
+          }
+          const liveText = await page.locator(".kn-nav-live-count").textContent().catch(() => null);
+          const liveCount = liveText ? Number(liveText.replace(/[^0-9]/g, "")) : 0;
+          if (liveCount > maxSessions) {
+            outcome = "admitted";
+            break;
+          }
+          if (Date.now() >= deadline) {
+            throw new Error(
+              "P-4's beyond-cap open never settled within the derivation-covering budget: no refusal notice and the committed count never exceeded the cap",
+            );
+          }
+          await page.waitForTimeout(2_000);
+        }
+      }
+      if (outcome === "refused") {
         await expect(blockedNotice, "an honestly-refused open renders an explicit refusal surface").toBeVisible();
         test.info().annotations.push({ type: "note", description: "P-4 blocked-open rendered an explicit refusal surface; no pane created" });
       } else {
         // OCR round 3: no refusal surfaced means the open was ADMITTED —
         // that is OVER-ADMISSION beyond the provisioned cap, and the live
-        // count assertion below treats it as a failure (the count would
-        // read maxSessions + 1). The old "cap not reached" wording
-        // mis-recorded that shape; this cell fails loudly on it.
+        // count assertion below treats it as a failure (the count reads
+        // maxSessions + 1).
         test.info().annotations.push({ type: "note", description: "P-4 open beyond the cap was ADMITTED with no refusal surface — the live-count assertion below fails as over-admission" });
       }
       // The live count never exceeds the cap (no silent over-admission).

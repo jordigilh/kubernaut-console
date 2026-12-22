@@ -252,10 +252,27 @@ export async function openChatEntryPane(page: Page): Promise<void> {
  * clicking it opens a new case-less pane which claims the presenter
  * (newest-presents, PR #391); the previous pane stays live in the
  * registry (rule 7/10). Use this for every pane after the first.
+ *
+ * `mustNotContain` (CodeRabbit round 11): the commit is ASYNC —
+ * openSession awaits key derivation before the new pane is presented
+ * (InvestigationChatHost.tsx) — so a bare composer-visibility wait
+ * resolves on the PREVIOUS pane's still-mounted composer and a
+ * subsequent send can land in the wrong conversation. Callers pass the
+ * previous pane's identifying text (e.g. its investigate message); the
+ * helper returns only once the presented surface no longer contains it.
  */
-export async function openAdditionalChatEntryPane(page: Page): Promise<void> {
+export async function openAdditionalChatEntryPane(page: Page, mustNotContain?: string): Promise<void> {
   await newInvestigationButton(page).click();
   await composer(page).waitFor({ state: "visible" });
+  if (mustNotContain !== undefined) {
+    const presented = page.locator(".kn-chat-popover, .kn-chat-panel-seat").first();
+    await expect
+      .poll(async () => {
+        const text = (await presented.textContent({ timeout: 5_000 }).catch(() => "")) ?? "";
+        return !text.includes(mustNotContain.slice(0, 60));
+      }, { timeout: 60_000 })
+      .toBe(true);
+  }
 }
 
 /**
@@ -787,6 +804,7 @@ export function captureMcpSessionIds(page: Page): {
   lastFor: (toolOrMethod: string) => string | undefined;
   posts: () => McpPostObservation[];
   countFor: (sessionId: string, tool?: string) => number;
+  countTool: (tool: string) => number;
 } {
   const observations: McpPostObservation[] = [];
   page.on("request", (req) => {
@@ -827,7 +845,30 @@ export function captureMcpSessionIds(page: Page): {
     // survival assertion vacuously.
     countFor: (sessionId, tool) =>
       observations.filter((o) => o.id === sessionId && (!tool || o.toolName === tool)).length,
+    // CodeRabbit round 11: countTool counts TOOL dispatches across ALL
+    // sessions — the baseline for awaiting a specific dispatch.
+    countTool: (tool: string) => observations.filter((o) => o.toolName === tool).length,
   };
+}
+
+/**
+ * Awaits the NEXT dispatch of `tool` (CodeRabbit round 11):
+ * clickExecuteWorkflow returns after the CLICK, not after the MCP
+ * dispatch — the client can still be initializing, so an immediate
+ * lastFor read returns undefined (or the previous pane's id). Callers
+ * record the baseline (countTool) before the click; this polls until a
+ * NEW dispatch lands, then returns its session id.
+ */
+export async function awaitToolDispatch(
+  capture: ReturnType<typeof captureMcpSessionIds>,
+  tool: string,
+  baselineCount: number,
+  timeoutMs = 120_000,
+): Promise<string | undefined> {
+  await expect
+    .poll(() => capture.countTool(tool), { timeout: timeoutMs })
+    .toBeGreaterThan(baselineCount);
+  return capture.lastFor(tool);
 }
 
 /**
