@@ -455,7 +455,9 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
         // (whileActive) — a stalled error body must not keep the call's fence
         // waiting past invalidate(); STOPPED converts to the honest
         // invalidated result.
-        const parsed = (await whileActive(nonOkMcpResult(response))) as McpResult | typeof STOPPED;
+        // Grounded round-10: this transport's OWN bound threads through —
+        // one transport, one limit, never mcp-client's default.
+        const parsed = (await whileActive(nonOkMcpResult(response, MAX_SCOPED_RESPONSE_BYTES))) as McpResult | typeof STOPPED;
         if (parsed === STOPPED) {
           // Grounded round-7 (F13): the invalidated read cancels the body —
           // the socket stops consuming after invalidation.

@@ -120,7 +120,10 @@ test("UT/IT-CONSOLE-397-034b: a short page with an offered continuation stops pa
   await page.getByRole("button", { name: "Load more events" }).click();
   // The defensive stop: honest note, retired Load-more, kept events, and
   // the composed read keeps the page's own status (no Partial coercion).
-  await expect(page.getByRole("alert").filter({ hasText: /short page/ })).toBeVisible();
+  // Grounded round-10: the paging note is role="status" (the round-8 a11y
+  // contract — assertive alerts are reserved for the retryable
+  // continuation error at line 98, which keeps role="alert").
+  await expect(page.getByRole("status").filter({ hasText: /short page/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Load more events" })).toHaveCount(0);
   await expect(page.getByText("Event ID: evt-e2e-short-0")).toBeVisible();
   await expect(page.getByText(/Partial/)).toHaveCount(0);

@@ -69,6 +69,11 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
 
   const load = useCallback(async (correlationId: string, cursor?: string) => {
     if (!adapter) return;
+    // Grounded round-10: the paging bound is enforced INSIDE load() too —
+    // a continuation racing the Load-more retirement re-render (or a
+    // programmatic call) must not issue a 101st read; the scan loop
+    // enforces its bound in the loop condition, this mirrors it.
+    if (cursor && pageCount.current >= AUDIT_PAGING_BOUND) return;
     const current = ++revision.current;
     if (cursor) setLoadingMore(true);
     else {
@@ -332,6 +337,16 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
           setRead({ status: "unavailable", message: "The record count changed while paging; restart the read to resolve the event." });
           return;
         }
+        // Grounded round-10 (high): the no-cursor rejected shape fails
+        // closed FIRST — it must hold for SHORT pages too (a short page
+        // with hasMore:true and no usable cursor previously fell into the
+        // short-page branch's definitive "missing"). Absence cannot be
+        // proven whenever the server claimed more records, regardless of
+        // page length.
+        if (page.hasMore === true && !offersContinuation(page)) {
+          setRead({ status: "unavailable", message: "The server indicated more records without a usable continuation cursor; the event may exist beyond the loaded records." });
+          return;
+        }
         // Short-page stop rule (R4-2): a short page is terminal even when the
         // server offers a continuation — the stop decision never trusts
         // hasMore/nextCursor as the sole signal.
@@ -348,14 +363,6 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
           return;
         }
         if (!offersContinuation(page)) {
-          // Grounded round-8 (sibling of the trail loop's rejected-shape
-          // fix): hasMore WITHOUT a usable cursor means the server claimed
-          // more records — absence cannot be proven. Fail closed like the
-          // short-page defensive stop, never a definitive missing.
-          if (page.hasMore === true) {
-            setRead({ status: "unavailable", message: "The server indicated more records without a usable continuation cursor; the event may exist beyond the loaded records." });
-            return;
-          }
           setRead({ status: "missing", message: "The event is not among the records for this correlation ID." });
           return;
         }

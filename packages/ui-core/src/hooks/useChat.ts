@@ -804,12 +804,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (outcome === "settled") return true;
           result = outcome;
         }
+        // Grounded round-10: ONE dead-send fence helper — the three copies
+        // (post-first-call, pre-retry, post-retry) cannot drift.
+        const isDeadSend = (): boolean =>
+          controller.signal.aborted
+          || !(authCtx?.lifecycle?.isCurrent() ?? true)
+          || !isCurrentConversation();
         // Fences BEFORE the adopt-and-continue (post-implementation review,
         // async-lifecycle finding 3): an aborted or retired send never
         // adopts a session and never re-dispatches after a cancel — the
         // reuse check below must not run on a dead send.
-        if (controller.signal.aborted) return true;
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+        if (isDeadSend()) return true;
         // kubernaut#2884 owner decision 1: adopt-and-continue on the typed
         // reuse rejection — the carried session id is adopted and the
         // pending question delivered exactly once more. Never a
@@ -826,8 +831,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           result = retry;
           // Re-fence after the retry round-trip: a cancel during it must
           // still discard the late answer.
-          if (controller.signal.aborted) return true;
-          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+          if (isDeadSend()) return true;
         }
         if (result.stale) {
           onOutcome?.({ kind: "error", message: "session-expired" });

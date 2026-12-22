@@ -201,13 +201,13 @@ export function parseFollowupQueryResult(result: unknown): FollowupQueryResult |
  * 776). Anything else keeps the generic HTTP error. Shared by McpClient
  * and createScopedMcpClient (enforcement parity).
  */
-export async function nonOkMcpResult(response: Response): Promise<McpResult> {
+export async function nonOkMcpResult(response: Response, limit: number = MAX_MCP_BODY_BYTES): Promise<McpResult> {
   const fallback: McpResult = { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
   let text: string;
   try {
     // Grounded round-7 (F13): bounded — an oversized error body hits the
     // fallback instead of buffering unbounded bytes.
-    text = await boundedBodyText(response);
+    text = await boundedBodyText(response, limit);
   } catch {
     return fallback;
   }
@@ -333,7 +333,12 @@ export class McpClient {
   // another tab — dispose() suppresses the eager DELETE for it (the idle
   // timeout remains the backstop, per the #358 rationale's own text) so
   // closing this pane never kills another tab's follow-up session.
-  private adopted = false;
+  // Grounded round-10: the marker is scoped to the ADOPTED SESSION ID, not
+  // the client lifetime — a client that OWNS a session (fresh initialize
+  // after a 404 reset) and later adopts a shared id must not have its
+  // OWNED session's DELETE suppressed; the owned id's DELETE fires on
+  // adoption so it never leaks to the idle timeout.
+  private adoptedSessionId: string | null = null;
   // Grounded round-5: bumped by adoptSession — severs a pre-adoption
   // initialize round at its next checkpoint (see ensureInitialized).
   private initEpoch = 0;
@@ -437,11 +442,11 @@ export class McpClient {
       // holds, a DIFFERING header can only belong to that stale round —
       // the adopted id wins. A 404 reset clears `adopted` first, so a
       // genuine fresh initialize still lands normally.
-      // Grounded round-8: while an adoption holds, a DIFFERING header can
-      // only belong to the stale pre-adoption round — keep the adopted id.
-      // Otherwise a differing header learns a NEWLY OWNED session (a fresh
-      // initialize after a 404 reset).
-      if (this.adopted && sessionHeader !== this.mcpSessionId) return true;
+      // Grounded round-8: while the HELD id is the adopted one, a DIFFERING
+      // header can only belong to the stale pre-adoption round — keep the
+      // adopted id. Otherwise a differing header learns a NEWLY OWNED
+      // session (a fresh initialize after a 404 reset).
+      if (this.adoptedSessionId !== null && this.mcpSessionId === this.adoptedSessionId && sessionHeader !== this.mcpSessionId) return true;
       this.mcpSessionId = sessionHeader;
     }
     return true;
@@ -721,6 +726,23 @@ export class McpClient {
     // OCR round-2 8b7c066: guard against wiring bugs — adopting onto a
     // disposed or lifecycle-dead client would resurrect a dead session.
     if (this.disposed || !this.isCurrent()) return;
+    // Grounded round-10: a previously OWNED session (not adopted) must not
+    // leak — its eager DELETE fires HERE, before the adoption replaces it
+    // (the same best-effort, fire-and-forget shape as dispose; the idle
+    // timeout remains the backstop on failure).
+    const previousId = this.mcpSessionId;
+    if (previousId !== null && previousId !== sessionId && this.adoptedSessionId !== previousId) {
+      const baseUrl = this.options.baseUrl || "";
+      const fetchFn = this.options.fetchFn ?? fetch;
+      try {
+        void fetchFn(`${baseUrl}/mcp`, {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "Mcp-Session-Id": previousId },
+          keepalive: true,
+        }).catch(() => { /* best-effort; idle timeout covers */ });
+      } catch { /* best-effort; idle timeout covers */ }
+    }
     this.mcpSessionId = sessionId;
     this.sessionInitialized = true;
     // Grounded round-5: bump the adoption epoch — a PRE-adoption initialize
@@ -731,9 +753,9 @@ export class McpClient {
     // OCR round-4: severing the promise makes NEW callers skip the
     // initialize round; a PRE-adoption round still in flight lands its
     // header through the observeResponse guard above, which keeps the
-    // adopted id (see the `if (this.adopted) return true` header rule).
+    // adopted id.
     this.initializingPromise = null;
-    this.adopted = true;
+    this.adoptedSessionId = sessionId;
   }
 
   /**
@@ -754,7 +776,7 @@ export class McpClient {
       this.mcpSessionId = null;
       // OCR round-2 926f9f5: the 404-reset also clears the adopted marker —
       // a fresh initialize afterwards is OWNED and its DELETE must fire.
-      this.adopted = false;
+      this.adoptedSessionId = null;
     }
     return result;
   }
@@ -778,7 +800,7 @@ export class McpClient {
     // with another tab (adopt-and-continue after the -32600 reuse
     // rejection) — this pane closing must not kill it; the server's idle
     // timeout remains the backstop (the #358 rationale's own text).
-    if (sessionId && lifecycleCurrent && !this.adopted) {
+    if (sessionId && lifecycleCurrent && this.adoptedSessionId !== sessionId) {
       try {
         void fetchFn(`${baseUrl}/mcp`, {
           method: "DELETE",

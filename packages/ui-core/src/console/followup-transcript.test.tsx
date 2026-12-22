@@ -40,6 +40,55 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     });
   });
 
+  it("Grounded round-10: a single UNPARSEABLE timestamp sorts first and stays pairing-eligible (the -Infinity key semantics)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "not-a-timestamp", question: "what changed?" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:00:00Z", question: "what changed?", answer: "scaled to 3" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    // The unparseable query is pairing-eligible (the -Infinity key sorts
+    // first) and pairs with the later answer — never dropped or NaN-leaked.
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
+  });
+
+  it("Grounded round-10: BOTH-unparseable times fall to the STRING order — no NaN leak, no mutual-eligibility masquerade", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "zzz-answer", question: "what changed?", answer: "scaled to 3" }),
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "aaa-query", question: "what changed?" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    // "aaa-query" < "zzz-answer" in string order: the query precedes the
+    // answer, so the pair resolves; a NaN leak into the comparator would
+    // drop or mis-order the exchange.
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
+  });
+
+  it("Grounded round-10: a lifecycle-ONLY trail (session opened and disposed, no Q&A) is absent — never a spurious version-skew note", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-s", FOLLOWUP_EVENT_TYPES.sessionStarted, { time: "2026-02-01T09:00:00Z" }),
+      followupEvent("evt-d", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: "2026-02-01T11:00:00Z" }),
+    ]);
+    expect(read).toEqual({ status: "absent" });
+  });
+
+  it("Grounded round-10: cross-bucket symmetry — an outcome CARRYING a session id pairs with a session-LESS query on a single-session trail", () => {
+    // The former asymmetry left the session-less query unconsumed and
+    // fabricated a phantom answerNotRecorded exchange for an answered
+    // question.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:01:00Z", question: "what changed?", answer: "scaled to 3", mcpSessionId: "sess-fu-1" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3", mcpSessionId: "sess-fu-1" });
+  });
+
   it("Grounded round-9: an unanswered question in a DISPOSED session names the disposal — never hedges against the record", () => {
     const read = projectFollowupTranscript([
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),

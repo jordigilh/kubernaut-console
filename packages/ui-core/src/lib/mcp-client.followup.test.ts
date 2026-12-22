@@ -448,19 +448,14 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     expect(methods.slice(1)).toEqual(["initialize", "notifications/initialized", "tools/call"]);
   });
 
-  // F13(a): the NON-OK read is bounded — an oversized error body hits the
-  // honest fallback instead of buffering unbounded bytes.
-  it("F13(a): an oversized non-ok body is bounded — the generic HTTP error surfaces, never a hang", async () => {
-    const chunk = new Uint8Array(1024 * 1024);
+  // F13(a): the NON-OK read is bounded — DISCRIMINATING: the body is a
+  // VALID JSON-RPC envelope padded past the cap. WITH the cap the read
+  // throws before parsing → the honest HTTP fallback; WITHOUT it the full
+  // body parses → the typed error member surfaces (a different result).
+  it("F13(a): an oversized non-ok body is bounded — the honest HTTP fallback surfaces, not the typed member a full parse would yield", async () => {
+    const paddedMessage = "x".repeat(3 * 1024 * 1024);
     const oversized = () => new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(chunk);
-          controller.enqueue(chunk);
-          controller.enqueue(chunk); // 3 MiB > the 2 MiB bound
-          controller.close();
-        },
-      }),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: paddedMessage } }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
     globalThis.fetch = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
@@ -471,10 +466,8 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     }) as unknown as typeof fetch;
     const client = new McpClient();
     const result = await client.callTool("kubernaut_dummy", {});
-    // The non-ok read maps ANY read failure to its honest HTTP fallback
-    // (nonOkMcpResult's catch) — the cap's observable effect is that the
-    // fallback arrives without buffering past the 2 MiB bound; the bound
-    // message itself is pinned by the (b) cell on the success path.
+    // The cap hit: the fallback, never the typed -32000 member a full
+    // unbounded parse would surface.
     expect(result.error).toMatchObject({ code: 400 });
     expect(result.error?.message).toContain("HTTP 400");
   });

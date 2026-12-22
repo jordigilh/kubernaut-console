@@ -239,9 +239,16 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // session (CodeRabbit PR #407: on a newest-first partial page a later
     // query can be loaded while its predecessor remains unloaded —
     // consuming it fabricates a pairing; unmatched outcomes stay unpaired).
+    // Grounded round-10 (symmetry): the cross-bucket fallback is MIRRORED —
+    // on a single-session trail an outcome CARRYING a session id also
+    // falls back to a session-LESS query (the former asymmetry left such a
+    // query unconsumed and fabricated a phantom "answerNotRecorded"
+    // exchange for a question that was in fact answered).
     const candidates = event.mcpSessionId === undefined
       ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
-      : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId);
+      : (crossBucketSafe
+        ? orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined)
+        : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId));
     const match = candidates.find((candidate) =>
       !consumedQueries.has(candidate.id) && notAfter(candidate, event)
       && (requireQuestionText === undefined || candidate.question === requireQuestionText));
@@ -272,12 +279,15 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         ? takeQuery(event)
         : takeQuery(event, event.question);
       const question = event.question ?? query?.question;
-      const mcpSessionId = event.mcpSessionId ?? query?.mcpSessionId;
+      // Grounded round-10: the resolved session id hoisted ONCE — the
+      // branch and its disposed-flag derivation share it, no re-evaluation
+      // drift.
+      const session = event.mcpSessionId ?? query?.mcpSessionId;
       exchanges.push({
         question,
         answer: event.answer,
         contextAsOf: event.contextAsOf,
-        mcpSessionId,
+        mcpSessionId: session,
         anchorEventId: event.id,
         time: event.time,
         // Store finding 3 + OCR round-2 4feb8164: an answer_delivered row
@@ -288,7 +298,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         // exchange. OCR round-4: the flag is set
         // ONLY when the anomaly holds (no hard-false on every exchange).
         ...(!event.answer ? { answerEmptyOnRecord: true as const } : {}),
-        ...(mcpSessionId !== undefined && disposedSessions.has(mcpSessionId) ? { sessionDisposed: true as const } : {}),
+        ...(session !== undefined && disposedSessions.has(session) ? { sessionDisposed: true as const } : {}),
       });
     } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
       const query = event.question === undefined

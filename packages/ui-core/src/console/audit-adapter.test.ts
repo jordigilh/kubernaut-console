@@ -77,6 +77,31 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     });
   });
 
+  it("Grounded round-10: a BLANKED payload column on a NON-followup row fails the page closed (the redaction-layer arm of the gate)", async () => {
+    // The gate deliberately treats "" as present payload — a redaction
+    // layer that blanks a column on a row whose type discriminator was
+    // dropped must not silently pass the row through.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-blanked-notype", type: "approval.decided.event", question: "" }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
+
+  it("Grounded round-10: a NEAR-MISS followup type prefix carrying payload columns fails closed (incidental no longer — pinned)", async () => {
+    // "apifronted.followup" (no trailing dot) and "apifronted.followupX"
+    // are NOT family members — payload-carrying rows under them are the
+    // discriminator-dropped shape, not a followup row.
+    for (const nearMiss of ["apifronted.followup", "apifronted.followupX"]) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+        events: [{ ...apiEvent, id: `evt-nearmiss-${nearMiss}`, type: nearMiss, question: "what changed?" }],
+      })));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read.status).toBe("unavailable");
+    }
+  });
+
   it("a null follow-up payload column maps to absent — only the empty string is the preserved anomaly", async () => {
     // OCR round-4 (boundary): followupString's null/undefined arm returns
     // undefined (absent) while "" is preserved — both arms of the same

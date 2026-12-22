@@ -98,6 +98,11 @@ export const APPROVAL_RESYNC_INTERVAL_MS = 30_000;
 /** Per-RR bound for the resync watchdog: stops even if nothing ever lands. */
 export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
 
+// Grounded round-10: ONE literal for the blocked-session message — the
+// presenter's persistent banner and the keyboard-path setError share it so
+// the two adjacent alerts can never drift apart.
+const followupBlockedMessage = (reason: string): string => `The follow-up session is unavailable (${reason}).`;
+
 function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? history?.seedDraft ?? "");
   const getDraft = useCallback(() => draftRef.current, []);
@@ -847,7 +852,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // message silently.
     if (followupArmed) {
       if (followupBlocked) {
-        setError(`The follow-up session is unavailable (${followupBlocked}).`);
+        setError(followupBlockedMessage(followupBlocked));
         return;
       }
       if (!followupClient) {
@@ -2470,7 +2475,7 @@ export function ChatPresenter() {
        * alerts; the composer is disabled (not hidden) while blocked. */}
       {followupArmed && followupBlocked && (
         <div className="kn-error" role="alert" data-followup-blocked={followupBlocked}>
-          The follow-up session is unavailable ({followupBlocked}).
+          {followupBlockedMessage(followupBlocked)}
         </div>
       )}
       {/* Grounded round-9: the restored-terminal notice is INFORMATIONAL

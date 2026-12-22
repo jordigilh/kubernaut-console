@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
-import { AuthContext, type AuthContextValue, type AuthLifecycle, type KubernautAuthProvider } from "../providers/auth";
+import { AuthContext, type AuthLifecycle, type KubernautAuthProvider } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import { useChatWithSession } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
@@ -66,6 +66,12 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
     // The superseded send settled SILENTLY: no error outcome, no failure
     // bubble — the finally's ownership logic settled its placeholder.
     expect(outcomes.filter((o) => o.kind === "error")).toHaveLength(0);
+    // Grounded round-10: the POSITIVE pin — send 1's placeholder settled
+    // with the "not delivered" note, never left streaming and never
+    // carrying the failure text.
+    const firstAgent = result.current.messages.filter((m) => m.role === "agent")[0];
+    expect(firstAgent?.isStreaming).toBe(false);
+    expect(firstAgent?.text).toContain("was not delivered");
     // The superseding send's answer rendered.
     await waitFor(() => expect(lastAgent(result)?.text).toContain("second answer"));
     expect(client.callTool).toHaveBeenCalledTimes(2);
@@ -103,6 +109,10 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
     expect(refused).toBe(false);
     expect(client.callTool).not.toHaveBeenCalled();
     expect(result.current.error).toContain("exceeds the follow-up 8192-byte limit");
+    // Grounded round-10: the central "unsent text" pin — NO user bubble
+    // and NO placeholder agent message were published (the pre-publication
+    // ordering the source comment guards).
+    expect(result.current.messages).toHaveLength(0);
     // The refusal consumed no rate-limit budget: an immediate shortened
     // resend dispatches (the refusal instructs exactly that).
     let resent = false;

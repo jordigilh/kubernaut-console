@@ -443,6 +443,21 @@ describe("UT-CONSOLE-397-030: full-page terminal behavior stays terminal (GREEN-
     expect(screen.queryByText(/short page/)).not.toBeInTheDocument();
   });
 
+  it("Grounded round-10: scan loop — a SHORT page with hasMore:true and no usable cursor also fails closed (the combined shape)", async () => {
+    // The round-9 order bug: this shape previously fell into the
+    // short-page branch's definitive "missing". The no-cursor check must
+    // hold for short pages too.
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: undefined,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 50 }, (_, i) => ({ ...event, id: `evt-short-nocursor-${i}`, time: "2026-02-01T09:00:00Z" })) },
+    }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    expect(screen.queryByText(/Missing or out of scope/)).not.toBeInTheDocument();
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+
   it("Grounded round-8: scan loop — hasMore without a usable cursor fails closed to unavailable, never a definitive missing", async () => {
     // The server CLAIMED more records but offered no way to read them —
     // absence cannot be proven; the sibling of the trail loop's
