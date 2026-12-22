@@ -3069,15 +3069,17 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(store.load()).toBeNull();
     write(base([msg({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
-    // Both halves of the unstamped branch are covered above: the lone-TIME
-    // probe (:3068) and the earlier lone-ID probe — the cross-check rejects
-    // ANY keyed message in an unstamped snapshot, so an explicit
-    // id-without-time variant would duplicate the lone-ID case.
+    // Both halves of the unstamped branch are covered by the probes in
+    // this cell: the lone-TIME rejection immediately above and the earlier
+    // lone-ID rejection — the cross-check rejects ANY keyed message in an
+    // unstamped snapshot, so an explicit id-without-time variant would
+    // duplicate the lone-ID case.
 
     // SAVE-side symmetry probe (gate finding): an in-memory message carrying
-    // an empty or unparseable bridge value never persists the pair — the
-    // save-side strict predicate drops it, so the stored snapshot stays
-    // loadable and unstamped.
+    // an empty or unparseable bridge value never persists EITHER half of the
+    // pair — the save-side all-or-neither predicate drops both fields, so
+    // the stored snapshot stays loadable and unstamped (gate round: assert
+    // BOTH halves — the lone time must not persist beside the dropped id).
     const saveStore = createChatHistoryStore({ keys, storage, now: clock });
     saveStore.save({
       conversationId: CONVERSATION_A,
@@ -3087,6 +3089,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     });
     const savedRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
     expect(savedRaw.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw.stitchingProvenance).toBeUndefined();
     saveStore.save({
       conversationId: CONVERSATION_A,

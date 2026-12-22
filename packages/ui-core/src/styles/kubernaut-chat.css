@@ -1691,3 +1691,18 @@
 .kn-chat .kn-icon--inline {
   flex: none;
 }
+
+/* #402 (D7): the resync honest notes and the seam marker — extracted from
+ * inline styles per the inline-style rule (the sibling notice blocks'
+ * pattern predates the rule; new #402 surfaces comply). */
+.kn-restored-notice {
+  padding: 0.5rem 1rem;
+}
+
+.kn-resync-marker {
+  padding: 0.25rem 1rem;
+}
+
+.kn-resync-marker > p {
+  margin: 0;
+}

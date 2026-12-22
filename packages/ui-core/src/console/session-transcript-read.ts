@@ -131,17 +131,12 @@ const STATE_MAP: Record<string, SessionTranscriptReadStatus> = {
   not_found: "missing",
 };
 
-const string = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
+// #402: non-empty-string extraction (renamed from the audit-family `string` helper
+// per the inline-review rule — never shadow the built-in type name).
+const nonEmptyString = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
 
 function unavailable(message: string, mayRetryWithSmallerTail = false): SessionTranscriptRead {
   return mayRetryWithSmallerTail ? { status: "unavailable", message, mayRetryWithSmallerTail: true } : { status: "unavailable", message };
-}
-
-/** #402: the honest fallback when a state-only envelope carries no message. */
-function stateOnlyFallbackMessage(status: SessionTranscriptReadStatus): string {
-  if (status === "forbidden") return FORBIDDEN_FALLBACK_MESSAGE;
-  if (status === "missing") return MISSING_FALLBACK_MESSAGE;
-  return UNAVAILABLE_MESSAGE;
 }
 
 /** #402: the transport-race failure state — abort, deadline, or unreachable,
@@ -157,7 +152,7 @@ function transportStateMessage(outerAborted: boolean, timedOut: boolean): string
  * four-step chain was duplicated verbatim across the two handlers). */
 function problemDetailMessage(errorBody: unknown, fallback: string): string {
   const body = errorBody as { message?: unknown; detail?: unknown; title?: unknown } | undefined;
-  return string(body?.message) ?? string(body?.detail) ?? string(body?.title) ?? fallback;
+  return nonEmptyString(body?.message) ?? nonEmptyString(body?.detail) ?? nonEmptyString(body?.title) ?? fallback;
 }
 
 /**
@@ -170,11 +165,11 @@ function problemDetailMessage(errorBody: unknown, fallback: string): string {
  * new content the read exists to fetch.
  */
 function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTranscriptEvent {
-  const messageId = string(api.message_id);
-  const invocationId = string(api.invocation_id);
-  const author = string(api.author);
-  const time = string(api.time);
-  const kind = string(api.kind);
+  const messageId = nonEmptyString(api.message_id);
+  const invocationId = nonEmptyString(api.invocation_id);
+  const author = nonEmptyString(api.author);
+  const time = nonEmptyString(api.time);
+  const kind = nonEmptyString(api.kind);
   if (!messageId || !invocationId || !author || !time || !kind) throw new Error("malformed event");
   if (typeof api.text !== "string") throw new Error("malformed event");
   const timeMs = Date.parse(time);
@@ -194,7 +189,7 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
 }
 
 function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
-  const state = string(body.state);
+  const state = nonEmptyString(body.state);
   const status = state !== undefined ? STATE_MAP[state] : undefined;
   if (status === undefined) return unavailable("The session transcript read returned an unknown state.");
   // Envelope-consts validation comes before the events path (gate round):
@@ -204,30 +199,24 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   // check by design: it answers "which honest state-only label" for a body
   // whose envelope IS current but whose state arrives on a 200 (never per
   // the contract — defensive breadth; see the waiver).
-  if (string(body.apiVersion) !== TRANSCRIPT_API_VERSION || string(body.kind) !== TRANSCRIPT_KIND) {
+  if (nonEmptyString(body.apiVersion) !== TRANSCRIPT_API_VERSION || nonEmptyString(body.kind) !== TRANSCRIPT_KIND) {
     return unavailable("The session transcript read returned an unknown envelope.");
   }
-  // State-only outcomes (contract): no events accompany them, and they keep
-  // their honest label rather than fail shape validation. Defensive breadth:
-  // per the contract these states arrive with their HTTP status, never in a
-  // 200 body — this branch keeps them honest if a deployment ever does, and
-  // costs nothing when they don't. The unavailable mapping here carries NO
-  // mayRetryWithSmallerTail: the heuristic is a 503-only signal by D1 — a
-  // 200-body unavailable is a served envelope, not a budget rejection.
+  // State-only statuses on a 200 body are a CONTRACT VIOLATION (they arrive
+  // on 403/404/503, never inline): rejected closed with the honest
+  // unavailable state — no defensive state mapping (gate finding, fixed
+  // in-scope: the branch was unreachable for genuine envelopes).
   if (status === "forbidden" || status === "unavailable" || status === "missing") {
-    return {
-      status,
-      message: string(body.message) ?? stateOnlyFallbackMessage(status),
-    };
+    return unavailable("The session transcript read returned a state-only label on a transcript page.");
   }
   // partial | stale: documented never-emitted for this read; if emitted
   // anyway they map to the incomplete-note statuses, never silently to
   // success (plan D7 / round-1 finding 6). Events still validate when present.
-  const completeness = string(body.completeness);
+  const completeness = nonEmptyString(body.completeness);
   if (completeness !== "complete" && completeness !== "truncated") {
     return unavailable("The session transcript read returned an invalid completeness.");
   }
-  const sessionId = string(body.session_id);
+  const sessionId = nonEmptyString(body.session_id);
   if (!Array.isArray(body.events) || !sessionId) return unavailable("The session transcript read returned a malformed page.");
   const seenMessageIds = new Set<string>();
   let events: SessionTranscriptEvent[];
@@ -242,7 +231,7 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   // satisfying the floor was cut, so the pairing is inconsistent) — is a
   // malformed page and fails the whole read closed.
   if (status === "empty") {
-    if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: string(body.message) ?? "No new events since the last viewed message." };
+    if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: nonEmptyString(body.message) ?? "No new events since the last viewed message." };
     return unavailable("The session transcript read returned a malformed page.");
   }
   if (events.length === 0) return unavailable("The session transcript read returned a malformed page.");
@@ -257,8 +246,8 @@ function mapNotFound(body: unknown): SessionTranscriptRead {
   // requiring the 200-schema consts here made every contract-conformant
   // 404 unmatchable).
   const page = body as { state?: unknown; message?: unknown } | undefined;
-  if (string(page?.state) === "not_found") {
-    return { status: "missing", message: string(page?.message) ?? MISSING_FALLBACK_MESSAGE };
+  if (nonEmptyString(page?.state) === "not_found") {
+    return { status: "missing", message: nonEmptyString(page?.message) ?? MISSING_FALLBACK_MESSAGE };
   }
   return unavailable("The session transcript read is not available in this deployment.");
 }
@@ -410,7 +399,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         if (response.status === 401) return { status: "forbidden", message: problemDetailMessage(errorBody, AUTH_REQUIRED_MESSAGE) };
         if (response.status === 400) {
           const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
-          const detail = string(problem?.detail) ?? string(problem?.title);
+          const detail = nonEmptyString(problem?.detail) ?? nonEmptyString(problem?.title);
           return unavailable(detail ? `The session transcript read rejected the request: ${detail}` : "The session transcript read rejected the request.");
         }
         // 503 is ambiguous (source unwired, authorization fail-closed, or

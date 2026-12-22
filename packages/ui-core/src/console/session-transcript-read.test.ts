@@ -200,10 +200,11 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect((await readWith(fromDetail)).message).toBe("capability revoked");
   });
 
-  it("the defensive state-only branch maps a 200-body forbidden to its honest label (documented defensive breadth, gate finding)", async () => {
+  it("a 200 body carrying a state-only label is a contract violation rejected closed (the former defensive branch, fixed in-scope)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "forbidden", events: [], completeness: undefined })));
     const result = await readWith(fetchImpl);
-    expect(result.status).toBe("forbidden");
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("state-only label");
   });
 
   it("a 400 problem+json carries the honest rejection detail; a rejecting token provider stays a forbidden, never an unhandled rejection", async () => {

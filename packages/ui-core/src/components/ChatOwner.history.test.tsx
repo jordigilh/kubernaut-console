@@ -121,8 +121,10 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration
   // performs ONE bounded catch-up read (the resync) — still no replay, no
   // resend, no RR status stream. The suite's default fetch stub serves the
-  // honest state-only unavailable envelope; the resync IT cells pin the
-  // merge discipline with full pages.
+  // honest state-only-unavailable envelope, so every restored cell in this
+  // suite runs a deterministic failed read; cells that need a merged
+  // transcript stub their own fetch (IT-167-001 above) or live in
+  // ChatOwner.resync.test.tsx with full pages.
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
   // Round 15 A1 (review 6374708954): the drawer lives under the v2 drawer

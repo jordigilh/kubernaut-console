@@ -30,7 +30,6 @@ const SCOPE: ChatHistoryScope = { source: "https://af.example", principal: "issu
 interface SeedInput {
   messages?: unknown[];
   stitchingProvenance?: "bridge";
-  draft?: string;
 }
 
 async function seedSnapshot(input: SeedInput = {}): Promise<{ snapshot: string }> {
@@ -147,7 +146,7 @@ it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idemp
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
 });
 
-it("IT-CONSOLE-402-014: unavailable/not_found/failed reads leave the transcript byte-identical — nothing appended, composer usable (AC-2, finding 4)", async () => {
+it("IT-CONSOLE-402-014: unavailable/not_found reads leave the transcript byte-identical — nothing appended, composer usable (AC-2, finding 4; the 503-retry path)", async () => {
   await seedSnapshot();
   fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable" }, 503));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
@@ -186,6 +185,28 @@ it("IT-CONSOLE-402-015: a stamped snapshot with no bridge ids is rejected AT LOA
   expect(fetchMock).not.toHaveBeenCalled();
   expect(screen.queryByText(/Recorded progress/i)).not.toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-026: a read resolving while a stream is ACTIVE renders the send-overlap note — never an interleaved merge (the fence's direct probe)", async () => {
+  await seedSnapshot();
+  let resolveRead: ((r: Response) => void) | undefined;
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+  // Start a send (the stream mock stays pending → isStreaming stays true),
+  // then resolve the resync read: the fence fires the honest note.
+  const input = screen.getByRole("textbox", { name: /type your message/i });
+  fireEvent.change(input, { target: { value: "a message while resyncing" } });
+  fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+  await waitFor(() => expect(screen.queryByText("Investigation summary")).toBeInTheDocument());
+  await act(async () => { resolveRead!(jsonResponse(apiPage())); });
+  await settleResync();
+  expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument();
+  expect(screen.getByText(/could not be merged while a message was being sent/i)).toBeInTheDocument();
+  // Nothing merged: no tail content, no seam marker.
+  expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
 });
 
 it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — no commit (D6 async-lifecycle fence)", async () => {
@@ -261,12 +282,16 @@ it("IT-CONSOLE-402-022: partial/stale never-emitted pages render the incomplete 
 it("IT-CONSOLE-402-017: resynced content persists through the next snapshot save — the round-trip with the allowlist extension (D6)", async () => {
   await seedSnapshot();
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
-  await waitFor(() => expect(screen.getByText("Recorded tail turn")).toBeInTheDocument());
   // The persist effect fires on the message change; the snapshot on disk now
   // carries the merged content, the marker, and — because the resynced
   // messages carry bridge ids — the provenance stamp (mode escalates).
-  await act(async () => { await Promise.resolve(); });
+  // waitFor the persisted form (gate finding: a single flush raced the save).
   const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  await waitFor(() => {
+    const raw = localStorage.getItem(derived!.snapshot)!;
+    const parsed = JSON.parse(raw) as { stitchingProvenance?: string };
+    expect(parsed.stitchingProvenance).toBe("bridge");
+  });
   const raw = localStorage.getItem(derived!.snapshot)!;
   const persisted = JSON.parse(raw) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
   expect(persisted.stitchingProvenance).toBe("bridge");

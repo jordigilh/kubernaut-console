@@ -2115,7 +2115,7 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
  * text per WCAG 1.3.1/4.1.2; the composer stays usable in every state). */
 function ResyncNote({ title, text }: { title: string; text: string }) {
   return (
-    <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
+    <div className="kn-restored-notice" role="status">
       <div className="kn-approval-denied-card">
         <strong>{title}</strong>
         <p>{text}</p>
@@ -2287,8 +2287,8 @@ export function ChatPresenter() {
             // round-trips resyncMarker: true).
             if (msg.resyncMarker === true) {
               return (
-                <div key={msg.id} className="kn-resync-marker" role="note" style={{ padding: "0.25rem 1rem" }}>
-                  <p style={{ margin: 0 }}>{msg.text}</p>
+                <div key={msg.id} className="kn-resync-marker" role="note">
+                  <p>{msg.text}</p>
                 </div>
               );
             }

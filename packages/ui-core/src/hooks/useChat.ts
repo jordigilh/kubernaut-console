@@ -1997,7 +1997,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       } catch {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled
-        // rejection (gate finding: the async IIFE had no catch).
+        // rejection — fenced identically to the success path (gate finding:
+        // the fences must hold here too; a rotated/signed-out page renders
+        // nothing).
+        if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
         settled = true;
         resyncSettledRef.current = true;
         setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });

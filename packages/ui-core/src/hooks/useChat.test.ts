@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { useChatWithSession } from "./useChat";
-import type { ChatMessage, RCAData, WorkflowOption } from "./useChat";
+import type { RCAData, WorkflowOption } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
 import { streamA2A } from "../lib/a2a-client";
 
@@ -3148,8 +3148,10 @@ describe("useChat", () => {
 describe("useChat #402 keyed merge (D4)", () => {
   beforeEach(() => {
     sessionStorage.clear();
-    // No fake timers: every cell in this block switches to real timers for
-    // its async stream work (the earlier useFakeTimers was dead setup).
+    // Self-contained timer state (gate finding: the outer describe installs
+    // fake timers; this block's cells need real timers, so the reset lives
+    // here too rather than only inside each cell).
+    vi.useRealTimers();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -3208,9 +3210,45 @@ describe("useChat #402 keyed merge (D4)", () => {
     await act(async () => { await result.current.sendMessage("hello"); });
     const keyed = result.current.messages.filter((m) => m.serverMessageId === "mid-tail-1");
     // One entry per key; the adopted entry carries the live artifact text
-    // (stream copy wins) — the stored copy is replaced, not duplicated.
+    // (stream copy wins) — the stored copy is REPLACED, not duplicated: the
+    // stored text is gone and the live text is present (both halves of the
+    // precedence pinned — gate finding: `toContain` alone cannot tell
+    // replacement from concatenation).
     expect(keyed).toHaveLength(1);
     expect(keyed[0]!.text).toContain("live artifact text");
+    expect(keyed[0]!.text).not.toContain("recorded tail copy");
     expect(result.current.messages.filter((m) => m.text === "").length).toBe(0);
+  });
+
+  it("UT-CONSOLE-402-025: the keyed-routing boundary branches — a NEW distinct key falls through to the active-message update; a keyed USER entry is never adopted (role guard)", async () => {
+    vi.useRealTimers();
+    // (1) A second, distinct key with no matching entry: the active
+    // placeholder is updated in place (no adoption, no second entry).
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-fresh-1" },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        metadata: { type: "status", message_id: "mid-fresh-2" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    act(() => result.current.setMessages([
+      { id: "u1", role: "user", text: "a user message", timestamp: 1, serverMessageId: "mid-user-key", serverTime: "2026-12-21T09:00:00Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    // One agent entry, carrying the LATEST key (the deliberate overwrite);
+    // the user entry is untouched (role guard — a keyed USER entry is
+    // never adopted as the active agent message).
+    const agents = result.current.messages.filter((m) => m.role === "agent");
+    expect(agents).toHaveLength(1);
+    expect(agents[0]!.serverMessageId).toBe("mid-fresh-2");
+    expect(result.current.messages.filter((m) => m.serverMessageId === "mid-user-key")).toHaveLength(1);
+    expect(result.current.messages.find((m) => m.serverMessageId === "mid-user-key")!.role).toBe("user");
   });
 });
