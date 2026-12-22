@@ -299,10 +299,21 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   // weak): the transcript clears and the composer renders ready.
   await waitFor(() => expect(screen.queryByText("Recorded progress unavailable")).not.toBeInTheDocument());
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
-  // The fresh conversation's composer is READY (the reset's remaining
-  // observable after the transcript clears — the vacuous toHaveValue was
-  // dropped; the composer's presence is the honest check).
-  expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
+  // The composer is READY and ENABLED for the fresh conversation (gate
+  // round: mere presence pins nothing — the textbox renders in every cell
+  // of this suite; the EMPTY-VALUE state plus a fireable send pins that
+  // the reset landed on a FRESH conversation, not a stale one).
+  const composer = screen.getByRole("textbox", { name: /type your message/i }) as HTMLTextAreaElement;
+  expect(composer).toBeInTheDocument();
+  expect(composer.value).toBe("");
+  expect(composer.disabled).toBe(false);
+  // No read re-fires for the fresh conversation (resyncSettledRef persists
+  // by design — one read per owner mount): the fetch count is unchanged
+  // across the reset, pinning that the successor did not inherit the
+  // retired conversation's resync.
+  const readsAfterReset = fetchMock.mock.calls.length;
+  await settleResync();
+  expect(fetchMock.mock.calls.length).toBe(readsAfterReset);
   // resetContext (the automatic terminal rotation) resets the note through
   // the SAME single statement (useChat's rotateContext path:
   // setResyncOutcome({ kind: "none" })) as the explicit clear probed above
@@ -423,6 +434,15 @@ it("IT-CONSOLE-402-021: a mid-read New-conversation rotation fences the delayed 
   await settleResync();
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress/i)).not.toBeInTheDocument();
+  // POSITIVE discriminators (gate round: the negative assertions alone
+  // cannot tell a fenced commit from an unmounted owner): the successor
+  // conversation is ALIVE and usable — the composer is present, EMPTY and
+  // ENABLED — and NO read fired for it (the count stays at ONE: the
+  // retired conversation's read; the successor inherits no resync).
+  const composer = screen.getByRole("textbox", { name: /type your message/i }) as HTMLTextAreaElement;
+  expect(composer.value).toBe("");
+  expect(composer.disabled).toBe(false);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it("IT-CONSOLE-402-020: pre-change + truncated renders the INCOMPLETE-HISTORY note — the only combination where keys are stripped yet the mode is recorded (round-2 hygiene finding 7)", async () => {

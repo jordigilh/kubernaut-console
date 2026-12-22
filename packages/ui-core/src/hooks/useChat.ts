@@ -842,6 +842,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     const updateAgent = (updates: Partial<ChatMessage>) => {
       if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+      // Pre-allocated OUTSIDE the updater (pure-updater discipline: nextId()
+      // mutates a ref): used ONLY when a keyed update re-materializes a
+      // previously adopted entry (gate HIGH — see the fall-through).
+      const rematerializedId = nextId();
       setMessages((prev) => {
         // #402 (D4): key-aware routing. When the bridge stamps a
         // serverMessageId and a DIFFERENT projection entry already carries
@@ -898,6 +902,32 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // deliberate overwrite — earlier per-event ids are recorded
           // server-side and may re-appear as labeled recorded entries after
           // a resync (visible duplication, the EventRef asymmetry).
+          //
+          // ONE exception (gate HIGH): when the active message is the SOLE
+          // carrier of a PREVIOUSLY ADOPTED key (the adoption above folded
+          // the keyed entry into it), restamping would silently delete that
+          // key's last entry from the transcript. ADOPTED is distinguishable
+          // from merely STAMPED structurally: the adoption reuses the
+          // restored entry's timestamp, so the active's timestamp differs
+          // from the placeholder's — a stamped active keeps the
+          // placeholder's. The adopted content is re-materialized as its own
+          // keyed entry (pre-update snapshot, id allocated OUTSIDE the
+          // updater per the pure-updater discipline) so the active can take
+          // the new key without loss.
+          const activeEntry = prev.find((m) => m.id === agentMsgId);
+          const activeKey = activeEntry?.serverMessageId;
+          if (
+            activeKey !== undefined && activeKey !== key &&
+            activeEntry!.timestamp !== agentMsg.timestamp &&
+            !prev.some((m) => m.serverMessageId === activeKey && m.id !== agentMsgId)
+          ) {
+            const rematerialized: ChatMessage = { ...activeEntry!, id: rematerializedId, isStreaming: false };
+            const restamped = prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
+            // Insert the re-materialized entry directly BEFORE the active
+            // message: the adopted content predates this key's turn.
+            const at = restamped.findIndex((m) => m.id === agentMsgId);
+            return [...restamped.slice(0, at), rematerialized, ...restamped.slice(at)];
+          }
         }
         return prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
       });

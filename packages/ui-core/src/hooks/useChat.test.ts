@@ -3280,6 +3280,43 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(result.current.messages.filter((m) => m.text === "").length).toBe(0);
   });
 
+  it("UT-CONSOLE-402-028: multi-key adoption within one turn — a NEW distinct key after an adoption RE-MATERIALIZES the adopted entry (gate HIGH: restamping silently deleted it)", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Re-delivery of the restored key: the entry is ADOPTED as the
+      // active message.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-adopted" },
+      });
+      // (2) A NEW distinct key with no matching entry: the active takes it —
+      // the adopted key must NOT vanish.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        metadata: { type: "status", message_id: "mid-newkey" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    act(() => result.current.setMessages([
+      { id: "restored-msg", role: "agent", text: "adopted recorded copy", timestamp: 1, serverMessageId: "mid-adopted", serverTime: "2026-12-21T09:59:00Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    // The active message carries the LATEST key (last-key-wins floor
+    // identity) AND the adopted entry SURVIVES as its own keyed message —
+    // nothing silently deleted.
+    const active = result.current.messages.find((m) => m.serverMessageId === "mid-newkey")!;
+    expect(active.serverMessageId).toBe("mid-newkey");
+    const adopted = result.current.messages.filter((m) => m.serverMessageId === "mid-adopted");
+    expect(adopted).toHaveLength(1);
+    expect(adopted[0]!.text).toBe("adopted recorded copy");
+    expect(adopted[0]!.id).not.toBe(active.id);
+    // No orphan placeholder: one user turn, one active, one re-materialized.
+    expect(result.current.messages.filter((m) => m.role === "agent")).toHaveLength(2);
+  });
+
   it("UT-CONSOLE-402-025: the keyed-routing boundary branches — a NEW distinct key falls through to the active-message update; a keyed USER entry is never adopted (role guard)", async () => {
     vi.useRealTimers();
     // (1) A second, distinct key with no matching entry: the active

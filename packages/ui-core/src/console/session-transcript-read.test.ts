@@ -93,6 +93,10 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     // An explicitly-undefined tail takes the documented default too.
     await adapter.read("sess-1", { tail: undefined });
     expect((fetchImpl.mock.calls[6][0] as string)).toMatch(/[?&]tail=200(&|$)/);
+    // A NEGATIVE integer clamps to the default (gate round: 0 was probed,
+    // -5 was not — a sign-flipped comparison would pass 0 and fail -5).
+    await adapter.read("sess-1", { tail: -5 });
+    expect((fetchImpl.mock.calls[7][0] as string)).toMatch(/[?&]tail=200(&|$)/);
   });
 
   it("the malformed-page guard: events not an array, or a missing session_id, fails the whole read closed (gate round — previously unprobed)", async () => {
@@ -164,6 +168,23 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const nonStringAdapter = createSessionTranscriptAdapter({ fetchImpl: nonString as unknown as typeof fetch, getToken: () => 42 as unknown as string });
     await nonStringAdapter.read("sess-1");
     expect((nonString.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
+    // The gate's remaining boundary shapes (gate round): SPACE and TAB are
+    // inside the sanitizer's rejection class (outside [\x21-\x7E]) — a
+    // leading-space token must not smuggle past.
+    const spaced = pageFetch(apiPage());
+    const spacedAdapter = createSessionTranscriptAdapter({ fetchImpl: spaced as unknown as typeof fetch, getToken: () => " token-1" });
+    await spacedAdapter.read("sess-1");
+    expect((spaced.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
+    const tabbed = pageFetch(apiPage());
+    const tabbedAdapter = createSessionTranscriptAdapter({ fetchImpl: tabbed as unknown as typeof fetch, getToken: () => "tok\ttoken" });
+    await tabbedAdapter.read("sess-1");
+    expect((tabbed.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
+    // And the accepted boundary: a printable-ASCII token with punctuation
+    // passes through verbatim.
+    const punctuated = pageFetch(apiPage());
+    const punctuatedAdapter = createSessionTranscriptAdapter({ fetchImpl: punctuated as unknown as typeof fetch, getToken: () => "tok.1234567890-~!$*()_+" });
+    await punctuatedAdapter.read("sess-1");
+    expect((punctuated.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer tok.1234567890-~!$*()_+");
   });
 
   it("composes the path segment for the exact session ID and attaches a Bearer token (AC-6)", async () => {
@@ -172,6 +193,17 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     await adapter.read("sess-1");
     expect((fetchImpl.mock.calls[0][0] as string).startsWith(expectedReadUrl("sess-1") + "?")).toBe(true);
     expect((fetchImpl.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
+    // A RESERVED-CHARACTER id is percent-encoded by openapi-fetch's path
+    // serializer (gate round: every other URL assertion used the
+    // unreserved "sess-1", which cannot distinguish raw substitution from
+    // encoding — and after the double-encoding fix, this pins the SINGLE
+    // encoding: '/' lands as %2F, never %252F).
+    const reserved = pageFetch(apiPage());
+    const reservedAdapter = adapterWith(reserved, () => "token-1");
+    await reservedAdapter.read("sess/1 x");
+    const reservedUrl = reserved.mock.calls[0][0] as string;
+    expect(reservedUrl.startsWith(expectedReadUrl("sess/1 x") + "?")).toBe(true);
+    expect(reservedUrl).not.toContain("%252F");
   });
 });
 
@@ -204,6 +236,25 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
     expect(result.message).toContain("malformed page");
+  });
+
+  it("partial/stale + truncated is the same inconsistent pairing ⇒ whole-read unavailable (pairing symmetry — gate round: unprobed)", async () => {
+    // apiPage() carries one event; partial/stale states are never-emitted
+    // but the adapter maps them — with completeness truncated they are as
+    // inconsistent as empty + truncated (no paging semantics).
+    const partialTrunc = pageFetch(apiPage({ state: "partial", completeness: "truncated" }));
+    expect((await readWith(partialTrunc)).status).toBe("unavailable");
+    expect((await readWith(partialTrunc)).message).toContain("malformed page");
+    const staleTrunc = pageFetch(apiPage({ state: "stale", completeness: "truncated" }));
+    expect((await readWith(staleTrunc)).status).toBe("unavailable");
+    expect((await readWith(staleTrunc)).message).toContain("malformed page");
+  });
+
+  it("a 200 body with state ENTIRELY ABSENT is the unknown-state rejection (gate round: the state-present-but-invalid cell existed, the absent branch did not)", async () => {
+    const fetchImpl = pageFetch({ ...apiPage(), state: undefined });
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("unknown state");
   });
 
   it("completeness absent or outside {complete, truncated} ⇒ whole-read unavailable (AC-3 depends on this validation)", async () => {
@@ -304,6 +355,17 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
     expect(result.message).toContain("state-only label");
+    // The rejection set's OTHER members (gate round: only "forbidden" was
+    // probed; the set is forbidden/unavailable/missing and the events
+    // presence must not legitimize any of them).
+    const unavailableLabel = pageFetch(apiPage({ state: "unavailable" }));
+    const unavailableResult = await readWith(unavailableLabel);
+    expect(unavailableResult.status).toBe("unavailable");
+    expect(unavailableResult.message).toContain("state-only label");
+    const missingLabel = pageFetch(apiPage({ state: "not_found" }));
+    const missingResult = await readWith(missingLabel);
+    expect(missingResult.status).toBe("unavailable");
+    expect(missingResult.message).toContain("state-only label");
   });
 
   it("a 400 problem+json carries the honest rejection detail; a rejecting token provider stays a forbidden, never an unhandled rejection", async () => {

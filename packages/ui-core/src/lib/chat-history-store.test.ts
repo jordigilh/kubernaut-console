@@ -2983,56 +2983,60 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(persistedB.stitchingProvenance).toBeUndefined();
   });
 
-  it("UT-CONSOLE-402-007: strict validation — wrong-typed bridge fields and a wrong-valued stamp reject the whole snapshot; pre-#402 snapshots stay loadable", async () => {
+  // Shared UT-007 fixtures (gate round: the bundle was split into a–d
+  // cells; the write/base/msg helpers are hoisted here so every cell sees
+  // the SAME shapes).
+  const write007 = (value: unknown) => storage.setItem(keys.snapshot, JSON.stringify(value));
+  const base007 = (messages: unknown[], extra: Record<string, unknown> = {}) => ({
+    version: CHAT_HISTORY_VERSION,
+    conversationId: CONVERSATION_A,
+    savedAt: now,
+    messages,
+    draft: "",
+    phase: null,
+    interruptedAtSave: false,
+    ...extra,
+  });
+  const msg007 = (extra: Record<string, unknown>) => ({
+    id: "m-1", role: "agent", text: "hello", timestamp: 1234, ...extra,
+  });
+
+  it("UT-CONSOLE-402-007a: the load-side type matrix and the stamp enum (pre-#402 snapshots stay loadable)", async () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    const write = (value: unknown) => storage.setItem(keys.snapshot, JSON.stringify(value));
-    const base = (messages: unknown[], extra: Record<string, unknown> = {}) => ({
-      version: CHAT_HISTORY_VERSION,
-      conversationId: CONVERSATION_A,
-      savedAt: now,
-      messages,
-      draft: "",
-      phase: null,
-      interruptedAtSave: false,
-      ...extra,
-    });
-    const msg = (extra: Record<string, unknown>) => ({
-      id: "m-1", role: "agent", text: "hello", timestamp: 1234, ...extra,
-    });
 
     // A pre-#402 snapshot (no provenance, no bridge fields) loads unchanged —
     // the RESTORED value is asserted, not just non-nullity (gate round).
-    write(base([msg({})]));
+    write007(base007([msg007({})]));
     const preSnapshot = store.load();
     expect(preSnapshot).not.toBeNull();
     expect(preSnapshot!.stitchingProvenance).toBeUndefined();
     expect(preSnapshot!.messages).toHaveLength(1);
 
     // Wrong-typed serverMessageId rejects the message and the snapshot.
-    write(base([msg({ serverMessageId: 42 })]));
+    write007(base007([msg007({ serverMessageId: 42 })]));
     expect(store.load()).toBeNull();
 
     // Wrong-typed serverTime rejects.
-    write(base([msg({ serverTime: 42 })]));
+    write007(base007([msg007({ serverTime: 42 })]));
     expect(store.load()).toBeNull();
 
     // The resync marker is true-only.
-    write(base([msg({ resyncMarker: false })]));
+    write007(base007([msg007({ resyncMarker: false })]));
     expect(store.load()).toBeNull();
 
     // A wrong-valued provenance stamp rejects the whole snapshot (it decides
     // the stitching mode — not presentation-only).
-    write(base([msg({})], { stitchingProvenance: "pre-change" }));
+    write007(base007([msg007({})], { stitchingProvenance: "pre-change" }));
     expect(store.load()).toBeNull();
     // The enum boundary: the only legal values are undefined and "bridge";
     // any other STRING is as invalid as the wrong-valued stamp above.
-    write(base([msg({})], { stitchingProvenance: "BRIDGE" }));
+    write007(base007([msg007({})], { stitchingProvenance: "BRIDGE" }));
     expect(store.load()).toBeNull();
-    write(base([msg({})], { stitchingProvenance: "" }));
+    write007(base007([msg007({})], { stitchingProvenance: "" }));
     expect(store.load()).toBeNull();
 
     // The one legal stamp value loads.
-    write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).not.toBeNull();
 
     // SAVE-side positive probe (gate finding: the symmetry probes asserted
@@ -3053,33 +3057,35 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     const restoredPositive = createChatHistoryStore({ keys, storage, now: clock }).load();
     expect(restoredPositive?.stitchingProvenance).toBe("bridge");
     expect(restoredPositive?.messages[0]!.serverMessageId).toBe("mid-good");
-
+  });
+  it("UT-CONSOLE-402-007b: the stamping invariant and the bidirectional cross-checks", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
     // The stamping-invariant boundary (gate round-3): an id WITHOUT a usable
     // serverTime is not a complete bridge pair — the stamped form REJECTS
     // (exact mode requires the floor), and the unstamped form with a lone id
     // also rejects (the pair cross-check is bidirectional).
-    write(base([msg({ serverMessageId: "mid-1" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "mid-1" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
-    write(base([msg({ serverMessageId: "mid-1" })]));
+    write007(base007([msg007({ serverMessageId: "mid-1" })]));
     expect(store.load()).toBeNull();
 
     // The load-side stamping cross-check (store-review finding 4): a "bridge"
     // stamp with zero bridge ids is the tampered invariant violation — it
     // fails closed rather than running exact mode against no floor.
-    write(base([msg({})], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({})], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
 
     // Wrong-TYPED resyncMarker rejects (the id/time type probes at the top
     // of this cell already cover 42-as-id and 42-as-time; this completes the
     // type matrix without duplicating them).
-    write(base([msg({ resyncMarker: "yes" })]));
+    write007(base007([msg007({ resyncMarker: "yes" })]));
     expect(store.load()).toBeNull();
 
     // Empty-string bridge fields are rejected (store-review finding 3): a
     // tampered empty key must not enter the dedupe set or stamp the snapshot.
-    write(base([msg({ serverMessageId: "" })]));
+    write007(base007([msg007({ serverMessageId: "" })]));
     expect(store.load()).toBeNull();
-    write(base([msg({ serverTime: "" })]));
+    write007(base007([msg007({ serverTime: "" })]));
     expect(store.load()).toBeNull();
 
     // RFC3339 near-miss probes (gate round): shapes Date.parse ACCEPTS but
@@ -3087,17 +3093,17 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // must never become floor candidates. The space-separator and
     // lowercase-z forms are ACCEPTED by the family pattern (probe the
     // accepted boundary positively).
-    write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
-    write(base([msg({ serverMessageId: "mid-1", serverTime: "2026" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
-    write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
-    write(base([msg({ serverMessageId: "mid-acc", serverTime: "2026-12-21 10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "mid-acc", serverTime: "2026-12-21 10:00:00Z" })], { stitchingProvenance: "bridge" }));
     const accSpace = store.load();
     expect(accSpace).not.toBeNull();
     expect(accSpace!.stitchingProvenance).toBe("bridge");
-    write(base([msg({ serverMessageId: "mid-acc2", serverTime: "2026-12-21T10:00:00z" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "mid-acc2", serverTime: "2026-12-21T10:00:00z" })], { stitchingProvenance: "bridge" }));
     const accLowerZ = store.load();
     expect(accLowerZ).not.toBeNull();
     expect(accLowerZ!.stitchingProvenance).toBe("bridge");
@@ -3105,31 +3111,31 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // The unstamped-with-COMPLETE-pair rejection (gate round: the reverse
     // cross-check direction had no probe — a pair present without the
     // stamp is as tampered as a stamp without a pair).
-    write(base([msg({ serverMessageId: "mid-unstamped", serverTime: "2026-12-21T10:00:00Z" })]));
+    write007(base007([msg007({ serverMessageId: "mid-unstamped", serverTime: "2026-12-21T10:00:00Z" })]));
     expect(store.load()).toBeNull();
 
     // Pair-atomicity boundary probes (gate finding — BOTH halves): a LONE
-    // TIME is as tampered as a lone id — the save-side all-or-neither write
+    // TIME is as tampered as a lone id — the save-side all-or-neither write007
     // never persists either half alone, in stamped OR unstamped snapshots.
-    write(base([msg({ serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
-    write(base([msg({ serverTime: "2026-12-21T10:00:00Z" })]));
+    write007(base007([msg007({ serverTime: "2026-12-21T10:00:00Z" })]));
     expect(store.load()).toBeNull();
-    write(base([msg({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
     // The EVERY-clause boundary (gate round): a MIXED keyed set — one
     // COMPLETE pair beside one keyed-but-incomplete entry — fails the
     // load-side `keyed.every(isCompleteBridgePair)` cross-check even though
     // a complete pair exists (the some() stamp and the every() check are
     // DIFFERENT predicates; the mixed set is where they diverge).
-    write(base([
-      msg({ serverMessageId: "mid-ok", serverTime: "2026-12-21T10:00:00Z" }),
-      msg({ serverMessageId: "mid-bad" }),
+    write007(base007([
+      msg007({ serverMessageId: "mid-ok", serverTime: "2026-12-21T10:00:00Z" }),
+      msg007({ serverMessageId: "mid-bad" }),
     ], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
     // The WHITESPACE-ONLY id (gate round): the load-side cross-check's
     // trim-gated predicate rejects it exactly like the save side.
-    write(base([msg({ serverMessageId: "   ", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    write007(base007([msg007({ serverMessageId: "   ", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
     // Both halves of the unstamped branch are covered by the probes in
     // this cell: the lone-TIME rejection immediately above and the earlier
@@ -3177,7 +3183,9 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(savedRaw3.stitchingProvenance).toBeUndefined();
     // The snapshot the strict save wrote still loads.
     expect(createChatHistoryStore({ keys, storage, now: clock }).load()).not.toBeNull();
-
+  });
+  it("UT-CONSOLE-402-007c: the restore-trim re-derivation and the trim boundaries", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
     // The RESTORE-TRIM re-derivation (gate round: no probe existed): a
     // stamped snapshot whose keyed pair sits in the OLDEST (trimmed) region
     // re-derives to UNSTAMPED on restore — exact mode is never armed against
@@ -3186,7 +3194,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       id: `bulk-${i}`, role: "agent" as const, text: `bulk ${i}`, timestamp: i,
     }));
     bulkMessages[0] = { ...bulkMessages[0]!, serverMessageId: "mid-trimmed", serverTime: "2026-12-21T10:00:00Z" };
-    write(base(bulkMessages, { stitchingProvenance: "bridge" }));
+    write007(base007(bulkMessages, { stitchingProvenance: "bridge" }));
     const trimmedRestored = store.load();
     expect(trimmedRestored).not.toBeNull();
     // The trim removed the only pair — the restored provenance is GONE
@@ -3203,7 +3211,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       id: `edge-${i}`, role: "agent" as const, text: `edge ${i}`, timestamp: i,
     }));
     edgeMessages[5] = { ...edgeMessages[5]!, serverMessageId: "mid-edge", serverTime: "2026-12-21T10:00:00Z" };
-    write(base(edgeMessages, { stitchingProvenance: "bridge" }));
+    write007(base007(edgeMessages, { stitchingProvenance: "bridge" }));
     const edgeRestored = store.load();
     expect(edgeRestored).not.toBeNull();
     expect(edgeRestored!.stitchingProvenance).toBe("bridge");
@@ -3216,12 +3224,14 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       id: `keep-${i}`, role: "agent" as const, text: `keep ${i}`, timestamp: i,
     }));
     retainedMessages[retainedMessages.length - 1] = { ...retainedMessages[retainedMessages.length - 1]!, serverMessageId: "mid-kept", serverTime: "2026-12-21T10:00:00Z" };
-    write(base(retainedMessages, { stitchingProvenance: "bridge" }));
+    write007(base007(retainedMessages, { stitchingProvenance: "bridge" }));
     const retainedRestored = store.load();
     expect(retainedRestored).not.toBeNull();
     expect(retainedRestored!.stitchingProvenance).toBe("bridge");
     expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(true);
-
+  });
+  it("UT-CONSOLE-402-007d: the count-cap and byte-cap eviction stamping", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
     // The COUNT-CAP EVICTION boundary (gate round): a save whose only
     // keyed pair would be evicted by the message cap ends UNSTAMPED. The
     // BYTE-cap path (draft-shrink, then message-trim, then text-truncate)
@@ -3269,4 +3279,5 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(byteRestored).not.toBeNull();
     expect(byteRestored!.stitchingProvenance).toBe("bridge");
   });
+
 });

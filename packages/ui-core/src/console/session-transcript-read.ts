@@ -420,12 +420,13 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // replaces the earlier value-erasing catch, gate finding).
         const raceResult = await Promise.race([
           consoleApiGet(client, SESSION_EVENTS_PATH, {
-            // ENCODED at the call site (gate round): openapi-fetch
-            // substitutes path templates RAW, so a session id carrying
-            // reserved path characters would corrupt the URL here — the
+            // NOT encoded here (gate HIGH): openapi-fetch 0.17's
+            // defaultPathSerializer already encodeURIComponent's
+            // simple-style path params — encoding at the call site would
+            // DOUBLE-encode (an id with '/' would land as %252F). The
             // server decodes the segment before echoing session_id, so the
-            // echo check is unaffected.
-            params: { path: { sessionID: encodeURIComponent(sessionId) }, query },
+            // echo check is unaffected either way.
+            params: { path: { sessionID: sessionId }, query },
             headers,
             credentials: "same-origin",
             signal: controller.signal,
