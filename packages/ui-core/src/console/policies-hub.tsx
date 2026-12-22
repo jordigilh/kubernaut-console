@@ -11,6 +11,7 @@
 // screen mutates, tests or deploys policy.
 
 import { ReadStatePanel } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId } from "./registry";
 import type { PolicyContextReadOutcome } from "./policy-context-read";
@@ -33,7 +34,7 @@ export function PoliciesHubScreen({ route, access, navigate, readPolicyContext }
   void route; // The hub has no route parameters.
   const policyAccess = access.includes("policies");
   if (!policyAccess) {
-    return <ReadStatePanel label="Policies read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+    return <ForbiddenScreen label="Policies read" message="The policies area is not available." />;
   }
   const link = (path: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (plainClick(event)) {

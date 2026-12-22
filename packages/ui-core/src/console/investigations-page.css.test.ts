@@ -24,6 +24,8 @@ import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-
 //   terminal-history rules (investigation-chat-surface.css).
 
 const investigations = readFileSync(resolve(process.cwd(), "src/console/investigations-page.css"), "utf8");
+const fixtureInvestigations = readFileSync(resolve(process.cwd(), "src/console/fixture-investigations.css"), "utf8");
+const executionsSheet = readFileSync(resolve(process.cwd(), "src/console/executions-page.css"), "utf8");
 const investigationsRules = investigations.replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("investigations family paired-theme tokens (#354)", () => {
@@ -57,6 +59,46 @@ describe("investigations family composition (#354)", () => {
     expect(investigationsRules).toMatch(
       /\.kn-investigations-live table \{[^}]*min-width: 720px;/,
     );
+  });
+
+  it("unifies the phase-chip vocabulary with the executions family", () => {
+    // Owner ruling 2026-12-21: .kn-inv-phase and .kn-exec-phase are ONE
+    // pill language (the mock's .pill) — same core declarations in the
+    // fixture sheet's dual-wrapper rule and the executions sheet.
+    const pillCore = (source: string, selector: string) => {
+      const match = source.replace(/\/\*[\s\S]*?\*\//g, "").match(
+        new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"),
+      );
+      expect(match, selector).not.toBeNull();
+      return match![1];
+    };
+    // CodeRabbit r5010064875: parse EXACT declaration names, require every
+    // property present in BOTH blocks, and compare the LAST declared value
+    // (the CSS cascade's winner) — the earlier whole-value regex let a
+    // declaration missing from both blocks read as "" == "", and a
+    // duplicated declaration hide its later value.
+    const declarations = (block: string) => {
+      const map = new Map<string, string>();
+      for (const declaration of block.split(";")) {
+        const parsed = declaration.match(/^\s*([a-z-]+)\s*:\s*(\S.*?)\s*$/);
+        if (parsed) map.set(parsed[1], parsed[2].toLowerCase());
+      }
+      return map;
+    };
+    const REQUIRED = ["display", "font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"] as const;
+    const inv = declarations(pillCore(fixtureInvestigations, ":is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase"));
+    const exec = declarations(pillCore(executionsSheet, ".kn-exec-phase"));
+    for (const property of REQUIRED) {
+      expect(inv.get(property), `.kn-inv-phase is missing ${property}`).toBeDefined();
+      expect(exec.get(property), `.kn-exec-phase is missing ${property}`).toBeDefined();
+    }
+    expect(inv).toEqual(exec);
+    // The finding's two false-pass scenarios must fail the extractor:
+    // (a) a declaration missing from both blocks.
+    const noDisplay = declarations("display-x: none; font-weight: 700;");
+    expect(noDisplay.get("display")).toBeUndefined();
+    // (b) a duplicated declaration — the LAST value wins, not the first.
+    expect(declarations("font-size: 1rem; font-size: 2rem;").get("font-size")).toBe("2rem");
   });
 
   it("styles every mount hook the family's markup renders", () => {
