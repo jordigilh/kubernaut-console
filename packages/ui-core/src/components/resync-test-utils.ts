@@ -1,4 +1,5 @@
 import { act } from "@testing-library/react";
+import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 
 /**
  * #402 shared resync-test helpers (gate finding: the jsonResponse helper and
@@ -23,3 +24,25 @@ export async function settleResync(): Promise<void> {
 /** The exact session-scoped read URL (prefix matching cannot catch a WRONG
  * session id — the full path is asserted). */
 export const expectedReadUrl = (session: string): string => `/api/v1/console/sessions/${session}/events`;
+
+/** The raw-snapshot seeder core (gate finding: the suites' near-copy
+ * seedSnapshot helpers invited drift — one write path, both suites
+ * delegate their defaults to it). Undefined fields are stripped so a
+ * delegation's explicit undefined never overrides a default. Returns the
+ * snapshot key. */
+export async function seedRawSnapshot(scope: ChatHistoryScope, conversationId: string, snapshot: Record<string, unknown>): Promise<string> {
+  const derived = await deriveChatHistoryKeys(scope, conversationId);
+  if (!derived) throw new Error("key derivation unavailable in test environment");
+  const overrides = Object.fromEntries(Object.entries(snapshot).filter(([, value]) => value !== undefined));
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1,
+    conversationId,
+    savedAt: Date.now(),
+    messages: [],
+    draft: "",
+    phase: null,
+    interruptedAtSave: false,
+    ...overrides,
+  }));
+  return derived.snapshot;
+}

@@ -1694,9 +1694,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const clearHistory = useCallback(() => {
     // #402: a fresh conversation carries no resync state — the honest notes
     // belong to the retired conversation, never the successor (gate finding:
-    // nothing ever reset resyncOutcome).
+    // nothing ever reset resyncOutcome). The settled ref deliberately does
+    // NOT reset here — same as resetContext: the resync is once per owner
+    // mount by design, the fresh conversation has no restored snapshot to
+    // resync, and a re-fire would read the retired conversation's data
+    // against the new context (the session-id fence would waste the call).
     setResyncOutcome({ kind: "none" });
-    resyncSettledRef.current = false;
     // An EXPLICIT clear retires streams (the conversationGeneration fence
     // the terminal reset deliberately does not touch — round 5). The
     // REKEY epoch is NOT bumped here: round 10 (r4949584068) — a FAILED
@@ -1879,7 +1882,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // interleave with the live projection; the honest outcome is the note,
       // never a merge. abortRef alone is NOT the signal: it persists after a
       // stream completes (only cancel/clear paths null it), so the streaming
-      // ref disambiguates active from finished.
+      // ref disambiguates active from finished. The check is repeated INSIDE
+      // the commit updater (reads only — pure): JavaScript cannot interleave
+      // the synchronous check-to-setMessages span, but the UPDATER runs at
+      // render time where a just-started send's placeholder may already
+      // exist; the in-updater re-check closes that window (gate TOCTOU
+      // finding) by returning the projection unchanged.
       if (abortRef.current !== null && isStreamingRef.current) {
         setResyncOutcome({ kind: "unavailable", message: RESYNC_OVERLAP_TEXT });
         return;
@@ -1918,6 +1926,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       projectedIds.push(nextId());
       const markerTimestamp = Date.now();
       setMessages((prev) => {
+        // In-updater send-overlap re-check (pure — reads only): the updater
+        // runs at render time where a just-started send's placeholder may
+        // already exist; unchanged-return closes the TOCTOU window.
+        if (abortRef.current !== null && isStreamingRef.current) return prev;
         // Precedence stream > snapshot > tail: events whose key the snapshot
         // already holds were stream-received — the snapshot copy stays, only
         // unknown keys append. Pre-change snapshots hold no keys, so the

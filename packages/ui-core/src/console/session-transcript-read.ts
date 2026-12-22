@@ -148,6 +148,14 @@ function transportStateMessage(outerAborted: boolean, timedOut: boolean): string
   return "The session transcript read could not be reached.";
 }
 
+/** #402: the shared message precedence for 401/403 error bodies — envelope
+ * message, ProblemDetail detail, title, then the fallback (gate finding: the
+ * four-step chain was duplicated verbatim across the two handlers). */
+function problemDetailMessage(errorBody: unknown, fallback: string): string {
+  const body = errorBody as { message?: unknown; detail?: unknown; title?: unknown } | undefined;
+  return string(body?.message) ?? string(body?.detail) ?? string(body?.title) ?? fallback;
+}
+
 /**
  * Map one contract event; throws on a structurally invalid event. The
  * #402 plan's D5 third case — the ONLY per-event failure mode — is structural
@@ -379,10 +387,10 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         if (response.status === 404) return mapNotFound(errorBody);
         // The envelope's own message wins when present (message, then the
         // ProblemDetail detail/title per the pinned spec), the honest
-        // fallbacks cover the rest — the same four-step precedence the 401
-        // handler implements (gate finding: sibling consistency).
-        if (response.status === 403) return { status: "forbidden", message: string((errorBody as { message?: unknown } | undefined)?.message) ?? string((errorBody as { detail?: unknown } | undefined)?.detail) ?? string((errorBody as { detail?: unknown; title?: unknown } | undefined)?.title) ?? FORBIDDEN_FALLBACK_MESSAGE };
-        if (response.status === 401) return { status: "forbidden", message: string((errorBody as { detail?: unknown; title?: unknown; message?: unknown } | undefined)?.message) ?? string((errorBody as { detail?: unknown; title?: unknown } | undefined)?.detail) ?? string((errorBody as { detail?: unknown; title?: unknown } | undefined)?.title) ?? "Authentication is required for the session transcript read." };
+        // fallbacks cover the rest — the same shared precedence both
+        // handlers implement (gate finding: sibling consistency).
+        if (response.status === 403) return { status: "forbidden", message: problemDetailMessage(errorBody, FORBIDDEN_FALLBACK_MESSAGE) };
+        if (response.status === 401) return { status: "forbidden", message: problemDetailMessage(errorBody, "Authentication is required for the session transcript read.") };
         if (response.status === 400) {
           const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
           const detail = string(problem?.detail) ?? string(problem?.title);

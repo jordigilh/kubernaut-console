@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import React from "react";
 import * as Chat from "./ChatContainer";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
-import { jsonResponse, settleResync, expectedReadUrl } from "./resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot } from "./resync-test-utils";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
 // objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
@@ -33,23 +33,16 @@ interface SeedInput {
   draft?: string;
 }
 
-async function seedSnapshot(input: SeedInput = {}) {
-  const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
-  if (!derived) throw new Error("key derivation unavailable in test environment");
-  const { snapshot } = derived;
-  localStorage.setItem(snapshot, JSON.stringify({
-    version: 1,
-    conversationId: CONVERSATION,
-    savedAt: Date.now(),
+async function seedSnapshot(input: SeedInput = {}): Promise<{ snapshot: string }> {
+  // Delegates to the shared seeder core (gate finding: the suites'
+  // near-copy seeders invited drift).
+  const snapshot = await seedRawSnapshot(SCOPE, CONVERSATION, {
     messages: input.messages ?? [
       { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
       { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: "fixture/rr-1", phase: "decision" },
     ],
-    draft: input.draft ?? "",
-    phase: null,
-    interruptedAtSave: false,
     ...(input.stitchingProvenance ? { stitchingProvenance: input.stitchingProvenance } : {}),
-  }));
+  });
   return { snapshot };
 }
 
@@ -168,8 +161,8 @@ it("IT-CONSOLE-402-014: unavailable/not_found/failed reads leave the transcript 
   // two calls' prefixes — tautological, both came from the same capture).
   expect(firstReadUrl().startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
   expect(retryReadUrl().startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
-  expect(retryReadUrl()).toContain("tail=100");
-  expect(retryReadUrl()).not.toContain("tail=200");
+  expect(retryReadUrl()).toMatch(/[?&]tail=100(&|$)/);
+  expect(retryReadUrl()).not.toMatch(/[?&]tail=200(&|$)/);
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   // AC-2: the honest note renders — never an empty-but-successful chat.

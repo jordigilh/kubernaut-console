@@ -24,7 +24,7 @@ vi.mock("../lib/auth-notifications", () => ({
 }));
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
-import { jsonResponse, settleResync, expectedReadUrl } from "./resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot } from "./resync-test-utils";
 
 const ScopedOwner = Chat.ScopedChatOwnerProvider;
 const CONVERSATION = "44444444-4444-4444-8444-444444444444";
@@ -41,21 +41,19 @@ interface SeedInput {
 }
 
 async function seedSnapshot(scope: ChatHistoryScope, input: SeedInput = {}) {
-  const derived = await deriveChatHistoryKeys(scope, input.conversationId ?? CONVERSATION);
-  if (!derived) throw new Error("key derivation unavailable in test environment");
-  const { snapshot } = derived;
-  localStorage.setItem(snapshot, JSON.stringify({
-    version: 1,
-    conversationId: input.conversationId ?? CONVERSATION,
-    savedAt: input.savedAt ?? Date.now(),
+  // Delegates to the shared seeder core (gate finding: the suites'
+  // near-copy seeders invited drift). The suite's default message fixture
+  // stays HERE — the core's default is an empty transcript.
+  const snapshot = await seedRawSnapshot(scope, input.conversationId ?? CONVERSATION, {
+    savedAt: input.savedAt,
     messages: input.messages ?? [
       { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
       { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: "fixture/rr-1", phase: "decision" },
     ],
-    draft: input.draft ?? "",
-    phase: input.phase ?? null,
-    interruptedAtSave: input.interruptedAtSave ?? false,
-  }));
+    draft: input.draft,
+    phase: input.phase,
+    interruptedAtSave: input.interruptedAtSave,
+  });
   return { snapshot };
 }
 
@@ -76,7 +74,15 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", state: "unavailable", session_id: "stub", message: "The session transcript read is unavailable." })));
 });
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); cleanup(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  // Restore the prototype mutations from beforeEach (gate finding: the
+  // scrollTo/scrollIntoView spies otherwise leak across suites).
+  delete (Element.prototype as Record<string, unknown>).scrollTo;
+  delete (Element.prototype as Record<string, unknown>).scrollIntoView;
+  cleanup();
+});
 
 function submit(text: string) {
   const input = screen.getByRole("textbox", { name: /type your message/i });
