@@ -770,8 +770,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     savePersistedPhase(currentPhase, storage);
   }, [currentPhase, storage]);
 
-  // #402: the streaming-state mirror for the resync commit fence (see
-  // isStreamingRef above — the set-time wrapper owns the sync exclusively.
+  // Unmount hygiene: abort any live stream so a late event cannot commit
+  // into an unmounted conversation.
   useEffect(() => {
     return () => {
       abortRef.current?.abort();

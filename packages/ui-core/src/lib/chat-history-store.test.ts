@@ -3307,6 +3307,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // alone was exercised): a save whose serialized bulk exceeds the cap
     // with a MINIMAL draft forces the message-trim loop. The pair sits at
     // the NEWEST end so it SURVIVES the trim — the snapshot lands stamped.
+    // The byte path's THIRD stage (text-truncate) is probed after this one.
     const trimStore = createChatHistoryStore({ keys, storage, now: clock });
     const bulkyMessages = Array.from({ length: 60 }, (_, i) => message({ id: `bulk-${i}`, text: "y".repeat(8192), timestamp: i }));
     bulkyMessages.push(message({ id: "pair-newest", serverMessageId: "mid-trim-byte", serverTime: VALID_TIME, timestamp: 10_000 }));
@@ -3320,6 +3321,24 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect((trimRaw.messages ?? []).length).toBeLessThan(bulkyMessages.length);
     expect(trimRaw.stitchingProvenance).toBe("bridge");
     expect((trimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-trim-byte")).toBe(true);
+
+    // The byte-path TEXT-TRUNCATION stage (gate round: the draft-shrink and
+    // message-trim stages were probed, this one only named): a SINGLE
+    // message whose text alone exceeds the cap cannot trim further — the
+    // halving loop truncates the TEXT with the explicit marker.
+    const truncateStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(truncateStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ id: "huge", text: "z".repeat(CHAT_HISTORY_MAX_BYTES * 2), timestamp: 1 })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const truncateRaw = readRawSnapshot<{ messages?: Array<{ text?: string }>; stitchingProvenance?: string }>(storage, keys!);
+    expect(truncateRaw.messages).toHaveLength(1);
+    const truncatedText = truncateRaw.messages![0]!.text ?? "";
+    expect(truncatedText).toContain("[message truncated to fit browser storage limits]");
+    expect(truncatedText.length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
+    expect(truncatedText.length).toBeGreaterThan(0);
   });
 
 });

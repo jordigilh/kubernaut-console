@@ -307,11 +307,10 @@ const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include
 const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
 /** #402: the abort message shared by the race exits (transportStateMessage + the guarded json path). */
 const ABORTED_MESSAGE = "The session transcript read was aborted.";
-/** #402: the missing-session fallback used by mapNotFound (mapPage's state-only
- * labels are rejected as contract violations since the in-scope fix). */
-/** #402: the 404 envelope's pinned fallback — exported so no test
- * hand-builds the user-facing string (gate round: the suite's rationale
- * for every other pinned value). */
+/** #402: the 404 envelope's pinned fallback (mapNotFound; mapPage's
+ * state-only labels are rejected as contract violations since the
+ * in-scope fix) — exported so no test hand-builds the user-facing string
+ * (gate round: the suite's rationale for every other pinned value). */
 export const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
 /** #402: the zero-delta empty result's pinned message — exported likewise. */
 export const EMPTY_RESULT_MESSAGE = "No new events since the last viewed message.";
