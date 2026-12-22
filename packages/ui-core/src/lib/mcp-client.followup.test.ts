@@ -564,7 +564,9 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     const c5 = await client.callTool("kubernaut_dummy", {});
     expect(c5.result).toBeDefined();
     const c5Headers = ((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[beforeC5][1]?.headers ?? {}) as Record<string, string>;
-    expect(c5Headers["Mcp-Session-Id"]).not.toBe("sess-a");
+    // CodeRabbit 16:33 follow-up: assert the EXACT replacement id — a
+    // not-Be("sess-a") check would also pass for a missing or unrelated id.
+    expect(c5Headers["Mcp-Session-Id"]).toBe("sess-3");
     expect(methods.filter((m) => m === "initialize")).toHaveLength(2);
   });
 });
