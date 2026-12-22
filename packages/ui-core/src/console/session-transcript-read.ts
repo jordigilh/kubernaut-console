@@ -397,13 +397,13 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             abortPromise.catch(() => undefined);
             onAbortReject = tokenAbortReject;
             const acquired = await Promise.race([tokenPromise, abortPromise, deadline]);
-            // BOTH disjuncts are load-bearing (gate round): acquired ===
-            // TIMEBOX covers the deadline WINNING this race; timedOut
-            // covers the deadline having already fired in an EARLIER race
-            // of this read (a stalled token that resolves after a fired
-            // deadline must still report timeout, and the promise-race
-            // winner is the token value, not the sentinel).
-            if (acquired === TIMEBOX || timedOut) {
+            // The deadline WINNING this race is the ONLY timeout condition
+            // here (gate round: the `|| timedOut` disjunct was unreachable —
+            // every earlier race includes the same deadline and returns on
+            // its win, and NO macrotask boundary exists between race start
+            // and this check for the timer to fire in; a fired deadline
+            // always wins the race it fires during).
+            if (acquired === TIMEBOX) {
               return unavailable(TIMED_OUT_MESSAGE);
             }
             // A non-string truthy value (a host-provider defect) is
@@ -481,15 +481,15 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // catch-all, never surfaces unhandled.
         const guardedJson: Promise<unknown> = response.json().catch(() => undefined);
         const body: unknown = await Promise.race([guardedJson, deadline]);
-        // BOTH disjuncts are load-bearing (the same pair as the token
-        // race): body === TIMEBOX covers the deadline winning THIS race;
-        // timedOut covers the deadline having fired earlier (a slow json
-        // that resolves after an already-fired deadline must still report
-        // timeout).
-        if (body === TIMEBOX || timedOut) {
-          // The deadline won this race (TIMEBOX symbol) or had already fired:
-          // timed out, not aborted — an outer abort without the deadline
-          // surfaces through the json rejection above.
+        // The deadline WINNING this race is the ONLY timeout condition here
+        // (gate round: the `|| timedOut` disjunct was unreachable — the
+        // same invariant as the token race: every earlier race includes the
+        // deadline and returns on its win, and no macrotask boundary exists
+        // for the timer to fire in before this race starts).
+        if (body === TIMEBOX) {
+          // The deadline won this race: timed out, not aborted — an outer
+          // abort without the deadline surfaces through the json rejection
+          // above.
           return unavailable(TIMED_OUT_MESSAGE);
         }
         if (body === undefined) {

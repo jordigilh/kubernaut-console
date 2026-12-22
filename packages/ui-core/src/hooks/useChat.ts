@@ -561,9 +561,11 @@ export type ResyncOutcome =
 
 // AC-7's ONE bounded retry tail: half TAIL_DEFAULT (the 503 heuristic —
 // the response-budget read may fit at a smaller window; one retry, never
-// a loop). DERIVED from the adapter's default so the invariant cannot
-// drift (gate round: the hardcoded 100 silently duplicated it).
-const RESYNC_TAIL_RETRY = RESYNC_TAIL_DEFAULT / 2;
+// a loop). TRUNC-gated (gate round): an odd future TAIL_DEFAULT would
+// make a bare /2 a NON-INTEGER the adapter's Number.isInteger clamp
+// silently bounced back to the FULL default — losing the retry entirely.
+// Derived from the adapter's default so the invariant cannot drift.
+const RESYNC_TAIL_RETRY = Math.trunc(RESYNC_TAIL_DEFAULT / 2);
 const RESYNC_OVERLAP_TEXT = "Recorded progress could not be merged while a message was being sent. Reload to resync.";
 const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";
 const RESYNC_UNAVAILABLE_TEXT = "The recorded progress for this conversation could not be loaded.";

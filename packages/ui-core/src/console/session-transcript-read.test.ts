@@ -411,7 +411,9 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     await adapter.read("sess-1", {});
     expect((fetchImpl.mock.calls[0][0] as string)).not.toContain("after=");
     await adapter.read("sess-1", { after: "" });
-    expect((fetchImpl.mock.calls[1][0] as string)).toMatch(/[?&]after=/);
+    // The EMPTY string is SENT with an EMPTY value (gate round: the loose
+    // /[?&]after=/ also matched a non-empty value; pin the empty boundary).
+    expect((fetchImpl.mock.calls[1][0] as string)).toMatch(/[?&]after=(&|$)/);
     await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z" });
     expect((fetchImpl.mock.calls[2][0] as string)).toMatch(/[?&]after=2026-12-21T09%3A00%3A00Z(&|$)/);
     // Encoding breadth (gate round: only ':' was pinned): space, ampersand

@@ -3234,7 +3234,6 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(true);
   });
   it("UT-CONSOLE-402-007d: the count-cap and byte-cap eviction stamping", async () => {
-    const store = createChatHistoryStore({ keys, storage, now: clock });
     // The COUNT-CAP EVICTION boundary (gate round): a save whose only
     // keyed pair would be evicted by the message cap ends UNSTAMPED. The
     // BYTE-cap path (draft-shrink, then message-trim, then text-truncate)
