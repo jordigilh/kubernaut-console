@@ -95,6 +95,11 @@ beforeEach(async () => {
  * param is STRUCTURAL (the suites' MemoryStorage double does not
  * implement the full Storage interface — the minimum getItem surface is
  * all the reader needs). */
+/** The raw-probe view of a stored snapshot (gate round: the inline shape
+ * was repeated per call site — one name; cells needing MORE fields keep
+ * their own wider inline shapes). */
+type RawSnapshotView = { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+
 function readRawSnapshot<T>(storage: { getItem(key: string): string | null }, keys: { snapshot: string }): T {
   const raw = storage.getItem(keys.snapshot);
   // Descriptive failure (gate round: the non-null assertion crashed with
@@ -2953,7 +2958,8 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       conversationId: CONVERSATION_A,
       messages: [
         message({ serverMessageId: "mid-1", serverTime: VALID_TIME }),
-        message({ resyncMarker: true, text: "Recorded content below this point." }),      ],
+        message({ resyncMarker: true, text: "Recorded content below this point." }),
+      ],
       draft: "",
       phase: undefined,
     })).toBe(true);
@@ -3076,7 +3082,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const positiveRaw = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const positiveRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
     expect(positiveRaw.messages[0]!.serverMessageId).toBe("mid-good");
     expect(positiveRaw.messages[0]!.serverTime).toBe(VALID_TIME);
     expect(positiveRaw.stitchingProvenance).toBe("bridge");
@@ -3144,7 +3150,9 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(store.load()).toBeNull();
 
     // Pair-atomicity boundary probes (gate finding — BOTH halves): a LONE
-    // TIME is as tampered as a lone id — the save-side all-or-neither write007
+    // TIME is as tampered as a lone id — the LOAD-side message validator
+    // rejects a keyed half without its pair, and the SAVE-side
+    // all-or-nothing write (probed below at the save-symmetry section)
     // never persists either half alone, in stamped OR unstamped snapshots.
     write007(base007([msg007({ serverTime: VALID_TIME })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
@@ -3185,7 +3193,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const savedRaw = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const savedRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
     expect(savedRaw.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw.stitchingProvenance).toBeUndefined();
@@ -3195,7 +3203,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const savedRaw2 = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const savedRaw2 = readRawSnapshot<RawSnapshotView>(storage, keys!);
     expect(savedRaw2.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw2.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw2.stitchingProvenance).toBeUndefined();
@@ -3207,7 +3215,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const savedRaw3 = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const savedRaw3 = readRawSnapshot<RawSnapshotView>(storage, keys!);
     expect(savedRaw3.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw3.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw3.stitchingProvenance).toBeUndefined();
@@ -3281,7 +3289,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const evictRaw = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const evictRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
     expect(evictRaw.stitchingProvenance).toBeUndefined();
     // The OBSERVABLE eviction (gate round: the stamp alone doesn't prove
     // the cap ran): the message count is capped at MAX and the evicted
