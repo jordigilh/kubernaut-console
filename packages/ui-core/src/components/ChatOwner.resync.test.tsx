@@ -264,8 +264,7 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   fireEvent.click(screen.getByRole("button", { name: /new conversation/i }));
   fireEvent.click(screen.getByRole("button", { name: /clear history/i }));
   // The FULL observable reset (gate round: the note disappearing alone is
-  // weak): the transcript clears and the fresh conversation renders its
-  // welcome state with the composer ready.
+  // weak): the transcript clears and the composer renders ready.
   await waitFor(() => expect(screen.queryByText("Recorded progress unavailable")).not.toBeInTheDocument());
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
   // The fresh conversation renders its WELCOME state (the meaningful empty

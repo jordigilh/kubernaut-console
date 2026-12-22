@@ -1856,6 +1856,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // "failed" note renders if it ever fires (dispositioned untestable
         // end-to-end by construction — the coverage map carries the row).
         if (!floor) {
+          // Fenced identically to every settle path (gate round): a
+          // rotated/signed-out page renders nothing, fence or no floor.
+          if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
           settled = true;
           resyncSettledRef.current = true;
           setResyncOutcome({ kind: "failed", message: RESYNC_STAMPED_NO_FLOOR });
@@ -1921,10 +1924,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         return;
       }
       if (result.status === "partial" || result.status === "stale") {
-        // Never-emitted states (defensive): the events are withheld rather
-        // than merged — a partial merge could append a half-window, and the
-        // incomplete-history note is the honest rendering either way (the
-        // discard is deliberate, not an oversight).
+        // Documented never-emitted for this read, but the adapter maps
+        // them if a deployment emits them anyway (probed by IT-402-022):
+        // the events are withheld rather than merged — a partial merge
+        // could append a half-window, and the incomplete-history note is
+        // the honest rendering either way (the discard is deliberate).
         setResyncOutcome({ kind: "truncated" });
         return;
       }

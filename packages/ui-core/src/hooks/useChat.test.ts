@@ -3166,6 +3166,36 @@ describe("useChat #402 keyed merge (D4)", () => {
   // + adoption) and IT-402-012 (known-key skip) / IT-013 (zero-delta
   // idempotency).
 
+  it("UT-CONSOLE-402-026: the stamping guard's rejected shapes — wrong-typed and empty message_id metadata change NOTHING (gate round: no boundary probes existed)", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        // Wrong-typed: never stamps.
+        metadata: { type: "status", message_id: 42 },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        // Empty: never stamps.
+        metadata: { type: "status", message_id: "" },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:02Z" },
+        // A valid stamp AFTER the rejected shapes: the ONLY one applied.
+        metadata: { type: "status", message_id: "mid-valid" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const agent = result.current.messages.at(-1)!;
+    expect(agent.serverMessageId).toBe("mid-valid");
+    expect(agent.serverTime).toBe("2026-12-21T10:00:02Z");
+  });
+
   it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
     vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {

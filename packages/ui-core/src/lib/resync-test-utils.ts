@@ -40,8 +40,11 @@ let scrollSaved = false;
 
 export function installScrollStubs(): void {
   if (!scrollSaved) {
-    savedScrollTo = Element.prototype.scrollTo;
-    savedScrollIntoView = Element.prototype.scrollIntoView;
+    // Save ONLY own properties (gate round: re-assigning an inherited
+    // non-own method at restore would shadow the prototype chain) — an
+    // undefined native means the property was absent and stays absent.
+    savedScrollTo = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollTo") ? Element.prototype.scrollTo : undefined;
+    savedScrollIntoView = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView") ? Element.prototype.scrollIntoView : undefined;
     scrollSaved = true;
   }
   Element.prototype.scrollTo = () => undefined;
@@ -50,8 +53,10 @@ export function installScrollStubs(): void {
 
 export function restoreScrollStubs(): void {
   if (scrollSaved) {
-    Element.prototype.scrollTo = savedScrollTo as () => void;
-    Element.prototype.scrollIntoView = savedScrollIntoView as () => void;
+    if (savedScrollTo !== undefined) Element.prototype.scrollTo = savedScrollTo as () => void;
+    else delete (Element.prototype as Record<string, unknown>).scrollTo;
+    if (savedScrollIntoView !== undefined) Element.prototype.scrollIntoView = savedScrollIntoView as () => void;
+    else delete (Element.prototype as Record<string, unknown>).scrollIntoView;
     scrollSaved = false;
   }
 }

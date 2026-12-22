@@ -1,6 +1,10 @@
 import type { ChatMessage } from "../hooks/useChat";
 import { generateConversationId } from "./investigation-pane-registry";
 import type { ChatStorage } from "./session-state";
+// #402: the canonical RFC3339 timestamp shape (gate round: this was the
+// codebase's eighth verbatim copy of the pattern; the sibling-file
+// consolidation is #424-class family debt).
+import { RFC3339_SHAPE } from "./rfc3339";
 
 /**
  * Browser-owned, scope-partitioned conversation history store (issue #167).
@@ -364,12 +368,6 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   if (message.resyncMarker === true) out.resyncMarker = true;
   return out;
 }
-
-/** #402: the RFC3339 timestamp SHAPE — one definition shared by the message
- * validator and the bridge-pair predicate (gate round: Date.parse accepts
- * near-misses like "2026" or "2026-12-21" — date-only strings that parse
- * fine but are not timestamps and must not become floor candidates). */
-const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 /**
  * #402 (D4/D5): the COMPLETE BRIDGE PAIR predicate — the ONE definition
