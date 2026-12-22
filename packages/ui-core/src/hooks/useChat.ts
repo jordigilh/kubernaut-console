@@ -1832,203 +1832,203 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const lifecycleCurrent = () => authCtx?.lifecycle?.isCurrent() ?? true;
     (async (): Promise<void> => {
       try {
-      // #402 (D5): mode by snapshot provenance — stamped ⇒ exact (a
-      // serverTime floor always exists by the stamping invariant; the
-      // defensive no-floor case fails visibly per the §4 N1 cell), unstamped
-      // ⇒ pre-change (labeled recorded append, no floor, no dedupe — the
-      // spec's SessionEvent carries no rr_id/phase to key a merge).
-      const exact = restored.stitchingProvenance === "bridge";
-      let after: string | undefined;
-      if (exact) {
-        let floor: string | undefined;
-        let floorMs = Number.NEGATIVE_INFINITY;
-        for (const m of restored.messages) {
-          // Parsed-time comparison (not lexicographic): RFC3339 strings with
-          // differing fractional-second precision mis-compare as strings and
-          // would silently skip events — the exact hole D5 exists to prevent.
-          if (!m.serverTime) continue;
-          const ms = Date.parse(m.serverTime);
-          if (Number.isFinite(ms) && ms > floorMs) { floorMs = ms; floor = m.serverTime; }
+        // #402 (D5): mode by snapshot provenance — stamped ⇒ exact (a
+        // serverTime floor always exists by the stamping invariant; the
+        // defensive no-floor case fails visibly per the §4 N1 cell), unstamped
+        // ⇒ pre-change (labeled recorded append, no floor, no dedupe — the
+        // spec's SessionEvent carries no rr_id/phase to key a merge).
+        const exact = restored.stitchingProvenance === "bridge";
+        let after: string | undefined;
+        if (exact) {
+          let floor: string | undefined;
+          let floorMs = Number.NEGATIVE_INFINITY;
+          for (const m of restored.messages) {
+            // Parsed-time comparison (not lexicographic): RFC3339 strings with
+            // differing fractional-second precision mis-compare as strings and
+            // would silently skip events — the exact hole D5 exists to prevent.
+            if (!m.serverTime) continue;
+            const ms = Date.parse(m.serverTime);
+            if (Number.isFinite(ms) && ms > floorMs) { floorMs = ms; floor = m.serverTime; }
+          }
+          // Second-layer defense: the load-side stamping cross-check already
+          // rejects a stamped snapshot without a complete bridge pair
+          // (IT-CONSOLE-402-015 pins that layer), so a missing floor here is
+          // unreachable through real storage — this branch keeps the failure
+          // visible anyway for any future path that bypasses the store; the
+          // "failed" note renders if it ever fires (dispositioned untestable
+          // end-to-end by construction — the coverage map carries the row).
+          if (!floor) {
+            // Fenced identically to every settle path (gate round): a
+            // rotated/signed-out page renders nothing, fence or no floor.
+            if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
+            settled = true;
+            resyncSettledRef.current = true;
+            setResyncOutcome({ kind: "failed", message: RESYNC_STAMPED_NO_FLOOR });
+            return;
+          }
+          after = floor;
         }
-        // Second-layer defense: the load-side stamping cross-check already
-        // rejects a stamped snapshot without a complete bridge pair
-        // (IT-CONSOLE-402-015 pins that layer), so a missing floor here is
-        // unreachable through real storage — this branch keeps the failure
-        // visible anyway for any future path that bypasses the store; the
-        // "failed" note renders if it ever fires (dispositioned untestable
-        // end-to-end by construction — the coverage map carries the row).
-        if (!floor) {
-          // Fenced identically to every settle path (gate round): a
-          // rotated/signed-out page renders nothing, fence or no floor.
+        const baseUrl = configCtx?.backendUrl ?? "";
+        const transport = configCtx?.fetchFn;
+        // The generated client only issues string URLs (same-origin reverse
+        // proxy path); the host's narrow FetchFn delegates through the
+        // standard-fetch shape the adapter's options type expects.
+        const adapter = createSessionTranscriptAdapter({
+          baseUrl,
+          ...(transport ? { fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => transport(String(input), init) } : {}),
+          // Bearer-mode hosts: the pinned spec requires bearerAuth and every
+          // sibling console read wires the auth provider's token (the A2A
+          // stream does too). oauth2-proxy mode resolves an empty token and
+          // omits the header — the adapter handles both.
+          ...(authCtx?.provider ? { getToken: () => authCtx.provider.getToken() } : {}),
+        });
+        let result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_DEFAULT, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        // AC-7: the ambiguous 503 degrades to exactly ONE bounded smaller-tail
+        // retry (heuristic), then to the honest note. The retry reuses the
+        // fire-time session id: an automatic terminal rotation between the two
+        // reads must not redirect the retry at the successor conversation.
+        if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
+          // Fence-check BEFORE re-issuing (gate round: the retry re-issued
+          // an authenticated read even after a rotation/sign-out) — a stale
+          // context must not spend the retry.
           if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
-          settled = true;
-          resyncSettledRef.current = true;
-          setResyncOutcome({ kind: "failed", message: RESYNC_STAMPED_NO_FLOOR });
+          result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
+          if (controller.signal.aborted) return;
+        }
+        settled = true;
+        resyncSettledRef.current = true;
+        // The session-id fence closes the automatic-rotation gap (resetContext
+        // deliberately does not bump the generation): a rotated context means
+        // the fire-time conversation is retired — nothing commits.
+        if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
+        // Echo verification (gate round-3): the contract echoes session_id on
+        // EVERY 200 page (ready and empty alike) — a missing echo is as
+        // malformed as a mismatched one, so both fail the read closed.
+        if ((result.status === "ready" || result.status === "empty") && result.sessionId !== sessionId) {
+          setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
           return;
         }
-        after = floor;
-      }
-      const baseUrl = configCtx?.backendUrl ?? "";
-      const transport = configCtx?.fetchFn;
-      // The generated client only issues string URLs (same-origin reverse
-      // proxy path); the host's narrow FetchFn delegates through the
-      // standard-fetch shape the adapter's options type expects.
-      const adapter = createSessionTranscriptAdapter({
-        baseUrl,
-        ...(transport ? { fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => transport(String(input), init) } : {}),
-        // Bearer-mode hosts: the pinned spec requires bearerAuth and every
-        // sibling console read wires the auth provider's token (the A2A
-        // stream does too). oauth2-proxy mode resolves an empty token and
-        // omits the header — the adapter handles both.
-        ...(authCtx?.provider ? { getToken: () => authCtx.provider.getToken() } : {}),
-      });
-      let result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_DEFAULT, signal: controller.signal });
-      if (controller.signal.aborted) return;
-      // AC-7: the ambiguous 503 degrades to exactly ONE bounded smaller-tail
-      // retry (heuristic), then to the honest note. The retry reuses the
-      // fire-time session id: an automatic terminal rotation between the two
-      // reads must not redirect the retry at the successor conversation.
-      if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
-        // Fence-check BEFORE re-issuing (gate round: the retry re-issued
-        // an authenticated read even after a rotation/sign-out) — a stale
-        // context must not spend the retry.
-        if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
-        result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
-        if (controller.signal.aborted) return;
-      }
-      settled = true;
-      resyncSettledRef.current = true;
-      // The session-id fence closes the automatic-rotation gap (resetContext
-      // deliberately does not bump the generation): a rotated context means
-      // the fire-time conversation is retired — nothing commits.
-      if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
-      // Echo verification (gate round-3): the contract echoes session_id on
-      // EVERY 200 page (ready and empty alike) — a missing echo is as
-      // malformed as a mismatched one, so both fail the read closed.
-      if ((result.status === "ready" || result.status === "empty") && result.sessionId !== sessionId) {
-        setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
-        return;
-      }
-      if (result.status === "forbidden" || result.status === "missing" || result.status === "unavailable") {
-        setResyncOutcome({ kind: "unavailable", message: result.message ?? RESYNC_UNAVAILABLE_TEXT });
-        return;
-      }
-      // The send-overlap fence (gate round-3, AFTER the status branches —
-      // gate round: a read that merges nothing (empty/partial) must not
-      // claim the overlap note): a send does NOT bump the generation, so
-      // the fences above cannot see it. An ACTIVE stream — abortRef set AND
-      // isStreaming current — means the resync would interleave with the
-      // live projection; the honest outcome is the note, never a merge.
-      // abortRef alone is NOT the signal: it persists after a stream
-      // completes (only cancel/clear paths null it), so the streaming ref
-      // disambiguates active from finished. RESIDUAL (accepted, named): a
-      // send starting between this check and the commit updater's render
-      // execution interleaves benignly — keyed appends of unknown events
-      // cannot collide with the placeholder, both entries land, nothing is
-      // lost; the updater stays pure rather than withholding silently (an
-      // in-updater withhold would report success while merging nothing).
-      if (abortRef.current !== null && isStreamingRef.current) {
-        setResyncOutcome({ kind: "unavailable", message: RESYNC_OVERLAP_TEXT });
-        return;
-      }
-      if (result.status === "partial" || result.status === "stale") {
-        // Documented never-emitted for this read, but the adapter maps
-        // them if a deployment emits them anyway (probed by IT-402-022):
-        // the events are withheld rather than merged — a partial merge
-        // could append a half-window, and the incomplete-history note is
-        // the honest rendering either way (the discard is deliberate).
-        setResyncOutcome({ kind: "truncated" });
-        return;
-      }
-      if (result.status === "empty") {
-        // Zero-delta only on empty + zero events + complete; any other
-        // event-count pairing (including empty + truncated — nothing
-        // satisfying the floor was cut) is malformed per the adapter. The
-        // bypass of truncatedOutcome is DELIBERATE: an empty read is the
-        // zero-delta APPLIED outcome in BOTH modes (truncatedOutcome would
-        // mislabel a pre-change zero-delta as "recorded").
-        setResyncOutcome({ kind: "applied" });
-        return;
-      }
-      if (result.status !== "ready" || !result.events) {
-        setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
-        return;
-      }
-      // D5 ordering: parsed time ascending, messageId tie-break (the spec
-      // does not guarantee in-page ordering; the seam marker needs a
-      // well-defined boundary).
-      const ordered = [...result.events].sort(compareTranscriptEvents);
-      // PURE-updater discipline (gate finding: nextId() mutates a ref —
-      // illegal inside a setMessages updater under StrictMode
-      // double-invocation): every projected id, including the seam marker's,
-      // is allocated ONCE outside the updater; the updater only indexes.
-      // The marker's display timestamp is likewise computed OUTSIDE (Date.now()
-      // inside an updater is impure under double-invocation).
-      // Index mapping (gate round): projectedIds[i] serves unknown[i] (the
-      // projections index their own loop counter) and the LAST slot is the
-      // marker's dedicated id — when unknown ⊂ ordered (exact-mode skips),
-      // the ordered-allocated ids the projections never consumed are simply
-      // unused, never aliased.
-      const projectedIds = ordered.map(() => nextId());
-      projectedIds.push(nextId());
-      const markerId = projectedIds[projectedIds.length - 1]!;
-      const markerTimestamp = Date.now();
-      setMessages((prev) => {
-        // Precedence stream > snapshot > tail: events whose key the snapshot
-        // already holds were stream-received — the snapshot copy stays, only
-        // unknown keys append. Pre-change snapshots hold no keys, so the
-        // whole tail appends (labeled recorded append).
-        //
-        // kubernaut#2908 CodeRabbit finding C (owner-dispositioned): on a
-        // TRUNCATED page the tail window can split a same-timestamp tie
-        // group, giving a surviving later part the earlier part's
-        // message_id — exact-key conclusions are INVALID there (in EITHER
-        // mode). Truncated pages append EVERYTHING (visible duplication is
-        // recoverable; a silently skipped later part is not), and appended
-        // events carry no key (every key can name a CUT part): recorded
-        // content, no collision with the live projection, and a later
-        // complete re-read appends again visibly rather than silently
-        // skipping a part that was never seen. The truncated note carries
-        // the overlap wording.
-        const keysInvalid = result.completeness === "truncated";
-        // Exact mode with valid keys: skip events whose key the snapshot
-        // already holds (stream > snapshot > tail — the snapshot's copy was
-        // stream-received and wins). Pre-change mode holds NO keys (the
-        // load-side cross-check rejects an unstamped snapshot carrying ids),
-        // so there is nothing to skip — the whole tail appends. Truncated
-        // pages invalidate every key (the tie-group renumbering), so they
-        // append everything too, unkeyed.
-        const seen = exact && !keysInvalid
-          ? new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
-          : undefined;
-        const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
-        if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
-        let out = prev;
-        for (let i = 0; i < unknown.length; i++) {
-          const ev = unknown[i]!;
-          const projected = projectTranscriptEvent(ev, () => projectedIds[i]!);
-          // keysInvalid strips BOTH the key AND the serverTime floor
-          // contribution: an unkeyed recorded event that kept its serverTime
-          // would advance the next mount's after floor past the truncated-
-          // away part, burying it permanently (store-review finding 1). With
-          // neither field, the next resync's floor stays at the last keyed
-          // event and a complete re-read reaches the cut part again.
-          if (keysInvalid) {
-            delete projected.serverMessageId;
-            delete projected.serverTime;
-          }
-          out = out.concat(projected);
+        if (result.status === "forbidden" || result.status === "missing" || result.status === "unavailable") {
+          setResyncOutcome({ kind: "unavailable", message: result.message ?? RESYNC_UNAVAILABLE_TEXT });
+          return;
         }
-        // The seam marker labels the boundary (D7): recorded content, stored
-        // form — never a stream-parity claim. Placed before the first
-        // appended entry (tracked by client id — keys may be stripped above);
-        // if the boundary were ever unfindable the marker appends at the end
-        // rather than being silently dropped (gate finding).
-        const marker: ChatMessage = { id: markerId, role: "agent", text: RESYNC_MARKER_TEXT, timestamp: markerTimestamp, resyncMarker: true };
-        const firstIdx = out.findIndex((m) => m.id === projectedIds[0]!);
-        return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
-      });
-      setResyncOutcome(truncatedOutcome(result, exact));
+        // The send-overlap fence (gate round-3, AFTER the status branches —
+        // gate round: a read that merges nothing (empty/partial) must not
+        // claim the overlap note): a send does NOT bump the generation, so
+        // the fences above cannot see it. An ACTIVE stream — abortRef set AND
+        // isStreaming current — means the resync would interleave with the
+        // live projection; the honest outcome is the note, never a merge.
+        // abortRef alone is NOT the signal: it persists after a stream
+        // completes (only cancel/clear paths null it), so the streaming ref
+        // disambiguates active from finished. RESIDUAL (accepted, named): a
+        // send starting between this check and the commit updater's render
+        // execution interleaves benignly — keyed appends of unknown events
+        // cannot collide with the placeholder, both entries land, nothing is
+        // lost; the updater stays pure rather than withholding silently (an
+        // in-updater withhold would report success while merging nothing).
+        if (abortRef.current !== null && isStreamingRef.current) {
+          setResyncOutcome({ kind: "unavailable", message: RESYNC_OVERLAP_TEXT });
+          return;
+        }
+        if (result.status === "partial" || result.status === "stale") {
+          // Documented never-emitted for this read, but the adapter maps
+          // them if a deployment emits them anyway (probed by IT-402-022):
+          // the events are withheld rather than merged — a partial merge
+          // could append a half-window, and the incomplete-history note is
+          // the honest rendering either way (the discard is deliberate).
+          setResyncOutcome({ kind: "truncated" });
+          return;
+        }
+        if (result.status === "empty") {
+          // Zero-delta only on empty + zero events + complete; any other
+          // event-count pairing (including empty + truncated — nothing
+          // satisfying the floor was cut) is malformed per the adapter. The
+          // bypass of truncatedOutcome is DELIBERATE: an empty read is the
+          // zero-delta APPLIED outcome in BOTH modes (truncatedOutcome would
+          // mislabel a pre-change zero-delta as "recorded").
+          setResyncOutcome({ kind: "applied" });
+          return;
+        }
+        if (result.status !== "ready" || !result.events) {
+          setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
+          return;
+        }
+        // D5 ordering: parsed time ascending, messageId tie-break (the spec
+        // does not guarantee in-page ordering; the seam marker needs a
+        // well-defined boundary).
+        const ordered = [...result.events].sort(compareTranscriptEvents);
+        // PURE-updater discipline (gate finding: nextId() mutates a ref —
+        // illegal inside a setMessages updater under StrictMode
+        // double-invocation): every projected id, including the seam marker's,
+        // is allocated ONCE outside the updater; the updater only indexes.
+        // The marker's display timestamp is likewise computed OUTSIDE (Date.now()
+        // inside an updater is impure under double-invocation).
+        // Index mapping (gate round): projectedIds[i] serves unknown[i] (the
+        // projections index their own loop counter) and the LAST slot is the
+        // marker's dedicated id — when unknown ⊂ ordered (exact-mode skips),
+        // the ordered-allocated ids the projections never consumed are simply
+        // unused, never aliased.
+        const projectedIds = ordered.map(() => nextId());
+        projectedIds.push(nextId());
+        const markerId = projectedIds[projectedIds.length - 1]!;
+        const markerTimestamp = Date.now();
+        setMessages((prev) => {
+          // Precedence stream > snapshot > tail: events whose key the snapshot
+          // already holds were stream-received — the snapshot copy stays, only
+          // unknown keys append. Pre-change snapshots hold no keys, so the
+          // whole tail appends (labeled recorded append).
+          //
+          // kubernaut#2908 CodeRabbit finding C (owner-dispositioned): on a
+          // TRUNCATED page the tail window can split a same-timestamp tie
+          // group, giving a surviving later part the earlier part's
+          // message_id — exact-key conclusions are INVALID there (in EITHER
+          // mode). Truncated pages append EVERYTHING (visible duplication is
+          // recoverable; a silently skipped later part is not), and appended
+          // events carry no key (every key can name a CUT part): recorded
+          // content, no collision with the live projection, and a later
+          // complete re-read appends again visibly rather than silently
+          // skipping a part that was never seen. The truncated note carries
+          // the overlap wording.
+          const keysInvalid = result.completeness === "truncated";
+          // Exact mode with valid keys: skip events whose key the snapshot
+          // already holds (stream > snapshot > tail — the snapshot's copy was
+          // stream-received and wins). Pre-change mode holds NO keys (the
+          // load-side cross-check rejects an unstamped snapshot carrying ids),
+          // so there is nothing to skip — the whole tail appends. Truncated
+          // pages invalidate every key (the tie-group renumbering), so they
+          // append everything too, unkeyed.
+          const seen = exact && !keysInvalid
+            ? new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
+            : undefined;
+          const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
+          if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
+          let out = prev;
+          for (let i = 0; i < unknown.length; i++) {
+            const ev = unknown[i]!;
+            const projected = projectTranscriptEvent(ev, () => projectedIds[i]!);
+            // keysInvalid strips BOTH the key AND the serverTime floor
+            // contribution: an unkeyed recorded event that kept its serverTime
+            // would advance the next mount's after floor past the truncated-
+            // away part, burying it permanently (store-review finding 1). With
+            // neither field, the next resync's floor stays at the last keyed
+            // event and a complete re-read reaches the cut part again.
+            if (keysInvalid) {
+              delete projected.serverMessageId;
+              delete projected.serverTime;
+            }
+            out = out.concat(projected);
+          }
+          // The seam marker labels the boundary (D7): recorded content, stored
+          // form — never a stream-parity claim. Placed before the first
+          // appended entry (tracked by client id — keys may be stripped above);
+          // if the boundary were ever unfindable the marker appends at the end
+          // rather than being silently dropped (gate finding).
+          const marker: ChatMessage = { id: markerId, role: "agent", text: RESYNC_MARKER_TEXT, timestamp: markerTimestamp, resyncMarker: true };
+          const firstIdx = out.findIndex((m) => m.id === projectedIds[0]!);
+          return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
+        });
+        setResyncOutcome(truncatedOutcome(result, exact));
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled

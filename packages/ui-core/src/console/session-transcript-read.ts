@@ -386,7 +386,10 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             if (acquired === TIMEBOX || timedOut) {
               return unavailable(TIMED_OUT_MESSAGE);
             }
-            token = acquired;
+            // A non-string truthy value (a host-provider defect) is
+            // coerced to nothing — the header is omitted rather than
+            // serializing an object into Authorization (gate round).
+            token = typeof acquired === "string" ? acquired : "";
           } catch {
             if (outerAborted) return unavailable(ABORTED_MESSAGE);
             if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
