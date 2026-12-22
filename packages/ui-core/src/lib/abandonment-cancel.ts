@@ -29,6 +29,15 @@
 /** Route prefix of the #2370 browser-safe cancellation contract. */
 export const ABANDONMENT_CANCEL_PATH_PREFIX = "/api/v1/console/investigations";
 
+/**
+ * Re-prewarm interval while an abandonment is armed (OCR review): a
+ * foreground tab never fires visibilitychange, so an expiring-token host
+ * needs a periodic refresh to keep the unload-time Bearer header fresh.
+ * Short enough to outlast typical IDP token TTLs, cheap enough (an
+ * in-memory getToken read for the proxy-cookie host) to run idle.
+ */
+export const ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS = 5 * 60 * 1000;
+
 /** The rr_id is path-escaped; the route rejects malformed ids (SI-10). */
 export function abandonmentCancelPath(rrId: string): string {
   return `${ABANDONMENT_CANCEL_PATH_PREFIX}/${encodeURIComponent(rrId)}/cancel`;
@@ -61,11 +70,18 @@ export function createAbandonmentCancelSender(options: AbandonmentCancelSenderOp
   const baseUrl = options.baseUrl ?? "";
   const sentRrIds = new Set<string>();
   let prewarmedToken = "";
+  // In-flight latch (OCR review): overlapping refreshes — an interval tick
+  // racing the visibilitychange re-prewarm — must never let an OLDER
+  // getToken() promise resolve last and pin a stale credential; only the
+  // most recently STARTED refresh owns the prewarmed-token write.
+  let refreshSeq = 0;
 
   async function refreshToken(): Promise<void> {
     if (!options.getToken) return;
+    const seq = ++refreshSeq;
     try {
       const acquired = await options.getToken();
+      if (seq !== refreshSeq) return;
       // ProxyAuthProvider deliberately returns an empty token: the
       // oauth2-proxy cookie path carries the request, and no empty or
       // browser-held credential is emitted. A non-string return is a host
@@ -73,6 +89,7 @@ export function createAbandonmentCancelSender(options: AbandonmentCancelSenderOp
       if (typeof acquired === "string") prewarmedToken = acquired;
       else prewarmedToken = "";
     } catch {
+      if (seq !== refreshSeq) return;
       // Refresh failed: drop any previously prewarmed token so send() takes
       // the cookie-authenticated path instead of attaching a known-stale
       // credential (CodeRabbit final pass).
