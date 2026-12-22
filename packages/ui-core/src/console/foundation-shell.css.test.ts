@@ -224,7 +224,7 @@ describe("console-screen shell reaches every screen root (#354)", () => {
     // construct it at all; every gate routes through <ForbiddenScreen>.
     const source = readFileSync(resolve(process.cwd(), "src/console", file), "utf8");
     expect(source.match(/status:\s*"forbidden"/g) ?? [], `${file}: a forbidden state constructed outside ForbiddenScreen`).toHaveLength(0);
-    const routed = source.match(/<ForbiddenScreen /g) ?? [];
+    const routed = source.match(/<ForbiddenScreen\b/g) ?? [];
     expect(routed.length, `${file}: the ForbiddenScreen count drifted`).toBeGreaterThanOrEqual(roots);
   });
 
