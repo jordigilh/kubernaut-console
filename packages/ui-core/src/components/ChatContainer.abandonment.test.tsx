@@ -23,6 +23,9 @@ import { abandonmentCancelPath } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { expectedReadUrl, settleResync, installScrollStubs, restoreScrollStubs, seedRawSnapshot } from "../lib/resync-test-utils";
 import { SESSION_EVENTS_PATH } from "../console/session-transcript-read";
+/** The session-route prefix, composed ONCE from the pinned path constant
+ * (gate round: two cells each derived it inline — one definition now). */
+const SESSION_ROUTE_PREFIX = SESSION_EVENTS_PATH.slice(0, SESSION_EVENTS_PATH.indexOf("{sessionID}"));
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
@@ -331,10 +334,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // invisible to the bound). Every session call must address THIS session
     // (startsWith, never a substring near-miss).
     await settleResync();
-    // The route prefix COMPOSES from the pinned path constant (gate round:
-    // a hardcoded substring duplicated the contract).
-    const sessionPrefix = SESSION_EVENTS_PATH.slice(0, SESSION_EVENTS_PATH.indexOf("{sessionID}"));
-    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(sessionPrefix));
+    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
     // EXACT bound (gate finding: <=2 accepts zero reads, which the title
     // does not claim): the restore deterministically fires exactly ONE
     // read here (the mock serves a malformed 200, no 503 retry).
@@ -373,11 +373,9 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // cancellation request — and nothing else. The cancellation call is
     // IDENTIFIED by its exact endpoint (gate finding: a counted-but-
     // unidentified call could be anything). All snapshots are taken AFTER
-    // the settle (a pre-settle filter misses late calls). The prefix
-    // COMPOSES from the pinned path constant (gate round: a hardcoded
-    // substring duplicated the contract).
-    const sessionPrefix = SESSION_EVENTS_PATH.slice(0, SESSION_EVENTS_PATH.indexOf("{sessionID}"));
-    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(sessionPrefix));
+    // the settle (a pre-settle filter misses late calls). The prefix is
+    // the shared module-level constant (gate round: one derivation).
+    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
     // EXACT bound (gate finding: <=2 accepts zero reads, which the title
     // does not claim): the restore deterministically fires exactly ONE
     // read here (the mock serves a malformed 200, no 503 retry).

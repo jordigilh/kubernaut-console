@@ -132,7 +132,7 @@ it("IT-CONSOLE-402-011: a restored snapshot triggers exactly one resync read who
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   const url = fetchMock.mock.calls[0]![0];
   expect(url.startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
-  expect(url).toMatch(/[?&]tail=200(&|$)/);
+  expect(url).toMatch(new RegExp(`[?&]tail=${TAIL_DEFAULT}(&|$)`));
   // Pre-change snapshot: no client-clock floor crosses the wire (D3).
   expect(url).not.toContain("after=");
 });

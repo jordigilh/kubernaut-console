@@ -1,6 +1,6 @@
 import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, type SessionTranscriptRead } from "./session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, type SessionTranscriptRead } from "./session-transcript-read";
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
@@ -471,8 +471,10 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         // before pending's then can run, so it returned "pending" even for
         // a settled read): the microtask-scheduled arm loses ONLY if
         // pending settled first.
-        // STEP 2 (the remaining 9_999ms): the FULL 10s default fires the
-        // honest timeout.
+        // STEP 2 (the remaining default minus the elapsed 1ms): the FULL
+        // default budget fires the honest timeout (gate round: the split
+        // composes from the exported constant — the hand-built 1/9_999
+        // arithmetic duplicated the pinned default).
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
         const after1ms = await Promise.race([
@@ -480,7 +482,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
           new Promise<"pending">((resolve) => queueMicrotask(() => resolve("pending"))),
         ]);
         expect(after1ms).toBe("pending");
-        await vi.advanceTimersByTimeAsync(9_999);
+        await vi.advanceTimersByTimeAsync(DEFAULT_TRANSCRIPT_TIMEOUT_MS - 1);
         const settledResult = await pending;
         expect(settledResult.status).toBe("unavailable");
         expect(settledResult.message).toContain("timed out");

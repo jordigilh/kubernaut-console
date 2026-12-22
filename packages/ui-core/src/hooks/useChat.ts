@@ -2184,11 +2184,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // surface as the honest unavailable note, never an unhandled
         // rejection — fenced identically to the success path (gate finding:
         // the fences must hold here too; a rotated/signed-out page renders
-        // nothing). An ABORTED read is a cancelled read: nothing renders.
+        // nothing). An ABORTED read is a cancelled read: nothing renders
+        // and NOTHING LOGS (gate round: the log before the abort check
+        // turned every StrictMode dev-mode cleanup abort into noise — a
+        // cancellation is not a failure).
+        if (controller.signal.aborted) return;
         // The error is logged (gate round: the bare catch discarded all
         // diagnostic information).
         console.error("[useChat] resync read failed:", error);
-        if (controller.signal.aborted) return;
         if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
         settled = true;
         resyncSettledRef.current = restored;
