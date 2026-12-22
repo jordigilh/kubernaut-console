@@ -130,9 +130,17 @@ function unavailable(message: string, mayRetryWithSmallerTail = false): SessionT
 
 /** #402: the honest fallback when a state-only envelope carries no message. */
 function stateOnlyFallbackMessage(status: SessionTranscriptReadStatus): string {
-  if (status === "forbidden") return "The wired capability source does not include session transcript read access.";
+  if (status === "forbidden") return FORBIDDEN_FALLBACK_MESSAGE;
   if (status === "missing") return "No session resolves for this session ID in scope.";
   return "The session transcript read is unavailable.";
+}
+
+/** #402: the transport-race failure state — abort, deadline, or unreachable,
+ * each with its own honest message (never a nested ternary). */
+function transportStateMessage(outerAborted: boolean, timedOut: boolean): string {
+  if (outerAborted) return "The session transcript read was aborted.";
+  if (timedOut) return "The session transcript read timed out.";
+  return "The session transcript read could not be reached.";
 }
 
 /**
@@ -237,6 +245,8 @@ const DEFAULT_TRANSCRIPT_TIMEOUT_MS = 10_000;
 /** #402: the spec-required envelope consts, hoisted (mapPage and mapNotFound share them). */
 const TRANSCRIPT_API_VERSION = "console.kubernaut.ai/v1";
 const TRANSCRIPT_KIND = "SessionTranscriptList";
+/** #402: the forbidden fallback shared by the 403 handler and mapPage (gate finding: the duplication invited drift). */
+const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include session transcript read access.";
 
 export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: SessionTranscriptAdapterOptions = {}): SessionTranscriptAdapter {
   const client = createConsoleApiClient({ fetchImpl, baseUrl });
@@ -302,14 +312,19 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             // guard the json and read races carry — the class swept whole).
             const tokenPromise = Promise.resolve(getToken());
             tokenPromise.catch(() => undefined);
-            const acquired = await Promise.race([tokenPromise, deadline]);
+            // An outer abort REJECTS the token race immediately (gate
+            // finding: without this, an abort during token acquisition waits
+            // for the token promise or the deadline).
+            const abortPromise = new Promise<never>((_, reject) => {
+              if (signal) {
+                if (signal.aborted) reject(new Error("aborted"));
+                else signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+              }
+            });
+            abortPromise.catch(() => undefined);
+            const acquired = await Promise.race([tokenPromise, abortPromise, deadline]);
             if (acquired === TIMEBOX || timedOut) {
               return unavailable("The session transcript read timed out.");
-            }
-            // An outer abort during token acquisition is honored here — the
-            // token race carries no signal of its own (gate finding).
-            if (outerAborted) {
-              return unavailable("The session transcript read was aborted.");
             }
             token = acquired;
           } catch {
@@ -333,11 +348,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           deadline,
         ]);
         if (read === TRANSPORT_FAILURE) {
-          return unavailable(outerAborted
-            ? "The session transcript read was aborted."
-            : timedOut
-              ? "The session transcript read timed out."
-              : "The session transcript read could not be reached.");
+          return unavailable(transportStateMessage(outerAborted, timedOut));
         }
         if (read === TIMEBOX || timedOut) {
           return unavailable("The session transcript read timed out.");
@@ -347,7 +358,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // The envelope's own message wins when present; the honest hardcoded
         // fallback covers an envelope without one (the state keeps its label
         // either way).
-        if (response.status === 403) return { status: "forbidden", message: string((errorBody as ApiSessionTranscriptPage | undefined)?.message) ?? "The wired capability source does not include session transcript read access." };
+        if (response.status === 403) return { status: "forbidden", message: string((errorBody as ApiSessionTranscriptPage | undefined)?.message) ?? FORBIDDEN_FALLBACK_MESSAGE };
         if (response.status === 401) return { status: "forbidden", message: string((errorBody as ApiSessionTranscriptPage | undefined)?.message) ?? "Authentication is required for the session transcript read." };
         if (response.status === 400) {
           const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;

@@ -378,18 +378,17 @@ function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "se
 }
 
 /**
- * #402 (D5): the load-side stamping cross-check — pair-atomicity, both
- * directions. Stamped: >=1 bridge id, every id paired with a parseable
- * serverTime. Unstamped: zero bridge ids (the save-side pair-atomicity
- * drops lone ids, so any id without the stamp is tampered). A null stamp
- * value is rejected upstream; this helper only sees "bridge" | undefined.
- * `keyed` filters on the id (the pair's identity half) and the every()
- * check enforces the time half per id — that IS the pair-atomicity.
+ * #402 (D5): the load-side stamping cross-check — pair-atomicity, BOTH
+ * halves, both directions. At rest a message carries the COMPLETE pair
+ * (non-empty id + parseable time) or NEITHER: the save-side never persists
+ * a lone half. Stamped: >=1 pair and every half paired. Unstamped: zero
+ * bridge fields of either kind (any lone id OR lone time is tampered —
+ * the save could not have written it).
  */
 function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistorySnapshotMessage[]): boolean {
-  const keyed = messages.filter((message) => message.serverMessageId !== undefined);
+  const keyed = messages.filter((message) => message.serverMessageId !== undefined || message.serverTime !== undefined);
   if (stamp === "bridge") {
-    return keyed.length > 0 && keyed.every((message) => message.serverTime !== undefined && Number.isFinite(Date.parse(message.serverTime)));
+    return keyed.length > 0 && keyed.every((message) => isCompleteBridgePair(message));
   }
   return keyed.length === 0;
 }

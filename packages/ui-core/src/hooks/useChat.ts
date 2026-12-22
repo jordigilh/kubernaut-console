@@ -1187,6 +1187,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // active agent message; absent keys (every pre-bridge deployment)
       // change nothing. The event's own RFC3339 timestamp is the server
       // time; it is the only `after` floor the resync may ever send (D3).
+      // SCOPE (gate near-miss, dispositioned): the stamp lives here — the
+      // STATUS-UPDATE metadata path, the surface the kubernaut#2903
+      // EventBridge emission contract defines. Artifact-update events carry
+      // artifact payloads, not status metadata; if the bridge ever places
+      // message_id on artifacts too, extend this capture there in the same
+      // change (verify placement against the upstream bridge when it ships).
       if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.length > 0) {
         const stamp: Partial<ChatMessage> = { serverMessageId: event.metadata.message_id };
         if (typeof event.status?.timestamp === "string" && event.status.timestamp.length > 0) stamp.serverTime = event.status.timestamp;
@@ -1835,9 +1841,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // deliberately does not bump the generation): a rotated context means
       // the fire-time conversation is retired — nothing commits.
       if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
-      // Echo verification (gate round-3): the contract echoes session_id for
-      // exactly this purpose — a mismatched echo is a malformed read.
-      if (result.status === "ready" && result.sessionId !== undefined && result.sessionId !== sessionId) {
+      // Echo verification (gate round-3): the contract echoes session_id on
+      // EVERY 200 page (ready and empty alike) for exactly this purpose — a
+      // mismatched echo is a malformed read.
+      if ((result.status === "ready" || result.status === "empty") && result.sessionId !== undefined && result.sessionId !== sessionId) {
         setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
         return;
       }
@@ -1869,6 +1876,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // does not guarantee in-page ordering; the seam marker needs a
       // well-defined boundary).
       const ordered = [...result.events].sort(compareTranscriptEvents);
+      // PURE-updater discipline (gate finding: nextId() mutates a ref —
+      // illegal inside a setMessages updater under StrictMode
+      // double-invocation): every projected id, including the seam marker's,
+      // is allocated ONCE outside the updater; the updater only indexes.
+      const projectedIds = ordered.map(() => nextId());
+      projectedIds.push(nextId());
       setMessages((prev) => {
         // Precedence stream > snapshot > tail: events whose key the snapshot
         // already holds were stream-received — the snapshot copy stays, only
@@ -1900,9 +1913,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
         if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
         let out = prev;
-        const appendedIds: string[] = [];
-        for (const ev of unknown) {
-          const projected = projectTranscriptEvent(ev, nextId);
+        for (let i = 0; i < unknown.length; i++) {
+          const ev = unknown[i]!;
+          const projected = projectTranscriptEvent(ev, () => projectedIds[i]!);
           // keysInvalid strips BOTH the key AND the serverTime floor
           // contribution: an unkeyed recorded event that kept its serverTime
           // would advance the next mount's after floor past the truncated-
@@ -1913,10 +1926,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             delete projected.serverMessageId;
             delete projected.serverTime;
           }
-          appendedIds.push(projected.id);
-          // Append-only by construction: `unknown` excludes every known key,
-          // and keyless/unkeyed projections cannot collide — the stream-side
-          // replacement lives in updateAgent's key-aware adoption, not here.
           out = out.concat(projected);
         }
         // The seam marker labels the boundary (D7): recorded content, stored
@@ -1924,8 +1933,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // appended entry (tracked by client id — keys may be stripped above);
         // if the boundary were ever unfindable the marker appends at the end
         // rather than being silently dropped (gate finding).
-        const marker: ChatMessage = { id: nextId(), role: "agent", text: RESYNC_MARKER_TEXT, timestamp: Date.now(), resyncMarker: true };
-        const firstIdx = out.findIndex((m) => m.id === appendedIds[0]);
+        const marker: ChatMessage = { id: projectedIds[unknown.length]!, role: "agent", text: RESYNC_MARKER_TEXT, timestamp: Date.now(), resyncMarker: true };
+        const firstIdx = out.findIndex((m) => m.id === projectedIds[0]!);
         return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
       });
       setResyncOutcome(truncatedOutcome(result, exact));

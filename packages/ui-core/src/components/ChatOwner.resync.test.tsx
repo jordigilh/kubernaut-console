@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import React from "react";
 import * as Chat from "./ChatContainer";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
+import { jsonResponse, settleResync, expectedReadUrl } from "./resync-test-utils";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
 // objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
@@ -72,26 +73,8 @@ const apiPage = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const jsonResponse = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
 const firstReadUrl = () => fetchMock.mock.calls[0]![0] as string;
 const retryReadUrl = () => fetchMock.mock.calls[1]![0] as string;
-
-/** Settle flush (gate finding: single-instant assertions can pass while a
- * second read is still in flight): drains microtasks AND a macrotask so any
- * pending resync work completes before call-count assertions run. */
-async function settleResync() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 0));
-  });
-}
-
-/** The exact session-scoped read URL (gate finding: prefix-only matching
- * cannot catch a WRONG session id — the full path is asserted). */
-const expectedReadUrl = (session: string) => `/api/v1/console/sessions/${session}/events`;
 
 let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 
@@ -217,14 +200,10 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // sweep to land, then resolve the stale read.
   fireEvent.click(screen.getByRole("link", { name: /sign out/i }));
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
-  await act(async () => {
-    resolveRead!(jsonResponse(apiPage()));
-    // Multi-tick flush (round-2 hygiene finding 8): a future macrotask in
-    // the fence chain must not let a broken fence pass this cell.
-    await Promise.resolve();
-    await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 0));
-  });
+  await act(async () => { resolveRead!(jsonResponse(apiPage())); });
+  // The shared settle flush: a future macrotask in the fence chain must not
+  // let a broken fence pass this cell (round-2 hygiene finding 8).
+  await settleResync();
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
 });
@@ -292,7 +271,8 @@ it("IT-CONSOLE-402-021: a mid-read New-conversation rotation fences the delayed 
   fireEvent.click(screen.getByRole("button", { name: /new conversation/i }));
   fireEvent.click(screen.getByRole("button", { name: /clear history/i }));
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
-  await act(async () => { resolveRead!(jsonResponse(apiPage())); await Promise.resolve(); });
+  await act(async () => { resolveRead!(jsonResponse(apiPage())); });
+  await settleResync();
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress/i)).not.toBeInTheDocument();
 });

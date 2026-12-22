@@ -351,9 +351,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     pagehide();
     // #402 amendment: the resync read (GET .../sessions/.../events) may have
     // fired on restore; the unload must contribute exactly ONE call — the
-    // cancellation request — and nothing else. The total bound stays as
-    // strong as the original: resync reads + exactly one cancellation call.
-    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => !String(url).includes("/api/v1/console/sessions/"));
+    // cancellation request — and nothing else.
     // Exact bounds without tautology (gate finding): every session-read
     // call must address THIS conversation (a wrong-session read fails the
     // per-call assertion), at most one read fires, and exactly one

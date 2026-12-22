@@ -24,6 +24,7 @@ vi.mock("../lib/auth-notifications", () => ({
 }));
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
+import { jsonResponse, settleResync, expectedReadUrl } from "./resync-test-utils";
 
 const ScopedOwner = Chat.ScopedChatOwnerProvider;
 const CONVERSATION = "44444444-4444-4444-8444-444444444444";
@@ -38,9 +39,6 @@ interface SeedInput {
   conversationId?: string;
   savedAt?: number;
 }
-
-const jsonResponse = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 async function seedSnapshot(scope: ChatHistoryScope, input: SeedInput = {}) {
   const derived = await deriveChatHistoryKeys(scope, input.conversationId ?? CONVERSATION);
@@ -103,11 +101,7 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   // flush so a second in-flight read cannot slip past the count (gate
   // finding: prefix matching cannot catch a wrong session id either).
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 0));
-  });
+  await settleResync();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect((fetchMock.mock.calls[0]![0] as string).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
   // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration

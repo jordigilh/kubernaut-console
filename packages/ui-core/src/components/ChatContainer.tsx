@@ -2111,6 +2111,10 @@ function ResyncNote({ title, text }: { title: string; text: string }) {
   );
 }
 
+/** The owner-delivery seam (ADR-014 §1). The dock keeps N owners mounted in
+ * the shared frame while exactly ONE presenter renders at a time — the
+ * presenter may unmount while its owning provider stays mounted (hide/show
+ * preserves draft and stream state). */
 export function ChatPresenter() {
   const owner = useContext(ChatOwnerContext);
   if (!owner) throw new Error("ChatPresenter requires a chat owner provider");
