@@ -293,23 +293,6 @@ function friendlyError(raw: string): string {
   return raw;
 }
 
-/**
- * #402 (D4): the server-keyed merge — one projection entry per
- * `serverMessageId`. Appends unknown keys, replaces known keys IN PLACE
- * (`{ ...existing, ...next }` — the incoming copy wins, which under the
- * stream > snapshot > tail precedence means the live stream's copy beats the
- * resync tail's copy). Keyless messages append unchanged. Idempotent under
- * StrictMode: the same key merged twice yields the same array.
- */
-export function mergeServerKeyedMessage(prev: ChatMessage[], next: ChatMessage): ChatMessage[] {
-  if (next.serverMessageId === undefined) return [...prev, next];
-  const index = prev.findIndex((m) => m.serverMessageId === next.serverMessageId);
-  if (index === -1) return [...prev, next];
-  const out = prev.slice();
-  out[index] = { ...prev[index], ...next };
-  return out;
-}
-
 // kubernaut#2096 follow-up (2026-08-11): a stream dropped after the server
 // had already started this investigation must not be silently retried with
 // an identical request -- see StreamOptions.onStreamInterrupted's doc
@@ -1811,7 +1794,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // rejects a stamped snapshot without a complete bridge pair
         // (IT-CONSOLE-402-015 pins that layer), so a missing floor here is
         // unreachable through real storage — this branch keeps the failure
-        // visible anyway for any future path that bypasses the store.
+        // visible anyway for any future path that bypasses the store; the
+        // "failed" note renders if it ever fires (dispositioned untestable
+        // end-to-end by construction — the coverage map carries the row).
         if (!floor) {
           settled = true;
           resyncSettledRef.current = true;
@@ -1902,11 +1887,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // skipping a part that was never seen. The truncated note carries
         // the overlap wording.
         const keysInvalid = result.completeness === "truncated";
-        const exactKeysValid = exact && !keysInvalid;
-        const seen = new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined));
-        const unknown = exactKeysValid
-          ? ordered.filter((ev) => !seen.has(ev.messageId))
-          : ordered;
+        // Exact mode with valid keys: skip events whose key the snapshot
+        // already holds (stream > snapshot > tail — the snapshot's copy was
+        // stream-received and wins). Pre-change mode holds NO keys (the
+        // load-side cross-check rejects an unstamped snapshot carrying ids),
+        // so there is nothing to skip — the whole tail appends. Truncated
+        // pages invalidate every key (the tie-group renumbering), so they
+        // append everything too, unkeyed.
+        const seen = exact && !keysInvalid
+          ? new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
+          : undefined;
+        const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
         if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
         let out = prev;
         const appendedIds: string[] = [];
@@ -1923,7 +1914,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             delete projected.serverTime;
           }
           appendedIds.push(projected.id);
-          out = mergeServerKeyedMessage(out, projected);
+          // Append-only by construction: `unknown` excludes every known key,
+          // and keyless/unkeyed projections cannot collide — the stream-side
+          // replacement lives in updateAgent's key-aware adoption, not here.
+          out = out.concat(projected);
         }
         // The seam marker labels the boundary (D7): recorded content, stored
         // form — never a stream-parity claim. Placed before the first

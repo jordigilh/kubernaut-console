@@ -3015,6 +3015,23 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).not.toBeNull();
 
+    // SAVE-side positive probe (gate finding: the symmetry probes asserted
+    // only negative properties): a GOOD pair persists and stamps.
+    const positiveStore = createChatHistoryStore({ keys, storage, now: clock });
+    positiveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-good", serverTime: "2026-12-21T10:00:00Z" })],
+      draft: "",
+      phase: undefined,
+    });
+    const positiveRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    expect(positiveRaw.messages[0]!.serverMessageId).toBe("mid-good");
+    expect(positiveRaw.messages[0]!.serverTime).toBe("2026-12-21T10:00:00Z");
+    expect(positiveRaw.stitchingProvenance).toBe("bridge");
+    const restoredPositive = createChatHistoryStore({ keys, storage, now: clock }).load();
+    expect(restoredPositive?.stitchingProvenance).toBe("bridge");
+    expect(restoredPositive?.messages[0]!.serverMessageId).toBe("mid-good");
+
     // The stamping-invariant boundary (gate round-3): an id WITHOUT a usable
     // serverTime is not a complete bridge pair — the stamped form REJECTS
     // (exact mode requires the floor), and the unstamped form with a lone id

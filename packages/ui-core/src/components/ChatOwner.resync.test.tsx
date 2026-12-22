@@ -78,6 +78,21 @@ const jsonResponse = (body: unknown, status = 200) =>
 const firstReadUrl = () => fetchMock.mock.calls[0]![0] as string;
 const retryReadUrl = () => fetchMock.mock.calls[1]![0] as string;
 
+/** Settle flush (gate finding: single-instant assertions can pass while a
+ * second read is still in flight): drains microtasks AND a macrotask so any
+ * pending resync work completes before call-count assertions run. */
+async function settleResync() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+/** The exact session-scoped read URL (gate finding: prefix-only matching
+ * cannot catch a WRONG session id — the full path is asserted). */
+const expectedReadUrl = (session: string) => `/api/v1/console/sessions/${session}/events`;
+
 let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 
 beforeEach(() => {
@@ -96,11 +111,14 @@ it("IT-CONSOLE-402-011: a restored snapshot triggers exactly one resync read who
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Recorded tail turn")).toBeInTheDocument());
   expect(screen.getByText(/Recorded progress since this conversation was last viewed/i)).toBeInTheDocument();
-  // Exactly one bounded read — the snapshot content itself is untouched.
+  // Exactly one bounded read, asserted AFTER the settle flush (a
+  // single-instant count can pass while a second read is in flight) and
+  // against the FULL session URL (a prefix match cannot catch a wrong id).
+  await settleResync();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   const url = fetchMock.mock.calls[0]![0];
-  expect(url).toContain(`/api/v1/console/sessions/${CONVERSATION}/events`);
+  expect(url.startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
   expect(url).toContain("tail=200");
   // Pre-change snapshot: no client-clock floor crosses the wire (D3).
   expect(url).not.toContain("after=");
@@ -137,7 +155,8 @@ it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idemp
   fetchMock.mockImplementation(async () => jsonResponse(apiPage({ state: "empty", events: [], completeness: "complete" })));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-  await act(async () => { await Promise.resolve(); });
+  await settleResync();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   expect(screen.queryByText("Recorded progress added")).not.toBeInTheDocument();
   expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument();
@@ -150,15 +169,15 @@ it("IT-CONSOLE-402-014: unavailable/not_found/failed reads leave the transcript 
   fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable" }, 503));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  await act(async () => { await Promise.resolve(); });
-  // The ambiguous 503 degraded to exactly ONE bounded smaller-tail retry.
+  await settleResync();
+  // The ambiguous 503 degraded to exactly ONE bounded smaller-tail retry —
+  // no third read after the settle flush.
   expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect((fetchMock.mock.calls[1]![0] as string)).toContain("tail=100");
-  // Both reads address the SAME session (the fire-time id): literal path
+  // Both reads address the SAME session (the fire-time id): full-path
   // assertions, not derived from each other (the previous form compared the
   // two calls' prefixes — tautological, both came from the same capture).
-  expect(firstReadUrl()).toContain(`/api/v1/console/sessions/${CONVERSATION}/events`);
-  expect(retryReadUrl()).toContain(`/api/v1/console/sessions/${CONVERSATION}/events`);
+  expect(firstReadUrl().startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
+  expect(retryReadUrl().startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
   expect(retryReadUrl()).toContain("tail=100");
   expect(retryReadUrl()).not.toContain("tail=200");
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
@@ -250,7 +269,7 @@ it("IT-CONSOLE-402-018: truncated completeness renders the incomplete-history no
   // The snapshot's live copy is still present (appended, not replaced).
   expect(screen.getByText("live part one")).toBeInTheDocument();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
-  expect(screen.getByText(/may repeat what is already shown above/i)).toBeInTheDocument();
+  expect(screen.getByText(/may repeat what is already shown/i)).toBeInTheDocument();
 });
 
 it("IT-CONSOLE-402-019: pre-change recorded append renders the overlap-possible note (D7, plan-amended pre-change mode)", async () => {
@@ -258,7 +277,24 @@ it("IT-CONSOLE-402-019: pre-change recorded append renders the overlap-possible 
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Recorded tail turn")).toBeInTheDocument());
   expect(screen.getByText("Recorded progress added")).toBeInTheDocument();
-  expect(screen.getByText(/may repeat what is already shown above/i)).toBeInTheDocument();
+  expect(screen.getByText(/may repeat what is already shown/i)).toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-021: a mid-read New-conversation rotation fences the delayed result away — no commit into the successor (the session-id fence, sign-out's sibling)", async () => {
+  await seedSnapshot();
+  let resolveRead: ((r: Response) => void) | undefined;
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
+  // Rotate while the read is in flight. The New-conversation button opens
+  // the confirm modal first; confirm to complete the rotation, then wait
+  // for the generation bump and the session-id change to land.
+  fireEvent.click(screen.getByRole("button", { name: /new conversation/i }));
+  fireEvent.click(screen.getByRole("button", { name: /clear history/i }));
+  await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
+  await act(async () => { resolveRead!(jsonResponse(apiPage())); await Promise.resolve(); });
+  expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Recorded progress/i)).not.toBeInTheDocument();
 });
 
 it("IT-CONSOLE-402-020: pre-change + truncated renders the INCOMPLETE-HISTORY note — the only combination where keys are stripped yet the mode is recorded (round-2 hygiene finding 7)", async () => {

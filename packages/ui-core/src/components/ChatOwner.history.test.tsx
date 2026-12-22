@@ -99,9 +99,17 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   expect(streamA2A).not.toHaveBeenCalled();
   expect(subscribeRRStatus).not.toHaveBeenCalled();
   expect(callMcpTool).not.toHaveBeenCalled();
-  // The ONE bounded resync read — and nothing else.
+  // The ONE bounded resync read — full session URL, asserted after a settle
+  // flush so a second in-flight read cannot slip past the count (gate
+  // finding: prefix matching cannot catch a wrong session id either).
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-  expect((fetchMock.mock.calls[0]![0] as string)).toContain("/api/v1/console/sessions/");
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect((fetchMock.mock.calls[0]![0] as string).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
   // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration
   // performs ONE bounded catch-up read (the resync) — still no replay, no
   // resend, no RR status stream. In this jsdom environment the read fails

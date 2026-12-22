@@ -2366,10 +2366,10 @@ export function ChatPresenter() {
         <ResyncNote title="Recorded progress unavailable" text={resyncOutcome.message} />
       )}
       {resyncOutcome?.kind === "truncated" && (
-        <ResyncNote title="Recorded progress incomplete" text="Some earlier progress since this conversation was last viewed is not shown: the recorded window reached its size limit. Content below may repeat what is already shown above." />
+        <ResyncNote title="Recorded progress incomplete" text="Some earlier progress since this conversation was last viewed is not shown: the recorded window reached its size limit. Content may repeat what is already shown." />
       )}
       {resyncOutcome?.kind === "recorded" && (
-        <ResyncNote title="Recorded progress added" text="Progress recorded on the server was added below. This conversation predates exact merge keys, so content may repeat what is already shown above." />
+        <ResyncNote title="Recorded progress added" text="Progress recorded on the server was added to this conversation. It predates exact merge keys, so content may repeat what is already shown." />
       )}
       {historyDegraded && (
         <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>

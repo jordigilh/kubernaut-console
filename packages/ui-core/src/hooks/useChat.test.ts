@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { useChatWithSession, mergeServerKeyedMessage } from "./useChat";
+import { useChatWithSession } from "./useChat";
 import type { ChatMessage, RCAData, WorkflowOption } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
 import { streamA2A } from "../lib/a2a-client";
@@ -3155,30 +3155,13 @@ describe("useChat #402 keyed merge (D4)", () => {
     vi.restoreAllMocks();
   });
 
-  it("UT-CONSOLE-402-008: mergeServerKeyedMessage appends unknown keys, replaces known keys in place (incoming copy wins), and is StrictMode-idempotent", () => {
-    const m = (overrides: Partial<ChatMessage>): ChatMessage => ({ id: overrides.id ?? `id-${Math.random()}`, role: "agent", text: "t", timestamp: 1, ...overrides });
-    const seeded = m({ serverMessageId: "mid-1", text: "tail copy" });
-    const next = m({ id: "stream-copy", serverMessageId: "mid-1", text: "stream copy" });
-
-    // Unknown key: append.
-    const appended = mergeServerKeyedMessage([seeded], m({ serverMessageId: "mid-2" }));
-    expect(appended).toHaveLength(2);
-
-    // Known key: replace in place, incoming wins, position preserved.
-    const replaced = mergeServerKeyedMessage([seeded], next);
-    expect(replaced).toHaveLength(1);
-    expect(replaced[0].text).toBe("stream copy");
-    expect(replaced[0].id).toBe("stream-copy");
-
-    // Keyless: append unchanged.
-    const keyless = mergeServerKeyedMessage([seeded], m({}));
-    expect(keyless).toHaveLength(2);
-
-    // StrictMode idempotency: the same merge twice is the same array.
-    const once = mergeServerKeyedMessage([seeded], next);
-    const twice = mergeServerKeyedMessage(once, next);
-    expect(twice).toEqual(once);
-  });
+  // UT-CONSOLE-402-008 was removed with the mergeServerKeyedMessage helper:
+  // production only ever appends UNKNOWN keys (the resync commit filters
+  // known keys; the stream-side replacement lives in updateAgent's
+  // adoption), so the helper's replace branch was dead code and the append
+  // inlined. The keyed-semantics pins live in UT-402-009/010 (stream stamp
+  // + adoption) and IT-402-012 (known-key skip) / IT-013 (zero-delta
+  // idempotency).
 
   it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
     vi.useRealTimers();

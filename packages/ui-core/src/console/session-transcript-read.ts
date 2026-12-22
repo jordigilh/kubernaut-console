@@ -277,8 +277,10 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
       // Unique deadline sentinel: a token is an arbitrary string, so the
       // race must never confuse a literal token value with deadline
       // completion (a getToken() that resolves to the string "timeout" is a
-      // Bearer token, not the deadline firing).
+      // Bearer token, not the deadline firing). TRANSPORT_FAILURE plays the
+      // same role for the read race's rejection path.
       const TIMEBOX = Symbol("session-transcript-deadline");
+      const TRANSPORT_FAILURE = Symbol("session-transcript-transport-failure");
       const deadline = new Promise<typeof TIMEBOX>((resolve) => {
         timeoutId = setTimeout(() => {
           timedOut = true;
@@ -304,24 +306,41 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             if (acquired === TIMEBOX || timedOut) {
               return unavailable("The session transcript read timed out.");
             }
+            // An outer abort during token acquisition is honored here — the
+            // token race carries no signal of its own (gate finding).
+            if (outerAborted) {
+              return unavailable("The session transcript read was aborted.");
+            }
             token = acquired;
           } catch {
+            if (outerAborted) return unavailable("The session transcript read was aborted.");
             if (timedOut) return unavailable("The session transcript read timed out.");
             return { status: "forbidden", message: "Authentication is required for the session transcript read." };
           }
         }
         if (token) headers.Authorization = `Bearer ${token}`;
+        // The read race: a TRANSPORT rejection (network unreachable, DNS
+        // failure, connection reset) is DISTINCT from the deadline and from
+        // an outer abort — each maps to its own honest state (the sentinel
+        // replaces the earlier value-erasing catch, gate finding).
         const read = await Promise.race([
           consoleApiGet(client, SESSION_EVENTS_PATH, {
             params: { path: { sessionID: sessionId }, query },
             headers,
             credentials: "same-origin",
             signal: controller.signal,
-          }).catch(() => undefined),
+          }).catch(() => TRANSPORT_FAILURE),
           deadline,
         ]);
-        if (read === undefined || read === TIMEBOX || timedOut) {
-          return unavailable(outerAborted ? "The session transcript read was aborted." : "The session transcript read timed out.");
+        if (read === TRANSPORT_FAILURE) {
+          return unavailable(outerAborted
+            ? "The session transcript read was aborted."
+            : timedOut
+              ? "The session transcript read timed out."
+              : "The session transcript read could not be reached.");
+        }
+        if (read === TIMEBOX || timedOut) {
+          return unavailable("The session transcript read timed out.");
         }
         const { response, errorBody } = read;
         if (response.status === 404) return mapNotFound(errorBody);

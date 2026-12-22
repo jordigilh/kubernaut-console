@@ -354,9 +354,17 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // cancellation request — and nothing else. The total bound stays as
     // strong as the original: resync reads + exactly one cancellation call.
     const cancellationCalls = fetchMock.mock.calls.filter(([url]) => !String(url).includes("/api/v1/console/sessions/"));
-    const resyncCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
-    expect(cancellationCalls).toHaveLength(1);
-    expect(resyncCalls.length).toBeLessThanOrEqual(1);
+    // Exact bounds without tautology (gate finding): every session-read
+    // call must address THIS conversation (a wrong-session read fails the
+    // per-call assertion), at most one read fires, and exactly one
+    // non-session call (the cancellation request) exists.
+    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
+    expect(sessionCalls.length).toBeLessThanOrEqual(1);
+    for (const [url] of sessionCalls as [string, RequestInit][]) {
+      expect(String(url).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
+    }
+    const nonSessionCalls = fetchMock.mock.calls.filter(([url]) => !String(url).includes("/api/v1/console/sessions/"));
+    expect(nonSessionCalls).toHaveLength(1);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
     expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);
     // The rest of the flushed snapshot is intact — the record appends to the

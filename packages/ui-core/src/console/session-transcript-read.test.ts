@@ -186,9 +186,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect((await syncThrowAdapter.read("sess-1")).status).toBe("forbidden");
     const asyncRejectAdapter = createSessionTranscriptAdapter({ fetchImpl: rejectingFetch as unknown as typeof fetch, getToken: async () => { throw new Error("idp down"); } });
     expect((await asyncRejectAdapter.read("sess-1")).status).toBe("forbidden");
-    // The transport rejection itself is the honest unreachable state.
-    const transportAdapter = createSessionTranscriptAdapter({ fetchImpl: rejectingFetch as unknown as typeof fetch });
-    expect((await transportAdapter.read("sess-1")).status).toBe("unavailable");  });
+    // The transport rejection itself is the honest unreachable state — NOT
+    // a timeout and NOT an abort (the sentinel keeps the three distinct).
+    const transportResult = await createSessionTranscriptAdapter({ fetchImpl: rejectingFetch as unknown as typeof fetch }).read("sess-1");
+    expect(transportResult.status).toBe("unavailable");
+    expect(transportResult.message).toContain("could not be reached");
+    expect(transportResult.message).not.toContain("timed out");
+    expect(transportResult.message).not.toContain("aborted");  });
 
   it("a non-JSON success body is the honest non-JSON state, never records (AC-6 fail-closed)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response("<html>proxy error</html>", { status: 200, headers: { "content-type": "text/html" } }));
