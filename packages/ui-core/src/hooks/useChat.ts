@@ -1887,6 +1887,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // fire-time session id: an automatic terminal rotation between the two
       // reads must not redirect the retry at the successor conversation.
       if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
+        // Fence-check BEFORE re-issuing (gate round: the retry re-issued
+        // an authenticated read even after a rotation/sign-out) — a stale
+        // context must not spend the retry.
+        if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
         result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
         if (controller.signal.aborted) return;
       }

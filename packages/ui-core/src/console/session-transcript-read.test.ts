@@ -298,12 +298,12 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         // clamped-to-1ms budget would have settled by now.
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
-        // Pin the clamp in two steps: after 1ms the read is STILL PENDING
-        // (a 1ms-clamped budget would have settled — fetchImpl being called
-        // alone proves nothing); advancing to the FULL 10s default then
-        // fires the honest timeout (the race assertion uses the same
-        // microtask snapshot, so the second 1ms is subsumed by the 10s
-        // advance below).
+        // Pin the clamp in two steps. STEP 1 (1ms): fetchImpl was called
+        // (the transport FIRED — a pre-read abort would have skipped it)
+        // AND the read is still pending (a 1ms-clamped budget would have
+        // settled — the call assertion alone proves nothing). STEP 2
+        // (the remaining 9_999ms): the FULL 10s default fires the honest
+        // timeout.
         await vi.advanceTimersByTimeAsync(1);
         const after1ms = await Promise.race([pending.then(() => "resolved" as const), Promise.resolve("pending" as const)]);
         expect(after1ms).toBe("pending");

@@ -111,7 +111,7 @@ it("IT-CONSOLE-402-011: a restored snapshot triggers exactly one resync read who
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   const url = fetchMock.mock.calls[0]![0];
   expect(url.startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
-  expect(url).toContain("tail=200");
+  expect(url).toMatch(/[?&]tail=200(&|$)/);
   // Pre-change snapshot: no client-clock floor crosses the wire (D3).
   expect(url).not.toContain("after=");
 });
@@ -250,7 +250,13 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   const postFence = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   const postFenceRaw = localStorage.getItem(postFence!.snapshot);
-  expect(postFenceRaw === null || !postFenceRaw.includes("Recorded tail turn")).toBe(true);
+  // Sign-out legitimately clears this drawer (the same-principal sweep) —
+  // null is the CORRECT outcome. The discriminating assertions are the DOM
+  // ones above; this persisted check closes the alternative failure mode
+  // (a snapshot that SURVIVED the sweep must lack the tail content).
+  if (postFenceRaw !== null) {
+    expect(postFenceRaw.includes("Recorded tail turn")).toBe(false);
+  }
 });
 
 it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — the reset is observable (gate finding: the reset had no test)", async () => {

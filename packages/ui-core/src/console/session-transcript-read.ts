@@ -250,6 +250,9 @@ function mapNotFound(body: unknown): SessionTranscriptRead {
   if (nonEmptyString(page?.state) === "not_found") {
     return { status: "missing", message: nonEmptyString(page?.message) ?? MISSING_FALLBACK_MESSAGE };
   }
+  // NOTE: the ConsoleStateEnvelope carries only state/message/request_id —
+  // the problemDetailMessage precedence does not apply here (404s are
+  // envelope-shaped, not problem+json; gate round, dispositioned).
   return unavailable("The session transcript read is not available in this deployment.");
 }
 
@@ -361,7 +364,10 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             let tokenAbortReject: (() => void) | undefined;
             const abortPromise = new Promise<never>((_, reject) => {
               if (signal) {
-                tokenAbortReject = () => reject(new Error("aborted"));
+                // Sets outerAborted so the catch reports the honest
+                // aborted state (gate round: the narrow window where the
+                // rejection landed before the flag).
+                tokenAbortReject = () => { outerAborted = true; reject(new Error("aborted")); };
                 signal.addEventListener("abort", tokenAbortReject, { once: true });
               }
             });
