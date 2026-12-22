@@ -1514,11 +1514,14 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     interruptedAtSave: snapshot.interruptedAtSave,
     restoredRrIds,
     abandonmentCancelledRrIds,
-    // #402 (D5): the stitching-mode provenance — "bridge" only when the save
-    // carried >=1 COMPLETE bridge pair (non-empty id + parseable time —
-    // the stamping invariant). Absent on every pre-#402 snapshot and every
-    // pair-less save: pre-change mode.
-    stitchingProvenance: snapshot.stitchingProvenance,
+    // #402 (D5): the stitching-mode provenance — "bridge" only when the
+    // PROJECTED messages (post-retention-trim) carry >=1 COMPLETE bridge
+    // pair. The trim can remove the snapshot's only keyed messages: the
+    // restored provenance re-derives from what the resync will actually
+    // see, so an over-trimmed restore falls back to pre-change semantics
+    // (gate round: passing the raw stamp through armed exact mode with no
+    // floor).
+    stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
   };
 }
 

@@ -3251,8 +3251,13 @@ describe("useChat #402 keyed merge (D4)", () => {
       { id: "u1", role: "user", text: "a user message", timestamp: 1, serverMessageId: "mid-user-key", serverTime: "2026-12-21T09:00:00Z" },
     ]));
     await act(async () => { await result.current.sendMessage("hello"); });
-    // One agent entry, carrying the LATEST agent-side key (the deliberate
-    // overwrite) — NOT the user entry's key, which the guard refused.
+    // One agent entry. The guard REFUSED the adoption (the user bubble is
+    // untouched below); the fallback then updated the ACTIVE message in
+    // place — the last keyed update stamps it with the user entry's key.
+    // The pathological duplicate-key state is the honest consequence of a
+    // pathological input (the upstream never re-delivers a user key on the
+    // agent stream); the guard's contract — agent content never merges
+    // INTO the user bubble — is what this cell pins.
     const agents = result.current.messages.filter((m) => m.role === "agent");
     expect(agents).toHaveLength(1);
     expect(agents[0]!.serverMessageId).toBe("mid-user-key");

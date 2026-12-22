@@ -255,7 +255,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         expect(fetchImpl).toHaveBeenCalledTimes(1);
         const state = await Promise.race([pending.then(() => "resolved" as const), Promise.resolve("pending" as const)]);
         expect(state).toBe("pending");
-        pending.catch(() => undefined);
+        // The DEFAULT budget fires: advancing to 10s resolves the read as
+        // the honest timeout — pinning the actual clamp value, not just
+        // pendingness.
+        await vi.advanceTimersByTimeAsync(10_000);
+        const settledResult = await pending;
+        expect(settledResult.status).toBe("unavailable");
+        expect(settledResult.message).toContain("timed out");
       }
       const passthrough = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
       const adapter = createSessionTranscriptAdapter({ fetchImpl: passthrough as unknown as typeof fetch, timeoutMs: 25 });

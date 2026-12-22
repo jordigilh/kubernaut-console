@@ -22,8 +22,9 @@ export async function settleResync(): Promise<void> {
 }
 
 /** The exact session-scoped read URL. CONTRACT: consumers MUST assert with
- * `startsWith(expectedReadUrl(id))` — a substring `toContain` cannot catch a
- * wrong session id or a near-miss path (gate finding). */
+ * `startsWith(expectedReadUrl(id) + "?")` (or an exact match) — a bare
+ * `startsWith(url)` still accepts near-miss paths like `/events/extra`,
+ * and `toContain` cannot catch a wrong session id (gate round). */
 export const expectedReadUrl = (session: string): string => `/api/v1/console/sessions/${session}/events`;
 
 /** The raw-snapshot seeder core (gate finding: the suites' near-copy

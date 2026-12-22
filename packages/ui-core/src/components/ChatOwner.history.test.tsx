@@ -73,10 +73,11 @@ beforeEach(() => {
   proto.scrollIntoView = vi.fn();
   // #402 sibling sweep (gate finding): EVERY restored snapshot in this
   // suite now triggers the resync read — a default stub keeps the
-  // un-stubbed cells deterministic (the honest state-only unavailable
-  // envelope with its real message) instead of relying on jsdom's fetch
-  // rejection.
-  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", state: "unavailable", session_id: "stub", message: "The session transcript read is unavailable." })));
+  // un-stubbed cells deterministic. The stub serves a CONTRACT-CLEAN
+  // zero-delta page (empty + complete + no events): one read, applied
+  // outcome, no notes — the least-invasive deterministic shape (a
+  // state-only 200 body is a contract violation the adapter rejects).
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", state: "empty", session_id: CONVERSATION, completeness: "complete", events: [] })));
 });
 
 afterEach(() => {

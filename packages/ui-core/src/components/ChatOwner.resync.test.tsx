@@ -252,7 +252,12 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   // conversation carries no inherited notes.
   fireEvent.click(screen.getByRole("button", { name: /new conversation/i }));
   fireEvent.click(screen.getByRole("button", { name: /clear history/i }));
+  // The FULL observable reset (gate round: the note disappearing alone is
+  // weak): the transcript clears and the fresh conversation renders its
+  // welcome state with the composer ready.
   await waitFor(() => expect(screen.queryByText("Recorded progress unavailable")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("");
   // resetContext (the automatic terminal rotation) shares the same reset
   // mechanism — fact-cited here; the explicit path above carries the probe.
 });

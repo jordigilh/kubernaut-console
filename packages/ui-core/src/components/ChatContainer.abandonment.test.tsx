@@ -341,6 +341,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     }
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
+    await settleResync();
     expect(fetchMock.mock.calls.length).toBe(beforeUnload);
     for (const [url] of fetchMock.mock.calls as [string, RequestInit][]) {
       expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);

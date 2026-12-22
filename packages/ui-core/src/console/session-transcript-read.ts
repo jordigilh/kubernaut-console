@@ -167,10 +167,15 @@ function problemDetailMessage(errorBody: unknown, fallback: string): string {
 function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTranscriptEvent {
   const messageId = nonEmptyString(api.message_id);
   const invocationId = nonEmptyString(api.invocation_id);
-  const author = nonEmptyString(api.author);
   const time = nonEmptyString(api.time);
-  const kind = nonEmptyString(api.kind);
-  if (!messageId || !invocationId || !author || !time || !kind) throw new Error("malformed event");
+  // author/kind accept EMPTY strings (schema: type string, required — no
+  // minLength): an empty kind renders opaquely (D7), an empty author maps
+  // to the agent role — the projection's role is presentational. Only the
+  // IDENTITY fields (message_id, invocation_id, time) are strictly
+  // non-empty (gate round: the strict rejection exceeded the schema).
+  const author = typeof api.author === "string" ? api.author : undefined;
+  const kind = typeof api.kind === "string" ? api.kind : undefined;
+  if (!messageId || !invocationId || !time || author === undefined || kind === undefined) throw new Error("malformed event");
   if (typeof api.text !== "string") throw new Error("malformed event");
   const timeMs = Date.parse(time);
   if (!Number.isFinite(timeMs)) throw new Error("malformed event");
@@ -217,7 +222,7 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
     return unavailable("The session transcript read returned an invalid completeness.");
   }
   const sessionId = nonEmptyString(body.session_id);
-  if (!Array.isArray(body.events) || !sessionId) return unavailable("The session transcript read returned a malformed page.");
+  if (!Array.isArray(body.events) || !sessionId) return unavailable(MALFORMED_PAGE_MESSAGE);
   const seenMessageIds = new Set<string>();
   let events: SessionTranscriptEvent[];
   try {
@@ -232,15 +237,15 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   // malformed page and fails the whole read closed.
   if (status === "empty") {
     if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: nonEmptyString(body.message) ?? "No new events since the last viewed message." };
-    return unavailable("The session transcript read returned a malformed page.");
+    return unavailable(MALFORMED_PAGE_MESSAGE);
   }
   // Pairing symmetry (gate round): partial/stale + truncated is as
   // inconsistent as empty + truncated — the never-emitted paged states have
   // no truncation semantics. complete is their only coherent completeness.
   if ((status === "partial" || status === "stale") && completeness === "truncated") {
-    return unavailable("The session transcript read returned a malformed page.");
+    return unavailable(MALFORMED_PAGE_MESSAGE);
   }
-  if (events.length === 0) return unavailable("The session transcript read returned a malformed page.");
+  if (events.length === 0) return unavailable(MALFORMED_PAGE_MESSAGE);
   return { status, sessionId, completeness, events, message: status === "ready" ? undefined : INCOMPLETE_PAGE_MESSAGE };
 }
 
@@ -274,6 +279,12 @@ const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in sco
 const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
 /** #402: the generic unavailable message used by mapPage's fallback, the 503 fallback and the catch-all. */
 const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
+/** #402: the malformed-page message shared by mapPage's rejection paths (gate finding: four verbatim copies). */
+const MALFORMED_PAGE_MESSAGE = "The session transcript read returned a malformed page.";
+/** #402: the contract's tail window and default, named (gate finding: bare magic numbers). */
+const TAIL_MIN = 1;
+const TAIL_MAX = 500;
+const TAIL_DEFAULT = 200;
 /** #402: the never-emitted partial/stale pages' honest label (the withheld-events disposition). */
 const INCOMPLETE_PAGE_MESSAGE = "The session transcript read returned an incomplete page.";
 
@@ -290,7 +301,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
       // floor applies first, then tail selects the most recent N
       // floor-passing events. The WIRE order of the two keys is the
       // generated client's detail.
-      const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= 1 && options.tail <= 500 ? options.tail : 200;
+      const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= TAIL_MIN && options.tail <= TAIL_MAX ? options.tail : TAIL_DEFAULT;
       // Only an UNDEFINED after omits the param (gate finding: the falsy
       // check silently dropped an empty string — the server rejects an
       // empty value with an honest 400 rather than the client inventing a
