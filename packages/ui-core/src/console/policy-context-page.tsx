@@ -16,6 +16,7 @@
 
 import { useEffect, useState } from "react";
 import { ReadStatePanel } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId } from "./registry";
 import type { PolicyContextReadOutcome, PolicyEngineContextRecord } from "./policy-context-read";
@@ -120,7 +121,7 @@ export function PolicyContextScreen({ route, access, navigate, readPolicyContext
   }, [readPolicyContext, retryNonce]);
 
   if (!access.includes("policies")) {
-    return <ReadStatePanel label="Policy-context read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+    return <ForbiddenScreen label="Policy-context read" message="The policies area is not available." />;
   }
 
   // An outcome is only usable for the read identity that produced it: during

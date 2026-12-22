@@ -19,6 +19,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, validRouteParameter, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord } from "./resources-read";
@@ -217,7 +218,7 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   };
 
   if (!access.includes("policies")) {
-    return <ReadStatePanel label="Policy-scope read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+    return <ForbiddenScreen label="Policy-scope read" message="The policies area is not available." />;
   }
 
   const hubPath = formatConsoleRoute("governance.policies");

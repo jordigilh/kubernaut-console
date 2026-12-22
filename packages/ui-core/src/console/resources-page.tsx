@@ -23,6 +23,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, validRouteParameter, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord, ManagedScopeRecord, ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
@@ -259,7 +260,7 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   };
 
   if (!access.includes("resources")) {
-    return <ReadStatePanel label="Managed resources read" state={{ status: "forbidden", message: "The managed-resources area is not available." }} />;
+    return <ForbiddenScreen label="Managed resources read" message="The managed-resources area is not available." />;
   }
 
   return <div className="kn-console-screen kn-console-resources" data-read-state={combined?.status ?? current.status}>
