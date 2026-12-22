@@ -25,7 +25,7 @@ vi.mock("../lib/auth-notifications", () => ({
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
-import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND } from "../console/session-transcript-read";
+import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT } from "../console/session-transcript-read";
 
 /** The contract-clean zero-delta page (gate round: the body was duplicated
  * verbatim between the stub and its consumer cells). The envelope consts
@@ -136,8 +136,9 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const readUrl = fetchMock.mock.calls[0]![0] as string;
   expect(readUrl.startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
-  // The query is pinned (gate round: a bare prefix accepts any query).
-  expect(readUrl).toMatch(/[?&]tail=200(&|$)/);
+  // The query is pinned (gate round: a bare prefix accepts any query); the
+  // default tail from the adapter's pinned constant, not a literal.
+  expect(readUrl).toMatch(new RegExp(`[?&]tail=${TAIL_DEFAULT}(&|$)`));
 
   // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration
   // performs ONE bounded catch-up read (the resync) — still no replay, no

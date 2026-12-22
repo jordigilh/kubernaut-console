@@ -3038,9 +3038,15 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write007(base007([msg007({})], { stitchingProvenance: "" }));
     expect(store.load()).toBeNull();
 
-    // The one legal stamp value loads.
+    // The one legal stamp value loads — with the pair and the stamp BOTH
+    // visible on the restored value (gate round: non-nullity alone passes
+    // for any loadable shape).
     write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
-    expect(store.load()).not.toBeNull();
+    const legalRestored = store.load();
+    expect(legalRestored).not.toBeNull();
+    expect(legalRestored!.stitchingProvenance).toBe("bridge");
+    expect(legalRestored!.messages).toHaveLength(1);
+    expect(legalRestored!.messages[0]!.serverMessageId).toBe("mid-1");
 
     // SAVE-side positive probe (gate finding: the symmetry probes asserted
     // only negative properties): a GOOD pair persists and stamps.
@@ -3252,6 +3258,11 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     })).toBe(true);
     const evictRaw = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
     expect(evictRaw.stitchingProvenance).toBeUndefined();
+    // The OBSERVABLE eviction (gate round: the stamp alone doesn't prove
+    // the cap ran): the message count is capped at MAX and the evicted
+    // pair is GONE from the raw messages.
+    expect(evictRaw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(evictRaw.messages.some((m) => m.serverMessageId === "mid-evicted")).toBe(false);
     // The RESTORED VIEW agrees (gate round: raw-bytes-only assertion).
     const evictRestored = evictStore.load();
     expect(evictRestored).not.toBeNull();
@@ -3268,18 +3279,39 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "x".repeat(CHAT_HISTORY_MAX_BYTES * 2),
       phase: undefined,
     })).toBe(true);
-    const byteRaw = readRawSnapshot<{ draft?: string; stitchingProvenance?: string }>(storage, keys!);
+    const byteRaw = readRawSnapshot<{ draft?: string; messages?: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
     // The shrink loop converged UNDER the cap (seeded at 2× the cap, so
     // the halving loop cannot cross in a single step — gate round); the
     // stamp held through the byte path. The loop's exit condition (the
     // serialized total under the cap) is the observable; the iteration
-    // count is not directly asserted.
+    // count is not directly asserted. The PAIR SURVIVED the byte path
+    // (gate round: the stamp alone doesn't prove it).
     expect((byteRaw.draft ?? "").length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
     expect((byteRaw.draft ?? "").length).toBeGreaterThan(0);
     expect(byteRaw.stitchingProvenance).toBe("bridge");
+    expect((byteRaw.messages ?? []).some((m) => m.serverMessageId === "mid-byte" && m.serverTime === "2026-12-21T10:00:00Z")).toBe(true);
     const byteRestored = byteStore.load();
     expect(byteRestored).not.toBeNull();
     expect(byteRestored!.stitchingProvenance).toBe("bridge");
+    expect(byteRestored!.messages.some((m) => m.serverMessageId === "mid-byte")).toBe(true);
+
+    // The byte-path MESSAGE-TRIM stage (gate round: the draft-shrink stage
+    // alone was exercised): a save whose serialized bulk exceeds the cap
+    // with a MINIMAL draft forces the message-trim loop. The pair sits at
+    // the NEWEST end so it SURVIVES the trim — the snapshot lands stamped.
+    const trimStore = createChatHistoryStore({ keys, storage, now: clock });
+    const bulkyMessages = Array.from({ length: 60 }, (_, i) => message({ id: `bulk-${i}`, text: "y".repeat(8192), timestamp: i }));
+    bulkyMessages.push(message({ id: "pair-newest", serverMessageId: "mid-trim-byte", serverTime: "2026-12-21T10:00:00Z", timestamp: 10_000 }));
+    expect(trimStore.save({
+      conversationId: CONVERSATION_A,
+      messages: bulkyMessages,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const trimRaw = readRawSnapshot<{ messages?: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    expect((trimRaw.messages ?? []).length).toBeLessThan(bulkyMessages.length);
+    expect(trimRaw.stitchingProvenance).toBe("bridge");
+    expect((trimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-trim-byte")).toBe(true);
   });
 
 });

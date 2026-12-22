@@ -383,6 +383,11 @@ function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "se
   return (
     // TRIM-gated id (gate round: a whitespace-only id passed the
     // zero-length check — an unkeyable blank masquerading as a key).
+    // The id is stored RAW (gate round: a PADDED but non-blank id like
+    // " mid-1 " is ACCEPTED and kept byte-for-byte — the stream stamp,
+    // the resync event key and the stored copy must key-match exactly or
+    // adoption and dedupe miss; the trim GATE tests keyability, it never
+    // normalizes identity).
     typeof message.serverMessageId === "string" && message.serverMessageId.trim().length > 0 &&
     typeof message.serverTime === "string" && RFC3339_SHAPE.test(message.serverTime) &&
     Number.isFinite(Date.parse(message.serverTime))

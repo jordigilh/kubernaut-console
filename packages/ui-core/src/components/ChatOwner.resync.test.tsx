@@ -277,6 +277,13 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // lifecycle-fenced.)
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  // POSITIVE counterpart (gate round: the negative assertions alone cannot
+  // tell a fenced commit from an unmounted owner — the same asymmetry
+  // IT-021 was flagged for): the owner is STILL MOUNTED (the composer is
+  // present) and exactly ONE read fired (the in-flight read this cell
+  // resolved — a broken fence's commit renders INTO this live owner).
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
   const postFence = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!postFence) throw new Error("key derivation unavailable in test environment");
   const postFenceRaw = localStorage.getItem(postFence.snapshot);

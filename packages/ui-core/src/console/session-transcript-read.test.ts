@@ -1,6 +1,6 @@
 import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { createSessionTranscriptAdapter, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, type SessionTranscriptRead } from "./session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, type SessionTranscriptRead } from "./session-transcript-read";
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
@@ -79,26 +79,29 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
   it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through; non-integers clamp too", async () => {
     const fetchImpl = pageFetch(apiPage());
     const adapter = adapterWith(fetchImpl);
-    await adapter.read("sess-1", { tail: 501 });
-    expect((fetchImpl.mock.calls[0][0] as string)).toMatch(/[?&]tail=200(&|$)/);
+    // The PINNED consts (gate round: the hardcoded literals duplicated
+    // them; a window change would silently break this cell's meaning).
+    const tailRe = (n: number) => new RegExp(`[?&]tail=${n}(&|$)`);
+    await adapter.read("sess-1", { tail: TAIL_MAX + 1 });
+    expect((fetchImpl.mock.calls[0][0] as string)).toMatch(tailRe(TAIL_DEFAULT));
     await adapter.read("sess-1", { tail: 0 });
-    expect((fetchImpl.mock.calls[1][0] as string)).toMatch(/[?&]tail=200(&|$)/);
-    await adapter.read("sess-1", { tail: 1 });
-    expect((fetchImpl.mock.calls[2][0] as string)).toMatch(/[?&]tail=1(&|$)/);
-    await adapter.read("sess-1", { tail: 500 });
-    expect((fetchImpl.mock.calls[3][0] as string)).toMatch(/[?&]tail=500(&|$)/);
+    expect((fetchImpl.mock.calls[1][0] as string)).toMatch(tailRe(TAIL_DEFAULT));
+    await adapter.read("sess-1", { tail: TAIL_MIN });
+    expect((fetchImpl.mock.calls[2][0] as string)).toMatch(tailRe(TAIL_MIN));
+    await adapter.read("sess-1", { tail: TAIL_MAX });
+    expect((fetchImpl.mock.calls[3][0] as string)).toMatch(tailRe(TAIL_MAX));
     // Non-integer tails are not integers — the clamp falls to the default.
     await adapter.read("sess-1", { tail: 1.5 });
-    expect((fetchImpl.mock.calls[4][0] as string)).toMatch(/[?&]tail=200(&|$)/);
+    expect((fetchImpl.mock.calls[4][0] as string)).toMatch(tailRe(TAIL_DEFAULT));
     await adapter.read("sess-1", { tail: Number.NaN });
-    expect((fetchImpl.mock.calls[5][0] as string)).toMatch(/[?&]tail=200(&|$)/);
+    expect((fetchImpl.mock.calls[5][0] as string)).toMatch(tailRe(TAIL_DEFAULT));
     // An explicitly-undefined tail takes the documented default too.
     await adapter.read("sess-1", { tail: undefined });
-    expect((fetchImpl.mock.calls[6][0] as string)).toMatch(/[?&]tail=200(&|$)/);
+    expect((fetchImpl.mock.calls[6][0] as string)).toMatch(tailRe(TAIL_DEFAULT));
     // A NEGATIVE integer clamps to the default (gate round: 0 was probed,
     // -5 was not — a sign-flipped comparison would pass 0 and fail -5).
     await adapter.read("sess-1", { tail: -5 });
-    expect((fetchImpl.mock.calls[7][0] as string)).toMatch(/[?&]tail=200(&|$)/);
+    expect((fetchImpl.mock.calls[7][0] as string)).toMatch(tailRe(TAIL_DEFAULT));
   });
 
   it("the malformed-page guard: events not an array, or a missing session_id, fails the whole read closed (gate round — previously unprobed)", async () => {
