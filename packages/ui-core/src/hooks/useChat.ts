@@ -677,10 +677,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   }): Promise<boolean> => {
     /**
      * True once the send is DISPATCHED (the placeholder agent message is
-     * published and the wire call/stream begun — including the oversize
-     * refusal, which publishes the typed refusal into the placeholder);
-     * false on the pre-dispatch bails (stale lifecycle, no context, the
-     * 500ms rate limit). #397 (post-implementation review, async-lifecycle
+     * published and the wire call/stream begun); false on the pre-dispatch
+     * bails (stale lifecycle, no context, the 500ms rate limit) AND on the
+     * follow-up oversize refusal — which publishes the typed refusal into
+     * the placeholder but returns false so the draft is restored for
+     * shortening. #397 (post-implementation review, async-lifecycle
      * finding 4): the follow-up submit path restores the draft on false so
      * the typed question is never silently lost.
      */
@@ -798,7 +799,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const reuse = parseFollowupReuseRejection(result.error);
         if (reuse) {
           client.adoptSession(reuse.sessionId);
-          result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
+          // OCR round-4 high: the RETRY round-trip gets the same throw
+          // contract as the first call — an adopt-and-continue must not
+          // resurrect the streaming-bubble hazard one frame later.
+          try {
+            result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
+          } catch (err) {
+            onOutcome?.({ kind: "error", message: (err as Error).message });
+            updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
+            return true;
+          }
           // Re-fence after the retry round-trip: a cancel during it must
           // still discard the late answer.
           if (controller.signal.aborted) return true;
@@ -840,6 +850,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         }
         onOutcome?.({ kind: "answered" });
         updateAgent({ isStreaming: false, text: parsed.answer ?? "" });
+        return true;
       } finally {
         // Ownership check (post-implementation review, async-lifecycle
         // finding 1): settle isStreaming ONLY when this send still owns the
@@ -860,7 +871,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               : m));
         }
       }
-      return true;
     }
 
     let effectiveText = text;

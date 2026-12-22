@@ -57,6 +57,17 @@
   margin: 0.75rem 0 0;
 }
 
+/* OCR round-4: the informational paging note gets its OWN class name —
+   same honest surfacing treatment as the continuation error, distinct
+   semantics (a stop condition, not a retryable failure). */
+.kn-audit-paging-note {
+  background: var(--kn-err-bg, #fdecec);
+  border: 1px solid var(--kn-err-edge, #a83226);
+  border-radius: 6px;
+  padding: 0.45rem 0.7rem;
+  margin: 0.75rem 0 0;
+}
+
 /* The phase groups render as the mock's stacked cards inside the read
    panel; each event row separates with hairlines, links keep the shell's
    chip treatment. */

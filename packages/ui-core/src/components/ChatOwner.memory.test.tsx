@@ -221,12 +221,13 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
   const beforeTerminal = (crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length;
   act(() => { status!.onPhaseChange("Completed", { target: "fixture-target" }); status!.onTerminal?.("Completed"); });
   await waitFor(() => expect((crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(beforeTerminal));
-  // OCR round-3 (low 14): the call-count delta alone cannot prove the
-  // rotated context VALUE; assert the rotation landed (ID_B was consumed)
-  // via the follow-up wire — the post-terminal sends are all follow-up
-  // tools/call frames, so assert the count increased AND a tools/call
-  // frame exists (the rotated context is consumed by the follow-up tool
-  // call which the dispatch used).
+  // OCR round-4 (medium): VALUE pins, not bare counts — the terminal
+  // rotation consumed the SECOND draw (ID_B), and the post-terminal wire
+  // carries the latched rr_id. The pre-#397 pin (buildStreamRequest
+  // calls[1][1] === ID_B) retired with the A2A follow-up path (#397,
+  // plan §12.6); these two assertions pin the same rotation from the
+  // follow-up lane's side.
+  expect((crypto.randomUUID as ReturnType<typeof vi.fn>).mock.results[1]?.value).toBe(ID_B);
   // The rotation fired (context rotated to ID_B) and the deferred context
   // was stashed — ADR-008's hygiene half. The superseded prepend flow has
   // no live consumer (#397, plan §12.6); the post-terminal sends route to
@@ -236,6 +237,11 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
   now += 1_000;
   submit(input, "First follow-up");
   await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
+  // OCR round-4 (medium): the follow-up wire VALUE pin — the latched rr_id
+  // travels on every post-terminal tools/call frame.
+  expect(followupRequests.filter((r) => r.method === "tools/call")[0]).toMatchObject({
+    params: { name: "kubernaut_followup_query", arguments: { rr_id: "fixture/rr-1" } },
+  });
   now += 1_000;
   submit(input, "Second follow-up");
   await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));

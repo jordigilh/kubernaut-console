@@ -451,7 +451,11 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
         if (response.status === 404 && parsed.error?.code !== 404) {
           return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
         }
-        if (isUnauthenticatedTypedGate(parsed.error)) {
+        // OCR round-4: a plain-text 401 body ("Unauthorized") never parses into
+        // a typed envelope, so the typed gate alone would miss the MOST
+        // common unauthenticated shape — HTTP 401 is the gate's wire-level
+        // sibling.
+        if (response.status === 401 || isUnauthenticatedTypedGate(parsed.error)) {
           return { authenticationRequired: true, error: parsed.error! };
         }
         return parsed;

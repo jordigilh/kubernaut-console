@@ -68,10 +68,32 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       mcpSessionId: "sess-fu-1",
       // OCR round-3 (medium 20): an empty string is PRESERVED on
       // followup-typed rows — a record anomaly, never silently absent.
+      // OCR round-4 (boundary): the null/undefined arm stays ABSENT —
+      // only "" is the preserved anomaly; a null column is an honestly
+      // unset column.
       refusalReason: "",
       boundPrincipal: "operator-b",
       requestedRrId: "rr-42",
     });
+  });
+
+  it("a null follow-up payload column maps to absent — only the empty string is the preserved anomaly", async () => {
+    // OCR round-4 (boundary): followupString's null/undefined arm returns
+    // undefined (absent) while "" is preserved — both arms of the same
+    // gate, pinned separately so neither can drift into the other.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{
+        ...apiEvent,
+        id: "evt-fu-null",
+        type: "apifronted.followup.answer_delivered",
+        question: "what changed?",
+        answer: "scaled to 3",
+        context_as_of: null,
+      }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0].contextAsOf).toBeUndefined();
   });
 
   it("a wrong-typed answer fails the whole page closed as malformed, never a silent drop (AC-6 fail-closed)", async () => {

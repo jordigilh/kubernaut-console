@@ -153,8 +153,6 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // is malformed — it would silently vanish the transcript's exchanges.
   const typeText = typeof api.type === "string" ? api.type : undefined;
   const isFollowupTyped = typeText !== undefined && typeText.startsWith("apifronted.followup.");
-  // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a column must not
-  // bypass the fail-closed gate (the check now treats "" as present).
   // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a
   // column must not bypass the fail-closed gate; only null/undefined are
   // absent.

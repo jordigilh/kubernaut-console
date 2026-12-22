@@ -151,10 +151,13 @@ const buildStubOwner = (overrides: Record<string, unknown>) => {
     peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
     followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
     ...overrides,
-    // OCR round-3 (low 16): `as never` disabled all shape checking of the
-    // stub owner — cast to the owner contract so a renamed or removed
-    // field fails at compile time (a typo'd override key silently
-    // disappears under `as never`).
+    // OCR round-4 (medium): the cast names the TARGET contract
+    // (ContextType) instead of `as never`, but it is still a deliberate
+    // escape hatch — this is a PARTIAL stub (the presenter only reads the
+    // fields it renders), so it cannot be fully type-checked without
+    // listing all 60+ fields. `as unknown as` documents that intent; the
+    // render-level assertions below are the real shape guard (a typo'd or
+    // renamed field fails the test, not the compiler).
   } as unknown as React.ContextType<typeof ChatOwnerContext>;
 };
 

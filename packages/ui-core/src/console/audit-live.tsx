@@ -13,14 +13,24 @@ import { AuditEventScreen, AuditTrailScreen, type AuditEventRead, type AuditEven
 import type { AuditLifecycleAdapter, AuditLifecyclePageRead } from "./audit-adapter";
 import type { ConsoleRoute } from "./routes";
 
-/** Scoped audit list: correlation query + bounded paging over the live read. */
 /**
+ * Scoped audit list: correlation query + bounded paging over the live read.
  * OCR round-2 e5f453f9: the frozen #2749 paging shape — one constant each
  * for the page size and the paging bound, used by both loops (the trail
  * load loop and the event scan loop) so the checks cannot drift apart.
  */
 export const AUDIT_PAGE_SIZE = 200;
 export const AUDIT_PAGING_BOUND = 100;
+
+/**
+ * OCR round-4 (medium): ONE continuation test — the short-page stop, the
+ * bound retirement, and the Load-more render gate all require a page that
+ * OFFERS a continuation (hasMore === true AND a nextCursor); no site can
+ * drift on the shape.
+ */
+function offersContinuation(page: { hasMore?: boolean; nextCursor?: string }): boolean {
+  return page.hasMore === true && page.nextCursor !== undefined;
+}
 
 export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; adapter?: AuditLifecycleAdapter }) {
   // A deep-linked ?correlation= seeds the initial query (and the input) so
@@ -113,17 +123,18 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
       // fewer than 200 rows with an offered continuation is the terminal
       // signal that wins over hasMore. A short page WITHOUT an offered
       // continuation is a normal terminal read (no note).
-      if (incoming.length < AUDIT_PAGE_SIZE && result.hasMore === true && result.nextCursor) {
+      if (incoming.length < AUDIT_PAGE_SIZE && offersContinuation(result)) {
         setPagingStopped(true);
         setPagingNote("Paging stopped on a short page despite the offered continuation; loaded events are kept and the read may be incomplete.");
         return;
       }
-      // Trail paging bound: 100 pages × 200 events (the contract's 20,000-
+      // Trail paging bound: AUDIT_PAGING_BOUND pages × AUDIT_PAGE_SIZE
+      // events (the contract's 20,000-
       // event scan bound). At the bound the loaded events are KEPT and
       // Load-more is retired with an honest bound note — never a discard.
-      if (pageCount.current >= AUDIT_PAGING_BOUND && result.hasMore === true && result.nextCursor) {
+      if (pageCount.current >= AUDIT_PAGING_BOUND && offersContinuation(result)) {
         setBoundHit(true);
-        setPagingNote("Paging bound reached (100 pages); loaded events are kept.");
+        setPagingNote(`Paging bound reached (${AUDIT_PAGING_BOUND} pages); loaded events are kept.`);
       }
     } catch {
       if (current !== revision.current) return;
@@ -232,12 +243,12 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
             route={{ ...route, query: { ...route.query, correlation: submitted } }}
             read={read}
             auditAccess
-            trailIncomplete={pagingStopped || boundHit || page?.hasMore === true}
+            trailIncomplete={pagingStopped || boundHit || (page !== undefined && offersContinuation(page))}
           />
           {/* #397: the paging note renders outside the hasMore conditional so
               the short-page/bound honesty survives Load-more retirement. */}
-          {pagingNote && <p role="alert" className="kn-audit-more-error">{pagingNote}</p>}
-          {page?.hasMore === true && page.lifecycle && !pagingStopped && !boundHit && (
+          {pagingNote && <p role="alert" className="kn-audit-paging-note">{pagingNote}</p>}
+          {page && offersContinuation(page) && page.lifecycle && !pagingStopped && !boundHit && (
             <>
               <button type="button" className="kn-audit-load-more" onClick={() => void load(submitted, page.nextCursor)} disabled={loading || loadingMore || !page.nextCursor}>
                 {loadingMore ? "Loading…" : "Load more events"}

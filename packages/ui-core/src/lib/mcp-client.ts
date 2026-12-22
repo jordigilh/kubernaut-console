@@ -40,6 +40,17 @@ function isMcpAuthenticationRejection(error: { code: number; message: string }):
 export const FOLLOWUP_BLOCKING_REJECTIONS = ["followup_unavailable", "not_terminal", "missing_rr_id"] as const;
 
 /**
+ * OCR round-4: ONE matcher for the blocking set — the exact-code or
+ * prose-prefix decision lives next to the list it matches, so the pane and
+ * any future sibling cannot diverge on the rejected shape. Boundary is any
+ * non-identifier delimiter (colon, space, punctuation, end-of-string):
+ * "not_terminal: session ended" blocks; "not_terminalized" does not.
+ */
+export function isFollowupBlockingRejection(message: string): boolean {
+  return new RegExp(`^(?:${FOLLOWUP_BLOCKING_REJECTIONS.join("|")})(?![\\w])`).test(message);
+}
+
+/**
  * Unauthenticated typed gate, unified across the 2xx structured-code path
  * (-32002) and the non-2xx typed-body path (HTTP 400 whose body message is
  * `unauthenticated`). Both are wire-level signals written by AF's handlers,
@@ -323,7 +334,17 @@ export class McpClient {
       // after a 404 cleared an adopted one) is OWNED, not adopted — its
       // disposal DELETE must fire. The marker survives only while the held
       // id IS the adopted one.
-      if (sessionHeader !== this.mcpSessionId) this.adopted = false;
+      // OCR round-4 (adoptSession vs in-flight initialize): adoptSession
+      // severs initializingPromise, but a pre-adoption initialize round
+      // can still be in flight; its late header must not un-adopt nor
+      // rebind the client away from the adopted session. While `adopted`
+      // holds, a DIFFERING header can only belong to that stale round —
+      // the adopted id wins. A 404 reset clears `adopted` first, so a
+      // genuine fresh initialize still lands normally.
+      if (sessionHeader !== this.mcpSessionId) {
+        if (this.adopted) return true;
+        this.adopted = false;
+      }
       this.mcpSessionId = sessionHeader;
     }
     return true;
@@ -332,6 +353,24 @@ export class McpClient {
   /**
    * #397: shared non-2xx typed-error surfacing (see nonOkMcpResult).
    */
+  /**
+   * OCR round-4: the shared non-ok tail — currency recheck AFTER the body
+   * read (r5008585038: a stale lifecycle never surfaces a typed error),
+   * 404-expiry normalization (5de7f164: HTTP 404 IS the session-expiry
+   * signal; a typed body code must not mask the 404-keyed reset; the typed
+   * body message survives), and the unified unauthenticated gate
+   * (9780e23e/1f32a037 + round-4: HTTP 401 is the wire-level sibling of
+   * the typed gate — a plain-text 401 body never parses into an envelope).
+   */
+  private normalizeNonOkResult(response: Response, parsed: McpResult): McpResult {
+    if (!this.isCurrent()) return staleResult();
+    if (response.status === 404 && parsed.error?.code !== 404) {
+      return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
+    }
+    if (response.status === 401 || isUnauthenticatedTypedGate(parsed.error)) return this.authenticationRejection(parsed.error!);
+    return parsed;
+  }
+
   private nonOkResult(response: Response): Promise<McpResult> {
     return nonOkMcpResult(response);
   }
@@ -367,23 +406,10 @@ export class McpClient {
         // body read completed, stalling every later call behind
         // initializingPromise on a hung error body.
         const parsed = await this.nonOkResult(response);
-        // CodeRabbit r5008585038: re-check currency AFTER the read — the
-        // body can settle arbitrarily late, and a stale lifecycle must
-        // never surface a typed error nor fire onAuthenticationRequired on
-        // an already-dead lifecycle (a -1/stale is the honest outcome).
-        if (!this.isCurrent()) return staleResult();
-        // OCR round-2 high 5de7f164: HTTP 404 IS the session-expiry
-        // signal — a typed body error code must not mask callTool's
-        // 404-keyed expiry reset (the reset is what unwedges the client
-        // from a dead session). The typed body message survives.
-        if (response.status === 404 && parsed.error?.code !== 404) {
-          return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
-        }
-        // CodeRabbit PR #407 round 2 + OCR round-2 9780e23e/1f32a037: the
-        // typed `unauthenticated` gate — unified with the 2xx structured
-        // -32002 path via isUnauthenticatedTypedGate so both paths agree.
-        if (isUnauthenticatedTypedGate(parsed.error)) return this.authenticationRejection(parsed.error!);
-        return parsed;
+        // OCR round-4: the non-ok tail (currency recheck -> 404-expiry
+        // normalization -> unauthenticated gate) is ONE helper shared by
+        // the request and notification paths.
+        return this.normalizeNonOkResult(response, parsed);
       }
       let text: string;
       try {
@@ -522,12 +548,10 @@ export class McpClient {
         // after the read. 404/unauthenticated parity with the request path
         // (OCR round-2 ee34ded0/525ae529).
         const parsed = await this.nonOkResult(response);
-        if (!this.isCurrent()) return staleResult();
-        if (response.status === 404 && parsed.error?.code !== 404) {
-          return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
-        }
-        if (isUnauthenticatedTypedGate(parsed.error)) return this.authenticationRejection(parsed.error!);
-        return parsed;
+        // OCR round-4: the non-ok tail (currency recheck -> 404-expiry
+        // normalization -> unauthenticated gate) is ONE helper shared by
+        // the request and notification paths.
+        return this.normalizeNonOkResult(response, parsed);
       }
       return { result: null };
     } catch (err) {
@@ -587,6 +611,10 @@ export class McpClient {
     if (this.disposed || !this.isCurrent()) return;
     this.mcpSessionId = sessionId;
     this.sessionInitialized = true;
+    // OCR round-4: severing the promise makes NEW callers skip the
+    // initialize round; a PRE-adoption round still in flight lands its
+    // header through the observeResponse guard above, which keeps the
+    // adopted id (see the `if (this.adopted) return true` header rule).
     this.initializingPromise = null;
     this.adopted = true;
   }

@@ -2,7 +2,7 @@ import { Component, createContext, useContext, useEffect, useLayoutEffect, useRe
 import { createPortal } from "react-dom";
 import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
-import { callMcpTool, FOLLOWUP_BLOCKING_REJECTIONS, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
+import { callMcpTool, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
@@ -812,8 +812,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // making composer state moot. Prefix-matched for prose-embedded tolerance.
   const handleFollowupOutcome = useCallback((outcome: FollowupSendOutcome) => {
     if (outcome.kind === "error") {
-      const blocked = FOLLOWUP_BLOCKING_REJECTIONS
-        .some((code) => outcome.message === code || outcome.message.startsWith(`${code}:`) || outcome.message.startsWith(`${code} `));
+      // OCR round-4: the matcher is the shared isFollowupBlockingRejection
+      // helper (one shape, boundary = non-identifier delimiter).
+      const blocked = isFollowupBlockingRejection(outcome.message);
       if (blocked) setFollowupBlocked(outcome.message);
     }
   }, []);
@@ -881,8 +882,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
     // OCR round-3 39595504: same draft-restore contract as the follow-up
     // branch — a pre-dispatch bail (rate limit/stale lifecycle) must not
-    // silently discard the typed message.
-    void sendMessage(text).then((dispatched) => { if (!dispatched) setInput(text); });
+    // silently discard the typed message. OCR round-4 (sibling parity): the
+    // follow-up dispatch arms .then + .catch; this A2A dispatch arms the
+    // same .catch shape so a wired-callback failure cannot become an
+    // unhandled rejection here either.
+    void sendMessage(text)
+      .then((dispatched) => { if (!dispatched) setInput(text); })
+      .catch(() => setError("The message failed to send; try again."));
     requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });

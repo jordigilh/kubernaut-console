@@ -307,7 +307,10 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     // unchanged pre-existing behavior (GREEN-pinned regression guard,
     // UT-CONSOLE-397-032 trail arm).
     let call = 0;
-    const full = Array.from({ length: 200 }, (_, i) => ({ ...event, id: `evt-1-${i}`, time: "2026-02-01T09:00:00Z" }));
+    // OCR round-4 (low): the full-page fixture reuses the shared fullEvents
+    // factory — no third inline 200-element rebuild to drift from the
+    // short-page stop-rule cells.
+    const full = fullEvents("evt-1");
     const adapter = adapterWith(async () => {
       call += 1;
       return page({
@@ -405,7 +408,7 @@ describe("UT-CONSOLE-397-030: full-page terminal behavior stays terminal (GREEN-
   it("trail loop: a full 200-event page with hasMore:false renders ready with no Load-more button", async () => {
     const adapter = adapterWith(async () => page({
       hasMore: false,
-      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 200 }, (_, i) => ({ ...event, id: `evt-full-${i}`, time: "2026-02-01T09:00:00Z" })) },
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-full") },
     }));
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
     fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
@@ -419,7 +422,7 @@ describe("UT-CONSOLE-397-030: full-page terminal behavior stays terminal (GREEN-
   it("scan loop: a full terminal page without the event stays missing, never a bound error", async () => {
     const adapter = adapterWith(async () => page({
       hasMore: false,
-      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 200 }, (_, i) => ({ ...event, id: `evt-full-${i}`, time: "2026-02-01T09:00:00Z" })) },
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-full") },
     }));
     render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
     await waitFor(() => expect(screen.getByText(/not among the records/)).toBeVisible());
@@ -435,7 +438,7 @@ describe("UT-CONSOLE-397-032b: drift runs before every short-page/terminal retur
         hasMore: true,
         nextCursor: "cur-2",
         total: 201,
-        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 200 }, (_, i) => ({ ...event, id: `evt-a-${i}`, time: "2026-02-01T09:00:00Z" })) },
+        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-a") },
       });
       return page({
         hasMore: false,
@@ -458,7 +461,7 @@ describe("UT-CONSOLE-397-032: scan-loop drift stays fail-closed when the continu
         hasMore: true,
         nextCursor: "cur-2",
         total: call === 1 ? 201 : 150,
-        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 200 }, (_, i) => ({ ...event, id: `evt-a-${i}`, time: "2026-02-01T09:00:00Z" })) },
+        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-a") },
       });
     });
     render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);

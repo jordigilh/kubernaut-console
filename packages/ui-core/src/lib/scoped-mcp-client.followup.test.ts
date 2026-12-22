@@ -89,4 +89,62 @@ describe("UT-CONSOLE-397-006: scoped client parity — initializeMeta + non-2xx 
     expect(result.error).toMatchObject({ code: -32600, message: expect.stringContaining("(session sess-existing)") });
     expect(result.error?.message).not.toMatch(/^HTTP 400/);
   });
+
+  // OCR round-4 (low): parity cells for the three new non-2xx behaviors
+  // McpClient already pins — the scoped seam gained them in this change
+  // and must not drift from the unscoped client's discipline.
+  it("parity: a 404 with a typed body code still surfaces code 404 (session-expiry preservation)", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = capture(input, init);
+      if (request.body.method === "initialize") return Promise.resolve(success(INITIALIZE_RESULT, request.body.id));
+      if (request.body.method === "notifications/initialized") return Promise.resolve(new Response("{}", { status: 200 }));
+      return Promise.resolve(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: request.body.id, error: { code: -32601, message: "session expired mid-flight" },
+      }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    }));
+    const client = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
+    const result = await client.call("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(404);
+    expect(result.error?.message).toBe("session expired mid-flight");
+  });
+
+  it("parity: the typed unauthenticated gate surfaces authenticationRequired (structured -32002 AND plain-text 401)", async () => {
+    const respond = (status: number, body: string) =>
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const request = capture(input, init);
+        if (request.body.method === "initialize") return Promise.resolve(success(INITIALIZE_RESULT, request.body.id));
+        if (request.body.method === "notifications/initialized") return Promise.resolve(new Response("{}", { status: 200 }));
+        return Promise.resolve(new Response(body, { status, headers: { "Content-Type": "application/json" } }));
+      });
+    // createScopedMcpClient binds globalThis.fetch at CREATION — stub
+    // before constructing each client, not after.
+    vi.stubGlobal("fetch", respond(400, JSON.stringify({
+      jsonrpc: "2.0", id: 1, error: { code: -32002, message: "authentication required" },
+    })));
+    const typed = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
+    const typedResult = await typed.call("kubernaut_dummy", {});
+    expect(typedResult.authenticationRequired).toBe(true);
+
+    vi.stubGlobal("fetch", respond(401, "Unauthorized"));
+    const plain = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
+    const plainResult = await plain.call("kubernaut_dummy", {});
+    expect(plainResult.authenticationRequired).toBe(true);
+  });
+
+  it("parity: a stalled error body never outlives invalidate() (epoch re-check after the read)", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = capture(input, init);
+      if (request.body.method === "initialize") return Promise.resolve(success(INITIALIZE_RESULT, request.body.id));
+      if (request.body.method === "notifications/initialized") return Promise.resolve(new Response("{}", { status: 200 }));
+      // A 400 whose body NEVER arrives — the read must not hang past
+      // invalidate(); the honest invalidated result converts STOPPED.
+      return Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start() { /* never enqueue */ } }), { status: 400 }));
+    }));
+    const client = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
+    const pending = client.call("kubernaut_dummy", {});
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    client.invalidate();
+    const result = await pending;
+    expect(result.error?.message).toBe("MCP client invalidated");
+  });
 });

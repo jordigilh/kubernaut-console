@@ -59,7 +59,9 @@ export interface FollowupExchange {
   /** True when no answer/refusal event recorded — honest degradation, never fabrication. */
   answerNotRecorded?: boolean;
   /** True when an answer_delivered event carried no answer content (an honest record anomaly). */
-  answerEmptyOnRecord?: boolean;
+  // OCR round-4: present ONLY when the anomaly holds — a normal answered
+  // exchange carries no hard-false noise.
+  answerEmptyOnRecord?: true;
 }
 
 export type FollowupTranscriptRead =
@@ -140,22 +142,18 @@ const byTime = (a: { time: string }, b: { time: string }): number => {
  * the -Infinity key semantics above (sorts first, eligible).
  */
 /**
- * OCR round-3 (low 12): notAfter(a, b) ⟺ byTime(a, b) <= 0 — the two share the
- * same comparison ladder (NaN guard, key, padded fraction, string) by
- * construction. Both-or-neither unparseable equality still returns true
- * (same instant, eligible).
+ * OCR round-4 (medium): notAfter DERIVES from byTime — one comparison
+ * ladder, no re-implementation to drift. byTime's STRING tiebreak is a
+ * total-order device (sort stability) that must NOT leak into pairing
+ * eligibility: semantically equal instants of different precision
+ * ("...10:00:00Z" vs "...10:00:00.000Z") are MUTUALLY eligible, so
+ * notAfter adds the explicit sameInstant rule on top of the ladder.
  */
-const notAfter = (a: { time: string }, b: { time: string }): boolean => {
-  if (isUnparseable(a.time) && isUnparseable(b.time)) {
-    const frac = compareFraction(fractionDigits(a.time), fractionDigits(b.time));
-    return frac !== 0 ? frac <= 0 : true;
-  }
-  const keyDiff = timeKey(a.time) - timeKey(b.time);
-  if (keyDiff !== 0) return keyDiff <= 0;
-  const fracDiff = compareFraction(fractionDigits(a.time), fractionDigits(b.time));
-  if (fracDiff !== 0) return fracDiff <= 0;
-  return true;
-};
+const sameInstant = (x: string, y: string): boolean =>
+  timeKey(x) === timeKey(y) && compareFraction(fractionDigits(x), fractionDigits(y)) === 0;
+
+const notAfter = (a: { time: string }, b: { time: string }): boolean =>
+  byTime(a, b) <= 0 || sameInstant(a.time, b.time);
 
 /**
  * Project the follow-up Q&A transcript from a loaded lifecycle's events.
@@ -267,8 +265,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         // with no answer content (undefined OR empty string — the adapter
         // drops empty strings, but direct consumers may pass them through)
         // is an honest record anomaly — flagged, never a silently
-        // content-less "answered" exchange.
-        answerEmptyOnRecord: !event.answer,
+        // content-less "answered" exchange. OCR round-4: the flag is set
+        // ONLY when the anomaly holds (no hard-false on every exchange).
+        ...(!event.answer ? { answerEmptyOnRecord: true as const } : {}),
       });
     } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
       const query = event.question === undefined

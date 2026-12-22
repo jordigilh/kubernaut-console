@@ -18,7 +18,7 @@
 // separately per event; the acting human (acting_user) is shown for recorded
 // decisions.
 
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
 import { projectFollowupTranscript, type FollowupExchange } from "./followup-transcript";
@@ -100,6 +100,17 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     <Field label="Namespace" value={event.namespace} />
     <Field label="Legal hold" value={event.legalHold === undefined ? undefined : event.legalHold ? "Yes" : "No"} />
     <Field label="Retention days" value={event.retentionDays === undefined ? undefined : String(event.retentionDays)} />
+    {/* OCR round-4 (sibling sweep): the #397 follow-up payload columns render
+     * in the typed-event detail too — the same fields the transcript
+     * projection pairs on, surfaced individually per event. Rendered ONLY
+     * when present so ordinary events gain no "Unknown" noise rows. */}
+    {event.question !== undefined && <Field label="Follow-up question" value={event.question} />}
+    {event.answer !== undefined && <Field label="Follow-up answer" value={event.answer} />}
+    {event.contextAsOf !== undefined && <Field label="Context as of" value={event.contextAsOf} />}
+    {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={event.mcpSessionId} />}
+    {event.refusalReason !== undefined && <Field label="Refusal reason" value={event.refusalReason} />}
+    {event.boundPrincipal !== undefined && <Field label="Bound principal" value={event.boundPrincipal} />}
+    {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={event.requestedRrId} />}
   </>;
 }
 
@@ -197,8 +208,23 @@ export function AuditTrailScreen({ route, read, auditAccess = false, trailIncomp
  * partial trail an unpaired question may simply have its answer on an
  * unloaded page — the section must never fabricate a cause.
  */
+/**
+ * OCR round-4 (medium): the exchange-kind selection ladder as ONE
+ * declarative helper — the same kinds renderFollowupAnswer switches on;
+ * no nested ternaries in JSX.
+ */
+function followupExchangeKind(exchange: FollowupExchange): "unanswered" | "refused" | "empty" | "answered" {
+  if (exchange.answerNotRecorded) return "unanswered";
+  if (exchange.refused) return "refused";
+  if (exchange.answerEmptyOnRecord) return "empty";
+  return "answered";
+}
+
 function FollowupTranscriptSection({ events, incomplete }: { events: readonly AuditEventRecord[]; incomplete: boolean }) {
-  const transcript = projectFollowupTranscript(events);
+  // OCR round-4 (medium): the projection is pure over `events` — memoize
+  // on identity so a parent re-render (unrelated state) does not re-pair
+  // the whole transcript on every render.
+  const transcript = useMemo(() => projectFollowupTranscript(events), [events]);
   if (transcript.status === "absent") return null;
   if (transcript.status === "degraded") {
     return (
@@ -216,7 +242,7 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
       <h2>Terminal follow-up Q&amp;A</h2>
       <ul>
         {transcript.exchanges.map((exchange) => (
-          <li key={exchange.anchorEventId} data-followup-exchange={exchange.answerNotRecorded ? "unanswered" : exchange.refused ? "refused" : exchange.answerEmptyOnRecord ? "empty" : "answered"}>
+          <li key={exchange.anchorEventId} data-followup-exchange={followupExchangeKind(exchange)}>
             <Field label="Question" value={exchange.question} />
             {renderFollowupAnswer(exchange, incomplete)}
             {exchange.contextAsOf && <Field label="Context as of" value={exchange.contextAsOf} />}
