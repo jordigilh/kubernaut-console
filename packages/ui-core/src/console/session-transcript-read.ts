@@ -143,9 +143,13 @@ function unavailable(message: string, mayRetryWithSmallerTail = false): SessionT
 
 /** #402: the transport-race failure state — abort, deadline, or unreachable,
  * each with its own honest message (never a nested ternary). */
-function transportStateMessage(outerAborted: boolean, timedOut: boolean): string {
+function transportStateMessage(outerAborted: boolean): string {
   if (outerAborted) return ABORTED_MESSAGE;
-  if (timedOut) return TIMED_OUT_MESSAGE;
+  // NO timedOut arm (gate round: provably dead by the same invariant that
+  // removed the || timedOut disjuncts — a fired deadline always wins the
+  // race it fires in, and no macrotask boundary exists between races for
+  // the timer to fire in; reaching this return means the deadline had NOT
+  // fired, so the failure is genuinely a transport failure).
   return "The session transcript read could not be reached.";
 }
 
@@ -484,7 +488,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           deadline,
         ]);
         if (raceResult === TRANSPORT_FAILURE) {
-          return unavailable(transportStateMessage(outerAborted, timedOut));
+          return unavailable(transportStateMessage(outerAborted));
         }
         if (raceResult === TIMEBOX) {
           // The deadline won this race — the ONLY timeout condition here

@@ -309,6 +309,21 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(staleResult.completeness).toBe("complete");
   });
 
+  it("a CONSISTENT truncated page (ready + truncated + events) is the honest ready-with-cut (gate round: only the inconsistent pairings were probed)", async () => {
+    // The adapter carries the cut through (completeness truncated, events
+    // present); the ORCHESTRATOR's keysInvalid strip and the truncated note
+    // own the downstream semantics (IT-402-020 pins that rendering).
+    const fetchImpl = pageFetch(apiPage({
+      completeness: "truncated",
+      events: [{ ...apiEvent, message_id: "mid-cut", text: "recorded turn past the window cut" }],
+    }));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("ready");
+    expect(result.completeness).toBe("truncated");
+    expect(result.events).toHaveLength(1);
+    expect(result.events![0]!.messageId).toBe("mid-cut");
+  });
+
   it("an unknown state ⇒ unavailable (audit-adapter:162 precedent)", async () => {
     const fetchImpl = pageFetch(apiPage({ state: "loading" }));
     const result = await readWith(fetchImpl);
@@ -565,9 +580,12 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
   });
 
   it("the IDENTITY fields' trim gate (gate round): a whitespace-only message_id or invocation_id is as unkeyable as an empty one", async () => {
-    // mapEvent is deliberately STRICTER than the schema here (no minLength
-    // on the identity fields per the spec, but an unkeyable blank fails
-    // the whole read — the D5 disposition).
+    // mapEvent is deliberately STRICTER than the schema here (message_id
+    // carries minLength: 1 in the PINNED spec — an empty id is a contract
+    // violation; invocation_id has no minLength and the D5 disposition
+    // pins it strict; the trim gate is the deliberate stricter layer for
+    // BOTH because minLength counts characters — a whitespace-only id
+    // passes the spec but is as unkeyable as an empty one).
     for (const field of ["message_id", "invocation_id"] as const) {
       const fetchImpl = pageFetch(apiPage({
         events: [{ ...apiEvent, [field]: "   " }],

@@ -3046,10 +3046,14 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write007(base007([msg007({})], { stitchingProvenance: "pre-change" }));
     expect(store.load()).toBeNull();
     // The enum boundary: the only legal values are undefined and "bridge";
-    // any other STRING is as invalid as the wrong-valued stamp above.
+    // any other STRING is as invalid as the wrong-valued stamp above, and a
+    // WRONG-TYPED value likewise (gate round: the string near-misses were
+    // probed, the type near-miss was not).
     write007(base007([msg007({})], { stitchingProvenance: "BRIDGE" }));
     expect(store.load()).toBeNull();
     write007(base007([msg007({})], { stitchingProvenance: "" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({})], { stitchingProvenance: 42 }));
     expect(store.load()).toBeNull();
 
     // The one legal stamp value loads — with the pair and the stamp BOTH
@@ -3099,9 +3103,12 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(store.load()).toBeNull();
 
     // Wrong-TYPED resyncMarker rejects (the id/time type probes at the top
-    // of this cell already cover 42-as-id and 42-as-time; this completes the
-    // type matrix without duplicating them).
+    // of this cell already cover 42-as-id and 42-as-time; this completes
+    // the type matrix — both the string and the number near-misses —
+    // without duplicating them).
     write007(base007([msg007({ resyncMarker: "yes" })]));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ resyncMarker: 42 })]));
     expect(store.load()).toBeNull();
 
     // Empty-string bridge fields are rejected (store-review finding 3): a
@@ -3227,7 +3234,9 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
 
     // The TRIM-EDGE pair (gate round: the extremes were pinned, the
     // boundary itself was not): a pair at index 5 of MAX+5 — the OLDEST
-    // slot that SURVIVES the trim — retains its provenance.
+    // slot that SURVIVES the trim — retains its provenance. The TRIMMED
+    // side of the same boundary (gate round): a pair at index 4 — the
+    // NEWEST slot the trim EVICTS — re-derives to UNSTAMPED.
     const edgeMessages: ChatMessage[] = bulkMessages("edge", CHAT_HISTORY_MAX_MESSAGES + 5);
     edgeMessages[5] = { ...edgeMessages[5]!, serverMessageId: "mid-edge", serverTime: VALID_TIME };
     write007(base007(edgeMessages, { stitchingProvenance: "bridge" }));
@@ -3235,6 +3244,14 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(edgeRestored).not.toBeNull();
     expect(edgeRestored!.stitchingProvenance).toBe("bridge");
     expect(edgeRestored!.messages.some((m) => m.serverMessageId === "mid-edge")).toBe(true);
+
+    const evictedEdgeMessages: ChatMessage[] = bulkMessages("evict-edge", CHAT_HISTORY_MAX_MESSAGES + 5);
+    evictedEdgeMessages[4] = { ...evictedEdgeMessages[4]!, serverMessageId: "mid-evict-edge", serverTime: VALID_TIME };
+    write007(base007(evictedEdgeMessages, { stitchingProvenance: "bridge" }));
+    const evictedEdgeRestored = store.load();
+    expect(evictedEdgeRestored).not.toBeNull();
+    expect(evictedEdgeRestored!.stitchingProvenance).toBeUndefined();
+    expect(evictedEdgeRestored!.messages.some((m) => m.serverMessageId === "mid-evict-edge")).toBe(false);
 
     // The RETAINED-pair case (gate round: the probe only covered full
     // eviction): a pair INSIDE the newest window survives the trim — the
@@ -3321,6 +3338,39 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect((trimRaw.messages ?? []).length).toBeLessThan(bulkyMessages.length);
     expect(trimRaw.stitchingProvenance).toBe("bridge");
     expect((trimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-trim-byte")).toBe(true);
+
+    // The byte-path message-trim EVICTION direction (gate round: only the
+    // pair-SURVIVES side was probed): the pair at the OLDEST end is TRIMMED
+    // away — the re-serialized snapshot lands UNSTAMPED (the stamp derives
+    // from the final, trimmed array).
+    const evictTrimStore = createChatHistoryStore({ keys, storage, now: clock });
+    const evictBulk = Array.from({ length: 60 }, (_, i) => message({ id: `eb-${i}`, text: "w".repeat(8192), timestamp: i }));
+    evictBulk.unshift(message({ id: "pair-oldest", serverMessageId: "mid-evict-trim", serverTime: VALID_TIME, timestamp: -1 }));
+    expect(evictTrimStore.save({
+      conversationId: CONVERSATION_A,
+      messages: evictBulk,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const evictTrimRaw = readRawSnapshot<{ messages?: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    expect(evictTrimRaw.stitchingProvenance).toBeUndefined();
+    expect((evictTrimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-evict-trim")).toBe(false);
+
+    // The EXACT-CAP pass-through (gate round: the slice boundary — a save of
+    // EXACTLY MAX messages trims nothing; the pair inside stays and the
+    // stamp holds).
+    const exactStore = createChatHistoryStore({ keys, storage, now: clock });
+    const exactMessages: ChatMessage[] = bulkMessages("exact", CHAT_HISTORY_MAX_MESSAGES);
+    exactMessages[0] = { ...exactMessages[0]!, serverMessageId: "mid-exact", serverTime: VALID_TIME };
+    expect(exactStore.save({
+      conversationId: CONVERSATION_A,
+      messages: exactMessages,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const exactRaw = readRawSnapshot<{ messages?: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    expect((exactRaw.messages ?? []).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(exactRaw.stitchingProvenance).toBe("bridge");
 
     // The byte-path TEXT-TRUNCATION stage (gate round: the draft-shrink and
     // message-trim stages were probed, this one only named): a SINGLE
