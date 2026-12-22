@@ -24,6 +24,8 @@ import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-
 //   terminal-history rules (investigation-chat-surface.css).
 
 const investigations = readFileSync(resolve(process.cwd(), "src/console/investigations-page.css"), "utf8");
+const fixtureInvestigations = readFileSync(resolve(process.cwd(), "src/console/fixture-investigations.css"), "utf8");
+const executionsSheet = readFileSync(resolve(process.cwd(), "src/console/executions-page.css"), "utf8");
 const investigationsRules = investigations.replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("investigations family paired-theme tokens (#354)", () => {
@@ -57,6 +59,26 @@ describe("investigations family composition (#354)", () => {
     expect(investigationsRules).toMatch(
       /\.kn-investigations-live table \{[^}]*min-width: 720px;/,
     );
+  });
+
+  it("unifies the phase-chip vocabulary with the executions family", () => {
+    // Owner ruling 2026-12-22: .kn-inv-phase and .kn-exec-phase are ONE
+    // pill language (the mock's .pill) — same core declarations in the
+    // fixture sheet's dual-wrapper rule and the executions sheet.
+    const pillCore = (source: string, selector: string) => {
+      const match = source.replace(/\/\*[\s\S]*?\*\//g, "").match(
+        new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"),
+      );
+      expect(match, selector).not.toBeNull();
+      return match![1].replace(/\s+/g, " ").trim();
+    };
+    const core = (block: string) =>
+      ["font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"]
+        .map((prop) => ((block.match(new RegExp(prop + ":\\s*([^;]+);")) ?? [])[1]?.trim() ?? "").toLowerCase())
+        .join(" | ");
+    expect(
+      core(pillCore(fixtureInvestigations, ":is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase")),
+    ).toBe(core(pillCore(executionsSheet, ".kn-exec-phase")));
   });
 
   it("styles every mount hook the family's markup renders", () => {
