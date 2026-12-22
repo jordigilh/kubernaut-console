@@ -98,8 +98,8 @@ beforeEach(() => {
   installScrollStubs();
   // Route-scoped default (gate round: answering EVERY fetch with a
   // transcript page could mask stray non-transcript requests): the
-  // transcript route gets the full apiPage() fixture (sess-1 echoed);
-  // anything else 404s, making stray requests visible in cell failures.
+  // transcript route gets the full apiPage() fixture (the CONVERSATION
+  // id echoed — the suite's seeded scope); anything else 404s visibly.
   // Cells override with their own mockImplementation for scenario pages.
   fetchMock = vi.fn(async (url: string) => {
     if (String(url).includes("/api/v1/console/sessions/")) {

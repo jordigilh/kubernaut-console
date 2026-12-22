@@ -35,7 +35,9 @@ export async function settleResync(): Promise<void> {
  * duplication of the production path — gate round).
  */
 export const expectedReadUrl = (session: string): string =>
-  SESSION_EVENTS_PATH.replace("{sessionID}", encodeURIComponent(session));
+  // A replacer FUNCTION (never a string replacement — gate round: the
+  // string form interprets $-patterns in the session id).
+  SESSION_EVENTS_PATH.replace("{sessionID}", () => encodeURIComponent(session));
 
 /** #402: save-stub-restore for the Element.prototype scroll methods used by
  * the ChatOwner suites. DISPOSITION (gate round): jsdom does not define

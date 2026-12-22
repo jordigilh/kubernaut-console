@@ -82,12 +82,19 @@ beforeEach(() => {
   // zero-delta page (empty + complete + no events): one read, applied
   // outcome, no notes — the least-invasive deterministic shape (a
   // state-only 200 body is a contract violation the adapter rejects).
-  // The stub ECHOES the requested session id (parsed from the URL — gate
-  // round: the hardcoded CONVERSATION made the echo check fail cells that
-  // seed a different conversation id, changing their outcome class).
+  // Cells that override their fetch (IT-167-001) pin their own outcomes.
+  // Route-scoped, id-echoing (gate rounds: the hardcoded id changed cells'
+  // outcome class; answering every URL masked stray requests). The
+  // transcript route decodes the requested session id (the path segment
+  // is percent-encoded) and echoes it; anything else 404s visibly.
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    const match = /\/api\/v1\/console\/sessions\/([^/?]+)/.exec(String(url));
-    return jsonResponse(zeroDeltaPage(match?.[1] ?? CONVERSATION));
+    const u = String(url);
+    if (!u.includes("/api/v1/console/sessions/")) {
+      return jsonResponse({ state: "not_found" }, 404);
+    }
+    const match = /\/api\/v1\/console\/sessions\/([^/?]+)/.exec(u);
+    const requested = match?.[1] ? decodeURIComponent(match[1]) : CONVERSATION;
+    return jsonResponse(zeroDeltaPage(requested));
   }));
 });
 

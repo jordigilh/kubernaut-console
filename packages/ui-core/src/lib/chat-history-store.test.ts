@@ -3014,6 +3014,12 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // the stitching mode — not presentation-only).
     write(base([msg({})], { stitchingProvenance: "pre-change" }));
     expect(store.load()).toBeNull();
+    // The enum boundary: the only legal values are undefined and "bridge";
+    // any other STRING is as invalid as the wrong-valued stamp above.
+    write(base([msg({})], { stitchingProvenance: "BRIDGE" }));
+    expect(store.load()).toBeNull();
+    write(base([msg({})], { stitchingProvenance: "" }));
+    expect(store.load()).toBeNull();
 
     // The one legal stamp value loads.
     write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
@@ -3076,9 +3082,13 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
     write(base([msg({ serverMessageId: "mid-acc", serverTime: "2026-12-21 10:00:00Z" })], { stitchingProvenance: "bridge" }));
-    expect(store.load()).not.toBeNull();
+    const accSpace = store.load();
+    expect(accSpace).not.toBeNull();
+    expect(accSpace!.stitchingProvenance).toBe("bridge");
     write(base([msg({ serverMessageId: "mid-acc2", serverTime: "2026-12-21T10:00:00z" })], { stitchingProvenance: "bridge" }));
-    expect(store.load()).not.toBeNull();
+    const accLowerZ = store.load();
+    expect(accLowerZ).not.toBeNull();
+    expect(accLowerZ!.stitchingProvenance).toBe("bridge");
 
     // The unstamped-with-COMPLETE-pair rejection (gate round: the reverse
     // cross-check direction had no probe — a pair present without the
@@ -3148,6 +3158,19 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     expect(trimmedRestored!.messages.some((m) => m.serverMessageId !== undefined)).toBe(false);
 
+    // The TRIM-EDGE pair (gate round: the extremes were pinned, the
+    // boundary itself was not): a pair at index 5 of MAX+5 — the OLDEST
+    // slot that SURVIVES the trim — retains its provenance.
+    const edgeMessages = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
+      id: `edge-${i}`, role: "agent" as const, text: `edge ${i}`, timestamp: i,
+    }));
+    edgeMessages[5] = { ...edgeMessages[5]!, serverMessageId: "mid-edge", serverTime: "2026-12-21T10:00:00Z" };
+    write(base(edgeMessages, { stitchingProvenance: "bridge" }));
+    const edgeRestored = store.load();
+    expect(edgeRestored).not.toBeNull();
+    expect(edgeRestored!.stitchingProvenance).toBe("bridge");
+    expect(edgeRestored!.messages.some((m) => m.serverMessageId === "mid-edge")).toBe(true);
+
     // The RETAINED-pair case (gate round: the probe only covered full
     // eviction): a pair INSIDE the newest window survives the trim — the
     // provenance is retained and exact mode arms WITH its floor.
@@ -3161,9 +3184,13 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(retainedRestored!.stitchingProvenance).toBe("bridge");
     expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(true);
 
-    // The SIZE-CAP EVICTION boundary (gate round): a save whose only keyed
-    // pair would be evicted by the message cap ends UNSTAMPED (the stamp
-    // derives from the final, trimmed array).
+    // The COUNT-CAP EVICTION boundary (gate round): a save whose only
+    // keyed pair would be evicted by the message cap ends UNSTAMPED. The
+    // BYTE-cap path (draft-shrink, then message-trim, then text-truncate)
+    // re-serializes through the SAME stamping predicate — the byte-cap
+    // variant is the same code path with a different trigger, so the
+    // count-cap probe carries the stamping behavior for both (noted, not
+    // separately probed — the byte-cap loop shares the serialize closure).
     const evictStore = createChatHistoryStore({ keys, storage, now: clock });
     evictStore.save({
       conversationId: CONVERSATION_A,

@@ -1,4 +1,4 @@
-import { jsonResponse } from "../lib/resync-test-utils";
+import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { createSessionTranscriptAdapter, type SessionTranscriptRead } from "./session-transcript-read";
 
@@ -146,7 +146,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
     const adapter = adapterWith(fetchImpl, () => "token-1");
     await adapter.read("sess-1");
-    expect((fetchImpl.mock.calls[0][0] as string).startsWith("/api/v1/console/sessions/sess-1/events?")).toBe(true);
+    expect((fetchImpl.mock.calls[0][0] as string).startsWith(expectedReadUrl("sess-1") + "?")).toBe(true);
     expect((fetchImpl.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
   });
 });
