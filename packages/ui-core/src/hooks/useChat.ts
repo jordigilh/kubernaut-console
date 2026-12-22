@@ -567,6 +567,23 @@ const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last v
 const RESYNC_UNAVAILABLE_TEXT = "The recorded progress for this conversation could not be loaded.";
 const RESYNC_STAMPED_NO_FLOOR = "This conversation's saved history is marked for exact resync but carries no server timestamp — progress was not merged.";
 
+/** #402 (D7): the terminal resync outcome — truncated wins in every mode
+ * (the incomplete note is mode-independent), then the mode decides. */
+function truncatedOutcome(result: { completeness?: "complete" | "truncated" }, exact: boolean): ResyncOutcome {
+  if (result.completeness === "truncated") return { kind: "truncated" };
+  if (exact) return { kind: "applied" };
+  return { kind: "recorded" };
+}
+
+/** #402 (D5): the stitch ordering — parsed time ascending, messageId
+ * tie-break (the spec does not guarantee in-page ordering; the seam marker
+ * needs this rule to be well-defined). */
+function compareTranscriptEvents(a: SessionTranscriptEvent, b: SessionTranscriptEvent): number {
+  if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
+  if (a.messageId !== b.messageId) return a.messageId < b.messageId ? -1 : 1;
+  return 0;
+}
+
 /** #402 (D4): project one validated transcript event onto a ChatMessage. */
 function projectTranscriptEvent(event: SessionTranscriptEvent, nextId: () => string): ChatMessage {
   return {
@@ -593,6 +610,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   }
   const storage = session.storage;
   const restored = history?.restored ?? null;
+
+  // #402 (D2/D7): the resync outcome state — declared with the other hook
+  // state (clearHistory below resets it; the resync effect settles it).
+  const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
+  const resyncSettledRef = useRef(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? []);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -1648,6 +1670,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // rotateContext()) is therefore mandatory: an explicit reset cannot be
   // silently reattached to the prior user session.
   const clearHistory = useCallback(() => {
+    // #402: a fresh conversation carries no resync state — the honest notes
+    // belong to the retired conversation, never the successor (gate finding:
+    // nothing ever reset resyncOutcome).
+    setResyncOutcome({ kind: "none" });
+    resyncSettledRef.current = false;
     // An EXPLICIT clear retires streams (the conversationGeneration fence
     // the terminal reset deliberately does not touch — round 5). The
     // REKEY epoch is NOT bumped here: round 10 (r4949584068) — a FAILED
@@ -1730,8 +1757,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // generation and session-id checks below — the commit is a SINGLE atomic
   // setMessages (D6), and a failed resync leaves the projection and the
   // persisted snapshot byte-identical.
-  const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
-  const resyncSettledRef = useRef(false);
   useEffect(() => {
     if (!restored || !contextIdRef.current) return;
     if (resyncSettledRef.current) return;
@@ -1822,9 +1847,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // D5 ordering: parsed time ascending, messageId tie-break (the spec
       // does not guarantee in-page ordering; the seam marker needs a
       // well-defined boundary).
-      const ordered = [...result.events].sort(
-        (a, b) => a.timeMs - b.timeMs || (a.messageId < b.messageId ? -1 : a.messageId > b.messageId ? 1 : 0),
-      );
+      const ordered = [...result.events].sort(compareTranscriptEvents);
       setMessages((prev) => {
         // Precedence stream > snapshot > tail: events whose key the snapshot
         // already holds were stream-received — the snapshot copy stays, only
@@ -1868,16 +1891,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         }
         // The seam marker labels the boundary (D7): recorded content, stored
         // form — never a stream-parity claim. Placed before the first
-        // appended entry (tracked by client id — keys may be stripped above).
+        // appended entry (tracked by client id — keys may be stripped above);
+        // if the boundary were ever unfindable the marker appends at the end
+        // rather than being silently dropped (gate finding).
         const marker: ChatMessage = { id: nextId(), role: "agent", text: RESYNC_MARKER_TEXT, timestamp: Date.now(), resyncMarker: true };
         const firstIdx = out.findIndex((m) => m.id === appendedIds[0]);
-        return firstIdx === -1 ? out : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
+        return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
       });
-      setResyncOutcome(result.completeness === "truncated"
-        ? { kind: "truncated" }
-        : exact
-          ? { kind: "applied" }
-          : { kind: "recorded" });
+      setResyncOutcome(truncatedOutcome(result, exact));
     })();
     return () => {
       if (!settled) controller.abort();

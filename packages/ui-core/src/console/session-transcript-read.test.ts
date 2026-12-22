@@ -68,13 +68,17 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect(url.indexOf("after=")).toBeLessThan(url.indexOf("tail="));
   });
 
-  it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default", async () => {
+  it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through unchanged", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
     const adapter = adapterWith(fetchImpl);
     await adapter.read("sess-1", { tail: 501 });
     expect((fetchImpl.mock.calls[0][0] as string)).toContain("tail=200");
     await adapter.read("sess-1", { tail: 0 });
     expect((fetchImpl.mock.calls[1][0] as string)).toContain("tail=200");
+    await adapter.read("sess-1", { tail: 1 });
+    expect((fetchImpl.mock.calls[2][0] as string)).toContain("tail=1");
+    await adapter.read("sess-1", { tail: 500 });
+    expect((fetchImpl.mock.calls[3][0] as string)).toContain("tail=500");
   });
 
   it("composes the path segment for the exact session ID and attaches a Bearer token (AC-6)", async () => {
@@ -138,7 +142,8 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const forbidden = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Forbidden", status: 403, state: "forbidden", message: "SAR denial" }, 403));
     const forbiddenResult = await readWith(forbidden);
     expect(forbiddenResult.status).toBe("forbidden");
-    expect(forbiddenResult.message).toContain("session transcript read access");
+    // The envelope's own message wins when present.
+    expect(forbiddenResult.message).toBe("SAR denial");
 
     const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Not Found", status: 404, state: "not_found", message: "No session resolves for this session ID in scope." }, 404));
     expect((await readWith(missing)).status).toBe("missing");

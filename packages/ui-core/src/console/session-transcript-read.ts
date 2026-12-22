@@ -128,6 +128,13 @@ function unavailable(message: string, mayRetryWithSmallerTail = false): SessionT
   return mayRetryWithSmallerTail ? { status: "unavailable", message, mayRetryWithSmallerTail: true } : { status: "unavailable", message };
 }
 
+/** #402: the honest fallback when a state-only envelope carries no message. */
+function stateOnlyFallbackMessage(status: SessionTranscriptReadStatus): string {
+  if (status === "forbidden") return "The wired capability source does not include session transcript read access.";
+  if (status === "missing") return "No session resolves for this session ID in scope.";
+  return "The session transcript read is unavailable.";
+}
+
 /**
  * Map one contract event; throws on a structurally invalid event. The
  * #402 plan's D5 third case — the ONLY per-event failure mode — is structural
@@ -170,10 +177,7 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   if (status === "forbidden" || status === "unavailable" || status === "missing") {
     return {
       status,
-      message: string(body.message)
-        ?? (status === "forbidden" ? "The wired capability source does not include session transcript read access."
-          : status === "missing" ? "No session resolves for this session ID in scope."
-            : "The session transcript read is unavailable."),
+      message: string(body.message) ?? stateOnlyFallbackMessage(status),
     };
   }
   // partial | stale: documented never-emitted for this read; if emitted
@@ -299,8 +303,11 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         }
         const { response, errorBody } = read;
         if (response.status === 404) return mapNotFound(errorBody);
-        if (response.status === 403) return { status: "forbidden", message: "The wired capability source does not include session transcript read access." };
-        if (response.status === 401) return { status: "forbidden", message: "Authentication is required for the session transcript read." };
+        // The envelope's own message wins when present; the honest hardcoded
+        // fallback covers an envelope without one (the state keeps its label
+        // either way).
+        if (response.status === 403) return { status: "forbidden", message: string((errorBody as ApiSessionTranscriptPage | undefined)?.message) ?? "The wired capability source does not include session transcript read access." };
+        if (response.status === 401) return { status: "forbidden", message: string((errorBody as ApiSessionTranscriptPage | undefined)?.message) ?? "Authentication is required for the session transcript read." };
         if (response.status === 400) {
           const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
           const detail = string(problem?.detail) ?? string(problem?.title);
@@ -317,13 +324,14 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           // The success-body read stays inside the deadline: a 200 whose
           // body stalls resolves as the honest timeout, never an open-ended
           // wait; a body that arrives but is not JSON keeps the honest
-          // non-JSON state.
+          // non-JSON state. The race resolves the TIMEBOX SYMBOL itself when
+          // the deadline wins — compared symbolically, never by string.
           body = await Promise.race([response.json(), deadline]);
         } catch {
           if (timedOut) return unavailable("The session transcript read timed out.");
           return unavailable("The session transcript read returned a non-JSON response.");
         }
-        if (body === "timeout" || timedOut) {
+        if (body === TIMEBOX || timedOut) {
           return unavailable("The session transcript read timed out.");
         }
         return mapPage(body as ApiSessionTranscriptPage);

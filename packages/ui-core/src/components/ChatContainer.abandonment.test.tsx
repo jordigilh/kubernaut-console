@@ -351,9 +351,13 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     pagehide();
     // #402 amendment: the resync read (GET .../sessions/.../events) may have
     // fired on restore; the unload must contribute exactly ONE call — the
-    // cancellation request — and nothing else.
+    // cancellation request — and nothing else. The total bound stays as
+    // strong as the original: resync reads + exactly one cancellation call.
     const cancellationCalls = fetchMock.mock.calls.filter(([url]) => !String(url).includes("/api/v1/console/sessions/"));
+    const resyncCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
     expect(cancellationCalls).toHaveLength(1);
+    expect(fetchMock.mock.calls.length).toBe(cancellationCalls.length + resyncCalls.length);
+    expect(resyncCalls.length).toBeLessThanOrEqual(1);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
     expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);
     // The rest of the flushed snapshot is intact — the record appends to the

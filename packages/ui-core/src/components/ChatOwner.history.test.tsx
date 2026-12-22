@@ -39,6 +39,9 @@ interface SeedInput {
   savedAt?: number;
 }
 
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
 async function seedSnapshot(scope: ChatHistoryScope, input: SeedInput = {}) {
   const derived = await deriveChatHistoryKeys(scope, input.conversationId ?? CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
@@ -78,9 +81,15 @@ function submit(text: string) {
 }
 
 // FedRAMP AC-12/SC-28; OWASP ASVS 4.0.3 V3.3/V5.1/V8.3: reload restores only
-// validated, scope-partitioned content and never replays network activity.
-it("IT-CONSOLE-167-001: scoped restore renders messages and draft with no replay activity (the #402 amendment: restoration performs ONE bounded resync read; still no resend, no RR status stream, no MCP call)", async () => {
+// validated, scope-partitioned content and performs NO replay activity —
+// the #402 amendment adds exactly ONE bounded resync read, never a resend,
+// RR status stream, or MCP call.
+it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only network activity is the ONE bounded resync read", async () => {
   const keys = await seedSnapshot(SCOPE_A, { draft: "unsent draft text", interruptedAtSave: true });
+  // Stubbed transport pins the one-read bound the title claims (gate finding:
+  // the title asserted a bound the body never checked).
+  const fetchMock = vi.fn(async () => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", state: "empty", session_id: "44444444-4444-4444-8444-444444444444", completeness: "complete", events: [] }));
+  vi.stubGlobal("fetch", fetchMock);
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigate the alert")).toBeInTheDocument());
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
@@ -90,6 +99,9 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft with no replay
   expect(streamA2A).not.toHaveBeenCalled();
   expect(subscribeRRStatus).not.toHaveBeenCalled();
   expect(callMcpTool).not.toHaveBeenCalled();
+  // The ONE bounded resync read — and nothing else.
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  expect((fetchMock.mock.calls[0]![0] as string)).toContain("/api/v1/console/sessions/");
   // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration
   // performs ONE bounded catch-up read (the resync) — still no replay, no
   // resend, no RR status stream. In this jsdom environment the read fails

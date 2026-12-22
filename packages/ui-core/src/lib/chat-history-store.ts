@@ -241,7 +241,7 @@ export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySn
   // stripped at rest (adversarial-loop round-1 finding 2).
   if (value.serverMessageId !== undefined) out.serverMessageId = value.serverMessageId;
   if (value.serverTime !== undefined) out.serverTime = value.serverTime;
-  if (value.resyncMarker !== undefined) out.resyncMarker = value.resyncMarker;
+  if (value.resyncMarker === true) out.resyncMarker = true;
   return out;
 }
 
@@ -258,13 +258,15 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   }
   if (m.recoverySignal !== undefined && !(typeof m.recoverySignal === "string" && RECOVERY_SIGNALS.has(m.recoverySignal))) return false;
   if (m.rca !== undefined && !isRca(m.rca)) return false;
-  // #402: bridge fields validate strictly — a wrong-typed identity or server
-  // time must reject the message (and therefore the snapshot), never flow
-  // into the exact-key stitching; the marker is true-only; empty strings are
-  // rejected to match the stream and adapter's non-empty requirement (a
-  // tampered empty key must not enter the dedupe set or stamp the snapshot).
+  // #402: bridge fields validate strictly — a wrong-typed identity must
+  // reject the message (and therefore the snapshot), never flow into the
+  // exact-key stitching; the marker is true-only (and saves copy TRUE only,
+  // keeping save/load symmetric); empty strings are rejected to match the
+  // stream and adapter's non-empty requirement; serverTime must parse as a
+  // finite timestamp (a tampered non-timestamp value must not silently
+  // become a floor candidate).
   if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.length === 0)) return false;
-  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || m.serverTime.length === 0)) return false;
+  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || m.serverTime.length === 0 || !Number.isFinite(Date.parse(m.serverTime)))) return false;
   if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }
@@ -343,10 +345,12 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // belong at rest, not just on restore.
   if (message.rca !== undefined) out.rca = projectRca(message.rca);
   // #402 (D4): bridge identity, server time and the resync marker are
-  // approved at rest (the allowlist extension — round-1 finding 2).
+  // approved at rest (the allowlist extension — round-1 finding 2). The
+  // marker saves as true ONLY (save/load symmetry with the true-only
+  // load-side validation).
   if (message.serverMessageId !== undefined) out.serverMessageId = message.serverMessageId;
   if (message.serverTime !== undefined) out.serverTime = message.serverTime;
-  if (message.resyncMarker !== undefined) out.resyncMarker = message.resyncMarker;
+  if (message.resyncMarker === true) out.resyncMarker = true;
   return out;
 }
 

@@ -129,13 +129,16 @@ it("IT-CONSOLE-402-012: exact mode sends the stored server-time floor (never a c
   expect(screen.queryByText("tail copy must not win")).not.toBeInTheDocument();
 });
 
-it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idempotent, no marker (AC-1)", async () => {
+it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idempotent, no marker, no note (AC-1)", async () => {
   await seedSnapshot();
   fetchMock.mockImplementation(async () => jsonResponse(apiPage({ state: "empty", events: [], completeness: "complete" })));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  expect(screen.queryByText("Recorded progress added")).not.toBeInTheDocument();
+  expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument();
+  expect(screen.queryByText("Recorded progress unavailable")).not.toBeInTheDocument();
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
 });
 
