@@ -858,7 +858,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (existingIdx !== -1) {
             const existing = prev[existingIdx]!;
             const placeholder = prev.find((m) => m.id === agentMsgId);
-            const adopted: ChatMessage = { ...existing, ...placeholder, ...updates, id: agentMsgId, serverMessageId: key, timestamp: existing.timestamp };
+            const adopted: ChatMessage = {
+              ...existing,
+              ...placeholder,
+              ...updates,
+              id: agentMsgId,
+              serverMessageId: key,
+              // Pair preservation (gate round): the bridge pair is re-pinned
+              // explicitly — a spread carrying an explicit undefined (a
+              // future update shape) must never strip the identity or the
+              // floor contribution from the adopted entry.
+              serverTime: updates.serverTime ?? existing.serverTime,
+              timestamp: existing.timestamp,
+            };
             // Stream-wins text precedence: an empty accumulated placeholder
             // text never erases the stored copy.
             if (adopted.text === "" && existing.text !== "") adopted.text = existing.text;
@@ -1918,6 +1930,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         return;
       }
       if (result.status === "empty") {
+        // Zero-delta only on empty + zero events + complete; any other
+        // event-count pairing (including empty + truncated — nothing
+        // satisfying the floor was cut) is malformed per the adapter.
         setResyncOutcome({ kind: "applied" });
         return;
       }

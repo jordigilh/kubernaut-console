@@ -3235,6 +3235,15 @@ describe("useChat #402 keyed merge (D4)", () => {
         status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
         metadata: { type: "status", message_id: "mid-fresh-2" },
       });
+      // (2) THE ROLE GUARD, actually exercised: the stream re-delivers the
+      // KEYED USER entry's key — the guard must refuse the adoption (an
+      // agent stream message never merges into a user bubble) and fall
+      // through to the active-message update instead.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:02Z" },
+        metadata: { type: "status", message_id: "mid-user-key" },
+      });
       options.onComplete();
     });
     const { result } = renderHook(() => useTestChat());
@@ -3242,13 +3251,14 @@ describe("useChat #402 keyed merge (D4)", () => {
       { id: "u1", role: "user", text: "a user message", timestamp: 1, serverMessageId: "mid-user-key", serverTime: "2026-12-21T09:00:00Z" },
     ]));
     await act(async () => { await result.current.sendMessage("hello"); });
-    // One agent entry, carrying the LATEST key (the deliberate overwrite);
-    // the user entry is untouched (role guard — a keyed USER entry is
-    // never adopted as the active agent message).
+    // One agent entry, carrying the LATEST agent-side key (the deliberate
+    // overwrite) — NOT the user entry's key, which the guard refused.
     const agents = result.current.messages.filter((m) => m.role === "agent");
     expect(agents).toHaveLength(1);
-    expect(agents[0]!.serverMessageId).toBe("mid-fresh-2");
-    expect(result.current.messages.filter((m) => m.serverMessageId === "mid-user-key")).toHaveLength(1);
-    expect(result.current.messages.find((m) => m.serverMessageId === "mid-user-key")!.role).toBe("user");
+    expect(agents[0]!.serverMessageId).toBe("mid-user-key");
+    // The user entry survives UNTOUCHED — its identity and role intact.
+    const userEntries = result.current.messages.filter((m) => m.serverMessageId === "mid-user-key" && m.role === "user");
+    expect(userEntries).toHaveLength(1);
+    expect(userEntries[0]!.text).toBe("a user message");
   });
 });

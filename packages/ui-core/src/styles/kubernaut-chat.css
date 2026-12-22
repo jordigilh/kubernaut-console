@@ -1692,17 +1692,18 @@
   flex: none;
 }
 
-/* #402 (D7): the resync honest notes and the seam marker — extracted from
- * inline styles per the inline-style rule (the sibling notice blocks'
- * pattern predates the rule; new #402 surfaces comply). */
-.kn-restored-notice {
+/* #402 (D7): the resync honest notes and the seam marker — scoped under the
+ * chat root like every rule in this stylesheet. These classes are shared
+ * with the pre-existing inline-styled notice blocks (their inline padding
+ * wins where both apply); the #402 surfaces use the classes alone. */
+.kn-chat .kn-restored-notice {
   padding: 0.5rem 1rem;
 }
 
-.kn-resync-marker {
+.kn-chat .kn-resync-marker {
   padding: 0.25rem 1rem;
 }
 
-.kn-resync-marker > p {
+.kn-chat .kn-resync-marker > p {
   margin: 0;
 }

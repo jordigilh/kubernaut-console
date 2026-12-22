@@ -64,8 +64,13 @@ beforeEach(() => {
   vi.mocked(streamA2A).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(subscribeRRStatus).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(callMcpTool).mockReset();
-  Element.prototype.scrollTo = vi.fn();
-  Element.prototype.scrollIntoView = vi.fn();
+  // Save the NATIVE methods before stubbing (afterEach restores them —
+  // `delete` would remove the property entirely; gate finding).
+  const proto = Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown; scrollTo: unknown; scrollIntoView: unknown };
+  if (proto.__knSavedScrollTo === undefined) proto.__knSavedScrollTo = proto.scrollTo;
+  if (proto.__knSavedScrollIntoView === undefined) proto.__knSavedScrollIntoView = proto.scrollIntoView;
+  proto.scrollTo = vi.fn();
+  proto.scrollIntoView = vi.fn();
   // #402 sibling sweep (gate finding): EVERY restored snapshot in this
   // suite now triggers the resync read — a default stub keeps the
   // un-stubbed cells deterministic (the honest state-only unavailable
@@ -77,10 +82,14 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  // Restore the prototype mutations from beforeEach (gate finding: the
-  // scrollTo/scrollIntoView spies otherwise leak across suites).
-  delete (Element.prototype as Record<string, unknown>).scrollTo;
-  delete (Element.prototype as Record<string, unknown>).scrollIntoView;
+  // Restore the NATIVE prototype methods (gate finding: `delete` removes
+  // the property entirely; the originals are saved in beforeEach and
+  // reassigned here).
+  const saved = (Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown });
+  if (saved.__knSavedScrollTo !== undefined) Element.prototype.scrollTo = saved.__knSavedScrollTo as () => void;
+  if (saved.__knSavedScrollIntoView !== undefined) Element.prototype.scrollIntoView = saved.__knSavedScrollIntoView as () => void;
+  delete saved.__knSavedScrollTo;
+  delete saved.__knSavedScrollIntoView;
   cleanup();
 });
 

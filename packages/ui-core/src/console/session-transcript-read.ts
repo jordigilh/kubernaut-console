@@ -234,8 +234,14 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
     if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: nonEmptyString(body.message) ?? "No new events since the last viewed message." };
     return unavailable("The session transcript read returned a malformed page.");
   }
+  // Pairing symmetry (gate round): partial/stale + truncated is as
+  // inconsistent as empty + truncated — the never-emitted paged states have
+  // no truncation semantics. complete is their only coherent completeness.
+  if ((status === "partial" || status === "stale") && completeness === "truncated") {
+    return unavailable("The session transcript read returned a malformed page.");
+  }
   if (events.length === 0) return unavailable("The session transcript read returned a malformed page.");
-  return { status, sessionId, completeness, events, message: status === "ready" ? undefined : "The session transcript read returned an incomplete page." };
+  return { status, sessionId, completeness, events, message: status === "ready" ? undefined : INCOMPLETE_PAGE_MESSAGE };
 }
 
 /** Distinguish the contract's state-only 404 envelope from an undeployed endpoint. */
@@ -268,6 +274,8 @@ const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in sco
 const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
 /** #402: the generic unavailable message used by mapPage's fallback, the 503 fallback and the catch-all. */
 const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
+/** #402: the never-emitted partial/stale pages' honest label (the withheld-events disposition). */
+const INCOMPLETE_PAGE_MESSAGE = "The session transcript read returned an incomplete page.";
 
 export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: SessionTranscriptAdapterOptions = {}): SessionTranscriptAdapter {
   const client = createConsoleApiClient({ fetchImpl, baseUrl });
@@ -398,8 +406,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         if (response.status === 403) return { status: "forbidden", message: problemDetailMessage(errorBody, FORBIDDEN_FALLBACK_MESSAGE) };
         if (response.status === 401) return { status: "forbidden", message: problemDetailMessage(errorBody, AUTH_REQUIRED_MESSAGE) };
         if (response.status === 400) {
-          const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
-          const detail = nonEmptyString(problem?.detail) ?? nonEmptyString(problem?.title);
+          const detail = problemDetailMessage(errorBody, "");
           return unavailable(detail ? `The session transcript read rejected the request: ${detail}` : "The session transcript read rejected the request.");
         }
         // 503 is ambiguous (source unwired, authorization fail-closed, or

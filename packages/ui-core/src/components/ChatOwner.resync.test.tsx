@@ -73,18 +73,27 @@ let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Prom
 beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();
-  Element.prototype.scrollTo = vi.fn();
-  Element.prototype.scrollIntoView = vi.fn();
+  // Save the NATIVE methods before stubbing (afterEach restores them —
+  // `delete` would remove the property entirely; gate finding).
+  const proto = Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown; scrollTo: unknown; scrollIntoView: unknown };
+  if (proto.__knSavedScrollTo === undefined) proto.__knSavedScrollTo = proto.scrollTo;
+  if (proto.__knSavedScrollIntoView === undefined) proto.__knSavedScrollIntoView = proto.scrollIntoView;
+  proto.scrollTo = vi.fn();
+  proto.scrollIntoView = vi.fn();
   fetchMock = vi.fn(async () => jsonResponse(apiPage()));
   vi.stubGlobal("fetch", fetchMock);
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  // Restore the prototype mutations from beforeEach (gate finding: the
-  // scrollTo/scrollIntoView spies otherwise leak across suites).
-  delete (Element.prototype as Record<string, unknown>).scrollTo;
-  delete (Element.prototype as Record<string, unknown>).scrollIntoView;
+  // Restore the NATIVE prototype methods (gate finding: `delete` removes
+  // the property entirely; the originals are saved in beforeEach and
+  // reassigned here).
+  const saved = (Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown });
+  if (saved.__knSavedScrollTo !== undefined) Element.prototype.scrollTo = saved.__knSavedScrollTo as () => void;
+  if (saved.__knSavedScrollIntoView !== undefined) Element.prototype.scrollIntoView = saved.__knSavedScrollIntoView as () => void;
+  delete saved.__knSavedScrollTo;
+  delete saved.__knSavedScrollIntoView;
   cleanup();
 });
 
@@ -287,12 +296,13 @@ it("IT-CONSOLE-402-017: resynced content persists through the next snapshot save
   // messages carry bridge ids — the provenance stamp (mode escalates).
   // waitFor the persisted form (gate finding: a single flush raced the save).
   const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!derived) throw new Error("key derivation unavailable in test environment");
   await waitFor(() => {
-    const raw = localStorage.getItem(derived!.snapshot)!;
+    const raw = localStorage.getItem(derived.snapshot)!;
     const parsed = JSON.parse(raw) as { stitchingProvenance?: string };
     expect(parsed.stitchingProvenance).toBe("bridge");
   });
-  const raw = localStorage.getItem(derived!.snapshot)!;
+  const raw = localStorage.getItem(derived.snapshot)!;
   const persisted = JSON.parse(raw) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
   expect(persisted.stitchingProvenance).toBe("bridge");
   expect(persisted.messages.some((m) => m.serverMessageId === "mid-tail-1")).toBe(true);
