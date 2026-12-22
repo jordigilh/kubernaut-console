@@ -1395,27 +1395,48 @@ export function InvestigationChatHostProvider({
                   ? (mountedPaneId === descriptor.paneId ? panelSeatEl : popoverBodyEl)
                   : null;
                 return (
-                  <OwnerHost
-                    key={descriptor.paneId}
-                    paneId={descriptor.paneId}
-                    history={descriptor.history}
-                    active={presented}
-                    onHandle={reportHandle}
-                    fallbackTarget={presented && seat ? seat : null}
-                  >
-                    {presented && seat
-                      ? createPortal(
-                          // ADR-014 Rev 1 rule 6: the mount's MODE reaches
-                          // the presenter subtree (context propagates
-                          // through portals) — decision controls render on
-                          // the panel, never in the popover.
-                          <ChatSurfaceModeContext.Provider value={mountedPaneId === descriptor.paneId ? "panel" : "popover"}>
-                            <Presented />
-                          </ChatSurfaceModeContext.Provider>,
-                          seat,
-                        )
-                      : null}
-                  </OwnerHost>
+                  <React.Fragment key={descriptor.paneId}>
+                    <OwnerHost
+                      paneId={descriptor.paneId}
+                      history={descriptor.history}
+                      active={presented}
+                      onHandle={reportHandle}
+                      fallbackTarget={presented && seat ? seat : null}
+                    >
+                      {presented && seat
+                        ? createPortal(
+                            // ADR-014 Rev 1 rule 6: the mount's MODE reaches
+                            // the presenter subtree (context propagates
+                            // through portals) — decision controls render on
+                            // the panel, never in the popover.
+                            <ChatSurfaceModeContext.Provider value={mountedPaneId === descriptor.paneId ? "panel" : "popover"}>
+                              <Presented />
+                            </ChatSurfaceModeContext.Provider>,
+                            seat,
+                          )
+                        : null}
+                    </OwnerHost>
+                    {/* Registry-membership probe (CodeRabbit #400 round 15,
+                        mirroring the seam-absent branch's placeholder
+                        pattern below): an aria-hidden, zero-footprint row
+                        per registry pane, because a displaced pane's owner
+                        renders null — this is the only DOM observable of
+                        registry membership for unpresented panes.
+                        data-session-rr carries the handle-reported case id
+                        once the owner reports it (absent attribute until
+                        then). ATTRIBUTES ONLY by design (round 15
+                        fresh-eyes): no text content — the pane label is
+                        the full user prompt, and rendering it here would
+                        both duplicate every prompt into the accessibility
+                        tree and break unscoped getByText lookups in the
+                        mock-lane e2e (standalone.spec.ts). */}
+                    <div
+                      data-session-placeholder={descriptor.paneId}
+                      data-session-rr={handles[descriptor.paneId]?.rrId}
+                      aria-hidden="true"
+                      className="kn-sr-only"
+                    />
+                  </React.Fragment>
                 );
               })
             : /* Presenter seam not wired (#377 pending): sessions stay
