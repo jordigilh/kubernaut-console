@@ -25,12 +25,15 @@ vi.mock("../lib/auth-notifications", () => ({
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
+import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND } from "../console/session-transcript-read";
 
 /** The contract-clean zero-delta page (gate round: the body was duplicated
- * verbatim between the stub and its consumer cells). */
+ * verbatim between the stub and its consumer cells). The envelope consts
+ * come from the adapter's pinned definitions — no hand-built literal
+ * strings that could drift from the contract. */
 const zeroDeltaPage = (sessionId: string): Record<string, unknown> => ({
-  apiVersion: "console.kubernaut.ai/v1",
-  kind: "SessionTranscriptList",
+  apiVersion: TRANSCRIPT_API_VERSION,
+  kind: TRANSCRIPT_KIND,
   state: "empty",
   session_id: sessionId,
   completeness: "complete",

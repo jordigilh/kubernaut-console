@@ -861,7 +861,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // unconditional allocation burned an id on every unkeyed artifact
       // update too). Used ONLY when a keyed update re-materializes a
       // previously adopted entry (gate HIGH — see the fall-through).
-      const rematerializedId = updates.serverMessageId !== undefined ? nextId() : undefined;      setMessages((prev) => {
+      const rematerializedId = updates.serverMessageId !== undefined ? nextId() : undefined;
+      setMessages((prev) => {
         // #402 (D4): key-aware routing. When the bridge stamps a
         // serverMessageId and a DIFFERENT projection entry already carries
         // that key (a resync-merged tail event the stream is re-delivering),
@@ -884,10 +885,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             const existing = prev[existingIdx]!;
             const placeholder = prev.find((m) => m.id === agentMsgId);
             // gate HIGH (the adoption branch's own deletion hole): when the
-            // placeholder ITSELF carries a sole-carrier ADOPTED key — the
-            // marker is its timestamp differing from the placeholder's —
-            // consuming it here would delete that key's content exactly as
-            // the fall-through restamp once did. Re-materialize it first.
+            // placeholder ITSELF carries a sole-carrier ADOPTED key (the
+            // explicit ADOPTED_MARKER — see the symbol's contract), consuming
+            // it here would delete that key's content exactly as the
+            // fall-through restamp once did. Re-materialize it first.
             const placeholderKey = placeholder?.serverMessageId;
             const rematerializedFromPlaceholder =
               placeholder !== undefined && placeholderKey !== undefined && placeholderKey !== key &&
@@ -917,7 +918,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // Single-pass, position-stable rebuild: the placeholder drops
             // wherever it sits, the keyed entry is replaced in place by the
             // adopted active message — no index arithmetic to get wrong
-            // (synthesis splice-hazard finding).
+            // (synthesis splice-hazard finding). POSITIONAL INVARIANT (gate
+            // round): the adopted active OCCUPIES existing's slot and the
+            // re-materialized copy (when there was one) occupies the
+            // placeholder's slot — each SLOT keeps its position while the
+            // content moves between them; the transcript's timeline order
+            // is a slot property here, never re-sorted in the merge.
             return prev.flatMap((m) => {
               // The placeholder's slot carries the re-materialized entry
               // when there was one (gate HIGH) — otherwise it drops.

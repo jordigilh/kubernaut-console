@@ -6,6 +6,7 @@ import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
+import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND } from "../console/session-transcript-read";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
 // objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
@@ -63,8 +64,10 @@ const apiEvent = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const apiPage = (overrides: Record<string, unknown> = {}) => ({
-  apiVersion: "console.kubernaut.ai/v1",
-  kind: "SessionTranscriptList",
+  // The envelope consts from the adapter's pinned definitions (gate round:
+  // no hand-built literal strings that could drift from the contract).
+  apiVersion: TRANSCRIPT_API_VERSION,
+  kind: TRANSCRIPT_KIND,
   state: "success",
   session_id: CONVERSATION,
   completeness: "complete",
@@ -187,6 +190,9 @@ it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical
   // two calls' prefixes — tautological, both came from the same capture).
   expect(firstReadUrl().startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   expect(retryReadUrl().startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
+  // The FIRST read used the DEFAULT tail (gate round: only the retry's was
+  // pinned — a clamp bug that shrank the first read too would pass).
+  expect(firstReadUrl()).toMatch(/[?&]tail=200(&|$)/);
   expect(retryReadUrl()).toMatch(/[?&]tail=100(&|$)/);
   expect(retryReadUrl()).not.toMatch(/[?&]tail=200(&|$)/);
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
@@ -291,6 +297,10 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "budget exceeded upstream" }, 503));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument());
+  // The count BEFORE the reset (gate round: capturing it only after made
+  // the no-re-read pin near-vacuous — any read the reset triggered had
+  // already landed before the capture).
+  const readsBeforeReset = fetchMock.mock.calls.length;
   // New conversation (confirm modal flow) resets the outcome: the successor
   // conversation carries no inherited notes.
   fireEvent.click(screen.getByRole("button", { name: /new conversation/i }));
@@ -308,12 +318,11 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   expect(composer.value).toBe("");
   expect(composer.disabled).toBe(false);
   // No read re-fires for the fresh conversation (resyncSettledRef persists
-  // by design — one read per owner mount): the fetch count is unchanged
-  // across the reset, pinning that the successor did not inherit the
-  // retired conversation's resync.
-  const readsAfterReset = fetchMock.mock.calls.length;
+  // by design — one read per owner mount): the fetch count captured BEFORE
+  // the reset still holds after the reset AND the settle flush — the
+  // successor did not inherit the retired conversation's resync.
   await settleResync();
-  expect(fetchMock.mock.calls.length).toBe(readsAfterReset);
+  expect(fetchMock.mock.calls.length).toBe(readsBeforeReset);
   // resetContext (the automatic terminal rotation) resets the note through
   // the SAME single statement (useChat's rotateContext path:
   // setResyncOutcome({ kind: "none" })) as the explicit clear probed above

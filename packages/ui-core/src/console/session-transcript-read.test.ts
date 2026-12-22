@@ -1,6 +1,6 @@
 import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { createSessionTranscriptAdapter, type SessionTranscriptRead } from "./session-transcript-read";
+import { createSessionTranscriptAdapter, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, type SessionTranscriptRead } from "./session-transcript-read";
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
@@ -18,8 +18,10 @@ const apiEvent = {
 };
 
 const apiPage = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
-  apiVersion: "console.kubernaut.ai/v1",
-  kind: "SessionTranscriptList",
+  // The adapter's pinned envelope consts (gate round: no hand-built
+  // literals that could drift from the contract).
+  apiVersion: TRANSCRIPT_API_VERSION,
+  kind: TRANSCRIPT_KIND,
   state: "success",
   session_id: "sess-1",
   completeness: "complete",
@@ -243,11 +245,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     // but the adapter maps them — with completeness truncated they are as
     // inconsistent as empty + truncated (no paging semantics).
     const partialTrunc = pageFetch(apiPage({ state: "partial", completeness: "truncated" }));
-    expect((await readWith(partialTrunc)).status).toBe("unavailable");
-    expect((await readWith(partialTrunc)).message).toContain("malformed page");
+    const partialTruncResult = await readWith(partialTrunc);
+    expect(partialTruncResult.status).toBe("unavailable");
+    expect(partialTruncResult.message).toContain("malformed page");
     const staleTrunc = pageFetch(apiPage({ state: "stale", completeness: "truncated" }));
-    expect((await readWith(staleTrunc)).status).toBe("unavailable");
-    expect((await readWith(staleTrunc)).message).toContain("malformed page");
+    const staleTruncResult = await readWith(staleTrunc);
+    expect(staleTruncResult.status).toBe("unavailable");
+    expect(staleTruncResult.message).toContain("malformed page");
   });
 
   it("a 200 body with state ENTIRELY ABSENT is the unknown-state rejection (gate round: the state-present-but-invalid cell existed, the absent branch did not)", async () => {
@@ -259,9 +263,15 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
 
   it("completeness absent or outside {complete, truncated} ⇒ whole-read unavailable (AC-3 depends on this validation)", async () => {
     const absent = pageFetch(apiPage({ completeness: undefined }));
-    expect((await readWith(absent)).status).toBe("unavailable");
+    const absentResult = await readWith(absent);
+    expect(absentResult.status).toBe("unavailable");
+    // The MESSAGE names the cause (gate round: status-only passes for any
+    // unavailable path).
+    expect(absentResult.message).toContain("invalid completeness");
     const invalid = pageFetch(apiPage({ completeness: "partial" }));
-    expect((await readWith(invalid)).status).toBe("unavailable");
+    const invalidResult = await readWith(invalid);
+    expect(invalidResult.status).toBe("unavailable");
+    expect(invalidResult.message).toContain("invalid completeness");
   });
 
   it("partial and stale, if emitted despite the never-emitted note, map to the incomplete statuses, never silently to success (round-1 finding 6)", async () => {
@@ -281,6 +291,9 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const fetchImpl = pageFetch(apiPage({ state: "loading" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+    // The MESSAGE names the cause (gate round: status-only passes for any
+    // unavailable path).
+    expect(result.message).toContain("unknown state");
   });
 
   it("state-only envelopes keep their honest labels: 403 forbidden, 404 not_found ⇒ missing, 503 unavailable with the heuristic retry flag (AC-2, AC-7)", async () => {
@@ -346,8 +359,9 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect((await readWith(fromTitle)).message).toBe("SAR denial");
     // The pinned fallback when nothing is present.
     const bare403 = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({}, 403));
-    expect((await readWith(bare403)).status).toBe("forbidden");
-    expect((await readWith(bare403)).message).toBe("The wired capability source does not include session transcript read access.");
+    const bare403Result = await readWith(bare403);
+    expect(bare403Result.status).toBe("forbidden");
+    expect(bare403Result.message).toBe("The wired capability source does not include session transcript read access.");
   });
 
   it("a 200 body carrying a state-only label is a contract violation rejected closed (the former defensive branch, fixed in-scope)", async () => {
@@ -446,11 +460,20 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         // transport FIRED (fetchImpl called — a pre-read abort would have
         // skipped it) AND the read is still pending — a 1ms-clamped budget
         // would have settled (the call assertion alone proves nothing).
+        // The pending-probe is a REAL race (gate HIGH: the previous
+        // `Promise.race([pending.then(...), Promise.resolve("pending")])`
+        // was VACUOUS — the already-resolved arm always wins the race
+        // before pending's then can run, so it returned "pending" even for
+        // a settled read): the microtask-scheduled arm loses ONLY if
+        // pending settled first.
         // STEP 2 (the remaining 9_999ms): the FULL 10s default fires the
         // honest timeout.
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
-        const after1ms = await Promise.race([pending.then(() => "resolved" as const), Promise.resolve("pending" as const)]);
+        const after1ms = await Promise.race([
+          pending.then(() => "resolved" as const),
+          new Promise<"pending">((resolve) => queueMicrotask(() => resolve("pending"))),
+        ]);
         expect(after1ms).toBe("pending");
         await vi.advanceTimersByTimeAsync(9_999);
         const settledResult = await pending;
@@ -513,7 +536,10 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
       const fetchImpl = pageFetch(apiPage({
         events: [{ ...apiEvent, time: nearMiss }],
       }));
-      expect((await readWith(fetchImpl)).status).toBe("unavailable");
+      const nearMissResult = await readWith(fetchImpl);
+      expect(nearMissResult.status).toBe("unavailable");
+      // The per-event failure class, not a page-level one (gate round).
+      expect(nearMissResult.message).toContain("malformed event");
     }
     // The family pattern's accepted permissive forms pass (probed
     // positively — the space separator and lowercase z).
@@ -521,15 +547,24 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
       const fetchImpl = pageFetch(apiPage({
         events: [{ ...apiEvent, time: accepted }],
       }));
-      expect((await readWith(fetchImpl)).status).toBe("ready");
+      const acceptedResult = await readWith(fetchImpl);
+      expect(acceptedResult.status).toBe("ready");
+      // The events CAME THROUGH (gate round: status-only could not tell a
+      // mapping from a silent drop).
+      expect(acceptedResult.events).toHaveLength(1);
     }
   });
 
   it("a version-drifted envelope (wrong apiVersion/kind consts) fails the whole read closed, never a silent ready (round-2 hygiene finding 1)", async () => {
     const drifted = pageFetch(apiPage({ apiVersion: "console.kubernaut.ai/v2" }));
-    expect((await readWith(drifted)).status).toBe("unavailable");
+    const driftedResult = await readWith(drifted);
+    expect(driftedResult.status).toBe("unavailable");
+    // The MESSAGE names the cause (gate round): the envelope, not a state.
+    expect(driftedResult.message).toContain("unknown envelope");
     const wrongKind = pageFetch(apiPage({ kind: "SomethingElse" }));
-    expect((await readWith(wrongKind)).status).toBe("unavailable");
+    const wrongKindResult = await readWith(wrongKind);
+    expect(wrongKindResult.status).toBe("unavailable");
+    expect(wrongKindResult.message).toContain("unknown envelope");
   });
 
   it("EMPTY-string author and kind are accepted per the schema (type string, no minLength): empty kind renders opaquely, empty author maps to the agent role", async () => {
