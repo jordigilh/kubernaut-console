@@ -213,6 +213,28 @@ describe("console-screen shell reaches every screen root (#354)", () => {
     expect(matches).toHaveLength(roots);
   });
 
+  it.each(rootFiles)("routes the %s forbidden branch through ForbiddenScreen", (file, _hook, roots = 1) => {
+    // #354 follow-up (owner ruling 2026-12-21): a bare ReadStatePanel has
+    // no .kn-console-screen ancestor, so the shell's card treatment and
+    // paired-theme text never reach it — on the dark canvas the message
+    // rendered UA-default near-black text and was unreadable (the #175
+    // WCAG 1.4.3 class). Structural guard (stronger than any return-shape
+    // regex — OCR r9827076b1041882c): the forbidden STATE is only
+    // constructible via the shared component, so these files may not
+    // construct it at all; every gate routes through <ForbiddenScreen>.
+    const source = readFileSync(resolve(process.cwd(), "src/console", file), "utf8");
+    expect(source.match(/status:\s*"forbidden"/g) ?? [], `${file}: a forbidden state constructed outside ForbiddenScreen`).toHaveLength(0);
+    const routed = source.match(/<ForbiddenScreen\b/g) ?? [];
+    expect(routed.length, `${file}: the ForbiddenScreen count drifted`).toBeGreaterThanOrEqual(roots);
+  });
+
+  it("defines ForbiddenScreen with the screen wrapper and forbidden state", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/console/console-screens.tsx"), "utf8");
+    expect(source).toMatch(
+      /export function ForbiddenScreen\([\s\S]*?<section className="kn-console-screen">\s*\n?\s*<ReadStatePanel label=\{label\} state=\{\{ status: "forbidden", message \}\} \/>/,
+    );
+  });
+
   it("keeps the shell token graduated in the hook manifest", () => {
     // The build tier fails CI if kn-console-screen has no rules in the
     // bundle; this pin fails when someone re-adds it to `pending` (which

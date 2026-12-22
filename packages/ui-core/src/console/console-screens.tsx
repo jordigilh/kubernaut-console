@@ -29,6 +29,22 @@ function requestedReferences(route: ConsoleRoute): string[] {
 }
 
 /**
+ * #354 follow-up (owner ruling 2026-12-21): the shared forbidden-state
+ * screen. A bare ReadStatePanel has no .kn-console-screen ancestor, so the
+ * shell's card treatment and paired-theme text never reach it — on the
+ * dark canvas the message rendered UA-default near-black text and was
+ * unreadable (the #175 WCAG 1.4.3 class). One component, every screen's
+ * permission gate.
+ */
+export function ForbiddenScreen({ label, message }: { label: string; message: string }) {
+  return (
+    <section className="kn-console-screen">
+      <ReadStatePanel label={label} state={{ status: "forbidden", message }} />
+    </section>
+  );
+}
+
+/**
  * Honest not-live-ready state for a routed console screen. Echoes only the
  * reference supplied in the URL (never another record) and names the pending
  * upstream contract from the readiness register.
