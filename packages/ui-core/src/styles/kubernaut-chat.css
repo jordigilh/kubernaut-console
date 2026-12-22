@@ -1705,6 +1705,12 @@
   padding: 0.25rem 1rem;
 }
 
+/* The marker's reset is DELIBERATELY sibling-asymmetric (gate round): the
+ * marker renders a BARE <p> as its direct child (the UA default margin
+ * would break its tight one-line layout), while the notice's <p> sits
+ * inside the pre-existing .kn-approval-denied-card whose own layout owns
+ * its margins — resetting it here would silently alter the card's
+ * rendering. */
 .kn-chat .kn-resync-marker > p {
   margin: 0;
 }

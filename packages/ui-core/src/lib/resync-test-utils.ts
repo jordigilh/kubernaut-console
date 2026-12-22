@@ -1,7 +1,10 @@
 /**
- * #402 shared resync-test helpers (gate finding: the jsonResponse helper and
+ * #402 shared resync-TEST helpers (gate finding: the jsonResponse helper and
  * the settle-flush pattern were duplicated across ChatOwner suites — one
  * definition, imported everywhere, so the flush discipline cannot drift).
+ * MODULE CONTRACT (gate round): this is TEST-SUPPORT code by name and by
+ * consumers — the @testing-library/react import (for settleResync's act
+ * wrapper) is the point, and NO production module may import from here.
  * SIBLING NOTE (gate rounds): the scroll stubs below are consumed by the
  * #402 suites only — the family's older suites keep their own inline
  * Element.prototype.scrollIntoView assignments (verified this round:
@@ -59,17 +62,21 @@ export const expectedReadUrl = (session: string): string =>
  * ANYTHING else 404s visibly so stray requests surface in cell failures.
  * The echo is deliberately id-agnostic — wrong-session discrimination
  * lives in each cell's expectedReadUrl assertion. */
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 export const transcriptRouteStub = (respond: (sessionId: string) => Response) =>
   async (url: string): Promise<Response> => {
     // Composed from the adapter's pinned route constant and ANCHORED
     // end-or-query (gate rounds: a bare prefix match let both sibling
     // routes under /sessions/<id>/ AND near-miss paths like
     // /events/extra answer with a transcript page, masking stray
-    // requests). Only the exact events path gets a response; anything else
+    // requests). The shape SPLITS the constant on the raw placeholder and
+    // escapes each half independently (gate round: replacing the ESCAPED
+    // placeholder coupled the build to the escape function's exact
+    // output); only the exact events path gets a response; anything else
     // 404s visibly.
-    const routeShape = new RegExp(
-      `^${SESSION_EVENTS_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\{sessionID\\}", "([^/?]+)")}(?:\\?.*)?$`,
-    );
+    const [routePrefix, routeSuffix] = SESSION_EVENTS_PATH.split("{sessionID}");
+    const routeShape = new RegExp(`^${escapeRegExp(routePrefix!)}([^/?]+)${escapeRegExp(routeSuffix ?? "")}(?:\\?.*)?$`);
     const match = routeShape.exec(String(url));
     if (!match?.[1]) return jsonResponse({ state: "not_found" }, 404);
     // A malformed percent-encoding (gate round: decodeURIComponent THROWS
@@ -94,7 +101,14 @@ export const transcriptRouteStub = (respond: (sessionId: string) => Response) =>
  * NO CROSS-FILE LEAK (gate round): the module-level `scrollSaved` flag
  * cannot leak between test FILES — vitest isolates each file's module
  * registry (a fresh instance of this module per file), and every consuming
- * suite pairs install/restore in beforeEach/afterEach. */
+ * suite pairs install/restore in beforeEach/afterEach.
+ * PAIRING CONTRACT (gate round): install ASSIGNS unconditionally (a
+ * second install without an intervening restore is IDEMPOTENT — the flag
+ * keeps the FIRST save, the assignment is the same noop stub); restore
+ * without a prior install is a NO-OP; an UNPAIRED install (restore never
+ * called) leaks the stub into the file's remaining cells — the consuming
+ * suites' before/afterEach pairing is the guard, and the flag ensures the
+ * natives are never captured twice or lost. */
 let savedScrollTo: typeof Element.prototype.scrollTo | undefined;
 let savedScrollIntoView: typeof Element.prototype.scrollIntoView | undefined;
 let scrollSaved = false;

@@ -8,8 +8,9 @@
  * payload; callers render the original bytes (trimming here would
  * silently alter persisted/echoed content).
  * SIBLING NOTE (gate round): the family's audit-adapter keeps its own
- * `const string` helper (the plan-of-record pins that family pattern);
- * consolidating it here is #424-class family debt, out of this PR's diff.
+ * `const string` helper — which is NOT trim-gated (a semantic divergence,
+ * not just a location difference; changing it is a family-wide decision
+ * tracked as #424-class family debt, out of this PR's diff).
  */
 export const nonEmptyString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim().length > 0 ? value : undefined;

@@ -9,6 +9,10 @@ import { nonEmptyString } from "./non-empty-string";
  * adapter's chains live.
  */
 export function problemDetailMessage(errorBody: unknown, fallback: string): string {
-  const body = errorBody as { message?: unknown; detail?: unknown; title?: unknown } | undefined;
-  return nonEmptyString(body?.message) ?? nonEmptyString(body?.detail) ?? nonEmptyString(body?.title) ?? fallback;
+  // EXPLICIT non-object guard (gate round: the bare cast silently accepted
+  // null/undefined/scalars — they fell through to the fallback correctly,
+  // but by accident of optional chaining rather than stated intent).
+  if (errorBody === null || typeof errorBody !== "object") return fallback;
+  const body = errorBody as { message?: unknown; detail?: unknown; title?: unknown };
+  return nonEmptyString(body.message) ?? nonEmptyString(body.detail) ?? nonEmptyString(body.title) ?? fallback;
 }

@@ -623,6 +623,19 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
       // The per-event failure class, not a page-level one (gate round).
       expect(nearMissResult.message).toContain("malformed event");
     }
+    // The INVERSE near-miss (gate round): a value the SHAPE accepts but
+    // the FINITE-PARSE half rejects — OVERFLOWING calendar/clock fields.
+    // NORMALIZABLE impossibilities (Feb 30) pass both gates: the pair
+    // catches structural garbage, not calendar lies — the server's
+    // timestamps are trusted within the shape (the family pattern's known
+    // permissiveness, documented in rfc3339.ts).
+    const outOfRange = "2026-13-45T99:99:99Z";
+    const fetchImpl = pageFetch(apiPage({
+      events: [{ ...apiEvent, time: outOfRange }],
+    }));
+    const outOfRangeResult = await readWith(fetchImpl);
+    expect(outOfRangeResult.status).toBe("unavailable");
+    expect(outOfRangeResult.message).toContain("malformed event");
     // The family pattern's accepted permissive forms pass (probed
     // positively — the space separator and lowercase z).
     for (const accepted of ["2026-12-21 10:00:00Z", "2026-12-21T10:00:00z"]) {

@@ -90,14 +90,12 @@ beforeEach(async () => {
   otherKeys = other;
 });
 
-/** Gate round: the raw-snapshot probe cast was repeated per cell — one
- * generic reader, the caller names the shape it expects. The storage
- * param is STRUCTURAL (the suites' MemoryStorage double does not
- * implement the full Storage interface — the minimum getItem surface is
- * all the reader needs). */
-/** The raw-probe view of a stored snapshot (gate round: the inline shape
- * was repeated per call site — one name; cells needing MORE fields keep
- * their own wider inline shapes). */
+/** Gate round: the raw-snapshot probe pattern was repeated per cell — ONE
+ * generic reader plus ONE named view shape. The storage param is
+ * STRUCTURAL (the suites' MemoryStorage double does not implement the
+ * full Storage interface — the minimum getItem surface is all the reader
+ * needs); cells needing MORE fields than RawSnapshotView keep their own
+ * wider inline shapes. */
 type RawSnapshotView = { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
 
 function readRawSnapshot<T>(storage: { getItem(key: string): string | null }, keys: { snapshot: string }): T {

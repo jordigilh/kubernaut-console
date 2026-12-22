@@ -355,12 +355,11 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
     await settleResync();
-    // The TOTAL count unchanged across the unload already proves the
-    // session-read bound holds (the helper ran before the unload; the
-    // unload contributed the cancellation call only — a separate mock,
-    // never this fetchMock) — no second filter needed (gate round: the
-    // previous block duplicated the helper's logic with an inaccurate
-    // comment).
+    // The TOTAL count unchanged across the unload already proves the bound:
+    // this cell's seeded snapshot ALREADY carries the cancellation marker,
+    // so the unload's cancel is a recorded no-op — NOTHING fires on unload,
+    // read or otherwise (gate round: the previous comment invented a
+    // separate mock and a contributed call that do not exist here).
     expect(fetchMock.mock.calls.length).toBe(beforeUnload);
   });
 
