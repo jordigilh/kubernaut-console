@@ -252,6 +252,19 @@ export interface ChatMessage {
   targetDivergence?: TargetDivergence;
 }
 
+/**
+ * #402 (gate rounds): the TRANSIENT adoption marker. Set on the active
+ * agent message when the keyed-merge ADOPTS a restored entry into it, read
+ * by the re-materialization branches to distinguish an ADOPTED active from
+ * a merely STAMPED one. EXPLICIT and PURE (a property of the locally-built
+ * message object, no external state): symbol-keyed properties survive
+ * object spreads (so the marker persists through every later restamp) and
+ * are dropped by JSON.stringify (so the store's snapshot never sees it).
+ * The placeholder of each new turn is a fresh object — unmarked by
+ * construction.
+ */
+const ADOPTED_MARKER = Symbol("kubernautResyncAdoptedActive");
+
 export type ConnectionStatus = "idle" | "connected" | "reconnecting" | "lost" | "interrupted";
 
 function loadContextId(storage: ChatStorage): string | undefined {
@@ -848,8 +861,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // unconditional allocation burned an id on every unkeyed artifact
       // update too). Used ONLY when a keyed update re-materializes a
       // previously adopted entry (gate HIGH — see the fall-through).
-      const rematerializedId = updates.serverMessageId !== undefined ? nextId() : undefined;
-      setMessages((prev) => {
+      const rematerializedId = updates.serverMessageId !== undefined ? nextId() : undefined;      setMessages((prev) => {
         // #402 (D4): key-aware routing. When the bridge stamps a
         // serverMessageId and a DIFFERENT projection entry already carries
         // that key (a resync-merged tail event the stream is re-delivering),
@@ -879,7 +891,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             const placeholderKey = placeholder?.serverMessageId;
             const rematerializedFromPlaceholder =
               placeholder !== undefined && placeholderKey !== undefined && placeholderKey !== key &&
-              placeholder.timestamp !== agentMsg.timestamp &&
+              ADOPTED_MARKER in placeholder &&
               !prev.some((m) => m.serverMessageId === placeholderKey && m.id !== agentMsgId)
                 ? { ...placeholder, id: rematerializedId!, isStreaming: false }
                 : undefined;
@@ -896,6 +908,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               serverTime: updates.serverTime ?? existing.serverTime,
               timestamp: existing.timestamp,
             };
+            // The EXPLICIT adoption marker (gate round): pure, transient,
+            // spread-surviving, never persisted — see ADOPTED_MARKER.
+            (adopted as ChatMessage & { [ADOPTED_MARKER]?: true })[ADOPTED_MARKER] = true;
             // Stream-wins text precedence: an empty accumulated placeholder
             // text never erases the stored copy.
             if (adopted.text === "" && existing.text !== "") adopted.text = existing.text;
@@ -924,30 +939,24 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // carrier of a PREVIOUSLY ADOPTED key (the adoption above folded
           // the keyed entry into it), restamping would silently delete that
           // key's last entry from the transcript. ADOPTED is distinguishable
-          // from merely STAMPED structurally: the adoption reuses the
-          // restored entry's timestamp, so the active's timestamp differs
-          // from the placeholder's — a stamped active keeps the
-          // placeholder's. The adopted content is re-materialized as its own
-          // keyed entry (pre-update snapshot, id allocated OUTSIDE the
-          // updater per the pure-updater discipline) so the active can take
-          // the new key without loss.
-          //
-          // CONTRACT, not coincidence (gate round: the timestamp check
-          // looked fragile): the adoption path pins
-          // `timestamp: existing.timestamp`, and the restamp below
-          // DELIBERATELY preserves it (the spread keeps the active's own
-          // timestamp). The placeholder's timestamp is therefore the
-          // stable NOT-ADOPTED marker for the whole turn — an active that
-          // adopted once stays "adopted" through every later restamp, so a
-          // THIRD distinct key re-materializes the second exactly as the
-          // second re-materialized the first (probed by UT-402-028's
-          // three-key sequence; no key's content is ever the sole carrier
-          // on the active when a new key arrives).
+          // from merely STAMPED EXPLICITLY: the adoption path stamps the
+          // ADOPTED_MARKER symbol onto the message object (a pure,
+          // transient, never-persisted property — symbols survive object
+          // spreads so the marker persists through every restamp, and
+          // JSON.stringify drops them so the store never sees it). The
+          // adopted content is re-materialized as its own keyed entry
+          // (pre-update snapshot, id allocated OUTSIDE the updater per the
+          // pure-updater discipline) so the active can take the new key
+          // without loss. An active that adopted once stays marked through
+          // every later restamp, so a THIRD distinct key re-materializes the
+          // second exactly as the second re-materialized the first (probed
+          // by UT-402-028's three-key sequence; no key's content is ever the
+          // sole carrier on the active when a new key arrives).
           const activeEntry = prev.find((m) => m.id === agentMsgId);
           const activeKey = activeEntry?.serverMessageId;
           if (
             activeKey !== undefined && activeKey !== key &&
-            activeEntry!.timestamp !== agentMsg.timestamp &&
+            ADOPTED_MARKER in (activeEntry as object) &&
             !prev.some((m) => m.serverMessageId === activeKey && m.id !== agentMsgId)
           ) {
             const rematerialized: ChatMessage = { ...activeEntry!, id: rematerializedId!, isStreaming: false };
