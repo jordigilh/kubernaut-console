@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import manifest from "../../../../docs/design/console/screen-style-hooks.json";
+import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-token-pin";
 
 // #354 (PR 1): the shared console-screen shell in foundation.css. The unit
 // tier pins the presentation contract the browser tier cannot cheaply prove
@@ -107,16 +108,11 @@ describe("console-screen shell paired-theme tokens (#354)", () => {
   });
 
   it("keeps every painted property of the shell on the --kn-* tokens", () => {
-    // No color-ish declaration in the whole shell stylesheet may bypass the
-    // tokens: var() fallbacks are stripped first — their hex is the theme
-    // value, not a literal — so the check catches shorthand bypasses
-    // (border: 1px solid #d9e2ee) on any rule, in any theme. The property
-    // list covers every property foundation.css paints with a color-ish
-    // value, including box-shadow/outline (both already tokenized).
-    const withoutTokenValues = foundationRules.replace(/var\([^)]*\)/g, "");
-    expect(withoutTokenValues).not.toMatch(
-      /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?|box-shadow|outline(?:-color)?|fill|caret-color|accent-color|text-decoration-color)\s*:\s*[^;}{]*#/,
-    );
+    // The shared engine (CodeRabbit r5009579995): var() fallbacks stripped,
+    // then hex, CSS color functions and named-color keywords all fail
+    // across the full painted-property list — probes in
+    // css-token-pin.test.ts pin the engine's discriminating boundaries.
+    expectPaintedDeclarationsResolveThroughShellTokens(foundationRules, "console shell");
   });
 });
 

@@ -1,10 +1,12 @@
 /* #354 (PR 4): the governance family — the policy-context screen (the
    two-engine read). The shell (PR 1) provides the heading, read-panel
    card, controls and link chips; the engine cards' .kn-console-card
-   treatment is the hub sheet's shared definition (policies-page.css —
-   one definition, every mount); this sheet adds the engine grid and the
-   scoped-read visibility note. Token discipline as the family (#175:
-   WCAG 1.4.3, AC-6/AC-12 adjuncts, CC6.1, ASVS V14.1). */
+   treatment is the shell sheet's shared definition (foundation.css — one
+   definition, every mount, hoisted there in PR 5's OCR round so
+   per-export consumers are not import-order dependent); this sheet adds
+   the engine grid and the scoped-read visibility note. Token discipline
+   as the family (#175: WCAG 1.4.3, AC-6/AC-12 adjuncts, CC6.1, ASVS
+   V14.1). */
 
 /* The mock's context grid: engine cards flow into equal columns. */
 .kn-console-policy-context .kn-console-policy-context-grid {
