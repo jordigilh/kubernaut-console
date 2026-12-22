@@ -63,7 +63,16 @@ export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
     );
     const match = routeShape.exec(String(url));
     if (!match?.[1]) return jsonResponse({ state: "not_found" }, 404);
-    return jsonResponse(pageFor(decodeURIComponent(match[1])));
+    // A malformed percent-encoding (gate round: decodeURIComponent THROWS
+    // on e.g. "%zz") 404s visibly instead of crashing the stub — the
+    // server owns rejecting malformed paths, the stub owns not throwing.
+    let sessionId: string;
+    try {
+      sessionId = decodeURIComponent(match[1]);
+    } catch {
+      return jsonResponse({ state: "not_found" }, 404);
+    }
+    return jsonResponse(pageFor(sessionId));
   };
 
 /** #402: save-stub-restore for the Element.prototype scroll methods used by
