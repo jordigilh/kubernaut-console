@@ -294,6 +294,34 @@ export async function openAdditionalChatEntryPane(page: Page, mustNotContain?: s
 }
 
 /**
+ * Registry-membership probe (CodeRabbit #400 round 15): the host renders one
+ * sr-only `[data-session-placeholder]` div per registry pane — including
+ * displaced panes, whose owners render null — with `data-session-rr` carrying
+ * the handle-reported case id (the RR name) once the owner reports it. These
+ * are the only DOM observables of registry membership; the nav live count is
+ * liveness-filtered and the popover holds a single occupant.
+ */
+
+/** Polls until exactly one registry pane carries the given RR name — the
+ * positive control; fails loudly if the handle's rrId never matches the
+ * backend-read RR name (the client stream must have delivered rr_update). */
+export async function expectRegistryPane(page: Page, rrName: string): Promise<void> {
+  await expect(page.locator(`[data-session-rr="${rrName}"]`)).toHaveCount(1, { timeout: 30_000 });
+}
+
+/** Polls until NO registry pane carries the given RR name — removal proof,
+ * committed atomically with the registry close. Absence in a bounded window:
+ * the dispositioned absence-proof class. */
+export async function expectRegistryPaneAbsent(page: Page, rrName: string): Promise<void> {
+  await expect(page.locator(`[data-session-rr="${rrName}"]`)).toHaveCount(0, { timeout: 30_000 });
+}
+
+/** Polls until the registry holds exactly `count` panes. */
+export async function expectRegistryPaneCount(page: Page, count: number): Promise<void> {
+  await expect(page.locator("[data-session-placeholder]")).toHaveCount(count, { timeout: 30_000 });
+}
+
+/**
  * Presents a live session at its panel seat through the case list's
  * per-case chat action — the RECORDED intent path (#392 strand 1:
  * `kn-inv-chat-action` → `requestWorkspaceOpen(caseId)`; the #310

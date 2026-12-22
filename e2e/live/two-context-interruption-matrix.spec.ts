@@ -26,6 +26,9 @@ import {
   dispatchPagehide,
   expectInvestigationSessionExists,
   expectNavLiveCount,
+  expectRegistryPane,
+  expectRegistryPaneAbsent,
+  expectRegistryPaneCount,
   fetchAuditLifecycle,
   fetchSessionIdentity,
   invalidateNextMcpSession,
@@ -376,27 +379,39 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // B already occupies. The sender is idempotent per rr_id per page
       // lifetime (abandonment-cancel.ts): after the dispatched pagehide
       // the close dispatches ZERO additional POSTs — the observable
-      // discard evidence is the registry removal (the live count drops),
-      // and the RR is left to its abandonment-canceled trajectory.
+      // discard evidence is the REGISTRY-MEMBERSHIP PROBE below (the
+      // sr-only placeholder row the host renders per registry pane), and
+      // the RR is left to its abandonment-canceled trajectory.
       // (OCR round 7: no fixed sleep — the count is a settled-state read
       // after the idempotent sender's synchronous dispatch; the bounded
       // window is the absence-proof class, waived with reason.)
+      // POSITIVE CONTROL before the close (CodeRabbit round 15, polled —
+      // the handle's rrId lands only after the client processes the
+      // rr_update stream event, which the backend waitForRRPhase above
+      // does not imply): both panes registered, both case ids reported.
+      await expectRegistryPaneCount(page, 2);
+      await expectRegistryPane(page, rrA.name);
+      await expectRegistryPane(page, rrB.name);
       await closePresentedInvestigation(page);
       await page.waitForTimeout(2_000);
       expect(
         cancels.per(rrB.name),
         "the close path reuses the pagehide gate — no second POST",
       ).toBe(1);
-      // B is gone from the registry — proven INDEPENDENTLY of the live
-      // count (CodeRabbit round 13): the nav projection counts
-      // non-terminal sessions, so B flipping terminal on its
-      // abandonment-canceled trajectory ALONE satisfies the count even if
-      // B is still registered (a no-op close passes vacuously). The
-      // registry-backed surfaces (the panel seat + the popover — ADR-014
-      // rules 1/3) are the removal evidence: neither may carry B's
-      // conversation anymore. Absence proof in a bounded window — the
-      // waived class, same as the POST-count read above.
-      const bIdentifiers = [rrB.name, statefulsetPvcFailureTarget(nsB())];
+      // B is gone from the registry — proven by the PLACEHOLDER PROBE
+      // (CodeRabbit round 15), independent of the liveness-filtered nav
+      // count: B's rr row disappears AND A's survives, both in the same
+      // commit as the registry close (registry + descriptors transition
+      // atomically in the host). A terminal flip on B's abandonment-
+      // canceled trajectory can no longer satisfy the removal claim.
+      await expectRegistryPaneAbsent(page, rrB.name);
+      await expectRegistryPane(page, rrA.name);
+      await expectRegistryPaneCount(page, 1);
+      // Supplementary: B's conversation is no longer presented at any
+      // registry-backed surface, and the nav projection (which counts
+      // non-terminal sessions only) is below 2. Absence proofs in a
+      // bounded window — the dispositioned class.
+      const bIdentifiers = [rrB.name, statefulsetPvcFailureTarget(nsB()).name];
       await expect
         .poll(async () => {
           const surfaces = await page.locator(".kn-chat-panel-seat, .kn-chat-popover").allTextContents();
@@ -404,9 +419,6 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
           return bIdentifiers.some((id) => joined.includes(id));
         }, { timeout: 30_000 })
         .toBe(false);
-      // A's projection depends on whether its owner has observed its own
-      // abandonment-canceled terminal phase yet (liveCount counts
-      // non-terminal sessions only) — supplementary evidence only now.
       await expect
         .poll(async () => {
           const liveText = await page.locator(".kn-nav-live-count").textContent().catch(() => null);
@@ -498,10 +510,18 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // case's panel seat — present it through the recorded list path.
       await presentCaseAtSeatViaList(page, rrA.name);
       const cancels = countKeepaliveCancels(page);
+      // Registry-membership positive control (CodeRabbit round 15): the
+      // single pane is registered with its case id reported.
+      await expectRegistryPane(page, rrA.name);
+      await expectRegistryPaneCount(page, 1);
       await closePresentedInvestigation(page);
       await expect
         .poll(() => cancels.per(rrA.name), { timeout: 30_000 })
         .toBe(1);
+      // The discard removed the pane from the registry — the placeholder
+      // probe, committed atomically with the close.
+      await expectRegistryPaneAbsent(page, rrA.name);
+      await expectRegistryPaneCount(page, 0);
 
       // The discard's abandonment cancels the live RR backend-side (the
       // #2785 wiring; the #340 KA-inactivity comparison stays an open
@@ -1138,6 +1158,11 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // Dispose pane S at its seat: the close-time best-effort DELETE /mcp
       // must carry S's session id — and only S's.
       await presentCaseAtSeatViaList(page, rrS.name);
+      // Registry-membership positive control (CodeRabbit round 15): both
+      // panes registered, both case ids reported.
+      await expectRegistryPane(page, rrS.name);
+      await expectRegistryPane(page, rrP.name);
+      await expectRegistryPaneCount(page, 2);
       await closePresentedInvestigation(page);
       await expect
         .poll(() => deletes.per(paneSSessionId!), { timeout: 30_000 })
@@ -1147,6 +1172,11 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await expect
         .poll(() => cancels.per(rrS.name), { timeout: 30_000 })
         .toBe(1);
+      // S is gone from the registry; P survives — the placeholder probe
+      // (removal + survivor identity, committed with the close).
+      await expectRegistryPaneAbsent(page, rrS.name);
+      await expectRegistryPane(page, rrP.name);
+      await expectRegistryPaneCount(page, 1);
 
       // Pane P's client SURVIVES S's disposal: P's approval dispatch
       // through its ESTABLISHED session succeeds and the RR proceeds to

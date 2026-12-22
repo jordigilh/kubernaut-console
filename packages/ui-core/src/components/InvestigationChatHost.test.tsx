@@ -1077,8 +1077,11 @@ it("IT-CONSOLE-POPOVER-026: unmounting during a gated restore cancels the restor
 });
 
 // Presenter seam absent (pre-#377 state): the host still opens sessions and
-// renders its placeholder — dead-but-tested, never a crash.
-it("IT-CONSOLE-POPOVER-027: without the presenter seam sessions still open and a placeholder renders", async () => {
+// renders its placeholder — dead-but-tested, never a crash. The seam-absent
+// discriminator is the ABSENCE of an owner host: since #400 round 15 the
+// WIRED branch also renders data-session-placeholder rows, so the placeholder
+// alone no longer proves which branch rendered.
+it("IT-CONSOLE-POPOVER-027: without the presenter seam sessions still open and a placeholder renders with no owner host", async () => {
   render(
     <InvestigationChatHostProvider scope={SCOPE}>
       <main>console screen beneath the surface</main>
@@ -1089,6 +1092,38 @@ it("IT-CONSOLE-POPOVER-027: without the presenter seam sessions still open and a
   await openSession("unwired presenter session");
   expect(probeRef.api?.sessions.length).toBe(1);
   expect(document.querySelector("[data-session-placeholder]")).not.toBeNull();
+  expect(document.querySelector("[data-fake-owner]")).toBeNull();
+});
+
+// Registry-membership probe (CodeRabbit #400 round 15): the WIRED branch
+// renders one sr-only placeholder per registry pane — including displaced
+// panes, whose owner renders null — with data-session-rr landing once the
+// handle reports the case id; the close removes it in the same commit as the
+// registry close (registry + descriptors transition atomically).
+// Control objectives: AC-12 (the discard's local evidence is registry
+// removal, not a liveness-filtered projection).
+it("IT-CONSOLE-POPOVER-074 [AC-12]: the wired host renders a registry placeholder per pane with its rrId, and close removes it", async () => {
+  renderHost();
+  await openSession("first pane");
+  await openSession("second pane");
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  // Placeholders render ALONGSIDE the wired owner hosts (the round-15 seam
+  // discriminator inverted): two panes, two rows, one wired owner tree.
+  expect(document.querySelectorAll("[data-session-placeholder]").length).toBe(2);
+  expect(document.querySelectorAll("[data-fake-owner]").length).toBe(2);
+  // data-session-rr is absent until the handle reports the case id.
+  expect(document.querySelector("[data-session-rr]")).toBeNull();
+  act(() => bump(sessionIdOf(0), { rrId: "rr-probe-a" }));
+  await waitFor(() => expect(document.querySelector('[data-session-rr="rr-probe-a"]')).not.toBeNull());
+  // Close pane 0: its placeholder row disappears in the same commit; the
+  // SURVIVOR's stays (removal + survivor identity, per the plan).
+  const closedPaneId = sessionIdOf(0);
+  const survivorId = sessionIdOf(1);
+  act(() => probeRef.api!.closeSession(closedPaneId));
+  await waitFor(() => expect(document.querySelectorAll("[data-session-placeholder]").length).toBe(1));
+  expect(document.querySelector('[data-session-rr="rr-probe-a"]')).toBeNull();
+  expect(document.querySelector(`[data-session-placeholder="${closedPaneId}"]`)).toBeNull();
+  expect(document.querySelector(`[data-session-placeholder="${survivorId}"]`)).not.toBeNull();
 });
 
 // Route resolution: an rrId matches the handle's rrId; an unknown id

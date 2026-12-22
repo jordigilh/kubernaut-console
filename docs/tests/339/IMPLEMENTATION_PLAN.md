@@ -496,6 +496,31 @@ now proven independently at the registry-backed surfaces (seat +
 popover carry neither B's case id nor its target), with the live
 count demoted to supplementary evidence.
 
+**CodeRabbit round 15 (2026-12-22, verification pass on round 14):**
+the round-14 seat/popover absence proof was judged insufficient —
+displaced panes render null, so absence from the presented surfaces
+is not registry removal — and the round-14 edit carried a type error
+(`statefulsetPvcFailureTarget()` object passed to a string
+`includes`). Fixed by adding a REGISTRY-MEMBERSHIP PROBE to the
+production wired branch (mirroring the seam-absent branch's
+placeholder pattern): one aria-hidden, text-free, sr-only div per
+registry pane carrying `data-session-placeholder` (paneId) and
+`data-session-rr` (the handle-reported case id, absent until the
+owner reports). Text-free by design — the pane label is the full
+user prompt, and rendering it would duplicate every prompt into the
+a11y tree and break unscoped getByText in the mock-lane e2e.
+Harness: three driver helpers (expectRegistryPane / Absent / Count,
+polled); M-4, M-5c, and the pane-S close cell each gained a polled
+positive control before close and removal + survivor identity after.
+Sibling sweep: those three are the only close-path cells (journey
+spec has none). UT: POPOVER-074 (wired placeholders render alongside
+owners, rr lands on handle report, close removes the pane's row and
+keeps the survivor's); POPOVER-027 re-scoped to keep its seam-absent
+discrimination (asserts no owner host renders). Two subagent
+pre-push reviews (finding-grounded fresh-eyes + conformance/
+second-order) closed at no actionable items; ui-core suite 2959
+passed with coverage above floors.
+
 The gate's escalation pattern — drifted-signature re-derivations of
 these waived classes — is recorded as a known stateless-reviewer
 artifact; the owner holds the --ack and the accept-as-floor decision.
