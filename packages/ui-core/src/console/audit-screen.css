@@ -94,13 +94,22 @@
   border-bottom: none;
 }
 
-/* The idle/qualification notes and the honest no-lifecycle line read as
-   annotations (the #353 overview note treatment). */
+/* The honest no-lifecycle line reads as an annotation (the #353 overview
+   note treatment). It is a direct child of the screen section — a shell
+   grid child — so it carries no margin: the grid gap provides the
+   separation (the settings/access root note and the administration
+   disclaimer follow the same rhythm; PR 5 OCR r(PR5)-2's sibling sweep).
+   The > p[role="note"] half of the selector has no live mount inside
+   [data-audit-screen] sections today (the console's only section-level
+   role=note paragraph renders under the data-not-live wrapper, the
+   manifest-receipted accepted residue); it stays for the attribute's
+   own qualification notes should they return — dead-by-scope, not
+   dead-by-accident (synthesis round nit). */
 .kn-console-screen[data-audit-screen] > p[role="note"],
 .kn-console-screen[data-audit-screen] .kn-console-requested-reference {
   color: var(--kn-muted, #526575);
   font-size: 0.875rem;
   border-left: 3px solid var(--kn-primary, #087f8c);
   padding-left: 12px;
-  margin: 0 0 0.75rem;
+  margin: 0;
 }

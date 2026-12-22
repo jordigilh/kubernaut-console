@@ -1,0 +1,36 @@
+/* #354 (PR 5): the settings screens — settings.console (browser-local
+   preferences) and settings.access (trusted identity context). Both mount
+   the shared kn-console-settings hook. The shell (PR 1) provides the page
+   heading, read-panel card, control theming and link chips; this sheet
+   adds the preference-qualification annotations. Token discipline as the
+   family (#175: WCAG 1.4.3, AC-6/AC-12 adjuncts, CC6.1, ASVS V14.1). */
+
+/* Each settings screen closes with a qualification note — the
+   preferences' browser-local persistence contract, and the display-fields
+   disclaimer. Both read as annotations (the #353 overview note
+   treatment): they qualify the read, they are not recorded preference
+   values. The access screen's closing no-credential-management
+   qualification renders OUTSIDE the read panel (a direct child of the
+   screen root) and carries the same annotation language as the
+   administration hub's read-only disclaimer (review r(PR5)-1). The two
+   selectors split on margin: the in-read note is normal flow inside the
+   panel and owns its spacing; the root-level note is a shell grid child
+   where the gap already provides separation (OCR r(PR5)-2). The
+   annotation block is intentionally duplicated per sheet (per-export
+   independence; token-bypass pins contain drift) — the accepted
+   disposition of the PR 5 OCR review (finding 3,
+   docs/tests/354/OCR_REVIEW_LOOP.md). */
+.kn-console-settings .kn-foundation-read > p:last-child {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 1rem 0 0;
+}
+.kn-console-settings > p:last-child {
+  color: var(--kn-muted, #526575);
+  font-size: 0.875rem;
+  border-left: 3px solid var(--kn-primary, #087f8c);
+  padding-left: 12px;
+  margin: 0;
+}

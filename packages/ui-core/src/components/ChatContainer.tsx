@@ -22,7 +22,7 @@ import {
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
 import { isInvestigationEngaged } from "../lib/query-intent";
-import { createAbandonmentCancelSender, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
+import { createAbandonmentCancelSender, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
 import { findApprovalMessageIndex } from "../lib/approval-dedup";
 import { maxChatPhase } from "../lib/phase-rank";
 import { generateConversationId } from "../lib/investigation-pane-registry";
@@ -372,12 +372,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // from a restored snapshot and threaded through saves so the record
   // survives subsequent persistence of the same conversation.
   const abandonmentCancelledRef = useRef<string[] | null>(null);
+  // ensureSeeded (OCR review): EVERY read/write site of the marker ref seeds
+  // from the validated restore first — persistSnapshot, the pagehide
+  // dispatch, and the pane-close abandonment all call this before touching
+  // the ref. Without it, a handler's `?? []` first-write would make the ref
+  // non-null BEFORE the restored markers are loaded, permanently dropping
+  // them from every later save. Called only from event/unload contexts —
+  // never during render (React concurrent-rendering discipline).
+  const historyRef = useRef(history);
+  useEffect(() => { historyRef.current = history; });
+  const ensureAbandonmentSeeded = useCallback(() => {
+    if (abandonmentCancelledRef.current === null && historyRef.current?.restored) {
+      abandonmentCancelledRef.current = [...historyRef.current.restored.abandonmentCancelledRrIds];
+    }
+  }, []);
   const persistSnapshot = useCallback(() => {
     if (!history?.store) return;
     // Minimization guard (CodeRabbit round 4): an untouched empty tab must
     // never flush an empty snapshot over another tab's saved history —
     // same rule as the message-change save effect.
     if (messages.length === 0 && draftRef.current === "") return;
+    ensureAbandonmentSeeded();
     const conversationId = getConversationId();
     if (conversationId) history.store.save({
       conversationId,
@@ -390,7 +405,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // whatever the same conversation stored.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
     });
-  }, [history, getConversationId, messages, currentPhase]);
+  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one
   // captured when the edit happened (a stream settling inside the debounce
   // window must not be overwritten by the older transcript).
@@ -1012,6 +1027,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // while an active interactive investigation exists, through the same gate
   // state as the explicit Cancel action. Stop (stream abort, above) and
   // Cancel (MCP kubernaut_cancel, above) keep their own paths and evidence.
+  // Referential-stability contract (OCR review): this memo keys on the
+  // authProvider OBJECT. The production host passes a referentially stable
+  // provider (App.tsx's sharedAuthProvider is module-level; KubernautChat
+  // preserves it field-wise through rebuilt context values), so the memo —
+  // and with it the prewarmed token and the sentRrIds idempotency set —
+  // survives re-renders. A genuinely NEW provider (auth method swap) is the
+  // one legitimate rebuild: the armed-prewarm effect below depends on the
+  // sender, so it re-registers and re-prewarms immediately. An UNSTABLE
+  // provider (new object every render) would churn both — hosts must not
+  // do that.
   const abandonmentSender: AbandonmentCancelSender = useMemo(
     () => createAbandonmentCancelSender({
       baseUrl: configCtx?.backendUrl,
@@ -1065,6 +1090,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // after this one): the ref feeds the flush's save input, and the
         // store method re-reads the just-flushed snapshot when the flush
         // ran first.
+        ensureAbandonmentSeeded();
         const recorded = abandonmentCancelledRef.current ?? [];
         if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
         gate.store?.recordAbandonmentCancelled(gate.rrId);
@@ -1094,18 +1120,25 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (!(abandonmentLifecycleRef.current?.isCurrent() ?? true)) return;
     const dispatched = abandonmentSender.send(gate.rrId);
     if (dispatched) {
+      ensureAbandonmentSeeded();
       const recorded = abandonmentCancelledRef.current ?? [];
       if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
       gate.store?.recordAbandonmentCancelled(gate.rrId);
     }
-  }, [abandonmentSender]);
+  }, [abandonmentSender, ensureAbandonmentSeeded]);
   // Prewarm the bearer token while the page is alive: the unload handler
   // cannot await getToken, and the oauth2-proxy cookie path (empty token)
   // carries the request when no browser token exists. Re-prewarm on
-  // visibilitychange→hidden (CodeRabbit final pass): a multi-hour armed
-  // investigation with an expiring-token host would otherwise attach a
+  // visibilitychange→hidden AND on a lightweight interval while armed (OCR
+  // review): a multi-hour FOREGROUND armed investigation never fires
+  // visibilitychange, and an expiring-token host would otherwise attach a
   // stale Authorization header at unload and lose the cancellation to a 401
-  // where the cookie path alone would have delivered it.
+  // where the cookie path alone would have delivered it. The interval does
+  // NOT claim freshness for a tab hidden for hours (browsers throttle
+  // background timers) — that path relies on the hide-time re-prewarm, and
+  // a refresh failure drops the token so send() falls back to the cookie
+  // path. refreshToken is re-entrancy safe (last-started refresh owns the
+  // write), so the interval and visibilitychange can overlap.
   useEffect(() => {
     if (!abandonmentArmed) return;
     void abandonmentSender.refreshToken();
@@ -1113,21 +1146,21 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (document.visibilityState === "hidden") void abandonmentSender.refreshToken();
     };
     document.addEventListener("visibilitychange", onHidden);
-    return () => document.removeEventListener("visibilitychange", onHidden);
+    const prewarmTimer = window.setInterval(
+      () => void abandonmentSender.refreshToken(),
+      ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS,
+    );
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.clearInterval(prewarmTimer);
+    };
   }, [abandonmentArmed, abandonmentSender]);
   // M-6: a restored transcript whose investigation had a cancellation
   // requested on abandonment renders that fact honestly; the restore path
   // itself already attempts nothing (presentation-only rrIds).
-  // Seed ONCE per owner lifetime (implementation review): the history memo
-  // re-creates on a later degradation flip, and an unlatched re-seed would
-  // resurrect the restored markers after clearConversation's [] reset.
-  const abandonmentSeedDoneRef = useRef(false);
-  useEffect(() => {
-    if (history?.restored && !abandonmentSeedDoneRef.current) {
-      abandonmentSeedDoneRef.current = true;
-      abandonmentCancelledRef.current = history.restored.abandonmentCancelledRrIds;
-    }
-  }, [history]);
+  // The marker ref needs no post-mount latch: persistSnapshot lazy-seeds it
+  // at read time (see the #340 M-6 comment there), and clearConversation's
+  // [] reset keeps once-per-owner semantics across a degradation flip.
   const restoredAbandonmentCancelled = useMemo(() => {
     if (!history?.restored) return false;
     const cancelled = history.restored.abandonmentCancelledRrIds;

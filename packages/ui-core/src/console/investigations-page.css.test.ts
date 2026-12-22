@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-token-pin";
 
 // #354 (PR 3): the investigations family's scoped stylesheet. The unit
 // tier pins the presentation contract per the #353 overview precedent
@@ -33,10 +34,7 @@ describe("investigations family paired-theme tokens (#354)", () => {
   });
 
   it("keeps every painted property on the --kn-* tokens", () => {
-    const withoutTokenValues = investigationsRules.replace(/var\([^)]*\)/g, "");
-    expect(withoutTokenValues).not.toMatch(
-      /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?|box-shadow|outline(?:-color)?|fill|caret-color|accent-color|text-decoration-color)\s*:\s*[^;}{]*#/,
-    );
+    expectPaintedDeclarationsResolveThroughShellTokens(investigationsRules, "investigations family");
   });
 });
 
