@@ -3148,11 +3148,9 @@ describe("useChat", () => {
 describe("useChat #402 keyed merge (D4)", () => {
   beforeEach(() => {
     sessionStorage.clear();
-    // Self-contained timer state (gate round: the outer describe's
-    // beforeEach uses FAKE timers and its afterEach RESTORES them, so this
-    // block MUST reset to real timers here — relying on the outer
-    // afterEach's vi.useRealTimers left the block's first cell running
-    // under fake timers inherited from the outer beforeEach).
+    // Real timers for the whole block: the outer describe's beforeEach
+    // installs fake timers and only its afterEach restores them, so without
+    // this reset the block's first cell runs under the outer fake clock.
     vi.useRealTimers();
   });
   afterEach(() => {

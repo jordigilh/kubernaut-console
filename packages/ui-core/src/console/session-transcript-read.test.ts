@@ -100,6 +100,13 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect(noSessionResult.message).toContain("malformed page");
   });
 
+  it("a 200 body that is a JSON ARRAY is the malformed-page state (typeof [] === 'object' — the near-miss the guard must reject)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse([1, 2, 3]));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("malformed page");
+  });
+
   it("a 200 body of literal JSON null is the malformed-page state, never the unreachable misreport (gate round)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(null));
     const result = await readWith(fetchImpl);
@@ -116,7 +123,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     // closed (the echoed id is empty, the requested id is empty — the
     // hook-level check is the boundary; the adapter itself returns the
     // page whose echo the orchestrator rejects).
-    expect((fetchImpl.mock.calls[0][0] as string).startsWith("/api/v1/console/sessions//events")).toBe(true);
+    expect((fetchImpl.mock.calls[0][0] as string).startsWith(expectedReadUrl("") + "?")).toBe(true);
     // The ADAPTER fails the empty echo closed (the malformed-page state —
     // nonEmptyString rejects the empty session_id): the honest outcome at
     // every layer, never a silent success.

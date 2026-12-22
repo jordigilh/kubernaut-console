@@ -93,8 +93,8 @@ beforeEach(() => {
       return jsonResponse({ state: "not_found" }, 404);
     }
     const match = /\/api\/v1\/console\/sessions\/([^/?]+)/.exec(u);
-    const requested = match?.[1] ? decodeURIComponent(match[1]) : CONVERSATION;
-    return jsonResponse(zeroDeltaPage(requested));
+    if (!match?.[1]) return jsonResponse({ state: "not_found" }, 404);
+    return jsonResponse(zeroDeltaPage(decodeURIComponent(match[1])));
   }));
 });
 
@@ -137,7 +137,10 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
+  const readUrl = fetchMock.mock.calls[0]![0] as string;
+  expect(readUrl.startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
+  // The query is pinned (gate round: a bare prefix accepts any query).
+  expect(readUrl).toMatch(/[?&]tail=200(&|$)/);
 
   // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration
   // performs ONE bounded catch-up read (the resync) — still no replay, no

@@ -1913,20 +1913,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           setResyncOutcome({ kind: "unavailable", message: result.message ?? RESYNC_UNAVAILABLE_TEXT });
           return;
         }
-        // The send-overlap fence (gate round-3, AFTER the status branches —
-        // gate round: a read that merges nothing (empty/partial) must not
-        // claim the overlap note): a send does NOT bump the generation, so
-        // the fences above cannot see it. An ACTIVE stream — abortRef set AND
-        // isStreaming current — means the resync would interleave with the
-        // live projection; the honest outcome is the note, never a merge.
-        // abortRef alone is NOT the signal: it persists after a stream
-        // completes (only cancel/clear paths null it), so the streaming ref
-        // disambiguates active from finished. RESIDUAL (accepted, named): a
-        // send starting between this check and the commit updater's render
-        // execution interleaves benignly — keyed appends of unknown events
-        // cannot collide with the placeholder, both entries land, nothing is
-        // lost; the updater stays pure rather than withholding silently (an
-        // in-updater withhold would report success while merging nothing).
+        // The send-overlap fence (moved AFTER the status branches in a gate
+        // round: a read that merges nothing — forbidden/missing/unavailable/
+        // partial/stale/empty — returns before reaching here, so only a
+        // MERGING read can claim the overlap note). A send does NOT bump
+        // the generation, so the fences above cannot see it. An ACTIVE
+        // stream — abortRef set AND isStreaming current — means the resync
+        // would interleave with the live projection; the honest outcome is
+        // the note, never a merge. abortRef alone is NOT the signal: it
+        // persists after a stream completes (only cancel/clear paths null
+        // it), so the streaming ref disambiguates active from finished.
+        // RESIDUAL (accepted, named): a send starting between this check
+        // and the commit updater's render execution interleaves benignly —
+        // keyed appends of unknown events cannot collide with the
+        // placeholder, both entries land, nothing is lost; the updater
+        // stays pure rather than withholding silently (an in-updater
+        // withhold would report success while merging nothing).
         if (abortRef.current !== null && isStreamingRef.current) {
           setResyncOutcome({ kind: "unavailable", message: RESYNC_OVERLAP_TEXT });
           return;

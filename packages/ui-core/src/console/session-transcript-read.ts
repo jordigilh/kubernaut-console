@@ -472,13 +472,12 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           // — the honest aborted state, never a half-processed page.
           return unavailable(ABORTED_MESSAGE);
         }
-        if (body === null || typeof body !== "object") {
-          // A 200 body of literal JSON null (or a non-object scalar) IS
-          // valid JSON but not a SessionTranscriptPage — the malformed-page
-          // state (gate round: it previously threw inside mapPage and
-          // misreported as unreachable). This check is NOT dead against
-          // the frozen contract: mapPage would throw on body.state access,
-          // hitting the catch-all — this branch names the honest state.
+        if (body === null || typeof body !== "object" || Array.isArray(body)) {
+          // A 200 body of literal JSON null, a non-object scalar, or a JSON
+          // ARRAY (typeof [] === "object" — gate round: arrays passed the
+          // guard and misrouted) is valid JSON but not a SessionTranscriptPage
+          // — the malformed-page state. NOT dead: mapPage would throw on
+          // body.state access, hitting the catch-all — this branch names it.
           return unavailable(MALFORMED_PAGE_MESSAGE);
         }
         return mapPage(body as ApiSessionTranscriptPage);
