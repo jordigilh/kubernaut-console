@@ -6,7 +6,8 @@ import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
-import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND } from "../console/session-transcript-read";
+import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT } from "../console/session-transcript-read";
+import { RESYNC_TAIL_RETRY } from "../hooks/useChat";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
 // objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
@@ -160,6 +161,16 @@ it("IT-CONSOLE-402-012: exact mode sends the stored server-time floor (never a c
   // Stream > snapshot > tail: the known key keeps its snapshot copy.
   expect(screen.getByText("Live-received turn")).toBeInTheDocument();
   expect(screen.queryByText("tail copy must not win")).not.toBeInTheDocument();
+  // The seam marker's POSITION with skips (gate HIGH): the anchor is the
+  // FIRST UNKNOWN projection's id — skipped events consume no id, so the
+  // marker sits immediately before the FIRST APPENDED entry and AFTER the
+  // snapshot's known content, never displaced to the end or before a
+  // skipped slot (pinned positionally via DOM order).
+  const markerEl = screen.getByText(/Recorded progress since/i);
+  const knownEl = screen.getByText("Live-received turn");
+  const appendedEl = screen.getByText("genuinely new turn");
+  expect(markerEl.compareDocumentPosition(appendedEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(knownEl.compareDocumentPosition(markerEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idempotent, no marker, no note (AC-1)", async () => {
@@ -191,10 +202,12 @@ it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical
   expect(firstReadUrl().startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   expect(retryReadUrl().startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   // The FIRST read used the DEFAULT tail (gate round: only the retry's was
-  // pinned — a clamp bug that shrank the first read too would pass).
-  expect(firstReadUrl()).toMatch(/[?&]tail=200(&|$)/);
-  expect(retryReadUrl()).toMatch(/[?&]tail=100(&|$)/);
-  expect(retryReadUrl()).not.toMatch(/[?&]tail=200(&|$)/);
+  // pinned — a clamp bug that shrank the first read too would pass); the
+  // RETRY tail composes from the orchestrator's exported constant (gate
+  // round: the hardcoded literals duplicated the pinned values).
+  expect(firstReadUrl()).toMatch(new RegExp(`[?&]tail=${TAIL_DEFAULT}(&|$)`));
+  expect(retryReadUrl()).toMatch(new RegExp(`[?&]tail=${RESYNC_TAIL_RETRY}(&|$)`));
+  expect(retryReadUrl()).not.toMatch(new RegExp(`[?&]tail=${TAIL_DEFAULT}(&|$)`));
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   // AC-2: the honest note renders — never an empty-but-successful chat.

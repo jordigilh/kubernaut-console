@@ -566,6 +566,9 @@ export type ResyncOutcome =
 // silently bounced back to the FULL default — losing the retry entirely.
 // Derived from the adapter's default so the invariant cannot drift.
 const RESYNC_TAIL_RETRY = Math.trunc(RESYNC_TAIL_DEFAULT / 2);
+/** Exported for the IT cells that pin the retry read's tail (gate round:
+ * the tests' hardcoded literals duplicated the pinned value). */
+export { RESYNC_TAIL_RETRY };
 const RESYNC_OVERLAP_TEXT = "Recorded progress could not be merged while a message was being sent. Reload to resync.";
 const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";
 const RESYNC_UNAVAILABLE_TEXT = "The recorded progress for this conversation could not be loaded.";
@@ -1363,7 +1366,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // gate was tried and REVERTED (it broke the output-class stamp).
       if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.trim().length > 0) {
         const stamp: Partial<ChatMessage> = { serverMessageId: event.metadata.message_id };
-        if (typeof event.status?.timestamp === "string" && RFC3339_SHAPE.test(event.status.timestamp)) stamp.serverTime = event.status.timestamp;
+        // The FULL pair predicate (gate round: shape alone let a
+        // syntactically-valid but UNPARSEABLE date like 2026-02-30T25:00:00Z
+        // stamp a serverTime the store's Date.parse finiteness check would
+        // reject at persistence — the two layers must agree at stamp time).
+        if (typeof event.status?.timestamp === "string" && RFC3339_SHAPE.test(event.status.timestamp) && Number.isFinite(Date.parse(event.status.timestamp))) stamp.serverTime = event.status.timestamp;
         update(stamp);
       }
 

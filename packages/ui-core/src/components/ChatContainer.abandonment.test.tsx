@@ -373,8 +373,11 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // cancellation request — and nothing else. The cancellation call is
     // IDENTIFIED by its exact endpoint (gate finding: a counted-but-
     // unidentified call could be anything). All snapshots are taken AFTER
-    // the settle (a pre-settle filter misses late calls).
-    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
+    // the settle (a pre-settle filter misses late calls). The prefix
+    // COMPOSES from the pinned path constant (gate round: a hardcoded
+    // substring duplicated the contract).
+    const sessionPrefix = SESSION_EVENTS_PATH.slice(0, SESSION_EVENTS_PATH.indexOf("{sessionID}"));
+    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(sessionPrefix));
     // EXACT bound (gate finding: <=2 accepts zero reads, which the title
     // does not claim): the restore deterministically fires exactly ONE
     // read here (the mock serves a malformed 200, no 503 retry).
