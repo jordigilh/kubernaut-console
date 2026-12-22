@@ -24,7 +24,7 @@ vi.mock("../lib/auth-notifications", () => ({
 }));
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
-import { settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
 import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT } from "../console/session-transcript-read";
 
 /** The contract-clean zero-delta page (gate round: the body was duplicated
@@ -90,7 +90,7 @@ beforeEach(() => {
   // outcome class; answering every URL masked stray requests). The shared
   // stub (transcriptRouteStub) decodes the requested session id and echoes
   // it; anything else 404s visibly.
-  vi.stubGlobal("fetch", vi.fn(transcriptRouteStub((id) => zeroDeltaPage(id))));
+  vi.stubGlobal("fetch", vi.fn(transcriptRouteStub((id) => jsonResponse(zeroDeltaPage(id)))));
 });
 
 afterEach(() => {
@@ -118,7 +118,7 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   // URL with a page, masking stray requests). The stub echoes the
   // REQUESTED id (gate round: the hardcoded CONVERSATION would have passed
   // for a wrong-session read).
-  const fetchMock = vi.fn(transcriptRouteStub((id) => zeroDeltaPage(id)));
+  const fetchMock = vi.fn(transcriptRouteStub((id) => jsonResponse(zeroDeltaPage(id))));
   vi.stubGlobal("fetch", fetchMock);
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigate the alert")).toBeInTheDocument());

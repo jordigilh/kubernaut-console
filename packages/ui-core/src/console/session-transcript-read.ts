@@ -254,24 +254,30 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   // the whole read closed. Pairing symmetry: partial/stale + truncated is
   // as inconsistent — the never-emitted paged states have no truncation
   // semantics; complete is their only coherent completeness.
-  const eventsAreArray = Array.isArray(body.events);
+  // TYPE-NARROWED once (gate HIGH: the previous `eventsAreArray` boolean
+  // could not narrow `body.events` (typed unknown) — the `.length`/`.map`
+  // accesses below rode on manual reasoning, not the type system).
+  const rawEvents: unknown = body.events;
   if (status === "empty") {
     // The frozen schema (SessionTranscriptPage, additionalProperties: false)
     // carries NO message field — a conforming empty page can never supply
     // one, so the pinned default text is the only honest rendering (gate
     // round: reading body.message here was an out-of-contract field access).
-    if (eventsAreArray && body.events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: EMPTY_RESULT_MESSAGE };
+    if (Array.isArray(rawEvents) && rawEvents.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: EMPTY_RESULT_MESSAGE };
     return unavailable(MALFORMED_PAGE_MESSAGE);
   }
   if ((status === "partial" || status === "stale") && completeness === "truncated") {
     return unavailable(MALFORMED_PAGE_MESSAGE);
   }
-  if (!eventsAreArray || body.events.length === 0) return unavailable(MALFORMED_PAGE_MESSAGE);
+  if (!Array.isArray(rawEvents) || rawEvents.length === 0) return unavailable(MALFORMED_PAGE_MESSAGE);
   const seenMessageIds = new Set<string>();
   let events: SessionTranscriptEvent[];
   try {
-    events = body.events.map((event) => mapEvent(event as ApiSessionEvent, seenMessageIds));
-  } catch {
+    events = rawEvents.map((event) => mapEvent(event as ApiSessionEvent, seenMessageIds));
+  } catch (error) {
+    // Logged (gate round: the same diagnostics discipline the mapping and
+    // transport catches carry — the thrown cause must not be discarded).
+    console.error("[session-transcript-read] event mapping failed:", error);
     return unavailable("The session transcript read returned a malformed event.");
   }
   return { status, sessionId, completeness, events, message: status === "ready" ? undefined : INCOMPLETE_PAGE_MESSAGE };

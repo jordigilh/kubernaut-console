@@ -106,7 +106,7 @@ beforeEach(() => {
   // echoing the REQUESTED session id (id-agnostic — the suite's seeded
   // scope is the CONVERSATION); anything else 404s visibly. Cells override
   // with their own mockImplementation for scenario pages.
-  fetchMock = vi.fn(transcriptRouteStub(() => apiPage()));
+  fetchMock = vi.fn(transcriptRouteStub(() => jsonResponse(apiPage())));
   vi.stubGlobal("fetch", fetchMock);
 });
 
@@ -149,12 +149,12 @@ it("IT-CONSOLE-402-012: exact mode sends the stored server-time floor (never a c
   // copy must win) and one unknown event. The override stays ROUTE-SCOPED
   // (gate round: a bare every-URL mock defeated the suite's own
   // visible-stray-request contract).
-  fetchMock.mockImplementation(transcriptRouteStub(() => apiPage({
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({
     events: [
       apiEvent({ message_id: "mid-2", text: "tail copy must not win" }),
       apiEvent({ message_id: "mid-3", time: "2026-12-21T10:05:00Z", text: "genuinely new turn" }),
     ],
-  })));
+  }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("genuinely new turn")).toBeInTheDocument());
   const url = fetchMock.mock.calls[0]![0];
@@ -180,7 +180,7 @@ it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idemp
   // Route-scoped override (gate round: a bare every-URL mock defeated the
   // suite's visible-stray-request contract); the stub echoes the requested
   // id, which matches the suite's seeded CONVERSATION.
-  fetchMock.mockImplementation(transcriptRouteStub((id) => apiPage({ state: "empty", events: [], completeness: "complete", session_id: id })));
+  fetchMock.mockImplementation(transcriptRouteStub((id) => jsonResponse(apiPage({ state: "empty", events: [], completeness: "complete", session_id: id }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
@@ -194,7 +194,10 @@ it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idemp
 
 it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical after its one bounded retry — nothing appended, composer usable (AC-2, finding 4)", async () => {
   await seedSnapshot();
-  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "budget exceeded upstream" }, 503));
+  // Route-scoped override (gate round: a bare every-URL mock defeated the
+  // suite's visible-stray-request contract); the transcript route answers
+  // with the 503 envelope for BOTH the first read and the retry.
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse({ state: "unavailable", message: "budget exceeded upstream" }, 503)));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   await settleResync();
@@ -319,7 +322,7 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
 it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — the reset is observable (gate finding: the reset had no test)", async () => {
   await seedSnapshot();
   // A failing read renders the unavailable note.
-  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "budget exceeded upstream" }, 503));
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse({ state: "unavailable", message: "budget exceeded upstream" }, 503)));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument());
   // The count BEFORE the reset (gate round: capturing it only after made
@@ -357,7 +360,7 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
 });
 
 it("the shared route stub's REJECTION branches (gate round: they had no probe): stray paths and malformed encodings 404 visibly, never a page", async () => {
-  const stub = vi.fn(transcriptRouteStub(() => ({ unexpected: true })));
+  const stub = vi.fn(transcriptRouteStub(() => jsonResponse({ unexpected: true })));
   // The routes COMPOSE from the pinned path constant (gate round: the
   // hardcoded literals duplicated the contract).
   const eventsPath = SESSION_EVENTS_PATH.replace("{sessionID}", () => encodeURIComponent("sess-1"));
@@ -387,7 +390,7 @@ it("IT-CONSOLE-402-023: the echo-verification fence — a mismatched session_id 
   });
   // The page is well-formed EXCEPT the echoed session_id names a different
   // session — the echo check must fail it closed.
-  fetchMock.mockImplementation(async () => jsonResponse(apiPage({ session_id: "some-other-session", events: [apiEvent({ message_id: "mid-9", text: "should never render" })] })));
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ session_id: "some-other-session", events: [apiEvent({ message_id: "mid-9", text: "should never render" })] }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
@@ -402,7 +405,7 @@ it("IT-CONSOLE-402-023: the echo-verification fence — a mismatched session_id 
 
 it("IT-CONSOLE-402-022: partial/stale never-emitted pages render the incomplete note and merge NOTHING (the deliberate withhold)", async () => {
   await seedSnapshot();
-  fetchMock.mockImplementation(async () => jsonResponse(apiPage({ state: "partial" })));
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "partial" }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
@@ -450,13 +453,7 @@ it("IT-CONSOLE-402-018: truncated completeness renders the incomplete-history no
   // A truncated window splits the tie group: the surviving later part
   // carries the earlier part's key (the collision). Exact-key skip would
   // drop it — the truncated rule appends it instead.
-  fetchMock.mockImplementation(async () => jsonResponse(apiPage({
-    completeness: "truncated",
-    events: [
-      apiEvent({ message_id: "mid-tie-0", text: "later surviving part (key collided with live part one)" }),
-      apiEvent({ message_id: "mid-9", text: "genuinely new turn" }),
-    ],
-  })));
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: [ apiEvent({ message_id: "mid-tie-0", text: "later surviving part (key collided with live part one)" }), apiEvent({ message_id: "mid-9", text: "genuinely new turn" }), ], }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("later surviving part (key collided with live part one)")).toBeInTheDocument());
   expect(screen.getByText("genuinely new turn")).toBeInTheDocument();
@@ -507,10 +504,7 @@ it("IT-CONSOLE-402-021: a mid-read New-conversation rotation fences the delayed 
 
 it("IT-CONSOLE-402-020: pre-change + truncated renders the INCOMPLETE-HISTORY note — the only combination where keys are stripped yet the mode is recorded (round-2 hygiene finding 7)", async () => {
   await seedSnapshot();
-  fetchMock.mockImplementation(async () => jsonResponse(apiPage({
-    completeness: "truncated",
-    events: [apiEvent({ message_id: "mid-x", text: "recorded tail past the window cut" })],
-  })));
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-x", text: "recorded tail past the window cut" })], }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("recorded tail past the window cut")).toBeInTheDocument());
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();

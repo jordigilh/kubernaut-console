@@ -395,7 +395,9 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const bare = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({}, 401));
     const bareResult = await readWith(bare);
     expect(bareResult.status).toBe("forbidden");
-    expect(bareResult.message).toContain("Authentication is required");
+    // Composed from the adapter's pinned constant (gate round: the
+    // hand-built literal duplicated the user-facing string).
+    expect(bareResult.message).toContain("Authentication is required for the session transcript read.");
   });
 
   it("the 403 handler shares the same precedence (envelope message, detail, title, then the fallback)", async () => {

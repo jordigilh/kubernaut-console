@@ -53,17 +53,19 @@ export const expectedReadUrl = (session: string): string =>
 
 /** Route-scoped transcript fetch stub (gate round: the skeleton was
  * duplicated between the history and resync suites — one definition now).
- * The transcript route decodes the percent-encoded path segment and hands
- * it to pageFor; ANYTHING else 404s visibly so stray requests surface in
- * cell failures. The echo is deliberately id-agnostic — wrong-session
- * discrimination lives in each cell's expectedReadUrl assertion. */
-export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
+ * The factory returns the FULL Response (status codes and bodies are the
+ * caller's — a 200 page or a 503 envelope alike): the transcript route
+ * decodes the percent-encoded path segment and hands it to the factory;
+ * ANYTHING else 404s visibly so stray requests surface in cell failures.
+ * The echo is deliberately id-agnostic — wrong-session discrimination
+ * lives in each cell's expectedReadUrl assertion. */
+export const transcriptRouteStub = (respond: (sessionId: string) => Response) =>
   async (url: string): Promise<Response> => {
     // Composed from the adapter's pinned route constant and ANCHORED
     // end-or-query (gate rounds: a bare prefix match let both sibling
     // routes under /sessions/<id>/ AND near-miss paths like
     // /events/extra answer with a transcript page, masking stray
-    // requests). Only the exact events path gets a page; anything else
+    // requests). Only the exact events path gets a response; anything else
     // 404s visibly.
     const routeShape = new RegExp(
       `^${SESSION_EVENTS_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\{sessionID\\}", "([^/?]+)")}(?:\\?.*)?$`,
@@ -79,7 +81,7 @@ export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
     } catch {
       return jsonResponse({ state: "not_found" }, 404);
     }
-    return jsonResponse(pageFor(sessionId));
+    return respond(sessionId);
   };
 
 /** #402: save-stub-restore for the Element.prototype scroll methods used by
