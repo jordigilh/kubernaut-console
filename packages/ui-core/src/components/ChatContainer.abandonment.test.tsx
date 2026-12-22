@@ -21,6 +21,7 @@ import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { abandonmentCancelPath } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
+import { expectedReadUrl } from "./resync-test-utils";
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
@@ -330,13 +331,13 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
     expect(sessionCalls.length).toBeLessThanOrEqual(2);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
-      expect(String(url).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
+      expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
     }
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
     expect(fetchMock.mock.calls.length).toBe(beforeUnload);
     for (const [url] of fetchMock.mock.calls as [string, RequestInit][]) {
-      expect(String(url).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
+      expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
     }
   });
 
@@ -355,23 +356,23 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // Capture the pre-unload call set, then unload.
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    });
     // #402 amendment: the resync read (GET .../sessions/.../events) may have
     // fired on restore; the unload must contribute exactly ONE call — the
-    // cancellation request — and nothing else.
-    // Exact bounds without tautology (gate finding): every session-read
-    // call must address THIS conversation (a wrong-session read fails the
-    // per-call assertion), at most TWO reads fire (the owner-ratified AC-7
-    // retry: one initial + one smaller-tail retry after an ambiguous 503),
-    // and exactly one non-session call (the cancellation request) exists.
+    // cancellation request — and nothing else. The cancellation call is
+    // IDENTIFIED by its exact endpoint (gate finding: a counted-but-
+    // unidentified call could be anything).
     const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
     expect(sessionCalls.length).toBeLessThanOrEqual(2);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
-      expect(String(url).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
+      expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
     }
-    const nonSessionCalls = fetchMock.mock.calls.filter(([url]) => !String(url).includes("/api/v1/console/sessions/"));
-    expect(nonSessionCalls).toHaveLength(1);
-    // The unload itself adds nothing beyond the cancellation request
-    // (beforeUnload + exactly one).
+    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(`/api/v1/console/investigations/${encodeURIComponent(RR_ID)}/cancel`));
+    expect(cancellationCalls).toHaveLength(1);
+    // The unload itself adds exactly the cancellation request.
     expect(fetchMock.mock.calls.length).toBe(beforeUnload + 1);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
     expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);

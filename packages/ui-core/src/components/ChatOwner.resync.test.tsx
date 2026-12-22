@@ -177,7 +177,7 @@ it("IT-CONSOLE-402-015: a stamped snapshot with no bridge ids is rejected AT LOA
   });
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
-  await act(async () => { await Promise.resolve(); });
+  await settleResync();
   // The tampered snapshot fails the loadable-shape validation: the
   // conversation restores empty, the resync never fires (no restored
   // snapshot), and the orchestrator's stamped-no-floor defense stays as the
@@ -204,6 +204,10 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // The shared settle flush: a future macrotask in the fence chain must not
   // let a broken fence pass this cell (round-2 hygiene finding 8).
   await settleResync();
+  // Mutation-verified discriminating power (test-hygiene round): disabling
+  // the commit fence FAILS this cell — the negative assertions below are
+  // real (the owner stays mounted; a broken fence's commit renders the tail
+  // text), not vacuous post-sign-out no-ops.
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
 });

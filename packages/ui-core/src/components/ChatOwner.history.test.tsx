@@ -113,9 +113,9 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
 
   // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration
   // performs ONE bounded catch-up read (the resync) — still no replay, no
-  // resend, no RR status stream. In this jsdom environment the read fails
-  // closed (unavailable) without side effects; the resync IT cells pin the
-  // read discipline with a stubbed fetch.
+  // resend, no RR status stream. The suite's default fetch stub serves the
+  // honest state-only unavailable envelope; the resync IT cells pin the
+  // merge discipline with full pages.
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
   // Round 15 A1 (review 6374708954): the drawer lives under the v2 drawer

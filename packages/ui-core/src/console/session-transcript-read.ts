@@ -131,7 +131,7 @@ function unavailable(message: string, mayRetryWithSmallerTail = false): SessionT
 /** #402: the honest fallback when a state-only envelope carries no message. */
 function stateOnlyFallbackMessage(status: SessionTranscriptReadStatus): string {
   if (status === "forbidden") return FORBIDDEN_FALLBACK_MESSAGE;
-  if (status === "missing") return "No session resolves for this session ID in scope.";
+  if (status === "missing") return MISSING_FALLBACK_MESSAGE;
   return "The session transcript read is unavailable.";
 }
 
@@ -235,7 +235,7 @@ function mapNotFound(body: unknown): SessionTranscriptRead {
   // version-drifted envelope) means the endpoint is not this read.
   const page = body as ApiSessionTranscriptPage | undefined;
   if (string(page?.state) === "not_found" && string(page?.apiVersion) === TRANSCRIPT_API_VERSION && string(page?.kind) === TRANSCRIPT_KIND) {
-    return { status: "missing", message: string(page?.message) ?? "No session resolves for this session ID in scope." };
+    return { status: "missing", message: string(page?.message) ?? MISSING_FALLBACK_MESSAGE };
   }
   return unavailable("The session transcript read is not available in this deployment.");
 }
@@ -250,12 +250,15 @@ const TRANSCRIPT_KIND = "SessionTranscriptList";
 const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include session transcript read access.";
 /** #402: the deadline message shared by every race's timeout exit (gate finding: four verbatim copies invited drift). */
 const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
+/** #402: the missing-session fallback shared by mapNotFound and mapPage (gate finding: verbatim duplication). */
+const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
 
 export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: SessionTranscriptAdapterOptions = {}): SessionTranscriptAdapter {
   const client = createConsoleApiClient({ fetchImpl, baseUrl });
-  // NaN-safe budget: a NaN timeoutMs must degrade to the default, never
-  // coerce setTimeout into an immediate-fire deadline (gate finding).
-  const budget = Number.isFinite(timeoutMs) ? Math.max(1, timeoutMs as number) : DEFAULT_TRANSCRIPT_TIMEOUT_MS;
+  // NaN-safe budget: a NaN/Infinity OR non-positive timeoutMs degrades to
+  // the default — never a 1ms or immediate-fire deadline (gate finding:
+  // Math.max(1, 0) produced a 1ms budget, not the default).
+  const budget = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TRANSCRIPT_TIMEOUT_MS;
   return {
     async read(sessionId, options = {}) {
       // Generated, schema-typed query surface (SI-10): the contract composes
@@ -278,6 +281,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
       // states are distinct and conflating them misreports the caller's own
       // cancellation as a server problem (gate finding).
       let outerAborted = false;
+      let onAbortReject: (() => void) | undefined;
       const onOuterAbort = () => { outerAborted = true; controller.abort(); };
       if (signal) {
         if (signal.aborted) {
@@ -317,14 +321,20 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             tokenPromise.catch(() => undefined);
             // An outer abort REJECTS the token race immediately (gate
             // finding: without this, an abort during token acquisition waits
-            // for the token promise or the deadline).
+            // for the token promise or the deadline). The listener removes
+            // itself in the adapter's finally block (gate finding: a
+            // never-aborted read must not leak a listener onto the caller's
+            // signal).
+            let tokenAbortReject: (() => void) | undefined;
             const abortPromise = new Promise<never>((_, reject) => {
               if (signal) {
-                if (signal.aborted) reject(new Error("aborted"));
-                else signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+                tokenAbortReject = () => reject(new Error("aborted"));
+                if (signal.aborted) tokenAbortReject();
+                else signal.addEventListener("abort", tokenAbortReject, { once: true });
               }
             });
             abortPromise.catch(() => undefined);
+            onAbortReject = tokenAbortReject;
             const acquired = await Promise.race([tokenPromise, abortPromise, deadline]);
             if (acquired === TIMEBOX || timedOut) {
               return unavailable(TIMED_OUT_MESSAGE);
@@ -402,7 +412,10 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         return unavailable("The session transcript read could not be reached.");
       } finally {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
-        if (signal) signal.removeEventListener("abort", onOuterAbort);
+        if (signal) {
+          signal.removeEventListener("abort", onOuterAbort);
+          if (onAbortReject) signal.removeEventListener("abort", onAbortReject);
+        }
       }
     },
   };
