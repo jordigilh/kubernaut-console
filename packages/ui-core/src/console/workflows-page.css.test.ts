@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-token-pin";
 
 // #356 (PR 2 of the #354 family): the workflows screens' stylesheet
 // completion. The shared console-screen shell (foundation.css, #354 PR 1)
@@ -63,9 +64,6 @@ describe("workflows screens completion (#356)", () => {
   });
 
   it("keeps every painted property on the --kn-* tokens", () => {
-    const withoutTokenValues = workflowsRules.replace(/var\([^)]*\)/g, "");
-    expect(withoutTokenValues).not.toMatch(
-      /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?|box-shadow|outline(?:-color)?|fill|caret-color|accent-color|text-decoration-color)\s*:\s*[^;}{]*#/,
-    );
+    expectPaintedDeclarationsResolveThroughShellTokens(workflowsRules, "workflows screens");
   });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import manifest from "../../../../docs/design/console/screen-style-hooks.json";
+import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-token-pin";
 
 // #354 (PR 5, the closing phase): the final three stylesheets — resources
 // (list + detail), the administration hub and both settings screens. Pins
@@ -22,10 +23,10 @@ const family = resources + administration + settings;
 
 describe("final screens paired-theme tokens (#354)", () => {
   it("keeps every painted property on the --kn-* tokens", () => {
-    const withoutTokenValues = family.replace(/var\([^)]*\)/g, "");
-    expect(withoutTokenValues).not.toMatch(
-      /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?|box-shadow|outline(?:-color)?|fill|caret-color|accent-color|text-decoration-color)\s*:\s*[^;}{]*#/,
-    );
+    // The shared engine (CodeRabbit r5009579995): hex, CSS color functions
+    // and named-color keywords all fail, across the full painted-property
+    // list — probes in css-token-pin.test.ts.
+    expectPaintedDeclarationsResolveThroughShellTokens(family, "final screens");
   });
 });
 

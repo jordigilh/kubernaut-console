@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-token-pin";
 
 // #354 (PR 4): the governance family's stylesheets — the shared pin tier
 // for the four per-screen files (policies-page, policy-context-page,
@@ -24,10 +25,7 @@ const family = policiesHub + policyContext + policiesScope + auditScreen;
 
 describe("governance family paired-theme tokens (#354)", () => {
   it("keeps every painted property on the --kn-* tokens", () => {
-    const withoutTokenValues = family.replace(/var\([^)]*\)/g, "");
-    expect(withoutTokenValues).not.toMatch(
-      /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?|box-shadow|outline(?:-color)?|fill|caret-color|accent-color|text-decoration-color)\s*:\s*[^;}{]*#/,
-    );
+    expectPaintedDeclarationsResolveThroughShellTokens(family, "governance family");
   });
 
   it("defines the shared card treatment once, in the shell sheet", () => {

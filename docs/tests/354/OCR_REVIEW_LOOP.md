@@ -143,6 +143,37 @@ second-order interaction found across the fix shapes (the hoist, the
 margin splits, the markup split and the documentation touches are
 disjoint surfaces, and the pins re-ran green after each).
 
+## CodeRabbit round — r5009579995 (the token pin's literal-color blind spots)
+
+**Issue field (verbatim, abridged to the claim):** "The pin strips
+`var(...)` fallbacks at line 25. It then fails only when a `#` follows one
+of the listed properties before the declaration ends … A declaration such
+as `color: rgb(16, 127, 140);` or `color: teal;` passes. So do
+`text-shadow: 0 0 2px #000;` and `background-image:
+linear-gradient(#000, #fff);` … Correct the pin so a painted property
+fails on any color function (rgb, hsl, hwb, lab, lch, oklab, oklch,
+color), any named-color keyword, or any hex value, after `var()` is
+stripped. Extend the property list to cover `text-shadow`, `stroke`,
+`column-rule`, and the `border-inline`/`border-block` families."
+
+**Prompt field:** same, as the fix instruction (no additional use cases).
+
+**Sibling sweep:** the identical weakened pin existed in EIGHT pin files
+(executions, final-screens, foundation-shell, governance-family,
+investigations, overview, standalone-entry, workflows) — all eight are
+fixed, none receipted.
+
+| Requirement | Location | Probe/evidence | Observed result |
+| --- | --- | --- | --- |
+| Engine rejects hex in every listed property family (text-shadow, background-image, stroke, column-rule, border-inline/block, shorthand border) | `src/test/css-token-pin.ts` (moved from src/console per the review round's precedent alignment — src/test/ is the existing test-support home) | `css-token-pin.test.ts` "rejects hex…" probe | green (throws) |
+| Engine rejects all 10 CSS color functions | same | "rejects the CSS color functions" probe | green |
+| Engine rejects named-color keywords (whole-value and inside shorthand) | same | "rejects named-color keywords" probe | green |
+| Legitimate forms keep passing (var() fallbacks, transparent/none/inherit/currentcolor, non-painted properties, color-scheme) | same | "accepts the family's legitimate forms" probe | green |
+| All 8 sibling sites converted, no site left on the old regex | the 8 pin files | `rg withoutTokenValues` → only the engine holds it; full pin-suite run | 69/69 green |
+| No false positives on the family's real stylesheets | all pin suites re-run | vitest run | 2944 passed suite-wide |
+| Stale prose describing the old hex-only mechanics | overview/foundation-shell/executions/standalone-entry comments | read | updated to name the shared engine |
+| Advisory receipts: system-color keywords (CanvasText/Highlight/…) and `filter: drop-shadow(#hex)` bypass; a future custom property named `*color`/`*border*` would false-positive loudly | coverage map rows | none used in any console sheet today | receipted for a future hardening round, not this PR |
+
 ## Gates (run after the loop's fixes; receipts)
 
 - ui-core vitest 2940 passed; standalone vitest 140 passed; lint 0 errors;
