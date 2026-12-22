@@ -145,7 +145,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     // The envelope's own message wins when present.
     expect(forbiddenResult.message).toBe("SAR denial");
 
-    const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Not Found", status: 404, state: "not_found", message: "No session resolves for this session ID in scope." }, 404));
+    const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", type: "about:blank", title: "Not Found", status: 404, state: "not_found", message: "No session resolves for this session ID in scope." }, 404));
     expect((await readWith(missing)).status).toBe("missing");
 
     const budget = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Service Unavailable", status: 503, state: "unavailable", message: "The session transcript read is unavailable." }, 503));

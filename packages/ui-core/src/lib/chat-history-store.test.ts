@@ -3008,6 +3008,15 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).not.toBeNull();
 
+    // The stamping-invariant boundary (gate round-3): an id WITHOUT a usable
+    // serverTime is not a complete bridge pair — the stamped form REJECTS
+    // (exact mode requires the floor), and the unstamped form with a lone id
+    // also rejects (the pair cross-check is bidirectional).
+    write(base([msg({ serverMessageId: "mid-1" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write(base([msg({ serverMessageId: "mid-1" })]));
+    expect(store.load()).toBeNull();
+
     // The load-side stamping cross-check (store-review finding 4): a "bridge"
     // stamp with zero bridge ids is the tampered invariant violation — it
     // fails closed rather than running exact mode against no floor.

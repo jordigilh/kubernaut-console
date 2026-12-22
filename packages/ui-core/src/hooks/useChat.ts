@@ -584,13 +584,15 @@ function compareTranscriptEvents(a: SessionTranscriptEvent, b: SessionTranscript
   return 0;
 }
 
-/** #402 (D4): project one validated transcript event onto a ChatMessage. */
+/** #402 (D4): project one validated transcript event onto a ChatMessage.
+ * The display timestamp uses the parsed SERVER time (the projection's
+ * ordering then matches the recorded chronology, not the merge wall-clock). */
 function projectTranscriptEvent(event: SessionTranscriptEvent, nextId: () => string): ChatMessage {
   return {
     id: nextId(),
     role: event.author === "user" ? "user" : "agent",
     text: event.text,
-    timestamp: Date.now(),
+    timestamp: event.timeMs,
     serverMessageId: event.messageId,
     serverTime: event.time,
   };
@@ -1828,6 +1830,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // deliberately does not bump the generation): a rotated context means
       // the fire-time conversation is retired — nothing commits.
       if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
+      // Echo verification (gate round-3): the contract echoes session_id for
+      // exactly this purpose — a mismatched echo is a malformed read.
+      if (result.status === "ready" && result.sessionId !== undefined && result.sessionId !== sessionId) {
+        setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
+        return;
+      }
+      // The send-overlap fence (gate round-3): a send does NOT bump the
+      // generation, so the fences above cannot see it. An active stream
+      // (abortRef set by the send) means the resync would interleave with the
+      // live projection — the honest outcome is the note, never a merge.
+      if (abortRef.current !== null) {
+        setResyncOutcome({ kind: "unavailable", message: "Recorded progress could not be merged while a message was being sent. Reload to resync." });
+        return;
+      }
       if (result.status === "forbidden" || result.status === "missing" || result.status === "unavailable") {
         setResyncOutcome({ kind: "unavailable", message: result.message ?? RESYNC_UNAVAILABLE_TEXT });
         return;

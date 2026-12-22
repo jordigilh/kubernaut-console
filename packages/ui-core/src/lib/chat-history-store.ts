@@ -316,8 +316,9 @@ interface StoredSnapshot {
   abandonmentCancelledRrIds?: readonly string[];
   /**
    * #402 (D5, round-2 N2): the stitching-provenance marker — stamped ONLY
-   * when the save carries ≥1 serverMessageId (the stamping invariant), so
-   * exact mode always has a serverTime floor by construction. Optional and
+   * when the save carries ≥1 COMPLETE bridge pair (serverMessageId AND a
+   * parseable serverTime — exact mode needs both the key and the floor), so
+   * exact mode always has a floor by construction. Optional and
    * load-compatible: absent on every pre-#402 snapshot, and a wrong-typed
    * or wrong-valued stamp rejects the whole snapshot (it decides the
    * stitching mode — it is not presentation-only).
@@ -344,12 +345,16 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // carry extra properties past the validated shape; only approved fields
   // belong at rest, not just on restore.
   if (message.rca !== undefined) out.rca = projectRca(message.rca);
-  // #402 (D4): bridge identity, server time and the resync marker are
-  // approved at rest (the allowlist extension — round-1 finding 2). The
-  // marker saves as true ONLY (save/load symmetry with the true-only
-  // load-side validation).
-  if (message.serverMessageId !== undefined) out.serverMessageId = message.serverMessageId;
-  if (message.serverTime !== undefined) out.serverTime = message.serverTime;
+  // #402 (D4): the bridge pair (serverMessageId + parseable serverTime) is
+  // ATOMIC at rest: the id saves only with a usable time, matching the
+  // load-side pair cross-check exactly (a lone id — e.g. the stream stamped
+  // message_id but no event timestamp yet — is not persisted until paired;
+  // without the time it cannot participate in the floor anyway). The marker
+  // saves as true ONLY (save/load symmetry).
+  if (message.serverMessageId !== undefined && message.serverTime !== undefined && Number.isFinite(Date.parse(message.serverTime))) {
+    out.serverMessageId = message.serverMessageId;
+    out.serverTime = message.serverTime;
+  }
   if (message.resyncMarker === true) out.resyncMarker = true;
   return out;
 }
@@ -381,12 +386,20 @@ function isLoadableStoredSnapshotShape(parsed: unknown): parsed is StoredSnapsho
     (snapshot.phase === null || (typeof snapshot.phase === "string" && PHASES.has(snapshot.phase))) &&
     typeof snapshot.interruptedAtSave === "boolean" &&
     // #402 (D5): the load-side stamping cross-check (store-review finding 4 +
-    // gate finding): BOTH directions of the invariant fail closed — a
-    // "bridge" stamp MUST carry >=1 bridge id, and bridge ids MUST carry the
-    // stamp (the save-side stamps whenever any message has a key; either
-    // mismatch is tampered data that never reaches exact mode).
+    // gate finding): the FULL pair-atomicity invariant, matching the
+    // save-side exactly — a "bridge" stamp requires >=1 COMPLETE bridge pair
+    // (id AND parseable serverTime) with every id paired; an UNstamped
+    // snapshot carries NO ids at all (the save-side pair-atomicity drops
+    // lone ids, so any id without the stamp is tampered). Either mismatch
+    // is tampered data that never reaches exact mode.
     (snapshot.stitchingProvenance === undefined || snapshot.stitchingProvenance === "bridge") &&
-    (snapshot.stitchingProvenance === "bridge") === snapshot.messages.some((message) => message.serverMessageId !== undefined)
+    ((): boolean => {
+      const keyed = snapshot.messages.filter((message) => message.serverMessageId !== undefined);
+      if (snapshot.stitchingProvenance === "bridge") {
+        return keyed.length > 0 && keyed.every((message) => message.serverTime !== undefined && Number.isFinite(Date.parse(message.serverTime)));
+      }
+      return keyed.length === 0;
+    })()
   );
 }
 
@@ -2100,9 +2113,11 @@ export function createChatHistoryStore(options: {
         ? { abandonmentCancelledRrIds }
         : {}),
       // #402 (D5 stamping invariant): stamped ONLY when this save actually
-      // carries ≥1 bridge id — a bridge-era save of pre-bridge content is
-      // unstamped and correctly pre-change mode.
-      ...(messages.some((message) => message.serverMessageId !== undefined)
+      // carries ≥1 COMPLETE bridge pair (serverMessageId AND a parseable
+      // serverTime) — exact mode requires both the key and the floor, so the
+      // stamp asserts the pair; an id without a usable time stays unstamped
+      // and correctly pre-change (gate round-3 finding).
+      ...(messages.some((message) => message.serverMessageId !== undefined && message.serverTime !== undefined && Number.isFinite(Date.parse(message.serverTime)))
         ? { stitchingProvenance: "bridge" as const }
         : {}),
     } satisfies StoredSnapshot);

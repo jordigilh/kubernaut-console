@@ -218,9 +218,11 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
 /** Distinguish the contract's state-only 404 envelope from an undeployed endpoint. */
 function mapNotFound(body: unknown): SessionTranscriptRead {
   // Frozen contract: the shared ConsoleStateEnvelope carries state
-  // "not_found" — any other 404 body means the endpoint is not this read.
-  if (string((body as ApiSessionTranscriptPage | undefined)?.state) === "not_found") {
-    return { status: "missing", message: "No session resolves for this session ID in scope." };
+  // "not_found" AND the envelope consts — any other 404 body (or a
+  // version-drifted envelope) means the endpoint is not this read.
+  const page = body as ApiSessionTranscriptPage | undefined;
+  if (string(page?.state) === "not_found" && string(page?.apiVersion) === "console.kubernaut.ai/v1" && string(page?.kind) === "SessionTranscriptList") {
+    return { status: "missing", message: string(page?.message) ?? "No session resolves for this session ID in scope." };
   }
   return unavailable("The session transcript read is not available in this deployment.");
 }
@@ -295,7 +297,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             headers,
             credentials: "same-origin",
             signal: controller.signal,
-          }),
+          }).catch(() => undefined),
           deadline,
         ]);
         if (read === TIMEBOX || timedOut) {
@@ -325,8 +327,12 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           // body stalls resolves as the honest timeout, never an open-ended
           // wait; a body that arrives but is not JSON keeps the honest
           // non-JSON state. The race resolves the TIMEBOX SYMBOL itself when
-          // the deadline wins — compared symbolically, never by string.
-          body = await Promise.race([response.json(), deadline]);
+          // the deadline wins — compared symbolically, never by string. The
+          // losing promise gets a noop catch so its rejection can never
+          // surface as unhandled after the race settles.
+          const jsonPromise = response.json();
+          jsonPromise.catch(() => undefined);
+          body = await Promise.race([jsonPromise, deadline]);
         } catch {
           if (timedOut) return unavailable("The session transcript read timed out.");
           return unavailable("The session transcript read returned a non-JSON response.");

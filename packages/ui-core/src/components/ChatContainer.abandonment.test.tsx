@@ -356,7 +356,6 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     const cancellationCalls = fetchMock.mock.calls.filter(([url]) => !String(url).includes("/api/v1/console/sessions/"));
     const resyncCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
     expect(cancellationCalls).toHaveLength(1);
-    expect(fetchMock.mock.calls.length).toBe(cancellationCalls.length + resyncCalls.length);
     expect(resyncCalls.length).toBeLessThanOrEqual(1);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
     expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);
