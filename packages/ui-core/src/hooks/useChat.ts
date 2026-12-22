@@ -2015,6 +2015,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const conversationGeneration = conversationGenerationRef.current;
     const sessionId = contextIdRef.current;
     const lifecycleCurrent = () => authCtx?.lifecycle?.isCurrent() ?? true;
+    // The three-part fence, ONE definition (gate round: four inline copies
+    // invited drift — every commit point in this effect checks the same
+    // triple).
+    const commitFenceHolds = () =>
+      lifecycleCurrent() && conversationGenerationRef.current === conversationGeneration && contextIdRef.current === sessionId;
     (async (): Promise<void> => {
       try {
         // #402 (D5): mode by snapshot provenance — stamped ⇒ exact (a
@@ -2045,7 +2050,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (!floor) {
             // Fenced identically to every settle path (gate round): a
             // rotated/signed-out page renders nothing, fence or no floor.
-            if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
+            if (!commitFenceHolds()) return;
             settled = true;
             resyncSettledRef.current = restored;
             setResyncOutcome({ kind: "failed", message: RESYNC_STAMPED_NO_FLOOR });
@@ -2080,7 +2085,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // re-read (no loop); its result flows through the SAME commit
           // fences and status branches as the first read's — the contract
           // below is shared, not per-read (gate round: the drift hazard).
-          if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
+          if (!commitFenceHolds()) return;
+          // The retry REUSES the first read's `after` floor (gate round: it
+          // is the STORED server time — a constant of the snapshot, not of
+          // either read; recomputing it would change the window's semantics
+          // mid-retry).
           result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
           if (controller.signal.aborted) return;
         }
@@ -2089,7 +2098,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // The session-id fence closes the automatic-rotation gap (resetContext
         // deliberately does not bump the generation): a rotated context means
         // the fire-time conversation is retired — nothing commits.
-        if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
+        if (!commitFenceHolds()) return;
         // Echo verification (gate round-3): the contract echoes session_id on
         // EVERY 200 page (ready and empty alike) — a missing echo is as
         // malformed as a mismatched one, so both fail the read closed.
@@ -2098,6 +2107,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return;
         }
         if (result.status === "forbidden" || result.status === "missing" || result.status === "unavailable") {
+          // Deliberately UNLOGGED (gate round: the observability asymmetry
+          // with the catch path is intentional — these are honest
+          // server-communicated outcomes, not failures; the catch logs
+          // because an exception there is a DEFECT).
           setResyncOutcome({ kind: "unavailable", message: result.message ?? RESYNC_UNAVAILABLE_TEXT });
           return;
         }
@@ -2241,7 +2254,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // The error is logged (gate round: the bare catch discarded all
         // diagnostic information).
         console.error("[useChat] resync read failed:", error);
-        if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
+        if (!commitFenceHolds()) return;
         settled = true;
         resyncSettledRef.current = restored;
         setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });

@@ -3169,7 +3169,6 @@ describe("useChat #402 keyed merge (D4)", () => {
   // idempotency).
 
   it("UT-CONSOLE-402-026: a valid stamp AFTER rejected shapes still lands (the sequence robustness pin — the REJECTION discrimination lives in 027/030, gate round: 026's own assertions cannot fail on a broken guard since the valid stamp overwrites whatever the rejected shapes stamped)", async () => {
-    vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
@@ -3199,7 +3198,6 @@ describe("useChat #402 keyed merge (D4)", () => {
   });
 
   it("UT-CONSOLE-402-027: a turn carrying ONLY rejected shapes stamps NOTHING (the discriminating twin of 026 — gate round: negative assertions after a toBe pin were tautological)", async () => {
-    vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
@@ -3227,7 +3225,6 @@ describe("useChat #402 keyed merge (D4)", () => {
   });
 
   it("UT-CONSOLE-402-030: the stamp gate's near-miss shapes — a whitespace-only id never stamps; a non-RFC3339 serverTime stamps the id but NOT the time (gate round: the new gates had no probes)", async () => {
-    vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       // (1) Whitespace-only id: rejected by the trim gate — nothing stamps.
       options.onEvent({
@@ -3283,7 +3280,6 @@ describe("useChat #402 keyed merge (D4)", () => {
   });
 
   it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
-    vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
@@ -3300,7 +3296,6 @@ describe("useChat #402 keyed merge (D4)", () => {
   });
 
   it("UT-CONSOLE-402-010: the adoption — a stream re-delivery of an already-merged key ADOPTS the keyed entry as the active message; unkeyed updates keep flowing and no orphan remains (lifecycle-review findings 1/2)", async () => {
-    vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
@@ -3337,7 +3332,6 @@ describe("useChat #402 keyed merge (D4)", () => {
   });
 
   it("UT-CONSOLE-402-028: multi-key adoption within one turn — each NEW distinct key RE-MATERIALIZES the active's previous key (gate HIGH: restamping silently deleted it; gate round: the three-key sequence)", async () => {
-    vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       // (1) Re-delivery of the restored key: the entry is ADOPTED as the
       // active message.
@@ -3394,7 +3388,6 @@ describe("useChat #402 keyed merge (D4)", () => {
   });
 
   it("UT-CONSOLE-402-029: adoption crossing a sole-carrier active — adopting key B while the active carries adopted key A re-materializes A too (gate HIGH: the adoption branch's own deletion hole)", async () => {
-    vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       // (1) Re-delivery of restored key A: adopted into the active.
       options.onEvent({
@@ -3437,7 +3430,6 @@ describe("useChat #402 keyed merge (D4)", () => {
   });
 
   it("UT-CONSOLE-402-025: the keyed-routing boundary branches — a NEW distinct key falls through to the active-message update; a keyed USER entry is never adopted (role guard)", async () => {
-    vi.useRealTimers();
     // (1) A second, distinct key with no matching entry: the active
     // placeholder is updated in place (no adoption, no second entry).
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {

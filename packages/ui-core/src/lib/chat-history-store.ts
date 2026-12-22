@@ -2281,7 +2281,8 @@ export function createChatHistoryStore(options: {
       // #402 SIBLING NOTE (gate round): this amend-rewrite serializes the
       // WHOLE parsed snapshot (never a rebuild), so the #402 fields —
       // stitchingProvenance and the messages' bridge pairs — round-trip
-      // byte-intact through the cancel write. Pinned by UT-402-007e.
+      // intact (the savedAt refresh and the marker array are the ONLY
+      // amendments — nothing else is touched). Pinned by UT-402-007e.
       // The record counts as a save: refresh savedAt so the marker cannot
       // ride an expiring timestamp, and bound the serialized size.
       snapshot.savedAt = now();
