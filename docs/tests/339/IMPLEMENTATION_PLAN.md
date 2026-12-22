@@ -462,6 +462,24 @@ recorded waiver class:
   predicate, method-scoped session captures, polled POST counts, the
   Keycloak-tight M-7, loud logins, M-9's worst-case budget.
 
+**OCR round 13 (2026-12-22, fallback run — the gate script's
+review-context.md exceeded ocr's 8000-char background-file limit and
+aborted pre-review):** 11 findings — 9 fixed in-code (guarded direct
+recovery clicks replacing approveIfRequested's silent 5s no-op window in
+P-2/P-3; P-4's six-fixture cap guarded with a skip naming the harness
+bound; the dex-token cast removed so the .d.mts is load-bearing;
+probeUserinfo throws loudly on 5xx instead of misclassifying a broken
+proxy as the token lane; countInvestigationInvokes uses a precise
+pathname matcher; readRrPhaseByName reuses helpers' exported execKube;
+7 non-null RR assertions guarded; the vacuous statusRequests line and a
+dead import removed), 2 waived as drifted-signature re-derivations of
+dispositioned classes (proxy-401 retry fallthrough; the M-3
+fixed-window absence proof). **Structural issue for the owner:** the
+gate script regenerates review-context.md (decision-records index +
+waivers) at 8430 chars, over ocr's 8000 hard limit — the script cannot
+run until the index is shrunk, the limit raised, or the waivers
+rendering slimmed (kubernaut-ocr-review-rules config decision).
+
 The gate's escalation pattern — drifted-signature re-derivations of
 these waived classes — is recorded as a known stateless-reviewer
 artifact; the owner holds the --ack and the accept-as-floor decision.

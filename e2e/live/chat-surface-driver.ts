@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { type Page, expect } from "@playwright/test";
 
+import { fetchDexToken } from "./scripts/dex-token.mjs";
 import {
+  execKube,
   getRemediationRequestForTarget,
   hasInvestigationSessionForRR,
   PLATFORM_NS,
@@ -107,7 +108,16 @@ async function probeUserinfo(page: Page): Promise<
       `/oauth2/userinfo returned HTTP ${response.status()} — the proxy lane's session expired or was forbidden mid-run; the harness cannot re-login interactively (see local-auth.setup). Failing loudly instead of guessing the lane mode.`,
     );
   }
-  if (!response.ok()) return { kind: "tokenLane", status: response.status() };
+  // OCR round 13: ONLY the token lane's actual shapes select it — a
+  // genuine 404 miss (the Vite dev server has no such route). A 5xx from
+  // a BROKEN proxy is a lane failure, not a token lane; it fails loudly
+  // with its status instead of a confusing Dex-fetch error.
+  if (response.status() === 404) return { kind: "tokenLane", status: response.status() };
+  if (!response.ok()) {
+    throw new Error(
+      `/oauth2/userinfo returned HTTP ${response.status()} — the proxy lane's identity endpoint is failing (not a token-lane miss); failing loudly instead of guessing the lane mode`,
+    );
+  }
   const contentType = response.headers()["content-type"] ?? "";
   let record: Record<string, unknown> | null;
   try {
@@ -139,19 +149,16 @@ async function resolveLaneAuth(page: Page): Promise<LaneAuth> {
   // uses (e2e/live/scripts/dex-token.mjs; env overrides follow
   // local-auth.setup's LIVE_E2E_DEX_* convention, including the client
   // credentials the web server itself forwards). Undefined overrides are
-  // stripped so dex-token.mjs's DEX_DEFAULTS stay in force. The .mjs
-  // module carries no type declarations — a bare import with the cast on
-  // the destructured function keeps the untyped boundary local.
-  const dexTokenModule = (await import("./scripts/dex-token.mjs")) as unknown as {
-    fetchDexToken: (overrides?: Record<string, string>) => Promise<string>;
-  };
+  // stripped so dex-token.mjs's DEX_DEFAULTS stay in force. Types come
+  // from scripts/dex-token.d.mts (the .mjs carries none), so a signature
+  // drift fails the typecheck instead of drifting silently.
   const overrides: Record<string, string> = {};
   if (process.env.LIVE_E2E_DEX_URL) overrides.dexUrl = process.env.LIVE_E2E_DEX_URL;
   if (process.env.LIVE_E2E_DEX_CLIENT_ID) overrides.clientId = process.env.LIVE_E2E_DEX_CLIENT_ID;
   if (process.env.LIVE_E2E_DEX_CLIENT_SECRET) overrides.clientSecret = process.env.LIVE_E2E_DEX_CLIENT_SECRET;
   if (process.env.LIVE_E2E_DEX_USERNAME) overrides.username = process.env.LIVE_E2E_DEX_USERNAME;
   if (process.env.LIVE_E2E_DEX_PASSWORD) overrides.password = process.env.LIVE_E2E_DEX_PASSWORD;
-  const token = await dexTokenModule.fetchDexToken(overrides);
+  const token = await fetchDexToken(overrides);
   laneAuth = { mode: "token", token };
   return laneAuth;
 }
@@ -197,13 +204,12 @@ async function authedRequest(page: Page, method: "GET" | "POST", path: string): 
 // namespace can never drift (OCR round 3).
 
 function readRrPhaseByName(rrName: string): string | null {
-  const kubeconfig = process.env.LIVE_E2E_HUB_KUBECONFIG ?? process.env.HUB_KUBECONFIG;
+  // OCR round 13: reuses helpers' execKube (tool + kubeconfig + timeout
+  // in one place) instead of re-implementing its config as literals.
   try {
-    const raw = execFileSync(
-      process.env.LIVE_E2E_KUBE_TOOL ?? "oc",
-      ["--request-timeout", "30s", ...(kubeconfig ? ["--kubeconfig", kubeconfig] : []), "get", "remediationrequests", rrName, "-n", PLATFORM_NS, "-o", "jsonpath={.status.overallPhase}"],
-      { encoding: "utf-8", timeout: 45_000, killSignal: "SIGKILL" },
-    );
+    const raw = execKube([
+      "get", "remediationrequests", rrName, "-n", PLATFORM_NS, "-o", "jsonpath={.status.overallPhase}",
+    ]);
     return raw.trim() || null;
   } catch (err) {
     const failure = err as { message?: string; stderr?: string };
@@ -785,10 +791,21 @@ function isMcpEndpoint(url: string): boolean {
  * counter moved by exactly the deliberate count — opens/navigations and
  * seedDrafts never send.
  */
+/** Precise /a2a/invoke endpoint match (OCR round 13): raw endsWith on the
+ * full URL races query strings and trailing slashes; pathname equality
+ * matches the /mcp predicate's discipline. */
+function isA2AInvokeEndpoint(url: string): boolean {
+  try {
+    return new URL(url).pathname === "/a2a/invoke" || new URL(url).pathname.endsWith("/a2a/invoke");
+  } catch {
+    return false;
+  }
+}
+
 export function countInvestigationInvokes(page: Page): { count: () => number } {
   let invokes = 0;
   page.on("request", (req) => {
-    if (req.url().endsWith("/a2a/invoke")) invokes += 1;
+    if (isA2AInvokeEndpoint(req.url())) invokes += 1;
   });
   return { count: () => invokes };
 }

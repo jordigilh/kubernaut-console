@@ -734,7 +734,7 @@ function kubeArgs(args: string[], kubeconfig?: string): string[] {
   return ["--request-timeout", KUBE_REQUEST_TIMEOUT, ...(kubeconfig ? ["--kubeconfig", kubeconfig] : []), ...args];
 }
 
-function execKube(args: string[]): string {
+export function execKube(args: string[]): string {
   const kubeconfig = process.env.LIVE_E2E_HUB_KUBECONFIG ?? process.env.HUB_KUBECONFIG;
   return execFileSync(process.env.LIVE_E2E_KUBE_TOOL ?? "oc", kubeArgs(args, kubeconfig), {
     encoding: "utf-8",

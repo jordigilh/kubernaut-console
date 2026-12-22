@@ -13,7 +13,6 @@ import {
   startPeriodicScreenshots,
   statefulsetPvcFailureInvestigateMessage,
   statefulsetPvcFailureTarget,
-  waitForInvestigationSummaryOrFailure,
 } from "./helpers";
 import {
   awaitToolDispatch,
@@ -270,11 +269,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // ESTABLISHED (a successful /a2a/status response observed) before
       // the fault, and the resubscribe must be a NEW SUCCESSFUL response,
       // not a bare request event (CodeRabbit round 2).
-      let statusRequests = 0;
       let statusResponsesOk = 0;
-      page.on("request", (req) => {
-        if (req.url().includes("/a2a/status")) statusRequests += 1;
-      });
       page.on("response", (res) => {
         if (res.url().includes("/a2a/status") && res.ok()) statusResponsesOk += 1;
       });
@@ -305,7 +300,6 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await expect
         .poll(() => statusResponsesOk, { timeout: 60_000 })
         .toBeGreaterThan(responsesAtDrop);
-      expect(statusRequests, "the reconnect issued fresh requests").toBeGreaterThan(0);
 
       // The reconnect reports the CURRENT phase (a fresh observation,
       // G1/O02 — not replay, not re-send, not a driver claim): the RR
@@ -421,7 +415,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     try {
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      const rrAObserved = getRemediationRequestForTarget(nsA());
+      expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
+      const rrA = rrAObserved!;
 
       // Stop: ends the active pane's stream turn only (O02) — the backend
       // RR keeps running.
@@ -450,7 +446,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     try {
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      const rrAObserved = getRemediationRequestForTarget(nsA());
+      expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
+      const rrA = rrAObserved!;
 
       await cancelInvestigation(page);
       const rrTerminal = await waitForTerminalRR(nsA(), REAL_INVESTIGATION_TIMEOUT_MS);
@@ -477,7 +475,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     try {
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      const rrAObserved = getRemediationRequestForTarget(nsA());
+      expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
+      const rrA = rrAObserved!;
 
       // The close control exists only while the pane is presented at its
       // case's panel seat — present it through the recorded list path.
@@ -619,7 +619,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     try {
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      const rrAObserved = getRemediationRequestForTarget(nsA());
+      expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
+      const rrA = rrAObserved!;
       const cancels = countKeepaliveCancels(page);
 
       // Sign-out is NOT an abandonment path (AC-12 distinctness): the
@@ -702,7 +704,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // under observation while pane B (presented) goes terminal.
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      const rrAObserved = getRemediationRequestForTarget(nsA());
+      expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
+      const rrA = rrAObserved!;
       await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
@@ -744,7 +748,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // The sibling RR (pane A) must be unaffected by B's expiry.
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      const rrAObserved = getRemediationRequestForTarget(nsA());
+      expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
+      const rrA = rrAObserved!;
 
       await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
@@ -797,7 +803,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     try {
       await openChatEntryPane(page);
       await startCrashloopInvestigation(page);
-      const rrA = getRemediationRequestForTarget(nsA())!;
+      const rrAObserved = getRemediationRequestForTarget(nsA());
+      expect(rrAObserved, `pane A's investigation must have created an RR on ${nsA()}`).not.toBeNull();
+      const rrA = rrAObserved!;
       const cancels = countKeepaliveCancels(page);
 
       // Adversarial leg: a DIFFERENT principal (the deny persona — only
@@ -1005,7 +1013,14 @@ test.describe("#339 pane cells (ADR-014)", () => {
       fault = await invalidateNextMcpSession(page, paneRSessionId!, incarnation.current());
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await approveIfRequested(page);
+      // OCR round 13 (HIGH): a guarded DIRECT click, not approveIfRequested —
+      // its 5s transient probe can silently no-op while the card re-latches
+      // after the fault (a poll consumption leaves the fetch failed), and the
+      // recovery would then fail minutes later with a message that never
+      // mentions the click. The explicit enabled-wait fails loudly at the
+      // click instead.
+      await expect(approveButton).toBeEnabled({ timeout: 60_000 });
+      await approveButton.click();
       await expect
         .poll(() => fault!.fired(), { timeout: 60_000 })
         .toBe(1);
@@ -1027,7 +1042,8 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // fresh-id assertion is scoped to posts() (round 7 / synthesis B):
       // a page-wide `last()` equality races sibling keepalive traffic.
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await approveIfRequested(page);
+      await expect(approveButton).toBeEnabled({ timeout: 60_000 });
+      await approveButton.click();
       const rrRRecovered = await waitForRRPhase(
         nsR(),
         (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
@@ -1049,7 +1065,8 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await presentCaseAtSeatViaList(page, rrQ.name);
       const qDispatchesBefore = sessionIds.countFor(paneQSessionId!, "kubernaut_approve");
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await approveIfRequested(page);
+      await expect(approveButton).toBeEnabled({ timeout: 60_000 });
+      await approveButton.click();
       const rrQExecuting = await waitForRRPhase(
         nsQ(),
         (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
@@ -1124,7 +1141,8 @@ test.describe("#339 pane cells (ADR-014)", () => {
       const pDispatchesBefore = sessionIds.countFor(panePSessionId!, "kubernaut_approve");
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
-      await approveIfRequested(page);
+      await expect(approveButton).toBeEnabled({ timeout: 60_000 });
+      await approveButton.click();
       const rrPExecuting = await waitForRRPhase(
         nsP(),
         (phase) => phase === "Executing" || phase === "Verifying" || phase === "Completed",
@@ -1149,6 +1167,14 @@ test.describe("#339 pane cells (ADR-014)", () => {
     );
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * (maxSessions + 1) + 300_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-p4");
+    // OCR round 13 (MEDIUM): the harness cycles six fixtures; a lane
+    // provisioning a larger cap reuses targets and fails the dedup guard
+    // with a message blaming the lane. Fail HERE, naming the harness
+    // bound, before any pane opens.
+    test.skip(
+      maxSessions > 6,
+      "P-4 cycles the six #339 fixtures; LIVE_E2E_339_MAX_SESSIONS > 6 exceeds the harness's per-pane target budget (provision more #339 fixtures or a smaller cap) — skip-allowlisted",
+    );
     try {
       // Open sessions up to the cap; each carries a real investigation so
       // the sessions are interactive (the KA Lease manager counts
