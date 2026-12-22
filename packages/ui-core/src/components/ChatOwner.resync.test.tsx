@@ -5,7 +5,7 @@ import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
-import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "../lib/resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
 // objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
@@ -97,16 +97,12 @@ beforeEach(() => {
   vi.mocked(callMcpTool).mockReset();
   installScrollStubs();
   // Route-scoped default (gate round: answering EVERY fetch with a
-  // transcript page could mask stray non-transcript requests): the
-  // transcript route gets the full apiPage() fixture (the CONVERSATION
-  // id echoed — the suite's seeded scope); anything else 404s visibly.
-  // Cells override with their own mockImplementation for scenario pages.
-  fetchMock = vi.fn(async (url: string) => {
-    if (String(url).includes("/api/v1/console/sessions/")) {
-      return jsonResponse(apiPage());
-    }
-    return jsonResponse({ state: "not_found" }, 404);
-  });
+  // transcript page could mask stray non-transcript requests). The shared
+  // stub answers the transcript route with the full apiPage() fixture (the
+  // CONVERSATION id echoed — the suite's seeded scope); anything else 404s
+  // visibly. Cells override with their own mockImplementation for scenario
+  // pages.
+  fetchMock = vi.fn(transcriptRouteStub(() => apiPage()));
   vi.stubGlobal("fetch", fetchMock);
 });
 

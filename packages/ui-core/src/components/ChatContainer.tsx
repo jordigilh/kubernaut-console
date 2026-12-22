@@ -2112,8 +2112,11 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
 
 /** #402 (D7): one resync honest note — the shared surface for the
  * unavailable/failed, truncated, recorded AND the pre-#402
- * history-storage-degraded notice (role=status, announced text per WCAG
- * 1.3.1/4.1.2; the composer stays usable in every state). */
+ * history-storage-degraded, draft-restored and peer-kept notices (gate
+ * rounds: those hand-rolled the identical DOM and were folded in). The
+ * .kn-chat .kn-restored-notice CSS rule is the single padding source.
+ * role=status, announced text per WCAG 1.3.1/4.1.2; the composer stays
+ * usable in every state. */
 function ResyncNote({ title, text }: { title: string; text: string }) {
   return (
     <div className="kn-restored-notice" role="status">
@@ -2374,12 +2377,7 @@ export function ChatPresenter() {
         </div>
       )}
       {restoredReadOnly && messages.length === 0 && input.trim() !== "" && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Draft restored from this browser</strong>
-            <p>An unsent draft was restored. It is not sent automatically.</p>
-          </div>
-        </div>
+        <ResyncNote title="Draft restored from this browser" text="An unsent draft was restored. It is not sent automatically." />
       )}
       {/* #402 (D7): the resync honest notes — every unreachable or
        * unrecoverable state renders its note; the chat is never shown as an
@@ -2395,10 +2393,6 @@ export function ChatPresenter() {
         <ResyncNote title="Recorded progress added" text="Progress recorded on the server was added to this conversation. It predates exact merge keys, so content may repeat what is already shown." />
       )}
       {historyDegraded && (
-        // The pre-#402 degraded notice now uses the SAME shared note surface
-        // (gate round: it hand-rolled the identical DOM). No inline padding:
-        // the .kn-chat .kn-restored-notice rule carries the identical
-        // value — one source, not two.
         <ResyncNote title="History storage unavailable" text="This browser is not persisting conversation history. It will not survive a reload." />
       )}
       {/* Round 15 A2 (review 6374708954): a destructive op was skipped
@@ -2406,12 +2400,7 @@ export function ChatPresenter() {
        * proceeded; the drawer was kept. Distinct from the degraded banner:
        * storage is healthy. */}
       {peerKept && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Kept for another tab</strong>
-            <p>This conversation is open in another tab, so it was kept in browser storage instead of being discarded here.</p>
-          </div>
-        </div>
+        <ResyncNote title="Kept for another tab" text="This conversation is open in another tab, so it was kept in browser storage instead of being discarded here." />
       )}
 
       <PhaseIndicator

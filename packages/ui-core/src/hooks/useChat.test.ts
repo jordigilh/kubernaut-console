@@ -3148,9 +3148,11 @@ describe("useChat", () => {
 describe("useChat #402 keyed merge (D4)", () => {
   beforeEach(() => {
     sessionStorage.clear();
-    // Real timers for the whole block: the outer describe's beforeEach
-    // installs fake timers and only its afterEach restores them, so without
-    // this reset the block's first cell runs under the outer fake clock.
+    // Belt-and-braces real timers: this block is a TOP-LEVEL sibling of the
+    // `useChat` describe (whose cells run under fake timers and whose
+    // afterEach restores them). vi's timer mode is file-global state — the
+    // reset keeps this block self-contained against execution-order changes
+    // (gate round: the prose wrongly called it a nested describe).
     vi.useRealTimers();
   });
   afterEach(() => {

@@ -1693,9 +1693,10 @@
 }
 
 /* #402 (D7): the resync honest notes and the seam marker — scoped under the
- * chat root like every rule in this stylesheet. These classes are shared
- * with the pre-existing inline-styled notice blocks (their inline padding
- * wins where both apply); the #402 surfaces use the classes alone. */
+ * chat root like every rule in this stylesheet. The notice class is the
+ * single padding source: the pre-#402 hand-rolled blocks were folded onto
+ * the shared ResyncNote surface (gate rounds), so no inline padding
+ * remains anywhere. */
 .kn-chat .kn-restored-notice {
   padding: 0.5rem 1rem;
 }

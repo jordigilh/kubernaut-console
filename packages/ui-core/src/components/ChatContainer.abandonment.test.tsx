@@ -21,7 +21,7 @@ import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { abandonmentCancelPath } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
-import { expectedReadUrl, settleResync, installScrollStubs, restoreScrollStubs } from "../lib/resync-test-utils";
+import { expectedReadUrl, settleResync, installScrollStubs, restoreScrollStubs, seedRawSnapshot } from "../lib/resync-test-utils";
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
@@ -95,19 +95,18 @@ function pagehide() {
   act(() => { window.dispatchEvent(new Event("pagehide")); });
 }
 
+// Delegates to the shared seeder core (gate round: this suite hand-rolled
+// the raw write while every sibling delegates — one write path, the
+// abandonment-specific field rides the overrides spread). Returns the
+// DERIVED KEYS like the previous local seeder (callers use
+// keys.snapshot for raw assertions).
 async function seedSnapshot(scope: ChatHistoryScope, messages: unknown[], abandonmentCancelledRrIds?: string[]) {
   const derived = await deriveChatHistoryKeys(scope, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
-  localStorage.setItem(derived.snapshot, JSON.stringify({
-    version: 1,
-    conversationId: CONVERSATION,
-    savedAt: Date.now(),
+  await seedRawSnapshot(scope, CONVERSATION, {
     messages,
-    draft: "",
-    phase: null,
-    interruptedAtSave: false,
     ...(abandonmentCancelledRrIds ? { abandonmentCancelledRrIds } : {}),
-  }));
+  });
   return derived;
 }
 

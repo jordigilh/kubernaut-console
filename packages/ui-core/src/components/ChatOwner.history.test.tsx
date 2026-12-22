@@ -24,7 +24,7 @@ vi.mock("../lib/auth-notifications", () => ({
 }));
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
-import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "../lib/resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
 
 /** The contract-clean zero-delta page (gate round: the body was duplicated
  * verbatim between the stub and its consumer cells). */
@@ -84,23 +84,10 @@ beforeEach(() => {
   // state-only 200 body is a contract violation the adapter rejects).
   // Cells that override their fetch (IT-167-001) pin their own outcomes.
   // Route-scoped, id-echoing (gate rounds: the hardcoded id changed cells'
-  // outcome class; answering every URL masked stray requests). The
-  // transcript route decodes the requested session id (the path segment
-  // is percent-encoded) and echoes it; anything else 404s visibly.
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    const u = String(url);
-    if (!u.includes("/api/v1/console/sessions/")) {
-      return jsonResponse({ state: "not_found" }, 404);
-    }
-    const match = /\/api\/v1\/console\/sessions\/([^/?]+)/.exec(u);
-    if (!match?.[1]) return jsonResponse({ state: "not_found" }, 404);
-    // The echo is DELIBERATELY id-agnostic (gate round): this suite's cells
-    // seed varied conversation ids, so the stub cannot pin one scope. The
-    // wrong-session discrimination lives in each restored cell's
-    // expectedReadUrl(id) assertion — the URL is pinned there, so a read
-    // against the WRONG id fails the cell's assertion, not the stub.
-    return jsonResponse(zeroDeltaPage(decodeURIComponent(match[1])));
-  }));
+  // outcome class; answering every URL masked stray requests). The shared
+  // stub (transcriptRouteStub) decodes the requested session id and echoes
+  // it; anything else 404s visibly.
+  vi.stubGlobal("fetch", vi.fn(transcriptRouteStub((id) => zeroDeltaPage(id))));
 });
 
 afterEach(() => {

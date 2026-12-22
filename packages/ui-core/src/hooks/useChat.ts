@@ -578,9 +578,10 @@ function compareTranscriptEvents(a: SessionTranscriptEvent, b: SessionTranscript
 function projectTranscriptEvent(event: SessionTranscriptEvent, nextId: () => string): ChatMessage {
   return {
     id: nextId(),
-    // Case-tolerant "user" match (gate round: the exact-string match sent
-    // "User" to the agent role; the author is free-form as recorded).
-    role: event.author.toLowerCase() === "user" ? "user" : "agent",
+    // Case-and-whitespace-tolerant "user" match (gate rounds: the
+    // exact-string match sent "User" to the agent role; a padded " user "
+    // likewise — the author is free-form as recorded).
+    role: event.author.trim().toLowerCase() === "user" ? "user" : "agent",
     text: event.text,
     timestamp: event.timeMs,
     serverMessageId: event.messageId,

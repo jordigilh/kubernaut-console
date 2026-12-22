@@ -44,6 +44,21 @@ export const expectedReadUrl = (session: string): string =>
   // string form interprets $-patterns in the session id).
   SESSION_EVENTS_PATH.replace("{sessionID}", () => encodeURIComponent(session));
 
+/** Route-scoped transcript fetch stub (gate round: the skeleton was
+ * duplicated between the history and resync suites — one definition now).
+ * The transcript route decodes the percent-encoded path segment and hands
+ * it to pageFor; ANYTHING else 404s visibly so stray requests surface in
+ * cell failures. The echo is deliberately id-agnostic — wrong-session
+ * discrimination lives in each cell's expectedReadUrl assertion. */
+export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
+  async (url: string): Promise<Response> => {
+    const u = String(url);
+    if (!u.includes("/api/v1/console/sessions/")) return jsonResponse({ state: "not_found" }, 404);
+    const match = /\/api\/v1\/console\/sessions\/([^/?]+)/.exec(u);
+    if (!match?.[1]) return jsonResponse({ state: "not_found" }, 404);
+    return jsonResponse(pageFor(decodeURIComponent(match[1])));
+  };
+
 /** #402: save-stub-restore for the Element.prototype scroll methods used by
  * the ChatOwner suites. DISPOSITION (gate round): jsdom does not define
  * scrollTo/scrollIntoView as own properties of Element.prototype, so
