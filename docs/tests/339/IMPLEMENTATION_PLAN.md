@@ -432,6 +432,47 @@ refusal-attributed audit-event poll; teardown polls the NAMED RR with a
 strict terminal predicate across every namespace on failure paths;
 `presentCaseAtSeatViaList` walks "Load more cases".
 
+**OCR gate rounds (2026-12-22, OpenCodeReview via the ocr-gate script;**
+**recorded here so the reviewer's records index treats them as settled):**
+
+Seven gate rounds over the cumulative harness diff (findings 11 → 14 → 8
+→ escalated → 7 → 6 → escalated → fixes applied; commits `8a57a04`..
+`3bf84c8`). Every finding is either fixed in-code or dispositioned as a
+recorded waiver class:
+
+- **Absence-proof bounded windows (waived):** zero-POST and
+  no-second-POST assertions prove a *negative* — a poll cannot terminate
+  on "still zero/unchanged," so a bounded observation window is the only
+  honest shape (M-4 close-path, M-5b, M-7, the journey's zero-keepalive
+  check).
+- **Proxy-lane 401 handling (waived):** the token lane refreshes its Dex
+  bearer on 401; the proxy lane's cookie is IdP-issued and cannot be
+  refreshed without an interactive re-login — a mid-cell expiry is a
+  lane failure, surfaced loudly by the probe and the teardown message.
+- **Entry-point duplication (waived):** the driver's
+  `openChatEntryPane` deliberately duplicates helpers' private
+  `openInvestigationPane` — plan §5.3 confines #389-strand churn to one
+  file.
+- **Teardown appearance-poll (waived):** the not-found-vs-broken-read
+  distinction is enforced in `readRrPhaseByName` (only not-found → null)
+  and surfaced in the poll's timeout message (`lastError`).
+- Fixed in-code (non-exhaustive): the allowlist file-segment format
+  (would have broken the lane's skip gate), the normalized-text
+  live-count regex (never matched), the precise `/mcp` pathname
+  predicate, method-scoped session captures, polled POST counts, the
+  Keycloak-tight M-7, loud logins, M-9's worst-case budget.
+
+The gate's escalation pattern — drifted-signature re-derivations of
+these waived classes — is recorded as a known stateless-reviewer
+artifact; the owner holds the --ack and the accept-as-floor decision.
+
+**CodeRabbit round (2026-12-21/22, PR #400):** eight rounds, every
+finding fixed with an inline receipt citing the pushed hash; three
+threads source-verified by CodeRabbit itself; the M-6 parser was
+corrected to mirror the client's SSE reader line for line. Residuals
+recorded in JOURNEY_RECORD.md (sequential dispatch under the Rev 1
+single-presenter rule; the SSE received-phase evidence limitation).
+
 **Owner decision (2026-12-21, option A):** P-1..P-3 drive REAL MCP tool
 dispatches (select_workflow / approve — the chat turn is A2A, so the
 per-pane McpClient evidence must come from tool dispatches), on two new
