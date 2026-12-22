@@ -132,4 +132,53 @@ describe("abandonment-cancel sender (#340 / kubernaut#2370)", () => {
     expect(sender.send("")).toBe(false);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+  it("overlapping refreshes never let an OLDER getToken resolution pin a stale token — the last-STARTED refresh owns the write (OCR review)", async () => {
+    let resolveFirst: (v: string) => void = () => {};
+    const fetchImpl = mockFetch();
+    const deferred = new Promise<string>((r) => { resolveFirst = r; });
+    let calls = 0;
+    const sender = createAbandonmentCancelSender({
+      fetchImpl,
+      getToken: () => {
+        calls += 1;
+        // First call resolves LATE with a stale token; second resolves fast.
+        return calls === 1 ? deferred : Promise.resolve("fresh-token");
+      },
+    });
+    const first = sender.refreshToken();
+    const second = sender.refreshToken();
+    resolveFirst("stale-token");
+    await Promise.all([first, second]);
+    // Observable behavior: send() attaches the FRESH credential — the older
+    // (late-resolving) refresh must not have overwritten the newer one.
+    sender.send("rr-1");
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(abandonmentCancelPath("rr-1"));
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer fresh-token");
+  });
+
+  it("an OLDER refresh REJECTING late cannot clear a newer refresh's token — the catch side of the re-entrancy latch (OCR review)", async () => {
+    const fetchImpl = mockFetch();
+    let rejectFirst: (e: Error) => void = () => {};
+    const deferred = new Promise<string>((_, rej) => { rejectFirst = rej; });
+    let calls = 0;
+    const sender = createAbandonmentCancelSender({
+      fetchImpl,
+      getToken: () => {
+        calls += 1;
+        return calls === 1 ? deferred : Promise.resolve("fresh-token-2");
+      },
+    });
+    const first = sender.refreshToken();
+    const second = sender.refreshToken();
+    await second;
+    rejectFirst(new Error("idp down (late)"));
+    await first;
+    // The older rejection must not drop the newer refresh's token to the
+    // cookie path — the request still carries the fresh credential.
+    sender.send("rr-late-reject");
+    const [, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer fresh-token-2");
+  });
+
 });
