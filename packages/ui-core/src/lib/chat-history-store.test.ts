@@ -3341,4 +3341,24 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(truncatedText.length).toBeGreaterThan(0);
   });
 
+  it("UT-CONSOLE-402-007e: recordAbandonmentCancelled round-trips the #402 fields byte-intact (gate round: the cancel amend-rewrite must not strip the stamp or the bridge pairs)", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-cancel", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    expect(store.recordAbandonmentCancelled("rr-cancel-1")).toBe(true);
+    // The stamp AND the pair survive the cancel's amend-rewrite, and the
+    // marker landed in the same snapshot.
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.stitchingProvenance).toBe("bridge");
+    expect(restored!.messages[0]!.serverMessageId).toBe("mid-cancel");
+    expect(restored!.messages[0]!.serverTime).toBe(VALID_TIME);
+    const raw = readRawSnapshot<{ abandonmentCancelledRrIds?: string[] }>(storage, keys!);
+    expect(raw.abandonmentCancelledRrIds).toEqual(["rr-cancel-1"]);
+  });
+
 });

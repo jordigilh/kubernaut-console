@@ -267,6 +267,18 @@ export interface ChatMessage {
 const ADOPTED_MARKER = Symbol("kubernautResyncAdoptedActive");
 
 /**
+ * #402 (gate round): the sole-AGENT-carrier predicate shared by BOTH
+ * re-materialization branches (the adoption branch's placeholder check and
+ * the fall-through's active check — previously two inline copies). An entry
+ * other than the active carrying the key as an AGENT message means the
+ * active is not the sole carrier; a keyed USER entry never masks the
+ * status (the pathological user-key state never renders agent content).
+ */
+function isSoleAgentCarrier(messages: ChatMessage[], key: string, activeId: string): boolean {
+  return !messages.some((m) => m.serverMessageId === key && m.id !== activeId && m.role === "agent");
+}
+
+/**
  * #402 (gate rounds): the keyed restamp of the active agent message,
  * shared by the plain fall-through and the re-materialization branches
  * (a bare spread in either bypassed the rule). A DIFFERENT key without
@@ -654,7 +666,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // #402 (D2/D7): the resync outcome state — declared with the other hook
   // state (clearHistory below resets it; the resync effect settles it).
   const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
-  const resyncSettledRef = useRef<unknown>(false);
+  const resyncSettledRef = useRef<unknown>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? []);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -920,14 +932,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // it here would delete that key's content exactly as the
             // fall-through restamp once did. Re-materialize it first.
             const placeholderKey = placeholder?.serverMessageId;
-            // AGENT-ONLY (gate round): a keyed USER entry carrying the same
-            // key must not mask the active's sole-carrier status — the
-            // pathological user-key state never renders agent content and
-            // must not re-open the deletion hole.
+            // AGENT-ONLY sole-carrier check via the shared predicate (gate
+            // round: two inline copies of the same predicate invited drift).
             const placeholderIsSoleAgentCarrier =
               placeholder !== undefined && placeholderKey !== undefined && placeholderKey !== key &&
               ADOPTED_MARKER in placeholder &&
-              !prev.some((m) => m.serverMessageId === placeholderKey && m.id !== agentMsgId && m.role === "agent");
+              isSoleAgentCarrier(prev, placeholderKey, agentMsgId);
             let rematerializedFromPlaceholder: ChatMessage | undefined;
             if (placeholderIsSoleAgentCarrier) {
               rematerializedFromPlaceholder = { ...placeholder!, id: rematerializedId!, isStreaming: false };
@@ -1013,10 +1023,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (
             activeKey !== undefined && activeKey !== key &&
             ADOPTED_MARKER in (activeEntry as object) &&
-            // AGENT-ONLY (gate round): the same role-blindness fix as the
-            // adoption branch — a keyed USER entry must not mask the
-            // active's sole-carrier status and re-open the deletion hole.
-            !prev.some((m) => m.serverMessageId === activeKey && m.id !== agentMsgId && m.role === "agent")
+            // The shared sole-AGENT-carrier predicate (gate round: two
+            // inline copies of the same predicate invited drift).
+            isSoleAgentCarrier(prev, activeKey, agentMsgId)
           ) {
             // The copy is UNMARKED (gate round): the marker means "this
             // object IS the active adopted message" — a standalone
@@ -1028,10 +1037,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // HIGH: a bare spread here bypassed it — a new key without its
             // own serverTime inherited the previous key's stamp).
             const restamped = restampActive(prev, agentMsgId, updates);
-            // Insert the re-materialized entry directly BEFORE the active
-            // message: the adopted content predates this key's turn.
+            // The insertion index is guarded (gate round: an unguarded -1
+            // would make slice(0, -1) silently DROP the last entry —
+            // unreachable by construction, guarded anyway).
             const at = restamped.findIndex((m) => m.id === agentMsgId);
-            return [...restamped.slice(0, at), rematerialized, ...restamped.slice(at)];
+            return at === -1
+              ? [...restamped, rematerialized]
+              : [...restamped.slice(0, at), rematerialized, ...restamped.slice(at)];
           }
         }
         return restampActive(prev, agentMsgId, updates);

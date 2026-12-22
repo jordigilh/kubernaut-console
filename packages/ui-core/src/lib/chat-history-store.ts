@@ -272,10 +272,11 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   // TRIM-gated id (gate round: a whitespace-only id is an unkeyable blank —
   // the same predicate isCompleteBridgePair enforces, kept in lockstep).
   if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.trim().length === 0)) return false;
-  // serverTime must be a full RFC3339 TIMESTAMP — the SAME shape the
-  // bridge-pair predicate enforces (gate round: the inlined duplication
-  // invited drift; isCompleteBridgePair is the one definition).
-  if (m.serverTime !== undefined && !isCompleteBridgePair({ serverMessageId: m.serverMessageId ?? "", serverTime: m.serverTime })) return false;
+  // serverTime must be a full RFC3339 timestamp — the SAME shape and parse
+  // the bridge-pair predicate enforces, INLINED here (gate round: delegating
+  // through isCompleteBridgePair with a synthetic id coupled this
+  // single-field check to the id's semantics).
+  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !RFC3339_SHAPE.test(m.serverTime) || !Number.isFinite(Date.parse(m.serverTime)))) return false;
   if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }
@@ -2277,6 +2278,10 @@ export function createChatHistoryStore(options: {
         : [];
       if (existing.includes(rrId)) return true;
       snapshot.abandonmentCancelledRrIds = [...existing, rrId];
+      // #402 SIBLING NOTE (gate round): this amend-rewrite serializes the
+      // WHOLE parsed snapshot (never a rebuild), so the #402 fields —
+      // stitchingProvenance and the messages' bridge pairs — round-trip
+      // byte-intact through the cancel write. Pinned by UT-402-007e.
       // The record counts as a save: refresh savedAt so the marker cannot
       // ride an expiring timestamp, and bound the serialized size.
       snapshot.savedAt = now();

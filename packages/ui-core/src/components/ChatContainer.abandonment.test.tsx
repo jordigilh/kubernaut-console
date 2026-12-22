@@ -350,9 +350,11 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     pagehide();
     await settleResync();
     expect(fetchMock.mock.calls.length).toBe(beforeUnload);
-    for (const [url] of fetchMock.mock.calls as [string, RequestInit][]) {
-      expect(String(url).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
-    }
+    // Post-pagehide session-read bound (gate round: the second loop's
+    // prefix-filter + bound mirror the first block's shape — the unload
+    // contributes the cancellation call only, never a read).
+    const sessionCallsAfterUnload = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
+    expect(sessionCallsAfterUnload.length).toBe(1);
   });
 
   it("IT-CONSOLE-340-019 [M-6, AC-12]: a scoped owner records the cancellation request inside the snapshot when the abandonment cancellation fires on unload", async () => {
