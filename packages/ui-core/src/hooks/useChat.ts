@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
-import { createSessionTranscriptAdapter, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
 import { RFC3339_SHAPE } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { AuthContext } from "../providers/auth";
@@ -600,8 +600,12 @@ export type ResyncOutcome =
 // a loop). TRUNC-gated (gate round): an odd future TAIL_DEFAULT would
 // make a bare /2 a NON-INTEGER the adapter's Number.isInteger clamp
 // silently bounced back to the FULL default — losing the retry entirely.
-// Derived from the adapter's default so the invariant cannot drift.
-const RESYNC_TAIL_RETRY = Math.trunc(RESYNC_TAIL_DEFAULT / 2);
+// MIN-clamped (gate round): the same failure class for a degenerate
+// TAIL_DEFAULT below 2 — trunc(1/2) = 0 is below TAIL_MIN and the clamp
+// would bounce it back to the FULL default; the floor keeps the retry a
+// retry even in that world. Derived from the adapter's constants so the
+// invariants cannot drift.
+const RESYNC_TAIL_RETRY = Math.max(TAIL_MIN, Math.trunc(RESYNC_TAIL_DEFAULT / 2));
 /** Exported for the IT cells that pin the retry read's tail (gate round:
  * the tests' hardcoded literals duplicated the pinned value). */
 export { RESYNC_TAIL_RETRY };
