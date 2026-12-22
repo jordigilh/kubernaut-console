@@ -6,7 +6,7 @@ import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
-import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT } from "../console/session-transcript-read";
+import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT, SESSION_EVENTS_PATH } from "../console/session-transcript-read";
 import { RESYNC_TAIL_RETRY } from "../hooks/useChat";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
@@ -353,18 +353,21 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
 
 it("the shared route stub's REJECTION branches (gate round: they had no probe): stray paths and malformed encodings 404 visibly, never a page", async () => {
   const stub = vi.fn(transcriptRouteStub(() => ({ unexpected: true })));
+  // The routes COMPOSE from the pinned path constant (gate round: the
+  // hardcoded literals duplicated the contract).
+  const eventsPath = SESSION_EVENTS_PATH.replace("{sessionID}", () => encodeURIComponent("sess-1"));
   // A non-transcript route 404s (the visible-stray-request contract).
   const stray = await stub("/api/v1/console/audit-events/list");
   expect(stray.status).toBe(404);
   // A near-miss under the sessions prefix (a sibling route) 404s too —
   // the ANCHORED shape only answers the exact events path.
-  const sibling = await stub("/api/v1/console/sessions/sess-1/audit");
+  const sibling = await stub(eventsPath.replace("/events", "/audit"));
   expect(sibling.status).toBe(404);
   // A malformed percent-encoding 404s instead of throwing.
-  const malformed = await stub("/api/v1/console/sessions/%zz/events?tail=200");
+  const malformed = await stub(eventsPath.replace(encodeURIComponent("sess-1"), "%zz"));
   expect(malformed.status).toBe(404);
   // The exact transcript route answers with the page.
-  const page = await stub(`/api/v1/console/sessions/${encodeURIComponent("sess-1")}/events?tail=200`);
+  const page = await stub(`${eventsPath}?tail=${TAIL_DEFAULT}`);
   expect(page.status).toBe(200);
   const body = await page.json() as Record<string, unknown>;
   expect(body.unexpected).toBe(true);

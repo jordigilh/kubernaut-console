@@ -641,7 +641,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // abortRef alone cannot distinguish an active stream from a finished one).
   // The mirror is synced AT SET TIME (gate round: a useEffect-only sync
   // races the fence — a send that starts while the read is resolving would
-  // not be visible until after the next render's effect runs).
+  // not be visible until after the next render's effect runs). NO
+  // belt-and-suspenders effect (gate round: the only setIsStreaming caller
+  // is the wrapper — an effect sync was dead code that could transiently
+  // UNDO the set-time sync with a stale value between renders).
   const isStreamingRef = useRef(false);
   const setIsStreamingTracked = useCallback((value: boolean) => {
     isStreamingRef.current = value;
@@ -745,12 +748,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   }, [currentPhase, storage]);
 
   // #402: the streaming-state mirror for the resync commit fence (see
-  // isStreamingRef above — the set-time wrapper owns the sync; this effect
-  // is belt-and-suspenders for external setIsStreaming paths if any appear).
-  useEffect(() => {
-    isStreamingRef.current = isStreaming;
-  }, [isStreaming]);
-
+  // isStreamingRef above — the set-time wrapper owns the sync exclusively.
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
@@ -899,16 +897,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // it here would delete that key's content exactly as the
             // fall-through restamp once did. Re-materialize it first.
             const placeholderKey = placeholder?.serverMessageId;
-            const rematerializedFromPlaceholder =
+            // AGENT-ONLY (gate round): a keyed USER entry carrying the same
+            // key must not mask the active's sole-carrier status — the
+            // pathological user-key state never renders agent content and
+            // must not re-open the deletion hole.
+            const placeholderIsSoleAgentCarrier =
               placeholder !== undefined && placeholderKey !== undefined && placeholderKey !== key &&
               ADOPTED_MARKER in placeholder &&
-              // AGENT-ONLY (gate round): a keyed USER entry carrying the
-              // same key must not mask the active's sole-carrier status —
-              // the pathological user-key state never renders agent content
-              // and must not re-open the deletion hole.
-              !prev.some((m) => m.serverMessageId === placeholderKey && m.id !== agentMsgId && m.role === "agent")
-                ? ((copy) => { delete (copy as Record<symbol, unknown>)[ADOPTED_MARKER]; return copy; })({ ...placeholder, id: rematerializedId!, isStreaming: false } as ChatMessage)
-                : undefined;
+              !prev.some((m) => m.serverMessageId === placeholderKey && m.id !== agentMsgId && m.role === "agent");
+            let rematerializedFromPlaceholder: ChatMessage | undefined;
+            if (placeholderIsSoleAgentCarrier) {
+              rematerializedFromPlaceholder = { ...placeholder!, id: rematerializedId!, isStreaming: false };
+              delete (rematerializedFromPlaceholder as Record<symbol, unknown>)[ADOPTED_MARKER];
+            }
             const adopted: ChatMessage = {
               ...existing,
               // gate HIGH: when the placeholder carries a PREVIOUSLY ADOPTED
@@ -1007,7 +1008,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             return [...restamped.slice(0, at), rematerialized, ...restamped.slice(at)];
           }
         }
-        return prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
+        // The plain keyed restamp (gate round): a DIFFERENT key without its
+        // own serverTime must NOT inherit the active's PREVIOUS key's stamp
+        // (a cross-contaminated pair the save-side predicate would reject
+        // half of) — the time is stripped and re-stamped when this key's
+        // own timestamp arrives; a SAME-key restamp keeps the accumulated
+        // time (updates may refresh it).
+        return prev.map((m) => {
+          if (m.id !== agentMsgId) return m;
+          if (
+            updates.serverMessageId !== undefined && m.serverMessageId !== undefined &&
+            updates.serverMessageId !== m.serverMessageId && updates.serverTime === undefined
+          ) {
+            return { ...m, ...updates, serverTime: undefined };
+          }
+          return { ...m, ...updates };
+        });
       });
     };
 

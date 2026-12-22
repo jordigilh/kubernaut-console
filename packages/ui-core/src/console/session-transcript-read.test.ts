@@ -113,6 +113,13 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const noSessionResult = await readWith(noSession);
     expect(noSessionResult.status).toBe("unavailable");
     expect(noSessionResult.message).toContain("malformed page");
+    // The EMPTY-state half (gate HIGH): the guard runs BEFORE the empty
+    // branch — an empty page without the echo field is malformed, never an
+    // echo-less empty result.
+    const emptyNoSession = pageFetch(apiPage({ state: "empty", events: [], session_id: undefined }));
+    const emptyNoSessionResult = await readWith(emptyNoSession);
+    expect(emptyNoSessionResult.status).toBe("unavailable");
+    expect(emptyNoSessionResult.message).toContain("malformed page");
   });
 
   it("a 200 body that is a JSON ARRAY is the malformed-page state (typeof [] === 'object' — the near-miss the guard must reject)", async () => {

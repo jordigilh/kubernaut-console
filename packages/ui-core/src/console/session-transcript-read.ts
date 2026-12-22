@@ -228,6 +228,12 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   if (completeness !== "complete" && completeness !== "truncated") {
     return unavailable("The session transcript read returned an invalid completeness.");
   }
+  // The echo field is validated BEFORE every branch that consumes it
+  // (gate HIGH: the empty branch read a non-null-asserted sessionId that
+  // the guard below had not yet checked — a session_id-less empty page
+  // produced an echo-less result).
+  const sessionId = nonEmptyString(body.session_id);
+  if (!sessionId) return unavailable(MALFORMED_PAGE_MESSAGE);
   // The #402 plan's malformed-page discrimination — the PAIRING checks run
   // BEFORE per-event validation (gate round: a page that was BOTH
   // pairing-invalid AND carried a malformed event misreported the cheaper
@@ -239,20 +245,19 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   // the whole read closed. Pairing symmetry: partial/stale + truncated is
   // as inconsistent — the never-emitted paged states have no truncation
   // semantics; complete is their only coherent completeness.
-  const sessionId = nonEmptyString(body.session_id);
   const eventsAreArray = Array.isArray(body.events);
   if (status === "empty") {
     // The frozen schema (SessionTranscriptPage, additionalProperties: false)
     // carries NO message field — a conforming empty page can never supply
     // one, so the pinned default text is the only honest rendering (gate
     // round: reading body.message here was an out-of-contract field access).
-    if (eventsAreArray && body.events.length === 0 && completeness === "complete") return { status: "empty", sessionId: sessionId!, message: "No new events since the last viewed message." };
+    if (eventsAreArray && body.events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: "No new events since the last viewed message." };
     return unavailable(MALFORMED_PAGE_MESSAGE);
   }
   if ((status === "partial" || status === "stale") && completeness === "truncated") {
     return unavailable(MALFORMED_PAGE_MESSAGE);
   }
-  if (!eventsAreArray || !sessionId || body.events.length === 0) return unavailable(MALFORMED_PAGE_MESSAGE);
+  if (!eventsAreArray || body.events.length === 0) return unavailable(MALFORMED_PAGE_MESSAGE);
   const seenMessageIds = new Set<string>();
   let events: SessionTranscriptEvent[];
   try {
