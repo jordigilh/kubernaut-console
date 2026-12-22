@@ -121,9 +121,11 @@ interface ApiSessionEvent {
 // SessionTranscriptPage). 200 pages carry success | empty; partial | stale are
 // documented never-emitted for this read and map to the incomplete-note
 // statuses rather than success; the envelope-only states arrive with their
-// HTTP status (401/403 forbidden, 404 not_found, 503 unavailable). "missing"
-// is not a contract state for this read (unlike the audit-lifecycle family)
-// and is deliberately absent so an unknown value fails closed.
+// HTTP status (401/403 forbidden, 404 not_found, 503 unavailable). The WIRE
+// label not_found maps to the INTERNAL "missing" status below — the literal
+// string "missing" is NOT a wire state (unlike the audit-lifecycle family)
+// and fails closed as unknown (gate round: the previous prose read as if the
+// mapping itself were absent).
 // Null-prototype map (gate round: a plain object literal lets a body with
 // state "__proto__" resolve to Object.prototype through the prototype
 // chain — a truthy non-status that sailed past the undefined check).

@@ -89,7 +89,10 @@ beforeEach(() => {
   // Route-scoped, id-echoing (gate rounds: the hardcoded id changed cells'
   // outcome class; answering every URL masked stray requests). The shared
   // stub (transcriptRouteStub) decodes the requested session id and echoes
-  // it; anything else 404s visibly.
+  // it; anything else 404s visibly. The ECHO match is pinned INDIRECTLY in
+  // the default-stub cells: a mismatched echo fails the read into the
+  // unavailable note, and those cells assert NO notes (the zero-delta
+  // applied outcome is reachable only with a matching echo).
   vi.stubGlobal("fetch", vi.fn(transcriptRouteStub((id) => jsonResponse(zeroDeltaPage(id)))));
 });
 
@@ -398,7 +401,11 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
   // #397: the terminal composer drives the follow-up session — stub the
-  // global fetch so its MCP wire is observable and off the network.
+  // global fetch so its MCP wire is observable and off the network. This
+  // stub is DELIBERATELY unscoped (gate round: it serves the MCP JSON-RPC
+  // wire, not the transcript route — a stray transcript read through it
+  // gets a non-envelope MCP response, fails the adapter closed, and the
+  // cell's note assertions fail VISIBLY; it is not a masked stray).
   const followupRequests: Array<Record<string, unknown>> = [];
   vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;

@@ -94,9 +94,10 @@ beforeEach(async () => {
  * generic reader plus ONE named view shape. The storage param is
  * STRUCTURAL (the suites' MemoryStorage double does not implement the
  * full Storage interface — the minimum getItem surface is all the reader
- * needs); cells needing MORE fields than RawSnapshotView keep their own
- * wider inline shapes. */
-type RawSnapshotView = { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+ * needs); the named view carries every field the 007 cells read (draft
+ * included), and cells needing STILL more keep their own wider inline
+ * shapes. */
+type RawSnapshotView = { messages: Array<Record<string, unknown>>; draft?: string; stitchingProvenance?: string };
 
 function readRawSnapshot<T>(storage: { getItem(key: string): string | null }, keys: { snapshot: string }): T {
   const raw = storage.getItem(keys.snapshot);
@@ -3310,7 +3311,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "x".repeat(CHAT_HISTORY_MAX_BYTES * 2),
       phase: undefined,
     })).toBe(true);
-    const byteRaw = readRawSnapshot<{ draft?: string; messages?: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const byteRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
     // The shrink loop converged UNDER the cap (seeded at 2× the cap, so
     // the halving loop cannot cross in a single step — gate round); the
     // stamp held through the byte path. The loop's exit condition (the
@@ -3340,7 +3341,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const trimRaw = readRawSnapshot<{ messages?: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const trimRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
     expect((trimRaw.messages ?? []).length).toBeLessThan(bulkyMessages.length);
     expect(trimRaw.stitchingProvenance).toBe("bridge");
     expect((trimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-trim-byte")).toBe(true);
@@ -3358,7 +3359,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const evictTrimRaw = readRawSnapshot<{ messages?: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const evictTrimRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
     expect(evictTrimRaw.stitchingProvenance).toBeUndefined();
     expect((evictTrimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-evict-trim")).toBe(false);
 
@@ -3374,7 +3375,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const exactRaw = readRawSnapshot<{ messages?: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
+    const exactRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
     expect((exactRaw.messages ?? []).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     expect(exactRaw.stitchingProvenance).toBe("bridge");
 

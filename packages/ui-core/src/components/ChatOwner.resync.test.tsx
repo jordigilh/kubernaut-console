@@ -103,10 +103,10 @@ beforeEach(() => {
   // Route-scoped default (gate round: answering EVERY fetch with a
   // transcript page could mask stray non-transcript requests). The shared
   // stub answers the transcript route with the full apiPage() fixture,
-  // echoing the REQUESTED session id (id-agnostic — the suite's seeded
-  // scope is the CONVERSATION); anything else 404s visibly. Cells override
-  // with their own mockImplementation for scenario pages.
-  fetchMock = vi.fn(transcriptRouteStub(() => jsonResponse(apiPage())));
+  // ECHOING the requested session id (a wrong-session read fails the echo
+  // check visibly); anything else 404s visibly. Cells override with their
+  // own mockImplementation for scenario pages.
+  fetchMock = vi.fn(transcriptRouteStub((id) => jsonResponse(apiPage({ session_id: id }))));
   vi.stubGlobal("fetch", fetchMock);
 });
 
