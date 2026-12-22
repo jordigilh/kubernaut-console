@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# #339 M-10 deny-persona preflight (owner disposition 2026-12-22).
+#
+# The lane's Keycloak realm (staged by setup-demo-infra from upstream
+# test/infrastructure/keycloak-realm-demo.json) provisions reader-user with
+# the /console-remediation-reader group ONLY. The AC-6 refusal is enforced
+# server-side by SAR against the operator-rendered reader binding
+# (demo-console-reader family). This preflight fails the run BEFORE the
+# journey if realm drift removes the persona, its group, or the binding,
+# so the M-10 cell runs rather than degrading mid-suite.
+#
+# Verifications (all fail-closed — a tool error is a preflight failure,
+# never a silent pass):
+#   1. The deny persona can obtain a token from the SAME realm (credential
+#      + user existence).
+#   2. The token's groups claim carries /console-remediation-reader.
+#   3. The operator-rendered reader ClusterRoleBinding exists with that
+#      group among its subjects (the SAR surface the refusal rides on).
+#   4. The persona's token cannot create remediation requests (writer
+#      posture refused; can-i exit code 1 = refused, anything else = error).
+#
+# Usage:
+#   kind-verify-deny-persona.sh --hub-kubeconfig <kc> --keycloak-url <url> \
+#     --deny-username <user> --deny-password <pass>
+set -euo pipefail
+
+usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//' | sed -n '2,20p'; exit 2; }
+[[ $# -ge 1 ]] || usage
+
+need_value() { [[ $# -ge 2 ]] || { echo "$1 needs a value" >&2; usage; }; }
+
+HUB_KUBECONFIG="" KEYCLOAK_URL="" DENY_USERNAME="" DENY_PASSWORD=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --hub-kubeconfig) need_value "$@"; HUB_KUBECONFIG="$2"; shift 2 ;;
+    --keycloak-url) need_value "$@"; KEYCLOAK_URL="$2"; shift 2 ;;
+    --deny-username) need_value "$@"; DENY_USERNAME="$2"; shift 2 ;;
+    --deny-password) need_value "$@"; DENY_PASSWORD="$2"; shift 2 ;;
+    *) echo "unknown arg: $1" >&2; usage ;;
+  esac
+done
+[[ -n "${HUB_KUBECONFIG}" && -n "${KEYCLOAK_URL}" && -n "${DENY_USERNAME}" && -n "${DENY_PASSWORD}" ]] || usage
+
+# 1. The persona authenticates against the same realm (token endpoint).
+#    The realm URL arrives as https://keycloak:8443/realms/kubernaut-demo.
+REALM_URL="${KEYCLOAK_URL%/}"
+# Pin the hostname to the loopback node mapping the way kind-preflight.sh
+# does, DERIVED from the manifest URL so a different host/port mismatches
+# loudly at the assert below instead of silently failing as "network".
+KC_HOSTPORT="$(awk -F/ '{print $3}' <<<"${REALM_URL}")"
+[[ "${KC_HOSTPORT}" == *:* ]] || { echo "::error::deny persona preflight: keycloak URL carries no port: ${REALM_URL}" >&2; exit 1; }
+KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
+# The credential rides stdin (--data @-), never curl's argv, so it is not
+# visible in the runner's process list (the script's own contract: the
+# persona's credentials are never recorded or exposed).
+TOKEN_JSON="$(curl -sk --max-time 20 -o - -w '\n%{http_code}' \
+  --resolve "${KC_HOST}:${KC_PORT}:127.0.0.1" \
+  --data @- \
+  "${REALM_URL}/protocol/openid-connect/token" \
+  <<<"grant_type=password&client_id=kubernaut-console&username=$(jq -rn --arg v "${DENY_USERNAME}" '@uri' <<<"$v")&password=$(jq -rn --arg v "${DENY_PASSWORD}" '@uri' <<<"$v")")" || {
+  echo "::error::deny persona preflight: token request to ${REALM_URL} failed (network)" >&2
+  exit 1
+}
+TOKEN_BODY="$(echo "${TOKEN_JSON}" | sed '$d')"
+TOKEN_CODE="$(echo "${TOKEN_JSON}" | tail -1)"
+if [[ "${TOKEN_CODE}" != "200" ]]; then
+  echo "::error::deny persona preflight: ${DENY_USERNAME} could not authenticate (HTTP ${TOKEN_CODE}) — realm drift removed the persona or changed its credentials" >&2
+  exit 1
+fi
+ACCESS_TOKEN="$(jq -er '.access_token' <<<"${TOKEN_BODY}")" || {
+  echo "::error::deny persona preflight: token response missing access_token" >&2
+  exit 1
+}
+echo "✅ deny persona ${DENY_USERNAME} authenticated against the lane's realm"
+
+# 2. The token's groups claim carries /console-remediation-reader (the
+#    persona's identity is its group, not any direct grant).
+# JWT payload segments are unpadded base64url; jq's @base64d needs padded
+# standard base64 (the #339 wiring review caught this: every run would have
+# failed with a misleading realm-drift message). Convert, then decode, and
+# keep a DECODE ERROR distinct from a missing group — a tool failure is
+# never reported as realm drift.
+JWT_PAYLOAD_B64="$(cut -d. -f2 <<<"${ACCESS_TOKEN}")"
+JWT_PAYLOAD_B64="$(tr '_-' '/+' <<<"${JWT_PAYLOAD_B64}")"
+PAD=$(( (4 - ${#JWT_PAYLOAD_B64} % 4) % 4 ))
+JWT_PAYLOAD_B64="${JWT_PAYLOAD_B64}$(printf '%*s' "${PAD}" '' | tr ' ' '=')"
+if ! jq -e 'type == "object"' <<<"$(jq -R '@base64d | fromjson' <<<"${JWT_PAYLOAD_B64}" 2>/dev/null)" >/dev/null 2>&1; then
+  echo "::error::deny persona preflight: cannot decode the token's JWT payload (base64url decode error) — a tool failure, not realm drift" >&2
+  exit 1
+fi
+GROUPS_CLAIM="$(jq -R '@base64d | fromjson | .groups // []' <<<"${JWT_PAYLOAD_B64}")"
+if ! jq -e --arg g "/console-remediation-reader" 'index($g) != null' <<<"${GROUPS_CLAIM}" >/dev/null; then
+  echo "::error::deny persona preflight: ${DENY_USERNAME}'s token carries no /console-remediation-reader group (groups: ${GROUPS_CLAIM}) — realm drift changed the persona's group membership" >&2
+  exit 1
+fi
+echo "✅ token carries /console-remediation-reader"
+
+# 3. The operator-rendered reader binding exists with the reader group in
+#    its subjects — the SAR surface the AC-6 refusal rides on.
+BINDINGS_JSON="$(KUBECONFIG="${HUB_KUBECONFIG}" kubectl get clusterrolebindings -o json 2>/dev/null)" || {
+  echo "::error::deny persona preflight: cannot read clusterrolebindings (kubectl error)" >&2
+  exit 1
+}
+if ! jq -e --arg g "console-remediation-reader" \
+  '[.items[] | select(.metadata.name | startswith("demo-console-reader")) | .subjects[]? | select(.kind == "Group" and .name == $g)] | length > 0' \
+  <<<"${BINDINGS_JSON}" >/dev/null; then
+  echo "::error::deny persona preflight: no demo-console-reader binding carries the console-remediation-reader group — the operator binding step did not run or drifted" >&2
+  exit 1
+fi
+echo "✅ demo-console-reader binding carries the reader group"
+
+# 4. Writer posture refused, fail-closed on tool errors: can-i exits 0 for
+#    yes, 1 for no; anything else is an error and fails the preflight.
+# can-i's stdout text is the contract: exit 1 IS the refusal ("no"), so the
+# substitution runs under set +e and its stdout is never clobbered — only an
+# empty/unexpected stdout (a real tool error) falls to the error branch.
+set +e
+WRITE_ANSWER="$(KUBECONFIG="${HUB_KUBECONFIG}" kubectl auth can-i create remediationrequests.kubernaut.ai \
+  --token="${ACCESS_TOKEN}" 2>/dev/null)"
+set -e
+case "${WRITE_ANSWER}" in
+  yes)
+    echo "::error::deny persona preflight: ${DENY_USERNAME} can create remediation requests — the persona must be reader-ONLY" >&2
+    exit 1
+    ;;
+  no)
+    echo "✅ deny persona ${DENY_USERNAME} is reader-only (create refused) — M-10 will run"
+    ;;
+  *)
+    echo "::error::deny persona preflight: can-i writer probe errored (answer: '${WRITE_ANSWER}') — a tool failure is a preflight failure, never a silent pass" >&2
+    exit 1
+    ;;
+esac

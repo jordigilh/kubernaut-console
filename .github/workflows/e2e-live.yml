@@ -56,6 +56,11 @@ on:
         required: false
         type: string
         default: "300000"
+      workspace_flip:
+        description: "#339 J-3..J-7 workspace leg — 'true' to run against the #310 workspace conversation host built from the pinned console ref (owner-directed origin-main build)"
+        required: false
+        type: string
+        default: "false"
       llm_provider:
         description: LLM provider; if supplied, must equal the repository variable
         required: false
@@ -132,6 +137,11 @@ on:
         required: false
         type: string
         default: "300000"
+      workspace_flip:
+        description: "#339 J-3..J-7 workspace leg — set true to run against the #310 workspace conversation host built from the pinned console ref (owner-directed origin-main build; JOURNEY_RECORD records the posture)"
+        required: false
+        type: boolean
+        default: false
       llm_provider:
         description: LLM provider; if supplied, must equal the repository variable
         required: false
@@ -1001,6 +1011,20 @@ jobs:
       VERTEX_LOCATION: ${{ inputs.vertex_location || vars.LIVE_E2E_VERTEX_LOCATION }}
       LIVE_E2E_KEYCLOAK_USERNAME: sre-user
       LIVE_E2E_KEYCLOAK_PASSWORD: password
+      # #339 M-10 deny persona: reader-user is staged by setup-demo-infra's
+      # Keycloak realm (group /console-remediation-reader only — the AC-6
+      # refusal is server-side SAR against the grant). Defaults match the
+      # spec's own fallbacks; exported so the cell RUNS on this lane.
+      LIVE_E2E_DENY_USERNAME: reader-user
+      LIVE_E2E_DENY_PASSWORD: password
+      # #339 owner disposition (2026-12-22): the workspace-leg flip surface is
+      # an origin-main build (owner-directed), not a tagged qualified release.
+      LIVE_E2E_310_WORKSPACE_FLIP: ${{ (inputs.workspace_flip == true || inputs.workspace_flip == 'true') && '1' || '' }}
+      # #174 §5 journey-record pins (JOURNEY_RECORD.md, emitted with diagnostics).
+      CONSOLE_SHA: ${{ needs.resolve-pins.outputs.console_sha }}
+      KUBERNAUT_PIN_SHA: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
+      KUBERNAUT_OPERATOR_PIN_SHA: ${{ needs.resolve-pins.outputs.operator_sha }}
+      DEMO_SCENARIOS_SHA: ${{ needs.resolve-pins.outputs.scenarios_sha }}
       KIND_EXPERIMENTAL_PROVIDER: podman
     steps:
       - name: Checkout Console at the pinned SHA
@@ -1389,6 +1413,16 @@ jobs:
             args+=(--spoke-kubeconfig "${SPOKE_KUBECONFIG}")
           fi
           e2e/live/scripts/kind-preflight.sh "${args[@]}"
+          # #339 M-10 (owner disposition 2026-12-22): the deny persona is the
+          # SAME realm's reader-user (group /console-remediation-reader only,
+          # staged by setup-demo-infra's realm import). Fail loudly HERE —
+          # before the journey — if realm drift removes the persona or its
+          # grants, so the cell runs rather than degrading mid-suite.
+          e2e/live/scripts/kind-verify-deny-persona.sh \
+            --hub-kubeconfig "${HUB_KUBECONFIG}" \
+            --keycloak-url "$(jq -er '.urls.keycloak' "${LIVE_E2E_SETUP_MANIFEST}")" \
+            --deny-username "${LIVE_E2E_DENY_USERNAME}" \
+            --deny-password "${LIVE_E2E_DENY_PASSWORD}"
 
       - name: Create fresh live fault fixtures
         id: fixtures
@@ -1512,6 +1546,38 @@ jobs:
             args+=(--spoke-kubeconfig "${SPOKE_KUBECONFIG}" --spoke-cluster-name "${SPOKE_CLUSTER_NAME}")
           fi
           e2e/live/scripts/collect-kind-diagnostics.sh "${args[@]}"
+
+      - name: Emit the #174 §5 journey record
+        # #339 provenance for this run, emitted beside the diagnostics
+        # so the qualification record travels with the run's evidence
+        # (owner disposition 2026-12-22: the flip surface is an
+        # origin-main build, not a tagged qualified release). Own
+        # always() step with errexit — the diagnostics collector runs
+        # under set +e and must not swallow a record-emission failure.
+        if: always()
+        run: |
+          # Early-failure runs (checkout/build/provision) never export
+          # LIVE_E2E_DIAGNOSTICS_ROOT — derive the same root the provision
+          # step uses so the record accompanies exactly the runs whose
+          # evidence needs it (#339 wiring review).
+          DIAG_ROOT="${LIVE_E2E_DIAGNOSTICS_ROOT:-${RUNNER_TEMP}/kubernaut-console-live-${MODE}-${GITHUB_RUN_ID}/diagnostics}"
+          mkdir -p "${DIAG_ROOT}"
+          JOURNEY_RECORD="${DIAG_ROOT}/JOURNEY_RECORD.md"
+          FLIP_POSTURE="DISABLED — workspace leg skip-allowlisted"
+          if [[ -n "${LIVE_E2E_310_WORKSPACE_FLIP}" ]]; then
+            FLIP_POSTURE="ENABLED — origin-main build of the #310 workspace conversation host"
+          fi
+          {
+            printf '# Journey Record — #339 qualification lane (#174 §5 template)\n\n'
+            printf -- '- **Run**: %s (mode: %s)\n' "${GITHUB_RUN_ID}" "${MODE}"
+            printf -- '- **Console SHA**: %s — origin-main build (owner-directed), not a tagged qualified release\n' "${CONSOLE_SHA}"
+            printf -- '- **Workspace flip (J-3..J-7)**: %s\n' "${FLIP_POSTURE}"
+            printf -- '- **Kubernaut pin**: %s\n' "${KUBERNAUT_PIN_SHA}"
+            printf -- '- **Operator pin**: %s\n' "${KUBERNAUT_OPERATOR_PIN_SHA}"
+            printf -- '- **Demo-scenarios pin**: %s\n' "${DEMO_SCENARIOS_SHA}"
+            printf -- '- **Deny persona (M-10)**: reader-user — same realm, group /console-remediation-reader only (role pseudonym; credentials never recorded)\n'
+            printf -- '- **kubernaut#2899**: recorded OPEN at qualification-lane authoring time — verify current state at run time; while open, #407 transcript projection degrades honestly (expected)\n'
+          } > "${JOURNEY_RECORD}"
 
       - name: Gather browser failure artifacts into the diagnostics tree
         # #295: Playwright's error-context.md aria snapshots and the periodic
