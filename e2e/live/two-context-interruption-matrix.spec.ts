@@ -513,12 +513,17 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       const invokes = countInvestigationInvokes(page);
       const invokesAfterFirst = invokes.count();
 
-      // CodeRabbit round 11: the handback target must be DECISION-PENDING
-      // before the replay is sent — the mock chain's present_decision has
-      // to complete, so the joined session carries the pending decision
-      // (the plan's BR-INTERACTIVE-010 shape), not a still-investigating
-      // turn.
-      await waitForInvestigationSummaryOrFailure(page);
+      // CodeRabbit round 11/12: the handback target must be DECISION-PENDING
+      // before the replay is sent — a decision-SPECIFIC signal, not the
+      // RCA summary (the summary card renders before discover_workflows/
+      // present_decision complete, helpers.ts). The popover's rule-6
+      // "Needs decision" banner (kn-chat-needs-decision, role=status) is
+      // rendered only when a pending decision arrives while detached, so
+      // it IS the decision-pending marker for a chat-entry pane.
+      await expect(
+        page.locator(".kn-chat-needs-decision"),
+        "pane B must reach its pending decision before the handback replay",
+      ).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
 
       // A NEW conversation from the SAME principal (the reconnect
       // handback, session_replay / BR-INTERACTIVE-010): the fresh pane's
