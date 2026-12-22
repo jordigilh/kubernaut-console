@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import * as Chat from "./ChatContainer";
+import { streamA2A } from "../lib/a2a-client";
+import { subscribeRRStatus } from "../lib/a2a-status-client";
+import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "./resync-test-utils";
 
@@ -21,6 +24,10 @@ vi.mock("../lib/a2a-status-client", () => ({ subscribeRRStatus: vi.fn() }));
 vi.mock("../lib/mcp-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/mcp-client")>(),
   callMcpTool: vi.fn(),
+}));
+vi.mock("../lib/auth-notifications", () => ({
+  notifyAuthLifecycleChanged: vi.fn(),
+  subscribeAuthLifecycleNotifications: vi.fn(() => () => {}),
 }));
 
 const ScopedOwner = Chat.ScopedChatOwnerProvider;
@@ -73,6 +80,9 @@ let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Prom
 beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();
+  vi.mocked(streamA2A).mockClear();
+  vi.mocked(subscribeRRStatus).mockReset().mockImplementation(() => new Promise(() => {}));
+  vi.mocked(callMcpTool).mockReset();
   installScrollStubs();
   fetchMock = vi.fn(async () => jsonResponse(apiPage()));
   vi.stubGlobal("fetch", fetchMock);
@@ -142,7 +152,7 @@ it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idemp
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
 });
 
-it("IT-CONSOLE-402-014: unavailable/not_found reads leave the transcript byte-identical — nothing appended, composer usable (AC-2, finding 4; the 503-retry path)", async () => {
+it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical after its one bounded retry — nothing appended, composer usable (AC-2, finding 4)", async () => {
   await seedSnapshot();
   fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable" }, 503));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
@@ -190,8 +200,9 @@ it("IT-CONSOLE-402-026: a read resolving while a stream is ACTIVE renders the se
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
-  // Start a send (the stream mock stays pending → isStreaming stays true),
-  // then resolve the resync read: the fence fires the honest note.
+  // Start a send — the default streamA2A mock (reset in beforeEach to a
+  // never-resolving promise) keeps the stream ACTIVE, so isStreaming is
+  // true when the read resolves: the fence fires the honest note.
   const input = screen.getByRole("textbox", { name: /type your message/i });
   fireEvent.change(input, { target: { value: "a message while resyncing" } });
   fireEvent.keyDown(input, { key: "Enter", code: "Enter" });

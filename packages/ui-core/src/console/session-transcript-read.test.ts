@@ -60,8 +60,8 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const adapter = adapterWith(fetchImpl);
     await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z", tail: 100 });
     const url = fetchImpl.mock.calls[0][0] as string;
-    expect(url).toContain("tail=100");
-    expect(url).toContain("after=2026-12-21T09%3A00%3A00Z");
+    expect(url).toMatch(/[?&]tail=100(&|$)/);
+    expect(url).toMatch(/[?&]after=2026-12-21T09%3A00%3A00Z(&|$)/);
     // Both params present; the wire ORDER is the client's serialization
     // detail; the COMPOSITION is server-side per the pinned spec
     // (floor-then-tail per the amended pin) — neither is
@@ -72,21 +72,29 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
     const adapter = adapterWith(fetchImpl);
     await adapter.read("sess-1", { tail: 501 });
-    expect((fetchImpl.mock.calls[0][0] as string)).toContain("tail=200");
+    expect((fetchImpl.mock.calls[0][0] as string)).toMatch(/[?&]tail=200(&|$)/);
     await adapter.read("sess-1", { tail: 0 });
-    expect((fetchImpl.mock.calls[1][0] as string)).toContain("tail=200");
+    expect((fetchImpl.mock.calls[1][0] as string)).toMatch(/[?&]tail=200(&|$)/);
     await adapter.read("sess-1", { tail: 1 });
-    expect((fetchImpl.mock.calls[2][0] as string)).toContain("tail=1");
+    expect((fetchImpl.mock.calls[2][0] as string)).toMatch(/[?&]tail=1(&|$)/);
     await adapter.read("sess-1", { tail: 500 });
-    expect((fetchImpl.mock.calls[3][0] as string)).toContain("tail=500");
+    expect((fetchImpl.mock.calls[3][0] as string)).toMatch(/[?&]tail=500(&|$)/);
     // Non-integer tails are not integers — the clamp falls to the default.
     await adapter.read("sess-1", { tail: 1.5 });
-    expect((fetchImpl.mock.calls[4][0] as string)).toContain("tail=200");
+    expect((fetchImpl.mock.calls[4][0] as string)).toMatch(/[?&]tail=200(&|$)/);
     await adapter.read("sess-1", { tail: Number.NaN });
-    expect((fetchImpl.mock.calls[5][0] as string)).toContain("tail=200");
+    expect((fetchImpl.mock.calls[5][0] as string)).toMatch(/[?&]tail=200(&|$)/);
     // An explicitly-undefined tail takes the documented default too.
     await adapter.read("sess-1", { tail: undefined });
-    expect((fetchImpl.mock.calls[6][0] as string)).toContain("tail=200");
+    expect((fetchImpl.mock.calls[6][0] as string)).toMatch(/[?&]tail=200(&|$)/);
+  });
+
+  it("a 200 body of literal JSON null is the malformed-page state, never the unreachable misreport (gate round)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(null));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("malformed page");
+    expect(result.message).not.toContain("could not be reached");
   });
 
   it("an empty token omits the Authorization header; a non-empty token attaches it (the documented boundary, gate finding)", async () => {
@@ -238,7 +246,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     await adapter.read("sess-1", { after: "" });
     expect((fetchImpl.mock.calls[1][0] as string)).toMatch(/[?&]after=/);
     await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z" });
-    expect((fetchImpl.mock.calls[2][0] as string)).toContain("after=2026-12-21T09%3A00%3A00Z");
+    expect((fetchImpl.mock.calls[2][0] as string)).toMatch(/[?&]after=2026-12-21T09%3A00%3A00Z(&|$)/);
   });
 
   it("the token race: an outer ABORT during acquisition rejects immediately with the aborted message; a STALLED token falls to the deadline (gate round — both paths now exercised)", async () => {

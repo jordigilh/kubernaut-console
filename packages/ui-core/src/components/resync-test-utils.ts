@@ -25,29 +25,34 @@ export async function settleResync(): Promise<void> {
  * `startsWith(expectedReadUrl(id) + "?")` (or an exact match) — a bare
  * `startsWith(url)` still accepts near-miss paths like `/events/extra`,
  * and `toContain` cannot catch a wrong session id (gate round). */
+export const expectedReadUrl = (session: string): string => `/api/v1/console/sessions/${session}/events`;
 
 /** #402: save-stub-restore for the Element.prototype scroll methods used by
  * the ChatOwner suites (gate round: the block was duplicated verbatim —
  * one definition; `delete` would remove the property entirely, so the
  * natives are saved and reassigned). Call installScrollStubs() in
  * beforeEach and restoreScrollStubs() in afterEach. */
+let savedScrollTo: unknown;
+let savedScrollIntoView: unknown;
+
 export function installScrollStubs(): void {
-  const proto = Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown; scrollTo: unknown; scrollIntoView: unknown };
-  if (proto.__knSavedScrollTo === undefined) proto.__knSavedScrollTo = proto.scrollTo;
-  if (proto.__knSavedScrollIntoView === undefined) proto.__knSavedScrollIntoView = proto.scrollIntoView;
-  proto.scrollTo = () => undefined;
-  proto.scrollIntoView = () => undefined;
+  // Module-scoped save (gate round: no own properties on the prototype).
+  if (savedScrollTo === undefined) {
+    savedScrollTo = Element.prototype.scrollTo;
+    savedScrollIntoView = Element.prototype.scrollIntoView;
+  }
+  Element.prototype.scrollTo = () => undefined;
+  Element.prototype.scrollIntoView = () => undefined;
 }
 
 export function restoreScrollStubs(): void {
-  const proto = Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown; scrollTo: unknown; scrollIntoView: unknown };
-  if (proto.__knSavedScrollTo !== undefined) proto.scrollTo = proto.__knSavedScrollTo;
-  if (proto.__knSavedScrollIntoView !== undefined) proto.scrollIntoView = proto.__knSavedScrollIntoView;
-  delete proto.__knSavedScrollTo;
-  delete proto.__knSavedScrollIntoView;
+  if (savedScrollTo !== undefined) {
+    Element.prototype.scrollTo = savedScrollTo as () => void;
+    Element.prototype.scrollIntoView = savedScrollIntoView as () => void;
+    savedScrollTo = undefined;
+    savedScrollIntoView = undefined;
+  }
 }
-
-export const expectedReadUrl = (session: string): string => `/api/v1/console/sessions/${session}/events`;
 
 /** The raw-snapshot seeder core (gate finding: the suites' near-copy
  * seedSnapshot helpers invited drift — one write path, both suites
