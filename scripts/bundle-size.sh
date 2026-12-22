@@ -4,7 +4,13 @@ set -euo pipefail
 echo "=== Bundle Size Report ==="
 echo ""
 
-BUDGET_KB=150
+# Core-library gzip budget. History: born in PR #15 (PF6 migration) to keep
+# ui-core lean for the plugin wrappers' own budgets (OCM plugin-entry 50 KB);
+# the plugins were descoped in PR #103 (ADR-007 Superseded) and this line was
+# re-anchored for #397. Rationale now: page-load tripwire for accidental
+# dependency/imports bloat, sized with headroom over the legitimate feature
+# surface (main 146.2 KB + #397 follow-up session surface).
+BUDGET_KB=160
 PASS=0
 FAIL=0
 
