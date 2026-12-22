@@ -235,7 +235,11 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   // satisfying the floor was cut, so the pairing is inconsistent) — is a
   // malformed page and fails the whole read closed.
   if (status === "empty") {
-    if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: nonEmptyString(body.message) ?? "No new events since the last viewed message." };
+    // The frozen schema (SessionTranscriptPage, additionalProperties: false)
+    // carries NO message field — a conforming empty page can never supply
+    // one, so the pinned default text is the only honest rendering (gate
+    // round: reading body.message here was an out-of-contract field access).
+    if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: "No new events since the last viewed message." };
     return unavailable(MALFORMED_PAGE_MESSAGE);
   }
   // Pairing symmetry (gate round): partial/stale + truncated is as
@@ -416,7 +420,12 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // replaces the earlier value-erasing catch, gate finding).
         const raceResult = await Promise.race([
           consoleApiGet(client, SESSION_EVENTS_PATH, {
-            params: { path: { sessionID: sessionId }, query },
+            // ENCODED at the call site (gate round): openapi-fetch
+            // substitutes path templates RAW, so a session id carrying
+            // reserved path characters would corrupt the URL here — the
+            // server decodes the segment before echoing session_id, so the
+            // echo check is unaffected.
+            params: { path: { sessionID: encodeURIComponent(sessionId) }, query },
             headers,
             credentials: "same-origin",
             signal: controller.signal,
