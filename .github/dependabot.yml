@@ -14,12 +14,14 @@ updates:
     open-pull-requests-limit: 10
     commit-message:
       prefix: deps
-    # TypeScript 7.0 has no stable JavaScript compiler API yet. Keep 7.0.x
-    # blocked, but let Dependabot surface 7.1.x for an explicit review.
+    # TypeScript 7 (native compiler) has no JavaScript compiler API yet.
+    # typescript-eslint refuses TS 7 and unplugin-dts/vite need the JS API,
+    # so block all TS >= 7 until a dedicated migration PR (tracked by
+    # typescript-eslint#10940 and the @typescript/typescript6 fallback).
     ignore:
       - dependency-name: typescript
         versions:
-          - "7.0.x"
+          - ">=7"
     groups:
       all-npm-deps:
         patterns:
