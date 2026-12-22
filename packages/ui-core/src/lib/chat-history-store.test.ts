@@ -3122,6 +3122,19 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     expect(trimmedRestored!.messages.some((m) => m.serverMessageId !== undefined)).toBe(false);
 
+    // The RETAINED-pair case (gate round: the probe only covered full
+    // eviction): a pair INSIDE the newest window survives the trim — the
+    // provenance is retained and exact mode arms WITH its floor.
+    const retainedMessages = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
+      id: `keep-${i}`, role: "agent" as const, text: `keep ${i}`, timestamp: i,
+    }));
+    retainedMessages[retainedMessages.length - 1] = { ...retainedMessages[retainedMessages.length - 1]!, serverMessageId: "mid-kept", serverTime: "2026-12-21T10:00:00Z" };
+    write(base(retainedMessages, { stitchingProvenance: "bridge" }));
+    const retainedRestored = store.load();
+    expect(retainedRestored).not.toBeNull();
+    expect(retainedRestored!.stitchingProvenance).toBe("bridge");
+    expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(true);
+
     // The SIZE-CAP EVICTION boundary (gate round): a save whose only keyed
     // pair would be evicted by the message cap ends UNSTAMPED (the stamp
     // derives from the final, trimmed array).
@@ -3137,5 +3150,9 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     });
     const evictRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
     expect(evictRaw.stitchingProvenance).toBeUndefined();
+    // The RESTORED VIEW agrees (gate round: raw-bytes-only assertion).
+    const evictRestored = evictStore.load();
+    expect(evictRestored).not.toBeNull();
+    expect(evictRestored!.stitchingProvenance).toBeUndefined();
   });
 });

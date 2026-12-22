@@ -34,23 +34,25 @@ export const expectedReadUrl = (session: string): string => `/api/v1/console/ses
  * beforeEach and restoreScrollStubs() in afterEach. */
 let savedScrollTo: unknown;
 let savedScrollIntoView: unknown;
+let scrollSaved = false;
 
 export function installScrollStubs(): void {
-  // Module-scoped save (gate round: no own properties on the prototype).
-  if (savedScrollTo === undefined) {
+  // Module-scoped save with an explicit flag (gate round: the undefined
+  // sentinel conflated "no save yet" with a legitimately undefined native).
+  if (!scrollSaved) {
     savedScrollTo = Element.prototype.scrollTo;
     savedScrollIntoView = Element.prototype.scrollIntoView;
+    scrollSaved = true;
   }
   Element.prototype.scrollTo = () => undefined;
   Element.prototype.scrollIntoView = () => undefined;
 }
 
 export function restoreScrollStubs(): void {
-  if (savedScrollTo !== undefined) {
+  if (scrollSaved) {
     Element.prototype.scrollTo = savedScrollTo as () => void;
     Element.prototype.scrollIntoView = savedScrollIntoView as () => void;
-    savedScrollTo = undefined;
-    savedScrollIntoView = undefined;
+    scrollSaved = false;
   }
 }
 

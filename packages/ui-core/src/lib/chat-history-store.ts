@@ -266,9 +266,8 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   // finite timestamp (a tampered non-timestamp value must not silently
   // become a floor candidate).
   if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.length === 0)) return false;
-  // serverTime must be a full RFC3339 TIMESTAMP (gate round: Date.parse
-  // accepts date-only near-misses like "2026-12-21" — not floor candidates).
-  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(m.serverTime) || !Number.isFinite(Date.parse(m.serverTime)))) return false;
+  // serverTime must be a full RFC3339 TIMESTAMP (the shared shape regex).
+  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !RFC3339_SHAPE.test(m.serverTime) || !Number.isFinite(Date.parse(m.serverTime)))) return false;
   if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }
@@ -289,10 +288,11 @@ export interface RestoredChatHistory {
   /** rrIds present only in restored (not live-observed) content — D10. */
   restoredRrIds: Set<string>;
   /**
-   * #402 (D5): "bridge" when the save carried ≥1 COMPLETE bridge pair
-   * (non-empty serverMessageId + parseable serverTime — exact-key stitching
-   * mode with a floor); undefined on pre-#402 snapshots and any save without
-   * a complete pair (pre-change labeled recorded append).
+   * #402 (D5): "bridge" when the PROJECTED messages carry ≥1 COMPLETE bridge
+   * pair (non-empty serverMessageId + RFC3339 serverTime — exact-key
+   * stitching mode with a floor) and the raw snapshot carried the stamp;
+   * undefined on pre-#402 snapshots, pair-less saves, and over-trimmed
+   * restores (pre-change labeled recorded append).
    */
   stitchingProvenance?: "bridge";
   /**
@@ -371,11 +371,13 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
  * with a non-empty parseable serverTime; anything less never persists and
  * never stamps.
  */
+/** #402: the RFC3339 timestamp SHAPE — one definition shared by the message
+ * validator and the bridge-pair predicate (gate round: Date.parse accepts
+ * near-misses like "2026" or "2026-12-21" — date-only strings that parse
+ * fine but are not timestamps and must not become floor candidates). */
+const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
 function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "serverTime">): boolean {
-  // RFC3339 timestamp SHAPE, not just parseability (gate round: Date.parse
-  // accepts near-misses like "2026" or "2026-12-21" — date-only strings that
-  // parse fine but are not timestamps and must not become floor candidates).
-  const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
   return (
     typeof message.serverMessageId === "string" && message.serverMessageId.length > 0 &&
     typeof message.serverTime === "string" && RFC3339_SHAPE.test(message.serverTime) &&
@@ -1522,11 +1524,11 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     abandonmentCancelledRrIds,
     // #402 (D5): the stitching-mode provenance — "bridge" only when the
     // PROJECTED messages (post-retention-trim) carry >=1 COMPLETE bridge
-    // pair. The trim can remove the snapshot's only keyed messages: the
-    // restored provenance re-derives from what the resync will actually
-    // see, so an over-trimmed restore falls back to pre-change semantics
-    // (gate round: passing the raw stamp through armed exact mode with no
-    // floor).
+    // pair AND the raw snapshot carried the stamp. The trim can remove the
+    // snapshot's only keyed messages: the restored provenance re-derives
+    // from what the resync will actually see, so an over-trimmed restore
+    // falls back to pre-change semantics (gate round: passing the raw stamp
+    // through armed exact mode with no floor).
     stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
   };
 }

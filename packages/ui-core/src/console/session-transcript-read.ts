@@ -266,7 +266,8 @@ function mapNotFound(body: unknown): SessionTranscriptRead {
 /** Default bound for one session transcript read (mirror of the other adapters). */
 const DEFAULT_TRANSCRIPT_TIMEOUT_MS = 10_000;
 
-/** #402: the spec-required envelope consts, hoisted (mapPage and mapNotFound share them). */
+/** #402: the spec-required envelope consts, hoisted for mapPage (mapNotFound
+ * matches the ConsoleStateEnvelope by state alone — it has no consts). */
 const TRANSCRIPT_API_VERSION = "console.kubernaut.ai/v1";
 const TRANSCRIPT_KIND = "SessionTranscriptList";
 /** #402: the forbidden fallback shared by the 403 handler and mapPage (gate finding: the duplication invited drift). */

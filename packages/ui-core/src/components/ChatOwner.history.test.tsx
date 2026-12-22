@@ -105,8 +105,8 @@ function submit(text: string) {
 it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only network activity is the ONE bounded resync read", async () => {
   const keys = await seedSnapshot(SCOPE_A, { draft: "unsent draft text", interruptedAtSave: true });
   // Stubbed transport pins the one-read bound the title claims (gate finding:
-  // the title asserted a bound the body never checked).
-  const fetchMock = vi.fn(async () => jsonResponse({ apiVersion: "console.kubernaut.ai/v1", kind: "SessionTranscriptList", state: "empty", session_id: CONVERSATION, completeness: "complete", events: [] }));
+  // the title asserted a bound the body never checked). The shared helper.
+  const fetchMock = vi.fn(async () => jsonResponse(zeroDeltaPage(CONVERSATION)));
   vi.stubGlobal("fetch", fetchMock);
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigate the alert")).toBeInTheDocument());

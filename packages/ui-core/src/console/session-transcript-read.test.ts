@@ -89,6 +89,17 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect((fetchImpl.mock.calls[6][0] as string)).toMatch(/[?&]tail=200(&|$)/);
   });
 
+  it("the malformed-page guard: events not an array, or a missing session_id, fails the whole read closed (gate round — previously unprobed)", async () => {
+    const noEvents = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ events: "not-an-array" })));
+    const noEventsResult = await readWith(noEvents);
+    expect(noEventsResult.status).toBe("unavailable");
+    expect(noEventsResult.message).toContain("malformed page");
+    const noSession = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ session_id: undefined })));
+    const noSessionResult = await readWith(noSession);
+    expect(noSessionResult.status).toBe("unavailable");
+    expect(noSessionResult.message).toContain("malformed page");
+  });
+
   it("a 200 body of literal JSON null is the malformed-page state, never the unreachable misreport (gate round)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(null));
     const result = await readWith(fetchImpl);
@@ -112,7 +123,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
     const adapter = adapterWith(fetchImpl, () => "token-1");
     await adapter.read("sess-1");
-    expect((fetchImpl.mock.calls[0][0] as string)).toContain("/api/v1/console/sessions/sess-1/events");
+    expect((fetchImpl.mock.calls[0][0] as string).startsWith("/api/v1/console/sessions/sess-1/events?")).toBe(true);
     expect((fetchImpl.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
   });
 });

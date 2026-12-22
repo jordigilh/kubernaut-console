@@ -211,7 +211,10 @@ it("IT-CONSOLE-402-026: a read resolving while a stream is ACTIVE renders the se
   const input = screen.getByRole("textbox", { name: /type your message/i });
   fireEvent.change(input, { target: { value: "a message while resyncing" } });
   fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-  await waitFor(() => expect(screen.queryByText("Investigation summary")).toBeInTheDocument());
+  // The stream is ACTIVE (the never-resolving default mock): the cancel
+  // affordance proves isStreaming is true when the read resolves — the
+  // fence's premise, pinned (gate round).
+  await waitFor(() => expect(screen.getByRole("button", { name: /cancel|stop/i })).toBeInTheDocument());
   await act(async () => { resolveRead!(jsonResponse(apiPage())); });
   await settleResync();
   expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument();
@@ -260,7 +263,9 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   // welcome state with the composer ready.
   await waitFor(() => expect(screen.queryByText("Recorded progress unavailable")).not.toBeInTheDocument());
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
-  expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("");
+  // The fresh conversation renders its WELCOME state (the meaningful empty
+  // observable — gate round: the vacuous toHaveValue dropped).
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
   // resetContext (the automatic terminal rotation) shares the same reset
   // mechanism — fact-cited here; the explicit path above carries the probe.
 });

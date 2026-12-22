@@ -1,8 +1,8 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "3aeb1a76b",
-  "branch": "feat/2903-console-contract (pre-merge pin per the #2903 parallel-work agreement; second pin: the kubernaut#2908 owner-ruled prose amendment — filter composition is now floor-then-tail, after/tail parameter prose updated, schema unchanged; repin to main when #2908 merges)",
+  "commit": "3aeb1a76b7b121fd60cb5a6ecdbf7f5397f144c8",
+  "branch": "feat/2903-console-contract (pre-merge pin per the #2903 parallel-work agreement; second pin: the kubernaut#2908 owner-ruled prose amendment \u2014 filter composition is now floor-then-tail, after/tail parameter prose updated, schema unchanged; repin to main when #2908 merges)",
   "upstream": "kubernaut#2908 spec amendment 3aeb1a76b (prose only, on top of c84b591c7's schema): floor-then-tail composition, message_id stability (dropped-head offset counting), tightened truncated semantics, replay redaction hardening. Previous pin c84b591c7 (issuecomment-7918891252).",
   "fetched": "2026-12-22",
   "spec_sha256": "2c07e137f6c8c50c2a8ad3450d58179323353a984ba24aee40fabb4199174ece",
