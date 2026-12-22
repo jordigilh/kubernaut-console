@@ -3,6 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
+import { RFC3339_SHAPE } from "../lib/rfc3339";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import {
@@ -843,9 +844,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const updateAgent = (updates: Partial<ChatMessage>) => {
       if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
       // Pre-allocated OUTSIDE the updater (pure-updater discipline: nextId()
-      // mutates a ref): used ONLY when a keyed update re-materializes a
+      // mutates a ref), and only for KEYED updates (gate round: the
+      // unconditional allocation burned an id on every unkeyed artifact
+      // update too). Used ONLY when a keyed update re-materializes a
       // previously adopted entry (gate HIGH — see the fall-through).
-      const rematerializedId = nextId();
+      const rematerializedId = updates.serverMessageId !== undefined ? nextId() : undefined;
       setMessages((prev) => {
         // #402 (D4): key-aware routing. When the bridge stamps a
         // serverMessageId and a DIFFERENT projection entry already carries
@@ -914,6 +917,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // keyed entry (pre-update snapshot, id allocated OUTSIDE the
           // updater per the pure-updater discipline) so the active can take
           // the new key without loss.
+          //
+          // CONTRACT, not coincidence (gate round: the timestamp check
+          // looked fragile): the adoption path pins
+          // `timestamp: existing.timestamp`, and the restamp below
+          // DELIBERATELY preserves it (the spread keeps the active's own
+          // timestamp). The placeholder's timestamp is therefore the
+          // stable NOT-ADOPTED marker for the whole turn — an active that
+          // adopted once stays "adopted" through every later restamp, so a
+          // THIRD distinct key re-materializes the second exactly as the
+          // second re-materialized the first (probed by UT-402-028's
+          // three-key sequence; no key's content is ever the sole carrier
+          // on the active when a new key arrives).
           const activeEntry = prev.find((m) => m.id === agentMsgId);
           const activeKey = activeEntry?.serverMessageId;
           if (
@@ -921,7 +936,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             activeEntry!.timestamp !== agentMsg.timestamp &&
             !prev.some((m) => m.serverMessageId === activeKey && m.id !== agentMsgId)
           ) {
-            const rematerialized: ChatMessage = { ...activeEntry!, id: rematerializedId, isStreaming: false };
+            const rematerialized: ChatMessage = { ...activeEntry!, id: rematerializedId!, isStreaming: false };
             const restamped = prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
             // Insert the re-materialized entry directly BEFORE the active
             // message: the adopted content predates this key's turn.
@@ -1273,9 +1288,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // artifact payloads, not status metadata; if the bridge ever places
       // message_id on artifacts too, extend this capture there in the same
       // change (verify placement against the upstream bridge when it ships).
-      if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.length > 0) {
+      // REJECTED SHAPES (gate rounds, sibling-consistent with the store):
+      // a whitespace-only id is an unkeyable blank (trim-gated, exactly
+      // like isCompleteBridgePair), and a serverTime that is not a full
+      // RFC3339 shape does not stamp (a non-shape time would create a
+      // half-pair the save-side all-or-nothing predicate drops anyway —
+      // better to never stamp it; the id alone still routes the keyed merge).
+      if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.trim().length > 0) {
         const stamp: Partial<ChatMessage> = { serverMessageId: event.metadata.message_id };
-        if (typeof event.status?.timestamp === "string" && event.status.timestamp.length > 0) stamp.serverTime = event.status.timestamp;
+        if (typeof event.status?.timestamp === "string" && RFC3339_SHAPE.test(event.status.timestamp)) stamp.serverTime = event.status.timestamp;
         update(stamp);
       }
 

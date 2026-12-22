@@ -81,7 +81,11 @@ export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
  * vi.spyOn cannot attach — direct assignment with an explicit flag-guarded
  * save/restore is the ONLY workable mechanism in this environment; the
  * natives are captured once and reinstated by restoreScrollStubs. Call
- * installScrollStubs() in beforeEach and restoreScrollStubs() in afterEach. */
+ * installScrollStubs() in beforeEach and restoreScrollStubs() in afterEach.
+ * NO CROSS-FILE LEAK (gate round): the module-level `scrollSaved` flag
+ * cannot leak between test FILES — vitest isolates each file's module
+ * registry (a fresh instance of this module per file), and every consuming
+ * suite pairs install/restore in beforeEach/afterEach. */
 let savedScrollTo: unknown;
 let savedScrollIntoView: unknown;
 let scrollSaved = false;

@@ -13,7 +13,7 @@ const apiEvent = {
   author: "user",
   time: "2026-12-21T10:00:00Z",
   kind: "message",
-  text: "Recorded assistant turn",
+  text: "Recorded user turn",
   payload: { approval_ref: "rar-1" },
 };
 
@@ -56,7 +56,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
       time: "2026-12-21T10:00:00Z",
       timeMs: Date.parse("2026-12-21T10:00:00Z"),
       kind: "message",
-      text: "Recorded assistant turn",
+      text: "Recorded user turn",
     });
     expect(result.events?.[0]?.payload).toEqual({ approval_ref: "rar-1" });
   });

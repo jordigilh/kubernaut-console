@@ -3280,7 +3280,7 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(result.current.messages.filter((m) => m.text === "").length).toBe(0);
   });
 
-  it("UT-CONSOLE-402-028: multi-key adoption within one turn — a NEW distinct key after an adoption RE-MATERIALIZES the adopted entry (gate HIGH: restamping silently deleted it)", async () => {
+  it("UT-CONSOLE-402-028: multi-key adoption within one turn — each NEW distinct key RE-MATERIALIZES the active's previous key (gate HIGH: restamping silently deleted it; gate round: the three-key sequence)", async () => {
     vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       // (1) Re-delivery of the restored key: the entry is ADOPTED as the
@@ -3297,6 +3297,16 @@ describe("useChat #402 keyed merge (D4)", () => {
         status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
         metadata: { type: "status", message_id: "mid-newkey" },
       });
+      // (3) A THIRD distinct key (gate round: the second-key edge was
+      // probed, the chain was not): the second key's content must
+      // re-materialize exactly as the first's did — the adoption marker
+      // (the adopted timestamp) persists through every restamp, so NO key
+      // is ever the sole carrier on the active when a new key arrives.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:02Z" },
+        metadata: { type: "status", message_id: "mid-thirdkey" },
+      });
       options.onComplete();
     });
     const { result } = renderHook(() => useTestChat());
@@ -3304,17 +3314,23 @@ describe("useChat #402 keyed merge (D4)", () => {
       { id: "restored-msg", role: "agent", text: "adopted recorded copy", timestamp: 1, serverMessageId: "mid-adopted", serverTime: "2026-12-21T09:59:00Z" },
     ]));
     await act(async () => { await result.current.sendMessage("hello"); });
-    // The active message carries the LATEST key (last-key-wins floor
-    // identity) AND the adopted entry SURVIVES as its own keyed message —
-    // nothing silently deleted.
-    const active = result.current.messages.find((m) => m.serverMessageId === "mid-newkey")!;
-    expect(active.serverMessageId).toBe("mid-newkey");
-    const adopted = result.current.messages.filter((m) => m.serverMessageId === "mid-adopted");
-    expect(adopted).toHaveLength(1);
-    expect(adopted[0]!.text).toBe("adopted recorded copy");
-    expect(adopted[0]!.id).not.toBe(active.id);
-    // No orphan placeholder: one user turn, one active, one re-materialized.
-    expect(result.current.messages.filter((m) => m.role === "agent")).toHaveLength(2);
+    // Every key survives as its own entry; the active carries the LATEST
+    // key (last-key-wins floor identity) — nothing silently deleted.
+    const agents = result.current.messages.filter((m) => m.role === "agent");
+    expect(agents).toHaveLength(3);
+    const byKey = new Map(agents.map((m) => [m.serverMessageId, m]));
+    expect(byKey.get("mid-adopted")!.text).toBe("adopted recorded copy");
+    expect(byKey.get("mid-newkey")).toBeDefined();
+    expect(byKey.get("mid-thirdkey")).toBeDefined();
+    // The active (the LAST-restamped entry) carries the third key — pinned
+    // WITHOUT a tautological key-lookup (gate round): it is the agent entry
+    // DISTINCT from the two re-materialized ones, and it is the ONLY entry
+    // that never existed as a separate message.
+    const active = agents.find((m) => m.serverMessageId === "mid-thirdkey")!;
+    expect(agents.filter((m) => m !== active)).toHaveLength(2);
+    expect(active.serverTime).toBe("2026-12-21T10:00:02Z");
+    // Distinct ids everywhere — no aliasing between active and copies.
+    expect(new Set(agents.map((m) => m.id)).size).toBe(3);
   });
 
   it("UT-CONSOLE-402-025: the keyed-routing boundary branches — a NEW distinct key falls through to the active-message update; a keyed USER entry is never adopted (role guard)", async () => {

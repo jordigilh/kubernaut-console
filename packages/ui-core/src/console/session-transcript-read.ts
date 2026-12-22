@@ -102,12 +102,12 @@ export interface SessionTranscriptAdapterOptions {
   timeoutMs?: number;
 }
 
-/** Snake_case contract page (SessionTranscriptPage). */
+/** Snake-case contract page (SessionTranscriptPage). */
 interface ApiSessionTranscriptPage {
   /** Spec-required envelope consts — validated, not just trusted (hygiene round finding 1). */
   apiVersion?: unknown;
   kind?: unknown;
-  state?: unknown; session_id?: unknown; message?: unknown; completeness?: unknown;
+  state?: unknown; session_id?: unknown; completeness?: unknown;
   events?: unknown;
 }
 
@@ -167,7 +167,12 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
   // free-form): an empty kind renders opaquely (D7), an empty author maps
   // to the agent role — the projection's role is presentational. Only the
   // IDENTITY fields (message_id, invocation_id) are strictly non-empty;
-  // time is the RFC3339 shape (gate rounds).
+  // time is the RFC3339 shape (gate rounds). DISPOSITION (gate round: the
+  // spec's silence is not permission): the plan of record (D5) pins the
+  // identity fields strict because an EMPTY id is unkeyable — it cannot
+  // dedupe, merge, order, or stamp — so a page carrying one is a
+  // fail-the-whole-read contract violation in spirit, the same class the
+  // adapter applies to duplicate ids.
   const author = typeof api.author === "string" ? api.author : undefined;
   const kind = typeof api.kind === "string" ? api.kind : undefined;
   if (!messageId || !invocationId || !time || author === undefined || kind === undefined) throw new Error("malformed event");
