@@ -179,6 +179,10 @@ export function parseFollowupQueryResult(result: unknown): FollowupQueryResult |
   }
   if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) return undefined;
   const value = candidate as Record<string, unknown>;
+  // Grounded round-9: a wrong-typed `refused` (e.g. "yes") must fail closed
+  // to malformed — silently coercing it to not-refused would lose a refusal
+  // and fabricate an unanswered exchange (SI-10).
+  if (value.refused !== undefined && typeof value.refused !== "boolean") return undefined;
   const refused = value.refused === true;
   const answer = typeof value.answer === "string" && value.answer.length > 0 ? value.answer : undefined;
   const refusalReason = typeof value.refusal_reason === "string" && value.refusal_reason.length > 0 ? value.refusal_reason : undefined;

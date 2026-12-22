@@ -387,6 +387,20 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     // The refusal is typed and local — no tools/call frame was ever sent.
     await waitFor(() => expect(screen.getByText(/exceeds the follow-up 8192-byte limit/)).toBeVisible());
     expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(0);
+    // Grounded round-9 (corpus ruling — #394 §8: unsent text is not
+    // captured): no user bubble enters the transcript (the textarea
+    // holding the restored draft is excluded from the bubble check — in
+    // jsdom ByText matches it); the restored DRAFT is the sole record.
+    expect(screen.queryAllByText(oversize).filter((el) => el.tagName !== "TEXTAREA")).toHaveLength(0);
+    expect(input).toHaveValue(oversize);
+    // The refusal consumed no rate-limit budget: an immediate resubmit of
+    // a SHORTENED question dispatches (the refusal instructs exactly that).
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "shortened question" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    await waitFor(() => expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
   });
 
   it("OCR 0aec7ac: a question of exactly 8192 UTF-8 bytes passes the budget boundary (> vs >=) and is dispatched", async () => {

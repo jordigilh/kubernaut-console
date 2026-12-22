@@ -18,15 +18,17 @@ const followupEvent = (id: string, type: string, overrides: Partial<AuditEventRe
 
 describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-first, honest unpaired degradation (AU-2/AU-3)", () => {
   it("pairs within one follow-up session and orders oldest-first", () => {
-    // Grounded round-8: MIXED precision within the same second —
-    // "...10:01:00.500Z" sorts LEXICOGRAPHICALLY BEFORE "...10:02:00Z"
-    // (".": 46 < "Z": 90) yet is numerically AFTER it; a pure string
-    // comparator (the alleged bug this cell guards against, store finding
-    // 5) would order these wrongly, so the oldest-first assertion
-    // discriminates numeric ordering from localeCompare.
+    // Grounded round-9: SAME-SECOND mixed precision — the query at
+    // "...10:00:00Z" and the answer at "...10:00:00.500Z" differ ONLY in
+    // the fraction; a pure string comparator puts ".500Z" BEFORE "Z"
+    // ("." < "Z"), making the answer PRECEDE its query — numerically it
+    // is AFTER it. A lexicographic byTime regression therefore BREAKS the
+    // pairing (the answer becomes ineligible for the query) while the
+    // numeric order pairs them: the assertion below discriminates the two
+    // (store finding 5: ".500Z sorts lexicographically BEFORE Z").
     const read = projectFollowupTranscript([
-      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:02:00Z", question: "what changed?", answer: "the deployment scaled to 3", contextAsOf: "2026-02-01T09:55:00Z" }),
-      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:01:00.500Z", question: "what changed?" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:00:00.500Z", question: "what changed?", answer: "the deployment scaled to 3", contextAsOf: "2026-02-01T09:55:00Z" }),
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),
       followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:03:00Z", question: "second question", mcpSessionId: "sess-fu-1" }),
     ]);
     expect(read).toEqual({
@@ -36,6 +38,17 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
         expect.objectContaining({ question: "second question", answerNotRecorded: true, anchorEventId: "evt-q2" }),
       ],
     });
+  });
+
+  it("Grounded round-9: an unanswered question in a DISPOSED session names the disposal — never hedges against the record", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),
+      followupEvent("evt-d", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: "2026-02-01T11:00:00Z", mcpSessionId: "sess-fu-1" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answerNotRecorded: true, sessionDisposed: true });
   });
 
   it("renders behind the auditAccess fence: no grant means forbidden and no transcript rows (AC-6)", () => {

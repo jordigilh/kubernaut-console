@@ -10,7 +10,7 @@
 // binding), AC-6 (typed refusal honesty), SI-10 (validation surfacing).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { isFollowupBlockingRejection, McpClient, parseFollowupReuseRejection, type McpResult } from "./mcp-client";
+import { isFollowupBlockingRejection, McpClient, parseFollowupQueryResult, parseFollowupReuseRejection, type McpResult } from "./mcp-client";
 
 const INITIALIZE_RESULT = {
   protocolVersion: "2025-03-26",
@@ -27,6 +27,28 @@ function successResponse(body: unknown, sessionId?: string) {
 
 function toolCallResponse(text: string) {
   return successResponse({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } });
+}
+
+// r5008691593: the stalled body NEVER settles on its own — the stream
+// only errors when the captured request signal aborts, mirroring how a
+// real aborted fetch cancels its body. The cells therefore prove ABORT
+// ALONE settles the read: no manual body release anywhere.
+// Grounded round-9: MOVED to module scope — declared inside the
+// UT-397-002 describe it was invisible to the round-7 probe describes,
+// and the resulting ReferenceError was swallowed into an error RESULT
+// that mimicked the stall-settle shape (a vacuously-passing probe).
+function stalledBodyResponse(signal: AbortSignal | undefined): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        const abort = () => controller.error(new Error("aborted"));
+        if (signal?.aborted) { abort(); return; }
+        signal?.addEventListener("abort", abort, { once: true });
+        // Stalled on purpose: nothing is ever enqueued.
+      },
+    }),
+    { status: 400, headers: { "Content-Type": "application/json" } },
+  );
 }
 
 /** kubernaut mcp_followup.go:764-776 — the typed reuse rejection. */
@@ -199,24 +221,6 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     const freshHeaders = (fetchMock.mock.calls[0][1]?.headers as Record<string, string>)["Mcp-Session-Id"];
     expect(freshHeaders).toBeUndefined(); // the fresh round has no session id yet
   });
-
-  // r5008691593: the stalled body NEVER settles on its own — the stream
-  // only errors when the captured request signal aborts, mirroring how a
-  // real aborted fetch cancels its body. The cells therefore prove ABORT
-  // ALONE settles the read: no manual body release anywhere.
-  function stalledBodyResponse(signal: AbortSignal | undefined): Response {
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          const abort = () => controller.error(new Error("aborted"));
-          if (signal?.aborted) { abort(); return; }
-          signal?.addEventListener("abort", abort, { once: true });
-          // Stalled on purpose: nothing is ever enqueued.
-        },
-      }),
-      { status: 400, headers: { "Content-Type": "application/json" } },
-    );
-  }
 
   it("r5008585038/r5008691593: a stalled REQUEST error body is settled by ABORT ALONE — dispose returns stale, never a typed error, with no manual release", async () => {
     // The body never settles on its own; dispose() mid-read must (a) abort
@@ -558,6 +562,34 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     expect((await c4).result).toBeDefined();
     expect((await c1).stale).toBe(true);
     expect(methods.filter((m) => m === "initialize")).toHaveLength(2);
+  });
+});
+
+describe("Grounded round-9: parseFollowupQueryResult — boundary and near-miss shapes (SI-10)", () => {
+  const textResult = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
+
+  it("accepts the answered and refused shapes with their typed fields", () => {
+    expect(parseFollowupQueryResult(textResult({ answer: "scaled to 3" }))).toMatchObject({ answer: "scaled to 3" });
+    expect(parseFollowupQueryResult(textResult({ refused: true, refusal_reason: "outside context" }))).toMatchObject({ refused: true, refusalReason: "outside context" });
+  });
+
+  it("rejects the near-misses as malformed (undefined), pinning each boundary", () => {
+    // refused as a non-boolean ("yes") — silently loses the refusal; the
+    // parser must fail closed to malformed, never half-accept.
+    expect(parseFollowupQueryResult(textResult({ refused: "yes", answer: "x" }))).toBeUndefined();
+    // answer "" is absent by the typed contract (server rejects empty
+    // answers) — malformed, never a fabricated empty answer.
+    expect(parseFollowupQueryResult(textResult({ answer: "" }))).toBeUndefined();
+    // refusal_reason without refused: true carries no verdict — malformed.
+    expect(parseFollowupQueryResult(textResult({ refusal_reason: "why" }))).toBeUndefined();
+    // as_of_terminal alone decides nothing.
+    expect(parseFollowupQueryResult(textResult({ as_of_terminal: "t" }))).toBeUndefined();
+    // Non-JSON text content.
+    expect(parseFollowupQueryResult({ content: [{ type: "text", text: "not json" }] })).toBeUndefined();
+    // Content array with only non-text items.
+    expect(parseFollowupQueryResult({ content: [{ type: "image", data: "x" }] })).toBeUndefined();
+    // Raw struct (no content wrapper).
+    expect(parseFollowupQueryResult({ answer: "raw" })).toMatchObject({ answer: "raw" });
   });
 });
 

@@ -2473,8 +2473,12 @@ export function ChatPresenter() {
           The follow-up session is unavailable ({followupBlocked}).
         </div>
       )}
+      {/* Grounded round-9: the restored-terminal notice is INFORMATIONAL
+          ("reload-safe restoration is not yet available") — a polite note,
+          never the assertive error alert reserved for the blocked-session
+          error above (WCAG 4.1.3; AU-2 presentation adjunct). */}
       {followupRestoredNotice && (
-        <div className="kn-error" role="alert" data-followup-restored-note="true">{followupRestoredNotice}</div>
+        <div className="kn-note" role="note" data-followup-restored-note="true">{followupRestoredNotice}</div>
       )}
 
       {/* Input Bar */}

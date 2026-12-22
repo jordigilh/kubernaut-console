@@ -80,12 +80,13 @@ function Field({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Unknown"}</p>;
 }
 
+// Grounded round-7 (F7) / round-9: ONE rule for follow-up payload fields —
+// undefined skips the field (the caller's guard), "" names the record
+// anomaly, anything else renders verbatim. Shared by the event-detail
+// sweep and the transcript exchange so neither can drift.
+const followupValue = (value: string): string => (value === "" ? "empty on the record" : value);
+
 function AuditEventFields({ event }: { event: AuditEventRecord }) {
-  // Grounded round-7 (F7): ONE rule for the follow-up payload columns —
-  // undefined skips the field (the caller's guard), "" names the record
-  // anomaly, anything else renders verbatim. A future payload column
-  // cannot forget the empty-string arm.
-  const followupValue = (value: string): string => (value === "" ? "empty on the record" : value);
   return <>
     <Field label="Event ID" value={event.id} />
     <Field label="Event version" value={event.version} />
@@ -229,6 +230,13 @@ function followupExchangeKind(exchange: FollowupExchange): "unanswered" | "refus
   return "answered";
 }
 
+// Grounded round-9 (corpus ruling): this section is the COMPLETE Q&A
+// reconstruction (FedRAMP AU-2/AU-3, SOC2 CC7.2 — "Q&A reconstructable from
+// the unified audit store"), NOT a view over the loaded-events list: the
+// phase groups above honor the search/outcome filters; the transcript
+// deliberately receives the UNFILTERED loaded events so a user filter can
+// never silently hide an exchange from the on-screen reconstruction. It is
+// a distinct titled region — nothing is silently hidden (screen-contracts).
 function FollowupTranscriptSection({ events, incomplete }: { events: readonly AuditEventRecord[]; incomplete: boolean }) {
   // OCR round-4 (medium): the projection is pure over `events` — memoize
   // on identity so a parent re-render (unrelated state) does not re-pair
@@ -255,8 +263,10 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
             {/* Grounded round-8: the empty-string anomaly rule applies here too — a preserved "" question is named, never masked as Unknown (Field value || "Unknown"). */}
             {exchange.question === "" ? <p>Question: empty on the record</p> : <Field label="Question" value={exchange.question} />}
             {renderFollowupAnswer(exchange, incomplete)}
-            {exchange.contextAsOf && <Field label="Context as of" value={exchange.contextAsOf} />}
-            {exchange.mcpSessionId && <Field label="Follow-up session" value={exchange.mcpSessionId} />}
+            {/* Grounded round-9: the empty-string anomaly rule — a preserved ""
+                contextAsOf/mcpSessionId is NAMED, never masked as absent. */}
+            {exchange.contextAsOf !== undefined && <Field label="Context as of" value={followupValue(exchange.contextAsOf)} />}
+            {exchange.mcpSessionId !== undefined && <Field label="Follow-up session" value={followupValue(exchange.mcpSessionId)} />}
           </li>
         ))}
       </ul>
@@ -275,6 +285,14 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
   // so the attribute and the rendered prose cannot drift apart.
   switch (followupExchangeKind(exchange)) {
     case "unanswered":
+      // Grounded round-9: when the loaded trail carries the session's
+      // disposal, name it — never hedge ("may still be open") against the
+      // record on screen (AC-6 honesty).
+      if (exchange.sessionDisposed) {
+        return <p role="note">{incomplete
+          ? "The trail is not fully loaded; the answer may exist beyond the loaded records."
+          : "No answer is recorded for this question in the loaded trail; the follow-up session was disposed."}</p>;
+      }
       return (
         <p role="note">{incomplete
           ? "The trail is not fully loaded; the answer may exist beyond the loaded records."

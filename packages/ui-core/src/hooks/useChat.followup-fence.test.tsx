@@ -87,6 +87,42 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
     await waitFor(() => expect(lastAgent(result)?.text).toContain("failed unexpectedly"));
   });
 
+  it("Grounded round-9: the SI-10 byte boundary at the hook level — oversize returns false with the typed error, no wire call; exactly-budget dispatches", async () => {
+    const client = { callTool: vi.fn(async () => ({ result: { content: [{ type: "text", text: JSON.stringify({ answer: "ok" }) }] } })) } as unknown as McpClient;
+    const followup = { client, rrId: "rr-42", onOutcome: (_o: FollowupSendOutcome) => {} };
+    const { result } = renderHook(() => useTestChat());
+
+    // The REFUSAL comes first on a fresh hook (no prior send consumed the
+    // rate-limit budget): 8193 bytes via multi-byte content (UTF-16 length
+    // 4097 < 8192, UTF-8 bytes 8193 > 8192 — the byte-vs-code-unit
+    // regression SI-10 warns of) — refused BEFORE publication: false
+    // return, typed error, no wire call.
+    const oversize = "\u00fc".repeat(4096) + "x";
+    let refused = true;
+    await act(async () => { refused = await result.current.sendMessage(oversize, { followup }); });
+    expect(refused).toBe(false);
+    expect(client.callTool).not.toHaveBeenCalled();
+    expect(result.current.error).toContain("exceeds the follow-up 8192-byte limit");
+    // The refusal consumed no rate-limit budget: an immediate shortened
+    // resend dispatches (the refusal instructs exactly that).
+    let resent = false;
+    await act(async () => { resent = await result.current.sendMessage("shortened", { followup }); });
+    expect(resent).toBe(true);
+    expect(client.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("Grounded round-9: exactly 8192 UTF-8 bytes dispatches (the > vs >= boundary)", async () => {
+    const client = { callTool: vi.fn(async () => ({ result: { content: [{ type: "text", text: JSON.stringify({ answer: "ok" }) }] } })) } as unknown as McpClient;
+    const followup = { client, rrId: "rr-42", onOutcome: (_o: FollowupSendOutcome) => {} };
+    const { result } = renderHook(() => useTestChat());
+    const exact = "a".repeat(8192);
+    let dispatched = false;
+    await act(async () => { dispatched = await result.current.sendMessage(exact, { followup }); });
+    expect(dispatched).toBe(true);
+    expect(client.callTool).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBeNull();
+  });
+
   it("a RETIRED-lifecycle send's callTool rejection settles silently — the fence returns before the failure surfacing", async () => {
     // The lifecycle is current at dispatch, retires mid-flight, THEN the
     // callTool rejects — the catch's lifecycle fence must fire before the

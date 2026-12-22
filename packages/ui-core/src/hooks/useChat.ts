@@ -44,7 +44,6 @@ export { PENDING_CONTEXT_SLOT };
 export type FollowupSendOutcome =
   | { kind: "answered" }
   | { kind: "refused" }
-  | { kind: "oversize" }
   | { kind: "error"; message: string };
 
 /**
@@ -680,15 +679,29 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
      * True once the send is DISPATCHED (the placeholder agent message is
      * published and the wire call/stream begun); false on the pre-dispatch
      * bails (stale lifecycle, no context, the 500ms rate limit) AND on the
-     * follow-up oversize refusal — which publishes the typed refusal into
-     * the placeholder but returns false so the draft is restored for
-     * shortening. #397 (post-implementation review, async-lifecycle
+     * follow-up oversize refusal — which per the round-9 corpus ruling
+     * (#394 §8: unsent text is not captured) fires BEFORE publication: no
+     * user bubble, the typed refusal in the error note, the draft restored
+     * by the dispatch contract. #397 (post-implementation review, async-lifecycle
      * finding 4): the follow-up submit path restores the draft on false so
      * the typed question is never silently lost.
      */
     if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return false;
     if (!canSendMessage()) {
       setError(FRESH_CONTEXT_ERROR);
+      return false;
+    }
+    // Grounded round-9 (corpus ruling — #394 §8 owner disposition, ratified
+    // in PR #396's closure record: "unsent composer text is not captured by
+    // design"): the SI-10 byte budget gates BEFORE any publication and
+    // BEFORE the rate-limit budget. An oversize follow-up question never
+    // reaches the wire, so it is UNSENT text — no user bubble, no transcript
+    // exchange; the AC-6 typed refusal renders as the error note with the
+    // composer kept (IT-CONSOLE-CANCEL-002 kept-affordance precedent), the
+    // restored draft is the sole record, and no rate-limit budget is
+    // consumed (the refusal instructs "shorten it and ask again").
+    if (options?.followup && new TextEncoder().encode(text).byteLength > FOLLOWUP_MAX_QUESTION_BYTES) {
+      setError(`The question exceeds the follow-up ${FOLLOWUP_MAX_QUESTION_BYTES}-byte limit; shorten it and ask again.`);
       return false;
     }
     const conversationGeneration = conversationGenerationRef.current;
@@ -753,23 +766,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       const controller = new AbortController();
       abortRef.current = controller;
       try {
-        // SI-10: the 8192-byte question budget enforced client-side on
-        // UTF-8 BYTES (multi-byte content must not pass locally and fail
-        // server-side); refused before any wire frame. The server
-        // re-validates.
-        const questionBytes = new TextEncoder().encode(text).byteLength;
-        if (questionBytes > FOLLOWUP_MAX_QUESTION_BYTES) {
-          onOutcome?.({ kind: "oversize" });
-          updateAgent({
-            isStreaming: false,
-            text: `The question exceeds the follow-up ${FOLLOWUP_MAX_QUESTION_BYTES}-byte limit; shorten it and ask again.`,
-          });
-          // OCR round-3 (UX): return FALSE so ChatContainer's dispatch .then
-          // restores the draft — the refusal says "shorten it and ask again",
-          // so there must be something left to shorten (submitInput already
-          // cleared the composer).
-          return false;
-        }
         // Grounded round-8 (connectionStatus parity): the follow-up wire
         // exchange manages connectionStatus like every sibling send path —
         // "connected" while the round-trip is in flight, "idle" when the
@@ -896,6 +892,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             m.id === agentMsgId && m.isStreaming
               ? { ...m, isStreaming: false, text: m.text || "The follow-up question was not delivered." }
               : m));
+          // Grounded round-9: a send that ends non-owner because the
+          // LIFECYCLE RETIRED mid-flight (no supersede, no cancelStream)
+          // strands the hook-level state — nothing else will reset it.
+          // Scoped to the retired arm: a merely-superseded send must not
+          // clobber its successor's streaming/status state.
+          if (!isCurrentConversation() || !(authCtx?.lifecycle?.isCurrent() ?? true)) {
+            setIsStreaming(false);
+            setConnectionStatus("idle");
+          }
         }
       }
     }

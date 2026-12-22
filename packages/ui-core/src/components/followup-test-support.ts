@@ -10,6 +10,16 @@
 
 import { vi } from "vitest";
 
+// Grounded round-9: RequestInit.headers may legally be a Headers instance
+// or an array of tuples — normalize ONCE here so recorded values are
+// honestly Record<string, string> and property-access assertions cannot
+// silently read undefined off a Headers object.
+function captureHeaders(headers: HeadersInit | undefined): Record<string, string> {
+  if (headers instanceof Headers) return Object.fromEntries(headers.entries());
+  if (Array.isArray(headers)) return Object.fromEntries(headers);
+  return (headers ?? {}) as Record<string, string>;
+}
+
 export type CapturedFollowupRequest = { method: string; body: Record<string, unknown>; headers: Record<string, string> };
 
 export interface FollowupFetchStub {
@@ -40,11 +50,11 @@ export function followupFetchStub(options: {
     // sibling wrappers (e.g. IT-CONSOLE-397-040's local re-derivation)
     // cannot drift from it.
     if (method === "DELETE" || !init?.body) {
-      requests.push({ method, body: {}, headers: (init?.headers ?? {}) as Record<string, string> });
+      requests.push({ method, body: {}, headers: captureHeaders(init?.headers) });
       return new Response("{}", { status: 200 });
     }
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    requests.push({ method, body, headers: (init?.headers ?? {}) as Record<string, string> });
+    requests.push({ method, body, headers: captureHeaders(init?.headers) });
     if (body.method === "initialize") {
       if (options.initializeStatus !== undefined && options.initializeStatus !== 200) {
         return new Response("{}", { status: options.initializeStatus, headers: { "Content-Type": "application/json" } });

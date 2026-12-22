@@ -134,11 +134,11 @@ test("UT/IT-CONSOLE-397-034c: the follow-up Q&A transcript projects from typed e
     // stop — the fixture keeps the stop-rule premise intact.
     events: [
       ...Array.from({ length: 197 }, (_, i) => fillerEvent(`evt-e2e-f-${i}`)),
-      followupEvent("evt-e2e-q", { id: "evt-e2e-q", type: "apifronted.followup.query_received", question: "what changed?", answer: undefined, context_as_of: undefined }),
+      followupEvent("evt-e2e-q", { type: "apifronted.followup.query_received", question: "what changed?", answer: undefined, context_as_of: undefined }),
       followupEvent("evt-e2e-a"),
       // An UNPAIRED question: its answer lives on the un-loaded continuation
       // page (has_more + cursor offered) — the honest unloaded-pages note.
-      followupEvent("evt-e2e-q2", { id: "evt-e2e-q2", time: "2026-02-01T10:05:00Z", type: "apifronted.followup.query_received", question: "and the cronjob?", answer: undefined, context_as_of: undefined }),
+      followupEvent("evt-e2e-q2", { time: "2026-02-01T10:05:00Z", type: "apifronted.followup.query_received", question: "and the cronjob?", answer: undefined, context_as_of: undefined }),
     ],
   })));
   await readTrail(page, "corr-e2e-1");

@@ -62,6 +62,10 @@ export interface FollowupExchange {
   // OCR round-4: present ONLY when the anomaly holds — a normal answered
   // exchange carries no hard-false noise.
   answerEmptyOnRecord?: true;
+  /** True when the loaded trail carries the exchange's session_disposed
+   *  event — the unanswered note then names disposal instead of hedging
+   *  ("may still be open") against the record on screen. Grounded round-9. */
+  sessionDisposed?: true;
 }
 
 export type FollowupTranscriptRead =
@@ -248,6 +252,15 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     return undefined;
   };
 
+  // Grounded round-9: the sessions the loaded trail shows DISPOSED — the
+  // unanswered note names disposal instead of hedging against the record.
+  const disposedSessions = new Set<string>();
+  for (const event of followup) {
+    if (event.type === FOLLOWUP_EVENT_TYPES.sessionDisposed && event.mcpSessionId !== undefined) {
+      disposedSessions.add(event.mcpSessionId);
+    }
+  }
+
   for (const event of ordered) {
     if (event.type === FOLLOWUP_EVENT_TYPES.answerDelivered) {
       // CodeRabbit PR #407 (architecture): an outcome that CARRIES its own
@@ -275,6 +288,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         // exchange. OCR round-4: the flag is set
         // ONLY when the anomaly holds (no hard-false on every exchange).
         ...(!event.answer ? { answerEmptyOnRecord: true as const } : {}),
+        ...(mcpSessionId !== undefined && disposedSessions.has(mcpSessionId) ? { sessionDisposed: true as const } : {}),
       });
     } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
       const query = event.question === undefined
@@ -288,6 +302,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         mcpSessionId: event.mcpSessionId ?? query?.mcpSessionId,
         anchorEventId: event.id,
         time: event.time,
+        ...((event.mcpSessionId ?? query?.mcpSessionId) !== undefined && disposedSessions.has((event.mcpSessionId ?? query?.mcpSessionId)!) ? { sessionDisposed: true as const } : {}),
       });
     }
   }
@@ -302,6 +317,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       anchorEventId: event.id,
       time: event.time,
       answerNotRecorded: true,
+      ...(event.mcpSessionId !== undefined && disposedSessions.has(event.mcpSessionId) ? { sessionDisposed: true as const } : {}),
     });
   }
 

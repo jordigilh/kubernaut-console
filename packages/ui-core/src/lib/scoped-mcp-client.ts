@@ -311,7 +311,15 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
       // body throws before any read — the incremental cap requires a
       // readable stream, unavailable on this path), and a STOPPED
       // mid-read cancels the body so it stops consuming the socket.
-      const text = await whileActive(boundedBodyText(response, MAX_SCOPED_RESPONSE_BYTES));
+      const text = await whileActive(boundedBodyText(response, MAX_SCOPED_RESPONSE_BYTES).catch((err: unknown) => {
+        // Grounded round-9: normalize ONLY the bound throw to the SAME
+        // message the reader path emits (one failure, one message);
+        // every other read error propagates verbatim.
+        if (err instanceof Error && err.message.includes("read bound")) {
+          throw new Error("MCP response exceeds the configured size limit");
+        }
+        throw err;
+      }));
       if (text === STOPPED) {
         void response.body?.cancel?.().catch(() => { /* best effort */ });
         return invalidated();
