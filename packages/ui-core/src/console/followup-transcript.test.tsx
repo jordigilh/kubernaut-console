@@ -603,12 +603,14 @@ describe("UT-CONSOLE-397-025: repeated identical question text is attribution-am
     expect(consumed).toMatchObject({ question: "what changed?", answer: "textless answer" });
   });
 
-  it("P15 — fresh-eyes defect 2: a TEXTLESS consumer does not suppress the flag — its exchange is flagged alongside the text-bearing one", () => {
+  it("P15 — fresh-eyes defect 2 + round-13 per-exchange: a TEXTLESS consumer does not suppress the group gate; its own temporally-forced pairing stays unflagged while the text-bearing outcome flags", () => {
     // FIFO pass 1: the textless answer consumes q1 (round-2 rule), the
-    // text-bearing answer consumes q2 — both attempts consumed, none
-    // rendered unanswered. Demand counts ONLY the text-bearing consumer
-    // (1) against 2 attempts → ambiguous: both exchanges flag, disclosing
-    // that the textless pairing is itself a guess.
+    // text-bearing answer consumes q2. Demand counts ONLY the text-bearing
+    // consumer (1) against 2 demand-eligible attempts → the GROUP is
+    // ambiguous. Per-exchange (round-13): the textless consumer has exactly
+    // ONE attempt notAfter-eligible for it (q1 — q2 postdates it), so its
+    // pairing is temporally FORCED and stays unflagged; the text-bearing
+    // outcome has two eligible attempts and flags.
     const read = projectFollowupTranscript([
       followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
       followupEvent("evt-at", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "textless answer", time: "2026-02-01T10:02:00Z" }),
@@ -619,9 +621,56 @@ describe("UT-CONSOLE-397-025: repeated identical question text is attribution-am
     if (read.status !== "ready") return;
     expect(read.exchanges).toHaveLength(2);
     const textless = read.exchanges.find((e) => e.anchorEventId === "evt-at");
-    expect(textless?.attributionAmbiguous).toBe(true);
+    expect(textless?.attributionAmbiguous).toBeUndefined();
     const textBearing = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
     expect(textBearing?.attributionAmbiguous).toBe(true);
+  });
+
+  it("P19 — round-13 (CodeRabbit r5021984003): a temporally UNREACHABLE unanswered attempt is determinate — Q3 postdates the only outcome and stays unflagged", () => {
+    // Q1, Q2, A, Q3: the group is ambiguous (two eligible attempts, one
+    // consumer), but Q3 follows every outcome — it is determinately
+    // unanswered and must NOT carry the ambiguity note (round-12's blanket
+    // rule flagged it).
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    const answered = read.exchanges.find((e) => e.answer !== undefined);
+    expect(answered?.attributionAmbiguous).toBe(true);
+    const leftovers = read.exchanges.filter((e) => e.answerNotRecorded === true);
+    expect(leftovers).toHaveLength(2);
+    // The ELIGIBLE leftover (consumed FIFO-pass's sibling) flags; the
+    // temporally unreachable Q3 does not.
+    expect(leftovers.find((e) => e.anchorEventId === "evt-q2")?.attributionAmbiguous).toBe(true);
+    expect(leftovers.find((e) => e.anchorEventId === "evt-q3")?.attributionAmbiguous).toBeUndefined();
+  });
+
+  it("P20 — round-13 (CodeRabbit r5021984003): a uniquely attributable outcome stays unflagged while the later genuinely ambiguous one flags", () => {
+    // Q1, A1, Q2, Q3, A2: only Q1 can precede A1 — its attribution is
+    // unique and it must NOT flag; A2 has Q2 and Q3 eligible and flags; the
+    // leftover Q3 is demand-eligible and flags.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    const first = read.exchanges.find((e) => e.anchorEventId === "evt-a1");
+    expect(first?.attributionAmbiguous).toBeUndefined();
+    const second = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
+    expect(second?.attributionAmbiguous).toBe(true);
+    const leftover = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(leftover?.anchorEventId).toBe("evt-q3");
+    expect(leftover?.attributionAmbiguous).toBe(true);
   });
 
   it("P16 — fresh-eyes defect 1: a temporally unreachable attempt is determinate — no flag", () => {

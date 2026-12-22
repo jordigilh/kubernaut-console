@@ -76,9 +76,13 @@ export interface FollowupExchange {
    * attempts outnumber its text-bearing consumers — the record carries no
    * exchange-level link, so WHICH attempt an outcome answers (or which
    * attempt is the unanswered one) is not derivable from the loaded trail. Present ONLY
-   * when the ambiguity holds (no hard-false noise), on both carriers: the
-   * outcome exchanges that consumed an attempt of the group AND the leftover
-   * answerNotRecorded attempt. Durable fix: upstream exchange-level link
+   * when the ambiguity holds (no hard-false noise), per exchange (round-13,
+   * CodeRabbit r5021984003): the outcome exchanges whose own temporal
+   * attribution is underdetermined (more than one demand-eligible attempt
+   * notAfter-eligible for them) AND the leftover answerNotRecorded attempts
+   * that are themselves demand-eligible. Temporally unreachable attempts
+   * and uniquely attributable outcomes stay unflagged. Durable fix:
+   * upstream exchange-level link
    * (kubernaut#2899). Fresh-eyes caveats: (a) an attempt notAfter-eligible
    * for no consumer of its group is determinately unanswered and never
    * counts toward the ambiguity; (b) a TEXTLESS consumer is not demand —
@@ -406,14 +410,17 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     });
   }
 
-  // Round-12 group-ambiguity post-pass (CodeRabbit review 6461539705):
-  // attempts are grouped by (question text, session bucket); a group is
-  // ambiguous when its DEMAND-ELIGIBLE attempts OUTNUMBER its text-bearing
-  // consumers (with at least one consumer) — the record carries no
-  // exchange-level link, so which attempt an outcome answers is
-  // underdetermined. Every exchange of an ambiguous group then carries the
-  // ambiguity flag: the outcome exchanges (via consumedBy) AND the leftover
-  // unanswered attempts (via unansweredIndices).
+  // Round-12 group-ambiguity post-pass (CodeRabbit review 6461539705,
+  // per-exchange application per round-13 r5021984003): attempts are
+  // grouped by (question text, session bucket); a group is ambiguous when
+  // its DEMAND-ELIGIBLE attempts OUTNUMBER its text-bearing consumers
+  // (with at least one consumer) — the record carries no exchange-level
+  // link, so which attempt an outcome answers is underdetermined. The
+  // flag then applies PER EXCHANGE (round-13): an outcome exchange only
+  // when more than one demand-eligible attempt is notAfter-eligible for
+  // it (a uniquely attributable outcome is determinate); an unanswered
+  // attempt only when itself demand-eligible (a temporally unreachable
+  // attempt is determinately unanswered).
   // Fresh-eyes round-12, defect 1 (false positive): an attempt that no
   // consumer could temporally claim (notAfter-eligible for no consumer of
   // the group) is DETERMINATELY unanswered — it never counts toward the
@@ -423,8 +430,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // (outcome without its own question text, paired by the round-2
   // chronological-precedence rule) does not count toward a text group's
   // demand — its pairing is itself the guess the flag exists to disclose;
-  // counting it would bake the guess in and suppress the flag. Its exchange
-  // is still FLAGGED below when the group is ambiguous.
+  // counting it would bake the guess in and suppress the flag. Round-13:
+  // its exchange flags only when more than one group attempt precedes it
+  // (per-exchange rule; P15's single-attempt textless consumer is
+  // temporally forced and stays unflagged).
   // When eligible attempts ≤ consumers, some perfect matching consumes every
   // attempt and the rendered multiset is identical under every consistent
   // matching (identical text) — no flag, no noise. A query with
@@ -443,7 +452,16 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     crossBucketSafe ? "*" : (event.mcpSessionId ?? "");
   const groupKey = (event: AuditEventRecord): string =>
     `${JSON.stringify(event.question)}\u0000${bucketOf(event)}`;
-  const ambiguousGroupKeys = new Set<string>();
+  // Round-13 (CodeRabbit r5021984003): the flag application is PER
+  // EXCHANGE, not blanket group membership — a group's ambiguity is
+  // decided once (eligible attempts vs text-bearing consumers), but each
+  // exchange is flagged only when ITS OWN attribution is underdetermined:
+  // an unanswered attempt only when demand-eligible (a temporally
+  // unreachable attempt is determinately unanswered), an outcome only when
+  // MORE THAN ONE group attempt is notAfter-eligible for it (a uniquely
+  // attributable outcome is determinate). The rendered multiset of an
+  // unflagged exchange is identical under every consistent matching.
+  const ambiguousGroups = new Map<string, Set<string>>();
   {
     const attemptsByKey = new Map<string, AuditEventRecord[]>();
     const consumersByKey = new Map<string, AuditEventRecord[]>();
@@ -472,24 +490,46 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (consumers.length < 1) continue;
       // Defect 1: only attempts notAfter-eligible for at least one consumer
       // count — a temporally unreachable attempt is determinately
-      // unanswered, never ambiguity.
-      const eligibleAttempts = attempts.filter((attempt) =>
+      // unanswered, never ambiguity. Their ids are RETAINED (round-13) so
+      // the unanswered flag application can apply the same per-exchange
+      // rule instead of blanket group membership.
+      const eligible = attempts.filter((attempt) =>
         consumers.some((consumer) => notAfter(attempt, consumer)));
-      if (eligibleAttempts.length > consumers.length) ambiguousGroupKeys.add(key);
+      if (eligible.length > consumers.length) {
+        ambiguousGroups.set(key, new Set(eligible.map((attempt) => attempt.id)));
+      }
     }
   }
-  const isAmbiguousAttempt = (event: AuditEventRecord): boolean =>
-    event.question !== undefined && ambiguousGroupKeys.has(groupKey(event));
-  for (const [queryId, { exchangeIndex }] of consumedBy) {
+  // Round-13: an outcome exchange flags only when ITS temporal attribution
+  // is ambiguous — more than one of the group's demand-eligible attempts
+  // is notAfter-eligible for that outcome. This covers textless consumers
+  // too: their FIFO pairing is disclosed as a guess exactly when more than
+  // one attempt could have been theirs (P15's single-attempt textless
+  // consumer is temporally forced and stays unflagged).
+  const outcomeAmbiguous = (outcome: AuditEventRecord, query: AuditEventRecord): boolean => {
+    const eligibleAttemptIds = ambiguousGroups.get(groupKey(query));
+    if (eligibleAttemptIds === undefined) return false;
+    return Array.from(eligibleAttemptIds)
+      .filter((attemptId) => {
+        const attempt = orderedQueries.find((q) => q.id === attemptId);
+        return attempt !== undefined && notAfter(attempt, outcome);
+      }).length > 1;
+  };
+  for (const [queryId, { outcome, exchangeIndex }] of consumedBy) {
     const query = orderedQueries.find((q) => q.id === queryId);
-    if (query !== undefined && isAmbiguousAttempt(query)) {
+    if (query !== undefined && outcomeAmbiguous(outcome, query)) {
       exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
     }
   }
   for (const [queryId, exchangeIndex] of unansweredIndices) {
     const query = ordered.find((q) => q.id === queryId);
-    if (query !== undefined && isAmbiguousAttempt(query)) {
-      exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
+    // Round-13: only DEMAND-ELIGIBLE attempts flag — a temporally
+    // unreachable unanswered attempt is determinately unanswered.
+    if (query !== undefined) {
+      const eligibleAttemptIds = ambiguousGroups.get(groupKey(query));
+      if (eligibleAttemptIds !== undefined && eligibleAttemptIds.has(query.id)) {
+        exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
+      }
     }
   }
 

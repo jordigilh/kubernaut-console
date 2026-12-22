@@ -61,14 +61,18 @@ rule is a GROUP-level post-pass:
   candidate consumed nothing and do not count. Fresh-eyes defect 3
   (zero-consumer groups stay unflagged) is outside the finding's one-session
   scope — recorded in residual §5.
-- **Flag application:** every exchange whose pass-1 consumed query is in an
-  ambiguous group gets `attributionAmbiguous: true`; every UNCONSUMED query of
-  an ambiguous group (the rendered `answerNotRecorded` entry) gets it too.
-  Rationale: when `attempts ≤ consumers`, some perfect matching consumes every
-  attempt and the rendered exchange multiset is identical under every
-  consistent matching (identical text) — no flag. When `attempts > consumers`,
-  WHICH attempt stays unanswered is underdetermined by the record — both the
-  outcome exchange and the leftover attempt disclose it.
+- **Flag application (round-13, per exchange — supersedes the original
+  blanket rule):** the group gate decides whether ambiguity exists
+  (demand-eligible attempts > text-bearing consumers); the flag then applies
+  PER EXCHANGE. An outcome exchange is flagged only when more than one
+  demand-eligible attempt is notAfter-eligible for THAT outcome (a uniquely
+  attributable outcome is determinate — textless consumers included: their
+  FIFO pairing is disclosed as a guess exactly when more than one attempt
+  could have been theirs). An unanswered attempt is flagged only when it is
+  itself demand-eligible (a temporally unreachable attempt is determinately
+  unanswered). When attempts ≤ consumers, some perfect matching consumes
+  every attempt and the rendered exchange multiset is identical under every
+  consistent matching (identical text) — no flag, no noise.
 - The flag spreads only when the predicate holds (conditional spread,
   mirroring `answerEmptyOnRecord` at `followup-transcript.ts:329` —
   `answerEmptyOnRecord`-style no-hard-false discipline; plan-review gap 9).
@@ -111,7 +115,7 @@ rule is a GROUP-level post-pass:
 | P12 | interleaving (plan-review gap 2): q1(T), q2(T), E(T), q3(T), O(T) | both outcomes flagged; the leftover q3 flagged; 5 exchanges, 2 answers |
 | P13 | empty-string text boundary: two `question: ""` queries, one outcome carrying `question: ""` | flagged — `""` is a valid group key (the adapter preserves empty strings as record anomalies) |
 | P14 | unparseable outcome time (gap 1): q1(T), q2(T), E(T), O(T) with unparseable time | O never consumes (orphan, existing O7 rule); E flagged; O's exchange unflagged |
-| P15 | fresh-eyes defect 2: textless consumer among repeated text | the textless consumer does not count as demand — its exchange AND the text-bearing outcome's exchange both flag |
+| P15 | fresh-eyes defect 2 + round-13: textless consumer among repeated text | the textless consumer does not count as demand (group gate unchanged); per-exchange, its temporally-forced pairing (one eligible attempt) stays unflagged while the text-bearing outcome with two eligible attempts flags |
 | P16 | fresh-eyes defect 1: attempt POSTDATES the only outcome | determinate — no flag anywhere |
 | P17 | render: ambiguity note co-renders with the incomplete-trail hedge | both notes visible on a flagged partial trail |
 | P18 | textless-only arm (owner-dispositioned residual): a textless outcome among repeated text with NO text-bearing outcome | stays UNFLAGGED — the round-2 FIFO chronological-precedence rule; pins the residual §5 amendment |
@@ -149,3 +153,55 @@ rule is a GROUP-level post-pass:
 | R4 no-regression guards | same | P2, P4, P6, P8, P11 | 49/49 green — same command |
 | Suite sweep (strict-equal cells hold) | full `followup-transcript.test.tsx` run | suite green, `toEqual` cells at :34,:326,:343,:354,:366,:381,:401 unaffected | `npx vitest run src/console/followup-transcript.test.tsx` → 49 passed / 0 failed |
 | Repo gates | full ui-core suite, eslint, tsc | `npx vitest run` (3086 total: 3084 passed/2 skipped incl. +1 new), `npx eslint src` 0 errors, `npx tsc -b` error files unchanged vs main baseline (none of the 3 touched files) | all green |
+
+## Round 13 — CodeRabbit review 6466061910, inline r5021984003 (Minor, on the round-12 change)
+
+### Spec of record (verbatim)
+
+> **Apply ambiguity flags per exchange, not to the whole text group.**
+>
+> Group membership currently flags exchanges whose attribution is temporally determinate:
+>
+> - Q1, Q2, A, Q3: Q1/Q2 make the group ambiguous, but Q3 follows every outcome and is determinately unanswered. The unanswered loop nevertheless flags Q3.
+> - Q1, A1, Q2, Q3, A2: only Q1 can precede A1, but the consumed-outcome loop also flags A1 because the later attempts make the group ambiguous.
+>
+> Retain the eligible attempt IDs and evaluate each outcome's temporal attribution before applying the flag. Leave temporally unreachable unanswered attempts and uniquely attributable outcomes unflagged, while preserving warnings on genuinely ambiguous exchanges.
+>
+> Update the blanket application rule in `docs/tests/397/ROUND12_PLAN.md:64-71` and add both sequences as regression cases.
+
+### Requirement rows
+
+| # | Requirement | Rule |
+|---|---|---|
+| R13-1 | The group gate (demand-eligible attempts > text-bearing consumers) is UNCHANGED — it decides whether ambiguity exists at all. | No code change. |
+| R13-2 | Within an ambiguous group, an UNANSWERED attempt is flagged only when it is demand-eligible (notAfter-eligible for at least one consumer) — a temporally unreachable attempt is determinately unanswered. | Flag application checks the retained eligible-attempt id set. Probe P19 (Q3 unflagged). |
+| R13-3 | Within an ambiguous group, an OUTCOME exchange is flagged only when its own temporal attribution is ambiguous: more than one group attempt is notAfter-eligible for that outcome. A uniquely attributable outcome (single eligible attempt) is unflagged. | Per-outcome eligible-set size > 1. Probes P20 (A1 unflagged, A2 flagged), P1/P3/P5/P10/P12/P13 unchanged (all >1), P15 amended (the textless consumer has exactly one eligible attempt → unflagged; the text-bearing outcome keeps the flag). |
+| R13-4 | The blanket-application prose in this plan (Design §Flag application) is corrected to the per-exchange rule. | This section supersedes it. |
+
+### Probes
+
+| Probe | Sequence | Asserts |
+|---|---|---|
+| P19 | Q1(T), Q2(T), A(T), Q3(T) — Q3 postdates the only outcome | A flagged; leftover Q2 flagged; Q3 unflagged (temporally unreachable) |
+| P20 | Q1(T), A1(T), Q2(T), Q3(T), A2(T) | A1 UNFLAGGED (only Q1 precedes it — uniquely attributable); A2 flagged (Q2/Q3 both precede); leftover Q3 flagged (eligible for A2) |
+| P15 (amended) | q1, textless-at, q2, a2(T) | textless-at UNFLAGGED (one eligible attempt — its FIFO pairing is temporally forced, no longer a blanket-flagged guess); a2 flagged; group gate unchanged (textless not demand) |
+
+### Coverage map (round 13)
+
+| Requirement | Location | Probe | Observed |
+|---|---|---|---|
+| R13-2 | `followup-transcript.ts` flag application (unanswered loop) | P19 | 51/51 green — `npx vitest run src/console/followup-transcript.test.tsx`; P19 fails under the blanket rule |
+| R13-3 | `followup-transcript.ts` flag application (consumedBy loop) | P20, P15 | 51/51 green — same command; P20/P15 fail under the blanket rule |
+| R13-1 no-regression | group gate untouched | P1–P18 suite | full ui-core suite 3089 passed / 2 skipped; eslint 0 errors; tsc zero errors in touched files |
+
+### Residual surfaced to the owner (fresh-eyes round-13, item 2)
+
+The per-outcome predicate (>1 demand-eligible attempt notAfter-eligible for the
+outcome) ignores CROSS-CONSUMER forcing: in `q_a, A0, q_b, A2, q_c, q_e, A3`
+(all same text), q_a is forced to A0 in every consistent matching, which makes
+A2↔q_b forced too — A2 is determinate, yet the count (q_a, q_b both precede
+it) flags it. The round-13 spec's literal rule mandates this; the finding's
+"uniquely attributable" spirit is stronger (Hall-type forcing). Options:
+accept as a rare-shape residual (this section), or extend the predicate to
+subtract attempts forced to earlier uniquely-attributable consumers. **Owner
+decision pending.**
