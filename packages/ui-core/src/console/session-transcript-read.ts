@@ -90,8 +90,11 @@ export interface SessionTranscriptAdapterOptions {
   timeoutMs?: number;
 }
 
-/** Snake_case contract page (SessionTranscriptPage; allowlisted fields only). */
+/** Snake_case contract page (SessionTranscriptPage). */
 interface ApiSessionTranscriptPage {
+  /** Spec-required envelope consts — validated, not just trusted (hygiene round finding 1). */
+  apiVersion?: unknown;
+  kind?: unknown;
   state?: unknown; session_id?: unknown; message?: unknown; completeness?: unknown;
   events?: unknown;
 }

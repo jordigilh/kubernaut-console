@@ -376,14 +376,13 @@ function isLoadableStoredSnapshotShape(parsed: unknown): parsed is StoredSnapsho
     typeof snapshot.draft === "string" &&
     (snapshot.phase === null || (typeof snapshot.phase === "string" && PHASES.has(snapshot.phase))) &&
     typeof snapshot.interruptedAtSave === "boolean" &&
-    // #402: the provenance stamp is mode-decision-critical (D5) — only the
-    // one legal value passes; absent (every pre-#402 snapshot) stays valid.
-    // The load-side stamping cross-check (store-review finding 4): a "bridge"
-    // stamp MUST carry >=1 bridge id, matching the save-side invariant —
-    // a tampered stamp without keys fails closed rather than running exact
-    // mode against no floor.
+    // #402 (D5): the load-side stamping cross-check (store-review finding 4 +
+    // gate finding): BOTH directions of the invariant fail closed — a
+    // "bridge" stamp MUST carry >=1 bridge id, and bridge ids MUST carry the
+    // stamp (the save-side stamps whenever any message has a key; either
+    // mismatch is tampered data that never reaches exact mode).
     (snapshot.stitchingProvenance === undefined || snapshot.stitchingProvenance === "bridge") &&
-    (snapshot.stitchingProvenance !== "bridge" || snapshot.messages.some((message) => message.serverMessageId !== undefined))
+    (snapshot.stitchingProvenance === "bridge") === snapshot.messages.some((message) => message.serverMessageId !== undefined)
   );
 }
 

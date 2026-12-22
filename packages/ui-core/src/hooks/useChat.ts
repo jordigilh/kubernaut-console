@@ -819,12 +819,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // Stream-wins text precedence: an empty accumulated placeholder
             // text never erases the stored copy.
             if (adopted.text === "" && existing.text !== "") adopted.text = existing.text;
-            const out = prev.slice();
-            out[existingIdx] = adopted;
-            const placeholderIdx = prev.findIndex((m) => m.id === agentMsgId);
-            if (placeholderIdx !== -1) out.splice(placeholderIdx, 1);
-            return out;
+            // Single-pass, position-stable rebuild: the placeholder drops
+            // wherever it sits, the keyed entry is replaced in place by the
+            // adopted active message — no index arithmetic to get wrong
+            // (synthesis splice-hazard finding).
+            return prev.flatMap((m) => {
+              if (m.id === agentMsgId) return [];
+              if (m.serverMessageId === key) return [adopted];
+              return [m];
+            });
           }
+          // A NEW distinct key with no matching entry falls through to the
+          // active-message update below: the live aggregate keeps the LATEST
+          // event's key and serverTime (the turn's floor identity) by
+          // deliberate overwrite — earlier per-event ids are recorded
+          // server-side and may re-appear as labeled recorded entries after
+          // a resync (visible duplication, the EventRef asymmetry).
         }
         return prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
       });
@@ -1714,10 +1724,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
   // #402 (D2): the catch-up resync — ONE bounded as-of read per owner mount,
   // fired only when a validated snapshot was hydrated, between the
-  // conversation reseed and first user interaction. Never overlaps a stream
-  // (armed panes are live, not restored); the commit is a SINGLE atomic
-  // setMessages (D6) fenced through the existing lifecycle/conversation
-  // pipeline at commit time; a failed resync leaves the projection and the
+  // conversation reseed and first user interaction. Restored panes are not
+  // streaming at fire time (armed panes never resync); a send that STARTS
+  // while the read is in flight is fenced at commit time by the lifecycle,
+  // generation and session-id checks below — the commit is a SINGLE atomic
+  // setMessages (D6), and a failed resync leaves the projection and the
   // persisted snapshot byte-identical.
   const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
   const resyncSettledRef = useRef(false);
