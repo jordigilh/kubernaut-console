@@ -7,9 +7,14 @@ echo ""
 # Core-library gzip budget. History: born in PR #15 (PF6 migration) to keep
 # ui-core lean for the plugin wrappers' own budgets (OCM plugin-entry 50 KB);
 # the plugins were descoped in PR #103 (ADR-007 Superseded) and this line was
-# re-anchored for #397. Rationale now: page-load tripwire for accidental
-# dependency/imports bloat, sized with headroom over the legitimate feature
-# surface (main 146.2 KB + #397 follow-up session surface).
+# re-anchored for #397 (146.2 KB on main + the follow-up session surface).
+#
+# PURPOSE: an awareness trigger, not a performance limit. Crossing this line
+# must force a CONSCIOUS decision — "is this growth a legitimate feature, or
+# an unaware dependency/import?" — with the answer recorded in the commit
+# that moves the number (as #397's re-anchor does). Every bump needs its
+# measured delta and rationale in the commit message; never move the line to
+# silence a failing build without that record.
 BUDGET_KB=160
 PASS=0
 FAIL=0
