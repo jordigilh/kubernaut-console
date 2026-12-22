@@ -96,7 +96,12 @@ beforeEach(async () => {
  * implement the full Storage interface — the minimum getItem surface is
  * all the reader needs). */
 function readRawSnapshot<T>(storage: { getItem(key: string): string | null }, keys: { snapshot: string }): T {
-  return JSON.parse(storage.getItem(keys.snapshot)!) as T;
+  const raw = storage.getItem(keys.snapshot);
+  // Descriptive failure (gate round: the non-null assertion crashed with
+  // an opaque JSON.parse(null) when a save silently failed — this names
+  // the real cause: the snapshot was never written).
+  if (raw === null) throw new Error(`raw snapshot absent under ${keys.snapshot} — the save never landed`);
+  return JSON.parse(raw) as T;
 }
 
 describe("deriveChatHistoryKeys (ADR-014 §2 conversation-keyed drawers)", () => {
@@ -2990,13 +2995,12 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
    * repeated ~20 times across these cells — one constant, no drift). */
   const VALID_TIME = "2026-12-21T10:00:00Z";
 
-  // Shared UT-007 fixtures (gate round: the bundle was split into a–d
   /** Bulk agent messages for the trim cells (gate round: three
    * near-identical inline builders — one helper). */
   const bulkMessages = (prefix: string, length: number): ChatMessage[] =>
     Array.from({ length }, (_, i) => ({ id: `${prefix}-${i}`, role: "agent" as const, text: `${prefix} ${i}`, timestamp: i }));
 
-
+  // Shared UT-007 fixtures (gate round: the bundle was split into a–d
   // cells; the write/base/msg helpers are hoisted here so every cell sees
   // the SAME shapes).
   const write007 = (value: unknown) => storage.setItem(keys.snapshot, JSON.stringify(value));

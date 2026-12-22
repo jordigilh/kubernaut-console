@@ -165,14 +165,18 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
   // author/kind accept EMPTY strings and any case (spec: type string,
   // required — no minLength, no pattern; the upstream records authors as
   // free-form): an empty kind renders opaquely (D7), an empty author maps
-  // to the agent role — the projection's role is presentational. Only the
-  // IDENTITY fields (message_id, invocation_id) are strictly non-empty;
-  // time is the RFC3339 shape (gate rounds). DISPOSITION (gate round: the
-  // spec's silence is not permission): the plan of record (D5) pins the
-  // identity fields strict because an EMPTY id is unkeyable — it cannot
-  // dedupe, merge, order, or stamp — so a page carrying one is a
-  // fail-the-whole-read contract violation in spirit, the same class the
-  // adapter applies to duplicate ids.
+  // to the agent role — the projection's role is presentational. The
+  // IDENTITY fields are strict, each by its own authority (gate round: the
+  // prose wrongly claimed the spec was silent on both): message_id carries
+  // minLength: 1 in the PINNED spec (an empty id is a contract violation,
+  // full stop); invocation_id has no minLength, and the plan of record
+  // (D5) pins IT strict because an empty id is unkeyable — it cannot
+  // dedupe, merge, order, or stamp — a fail-the-whole-read violation in
+  // spirit, the same class the adapter applies to duplicate ids. The trim
+  // gate (nonEmptyString) is the DELIBERATE stricter layer for BOTH:
+  // minLength counts characters, so a whitespace-only id passes the spec —
+  // it is as unkeyable as an empty one. time is the RFC3339 shape plus
+  // finite parse (gate rounds).
   const author = typeof api.author === "string" ? api.author : undefined;
   const kind = typeof api.kind === "string" ? api.kind : undefined;
   if (!messageId || !invocationId || !time || author === undefined || kind === undefined) throw new Error("malformed event");
@@ -251,7 +255,7 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
     // carries NO message field — a conforming empty page can never supply
     // one, so the pinned default text is the only honest rendering (gate
     // round: reading body.message here was an out-of-contract field access).
-    if (eventsAreArray && body.events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: "No new events since the last viewed message." };
+    if (eventsAreArray && body.events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: EMPTY_RESULT_MESSAGE };
     return unavailable(MALFORMED_PAGE_MESSAGE);
   }
   if ((status === "partial" || status === "stale") && completeness === "truncated") {
@@ -305,7 +309,13 @@ const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
 const ABORTED_MESSAGE = "The session transcript read was aborted.";
 /** #402: the missing-session fallback used by mapNotFound (mapPage's state-only
  * labels are rejected as contract violations since the in-scope fix). */
-const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
+/** #402: the 404 envelope's pinned fallback — exported so no test
+ * hand-builds the user-facing string (gate round: the suite's rationale
+ * for every other pinned value). */
+export const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
+/** #402: the zero-delta empty result's pinned message — exported likewise. */
+export const EMPTY_RESULT_MESSAGE = "No new events since the last viewed message.";
+
 /** #402: the auth-required fallback used by the 401 handler and the token-race catch. */
 const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
 /** #402: the generic unavailable message used by the 503 handler's fallback

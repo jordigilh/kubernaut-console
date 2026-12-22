@@ -102,10 +102,10 @@ beforeEach(() => {
   installScrollStubs();
   // Route-scoped default (gate round: answering EVERY fetch with a
   // transcript page could mask stray non-transcript requests). The shared
-  // stub answers the transcript route with the full apiPage() fixture (the
-  // CONVERSATION id echoed — the suite's seeded scope); anything else 404s
-  // visibly. Cells override with their own mockImplementation for scenario
-  // pages.
+  // stub answers the transcript route with the full apiPage() fixture,
+  // echoing the REQUESTED session id (id-agnostic — the suite's seeded
+  // scope is the CONVERSATION); anything else 404s visibly. Cells override
+  // with their own mockImplementation for scenario pages.
   fetchMock = vi.fn(transcriptRouteStub(() => apiPage()));
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -146,8 +146,10 @@ it("IT-CONSOLE-402-012: exact mode sends the stored server-time floor (never a c
     ],
   });
   // The tail returns one KNOWN event (already stream-received — the snapshot
-  // copy must win) and one unknown event.
-  fetchMock.mockImplementation(async () => jsonResponse(apiPage({
+  // copy must win) and one unknown event. The override stays ROUTE-SCOPED
+  // (gate round: a bare every-URL mock defeated the suite's own
+  // visible-stray-request contract).
+  fetchMock.mockImplementation(transcriptRouteStub(() => apiPage({
     events: [
       apiEvent({ message_id: "mid-2", text: "tail copy must not win" }),
       apiEvent({ message_id: "mid-3", time: "2026-12-21T10:05:00Z", text: "genuinely new turn" }),

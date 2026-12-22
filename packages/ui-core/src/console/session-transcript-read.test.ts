@@ -1,6 +1,6 @@
 import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, type SessionTranscriptRead } from "./session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, type SessionTranscriptRead } from "./session-transcript-read";
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
@@ -225,6 +225,18 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("empty");
     expect(result.events).toBeUndefined();
+    // The pinned message composes from the adapter's exported constant
+    // (gate round: the hardcoded user-facing string duplicated it).
+    expect(result.message).toBe(EMPTY_RESULT_MESSAGE);
+  });
+
+  it("partial/stale with ZERO events and complete completeness is a malformed page (gate round: the boundary was unprobed — the never-emitted states still need their event-count pairing validated)", async () => {
+    for (const state of ["partial", "stale"] as const) {
+      const fetchImpl = pageFetch(apiPage({ state, events: [] }));
+      const result = await readWith(fetchImpl);
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toContain("malformed page");
+    }
   });
 
   it("success with zero events is a malformed page ⇒ whole-read unavailable (AC-2: never empty-but-successful)", async () => {
@@ -322,7 +334,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const missingBare = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "not_found" }, 404));
     const missingBareResult = await readWith(missingBare);
     expect(missingBareResult.status).toBe("missing");
-    expect(missingBareResult.message).toBe("No session resolves for this session ID in scope.");
+    expect(missingBareResult.message).toBe(MISSING_FALLBACK_MESSAGE);
 
     const budget = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Service Unavailable", status: 503, state: "unavailable", message: "budget guard fired" }, 503));
     const budgetResult = await readWith(budget);
@@ -660,5 +672,49 @@ describe("UT-CONSOLE-402-004: one-deadline budget — a stalled success body res
     expect(result.status).toBe("unavailable");
     expect(result.message).toContain("aborted");
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("an abort DURING the read race reports the honest aborted state (gate round: only the pre-start and token-phase aborts were probed)", async () => {
+    // The transport never resolves on its own; it REJECTS on the abort
+    // signal (a real transport honors init.signal — the earlier
+    // never-settling mock could not surface the abort at all and the
+    // probe hung to the deadline). The abort maps to the aborted state,
+    // not a transport failure, not a timeout.
+    const stalled = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    }));
+    const adapter = adapterWith(stalled);
+    const controller = new AbortController();
+    const pending = adapter.read("sess-1", { signal: controller.signal });
+    await new Promise((r) => setTimeout(r, 0));
+    controller.abort();
+    const result = await pending;
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("aborted");
+    expect(result.message).not.toContain("timed out");
+  });
+
+  it("an abort DURING the stalled body reports the honest aborted state (gate round: the json-race abort had no probe)", async () => {
+    // Headers resolve, the body stalls until the abort ERRORS the stream
+    // (a real transport ties the body to the signal) — the json rejection
+    // lands in the undefined-branch, which reports aborted (the deadline
+    // is not involved).
+    const stalledBody = vi.fn((_url: string, init?: RequestInit) =>
+      Promise.resolve(new Response(new ReadableStream({
+        start(streamController) {
+          init?.signal?.addEventListener("abort", () => streamController.error(new DOMException("Aborted", "AbortError")), { once: true });
+          streamController.enqueue(new TextEncoder().encode('{"state":"suc'));
+          // Never closes: the body stalls until the abort errors it.
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } })));
+    const adapter = createSessionTranscriptAdapter({ fetchImpl: stalledBody as unknown as typeof fetch, timeoutMs: 5_000 });
+    const controller = new AbortController();
+    const pending = adapter.read("sess-1", { signal: controller.signal });
+    await new Promise((r) => setTimeout(r, 0));
+    controller.abort();
+    const result = await pending;
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("aborted");
+    expect(result.message).not.toContain("timed out");
   });
 });
