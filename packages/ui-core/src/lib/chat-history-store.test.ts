@@ -3047,6 +3047,15 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write(base([msg({})], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
 
+    // Wrong-TYPED bridge fields reject the snapshot (gate round: the
+    // wrong-VALUE probes existed; the type probes did not).
+    write(base([msg({ serverMessageId: 42 })]));
+    expect(store.load()).toBeNull();
+    write(base([msg({ serverTime: 42 })]));
+    expect(store.load()).toBeNull();
+    write(base([msg({ resyncMarker: "yes" })]));
+    expect(store.load()).toBeNull();
+
     // Empty-string bridge fields are rejected (store-review finding 3): a
     // tampered empty key must not enter the dedupe set or stamp the snapshot.
     write(base([msg({ serverMessageId: "" })]));

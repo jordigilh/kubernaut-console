@@ -546,6 +546,7 @@ export type ResyncOutcome =
 
 const RESYNC_TAIL_DEFAULT = 200;
 const RESYNC_TAIL_RETRY = 100;
+const RESYNC_OVERLAP_TEXT = "Recorded progress could not be merged while a message was being sent. Reload to resync.";
 const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";
 const RESYNC_UNAVAILABLE_TEXT = "The recorded progress for this conversation could not be loaded.";
 const RESYNC_STAMPED_NO_FLOOR = "This conversation's saved history is marked for exact resync but carries no server timestamp — progress was not merged.";
@@ -607,7 +608,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // CURRENT streaming state, and the effect's closure would hold a stale one
   // (gate finding: abortRef.current persists AFTER a stream completes, so
   // abortRef alone cannot distinguish an active stream from a finished one).
+  // The mirror is synced AT SET TIME (gate round: a useEffect-only sync
+  // races the fence — a send that starts while the read is resolving would
+  // not be visible until after the next render's effect runs).
   const isStreamingRef = useRef(false);
+  const setIsStreamingTracked = useCallback((value: boolean) => {
+    isStreamingRef.current = value;
+    setIsStreaming(value);
+  }, []);
   const initialContext = loadContextId(storage);
   const contextIdRef = useRef<string | undefined>(initialContext);
   const [error, setError] = useState<string | null>(initialContext ? null : FRESH_CONTEXT_ERROR);
@@ -706,7 +714,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   }, [currentPhase, storage]);
 
   // #402: the streaming-state mirror for the resync commit fence (see
-  // isStreamingRef above).
+  // isStreamingRef above — the set-time wrapper owns the sync; this effect
+  // is belt-and-suspenders for external setIsStreaming paths if any appear).
   useEffect(() => {
     isStreamingRef.current = isStreaming;
   }, [isStreaming]);
@@ -818,7 +827,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       isStreaming: true,
     };
     setMessages((prev) => [...prev, agentMsg]);
-    setIsStreaming(true);
+    setIsStreamingTracked(true);
 
     const updateAgent = (updates: Partial<ChatMessage>) => {
       if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
@@ -835,7 +844,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // precedence; one entry per serverMessageId, no orphan, no duplicate.
         const key = updates.serverMessageId;
         if (key !== undefined) {
-          const existingIdx = prev.findIndex((m) => m.serverMessageId === key && m.id !== agentMsgId);
+          // Role-guarded adoption (gate round): only an AGENT entry may be
+          // adopted as the active agent message — a keyed USER entry (a
+          // recorded user event the stream somehow re-references) falls
+          // through to the active-message update rather than merging agent
+          // stream content into a user bubble.
+          const existingIdx = prev.findIndex((m) => m.serverMessageId === key && m.id !== agentMsgId && m.role === "agent");
           if (existingIdx !== -1) {
             const existing = prev[existingIdx]!;
             const placeholder = prev.find((m) => m.id === agentMsgId);
@@ -956,7 +970,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // have a late follow-up finally clear the flag mid-stream.
         if (abortRef.current === controller && !controller.signal.aborted
           && isCurrentConversation() && (authCtx?.lifecycle?.isCurrent() ?? true)) {
-          setIsStreaming(false);
+          setIsStreamingTracked(false);
         }
       }
       return true;
@@ -1591,7 +1605,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       await mockStreamA2A(text, handleEvent, controller.signal);
       if (!isCurrentConversation()) return true;
       updateAgent({ isStreaming: false });
-      setIsStreaming(false);
+      setIsStreamingTracked(false);
       setConnectionStatus("idle");
       return true;
     }
@@ -1616,13 +1630,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         setError(friendlyError(err.message));
         updateAgent({ isStreaming: false });
-        setIsStreaming(false);
+        setIsStreamingTracked(false);
         setConnectionStatus("idle");
       },
       onComplete: () => {
         if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         updateAgent({ isStreaming: false });
-        setIsStreaming(false);
+        setIsStreamingTracked(false);
         setConnectionStatus("idle");
       },
       onConnectionLost: () => {
@@ -1640,7 +1654,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         setConnectionStatus("interrupted");
         setError(STREAM_INTERRUPTED_MESSAGE);
         updateAgent({ isStreaming: false });
-        setIsStreaming(false);
+        setIsStreamingTracked(false);
       },
       isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
       requireBackendIncarnation: configCtx?.requireBackendIncarnation,
@@ -1663,7 +1677,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       );
       activeAgentMsgIdRef.current = null;
     }
-    setIsStreaming(false);
+    setIsStreamingTracked(false);
     setConnectionStatus("idle");
   }, []);
 
@@ -1695,7 +1709,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     abortRef.current?.abort();
     abortRef.current = null;
     activeAgentMsgIdRef.current = null;
-    setIsStreaming(false);
+    setIsStreamingTracked(false);
     setConnectionStatus("idle");
     setMessages([]);
     setCurrentPhase(undefined);
@@ -1853,9 +1867,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // the fire-time conversation is retired — nothing commits.
       if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
       // Echo verification (gate round-3): the contract echoes session_id on
-      // EVERY 200 page (ready and empty alike) for exactly this purpose — a
-      // mismatched echo is a malformed read.
-      if ((result.status === "ready" || result.status === "empty") && result.sessionId !== undefined && result.sessionId !== sessionId) {
+      // EVERY 200 page (ready and empty alike) — a missing echo is as
+      // malformed as a mismatched one, so both fail the read closed.
+      if ((result.status === "ready" || result.status === "empty") && result.sessionId !== sessionId) {
         setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
         return;
       }
@@ -1867,7 +1881,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // stream completes (only cancel/clear paths null it), so the streaming
       // ref disambiguates active from finished.
       if (abortRef.current !== null && isStreamingRef.current) {
-        setResyncOutcome({ kind: "unavailable", message: "Recorded progress could not be merged while a message was being sent. Reload to resync." });
+        setResyncOutcome({ kind: "unavailable", message: RESYNC_OVERLAP_TEXT });
         return;
       }
       if (result.status === "forbidden" || result.status === "missing" || result.status === "unavailable") {

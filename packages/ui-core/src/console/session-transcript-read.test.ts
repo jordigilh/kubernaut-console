@@ -64,8 +64,9 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const url = fetchImpl.mock.calls[0][0] as string;
     expect(url).toContain("tail=100");
     expect(url).toContain("after=2026-12-21T09%3A00%3A00Z");
-    // Both params present; the relative ORDER is the generated client's
-    // serialization detail and is deliberately not pinned (gate finding).
+    // Both params present; the wire ORDER is the client's serialization
+    // detail and the COMPOSITION is server-side (floor-then-tail per the
+    // amended spec) — neither is pinned here.
   });
 
   it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through; non-integers clamp too", async () => {

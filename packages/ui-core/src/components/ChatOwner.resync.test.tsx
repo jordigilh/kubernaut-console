@@ -87,7 +87,14 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
 });
 
-afterEach(() => { vi.unstubAllGlobals(); cleanup(); });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  // Restore the prototype mutations from beforeEach (gate finding: the
+  // scrollTo/scrollIntoView spies otherwise leak across suites).
+  delete (Element.prototype as Record<string, unknown>).scrollTo;
+  delete (Element.prototype as Record<string, unknown>).scrollIntoView;
+  cleanup();
+});
 
 it("IT-CONSOLE-402-011: a restored snapshot triggers exactly one resync read whose unknown events merge behind the seam marker (AC-1)", async () => {
   await seedSnapshot();

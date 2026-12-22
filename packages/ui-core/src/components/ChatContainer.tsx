@@ -1763,12 +1763,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // read's CONTENT never counts as live-observed, true for zero-delta too.
     // Resynced rrIds are still not live-observed (D10): a resync never arms
     // follow-up mode.
-    followupRestoredNotice: restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined
-      ? "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167)."
-        + (resyncOutcome.kind === "applied" || resyncOutcome.kind === "recorded" || resyncOutcome.kind === "truncated"
-          ? " Recorded progress loaded by the catch-up read does not count as live-observed."
-          : "")
-      : undefined,
+    followupRestoredNotice: (() => {
+      if (!(restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined)) return undefined;
+      const base = "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).";
+      if (resyncOutcome.kind === "applied" || resyncOutcome.kind === "recorded" || resyncOutcome.kind === "truncated") {
+        return base + " Recorded progress loaded by the catch-up read does not count as live-observed.";
+      }
+      return base;
+    })(),
   };
 }
 

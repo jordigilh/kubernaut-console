@@ -185,6 +185,13 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   const state = string(body.state);
   const status = state !== undefined ? STATE_MAP[state] : undefined;
   if (status === undefined) return unavailable("The session transcript read returned an unknown state.");
+  // Envelope-consts validation comes FIRST (gate round): the spec-required
+  // apiVersion/kind consts pin the read's identity on EVERY 200 body — a
+  // version-drifted envelope fails closed before any state is trusted,
+  // including the state-only outcomes.
+  if (string(body.apiVersion) !== TRANSCRIPT_API_VERSION || string(body.kind) !== TRANSCRIPT_KIND) {
+    return unavailable("The session transcript read returned an unknown envelope.");
+  }
   // State-only outcomes (contract): no events accompany them, and they keep
   // their honest label rather than fail shape validation. Defensive breadth:
   // per the contract these states arrive with their HTTP status, never in a
@@ -207,12 +214,6 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   }
   const sessionId = string(body.session_id);
   if (!Array.isArray(body.events) || !sessionId) return unavailable("The session transcript read returned a malformed page.");
-  // Spec-required envelope consts (SessionTranscriptPage): a version-drifted
-  // body fails the whole read closed rather than mapping to ready silently
-  // (test-hygiene round finding 1).
-  if (string(body.apiVersion) !== TRANSCRIPT_API_VERSION || string(body.kind) !== TRANSCRIPT_KIND) {
-    return unavailable("The session transcript read returned an unknown envelope.");
-  }
   const seenMessageIds = new Set<string>();
   let events: SessionTranscriptEvent[];
   try {
@@ -226,7 +227,7 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   // satisfying the floor was cut, so the pairing is inconsistent) — is a
   // malformed page and fails the whole read closed.
   if (status === "empty") {
-    if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: "No new events since the last viewed message." };
+    if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: string(body.message) ?? "No new events since the last viewed message." };
     return unavailable("The session transcript read returned a malformed page.");
   }
   if (events.length === 0) return unavailable("The session transcript read returned a malformed page.");
@@ -269,8 +270,11 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
       // Generated, schema-typed query surface (SI-10): the contract composes
       // tail-first-then-after (the tail window selects the most recent N,
       // then the inclusive after floor applies inside that window); the
-      // client omits nothing and never sends an empty value. Keys serialize
-      // in the spec's declared parameter order (after, then tail).
+      // client omits nothing and never sends an empty value. The WIRE order
+      // of the two keys is the generated client's detail; the server-side
+      // COMPOSITION is floor-then-tail per the amended spec (kubernaut#2908
+      // prose amendment: the inclusive after floor applies first, then tail
+      // selects the most recent N floor-passing events).
       const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= 1 && options.tail <= 500 ? options.tail : 200;
       const query: ConsoleGetQuery<typeof SESSION_EVENTS_PATH> = options?.after ? { after: options.after, tail } : { tail };
       // One deadline across token acquisition, the whole generated-client
@@ -387,8 +391,9 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // 503 is ambiguous (source unwired, authorization fail-closed, or
         // response budget): the heuristic flag is the most the wire
         // justifies, and the orchestrator's one bounded smaller-tail retry
-        // is the honest maximum (plan D1, round-1 finding 5).
-        if (response.status === 503) return unavailable("The session transcript read is unavailable.", true);
+        // is the honest maximum (plan D1, round-1 finding 5). The envelope's
+        // own message wins when present (parity with every sibling branch).
+        if (response.status === 503) return unavailable(string((errorBody as { message?: unknown } | undefined)?.message) ?? "The session transcript read is unavailable.", true);
         if (!response.ok) return unavailable(`The session transcript read is unavailable (HTTP ${response.status}).`);
         let body: unknown;
         try {
