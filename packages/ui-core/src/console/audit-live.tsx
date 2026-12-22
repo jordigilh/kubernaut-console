@@ -259,7 +259,13 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
           />
           {/* #397: the paging note renders outside the hasMore conditional so
               the short-page/bound honesty survives Load-more retirement. */}
-          {pagingNote && <p role="alert" className="kn-audit-paging-note">{pagingNote}</p>}
+          {pagingNote && (
+            // Grounded round-8: role="status" (polite) — the note names an
+            // informational stop condition, not an actionable failure; the
+            // assertive "alert" live region stays reserved for the
+            // retryable continuation error (WCAG 4.1.3 / AU-2 presentation).
+            <p role="status" className="kn-audit-paging-note">{pagingNote}</p>
+          )}
           {page && offersContinuation(page) && page.lifecycle && !pagingStopped && !boundHit && (
             <>
               <button type="button" className="kn-audit-load-more" onClick={() => void load(submitted, page.nextCursor)} disabled={loading || loadingMore || !page.nextCursor}>
@@ -342,6 +348,14 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
           return;
         }
         if (!offersContinuation(page)) {
+          // Grounded round-8 (sibling of the trail loop's rejected-shape
+          // fix): hasMore WITHOUT a usable cursor means the server claimed
+          // more records — absence cannot be proven. Fail closed like the
+          // short-page defensive stop, never a definitive missing.
+          if (page.hasMore === true) {
+            setRead({ status: "unavailable", message: "The server indicated more records without a usable continuation cursor; the event may exist beyond the loaded records." });
+            return;
+          }
           setRead({ status: "missing", message: "The event is not among the records for this correlation ID." });
           return;
         }

@@ -443,6 +443,22 @@ describe("UT-CONSOLE-397-030: full-page terminal behavior stays terminal (GREEN-
     expect(screen.queryByText(/short page/)).not.toBeInTheDocument();
   });
 
+  it("Grounded round-8: scan loop — hasMore without a usable cursor fails closed to unavailable, never a definitive missing", async () => {
+    // The server CLAIMED more records but offered no way to read them —
+    // absence cannot be proven; the sibling of the trail loop's
+    // rejected-shape honesty.
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: undefined,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-scan-nocursor") },
+    }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    expect(screen.queryByText(/not among the records/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Missing or out of scope/)).not.toBeInTheDocument();
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+
   it("scan loop: a full terminal page without the event stays missing, never a bound error", async () => {
     const adapter = adapterWith(async () => page({
       hasMore: false,

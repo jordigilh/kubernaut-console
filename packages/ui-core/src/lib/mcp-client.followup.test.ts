@@ -119,6 +119,22 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(result.error?.message).toBe("unauthenticated");
   });
 
+  it("Grounded round-8: a PREFIXED -32600 near-miss never adopts — the anchored phrasing must start the message", async () => {
+    // A proxy-wrapped or unrelated error that merely QUOTES the reuse
+    // phrasing must not adopt the parenthetical session id (the async-
+    // lifecycle finding 6 contract). The anchored pattern rejects it.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      jsonrpc: "2.0", id: 1,
+      error: { code: -32600, message: "Bad Request: quoting the error text — a follow-up session already exists for this remediation (session sess-not-adoptable); see logs" },
+    }), { status: 400, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient({
+      initializeMeta: { kubernaut_session_type: "followup", kubernaut_followup_context: { rr_id: "rr-42" } },
+    });
+    const result = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q" });
+    expect(result.error).toBeDefined();
+    expect(parseFollowupReuseRejection(result.error)).toBeNull();
+  });
+
   it("surfaces the HTTP-400 body's JSON-RPC error (not the generic HTTP line) and parses the carried session id", async () => {
     fetchMock.mockResolvedValueOnce(reuseRejectionResponse("sess-existing"));
     const client = new McpClient({

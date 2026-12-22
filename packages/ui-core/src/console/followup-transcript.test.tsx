@@ -18,9 +18,15 @@ const followupEvent = (id: string, type: string, overrides: Partial<AuditEventRe
 
 describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-first, honest unpaired degradation (AU-2/AU-3)", () => {
   it("pairs within one follow-up session and orders oldest-first", () => {
+    // Grounded round-8: MIXED precision within the same second —
+    // "...10:01:00.500Z" sorts LEXICOGRAPHICALLY BEFORE "...10:02:00Z"
+    // (".": 46 < "Z": 90) yet is numerically AFTER it; a pure string
+    // comparator (the alleged bug this cell guards against, store finding
+    // 5) would order these wrongly, so the oldest-first assertion
+    // discriminates numeric ordering from localeCompare.
     const read = projectFollowupTranscript([
       followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:02:00Z", question: "what changed?", answer: "the deployment scaled to 3", contextAsOf: "2026-02-01T09:55:00Z" }),
-      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:01:00Z", question: "what changed?" }),
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:01:00.500Z", question: "what changed?" }),
       followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:03:00Z", question: "second question", mcpSessionId: "sess-fu-1" }),
     ]);
     expect(read).toEqual({

@@ -770,27 +770,43 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // cleared the composer).
           return false;
         }
+        // Grounded round-8 (connectionStatus parity): the follow-up wire
+        // exchange manages connectionStatus like every sibling send path —
+        // "connected" while the round-trip is in flight, "idle" when the
+        // OWNING send settles (the finally's ownership check keeps a
+        // superseded send from clobbering its successor's status).
+        setConnectionStatus("connected");
         // OCR round-2 fb3cc491: the per-send signal is wired INTO the wire
         // request — a superseding send or cancelStream aborts the in-flight
         // request itself, not merely the result.
-        // OCR round-3 high: client.callTool can THROW (wired-callback
-        // failures propagate by the 491715904 contract) — catch here so
-        // the placeholder settles honestly instead of sticking as a
-        // streaming bubble; the dispatch .catch in ChatContainer is the
-        // second line of defense. Grounded round-7 (F11): the catch FENCES
-        // FIRST — only a CURRENT, non-aborted failure settles the
-        // placeholder with the error; an aborted (superseded/cancelled)
-        // or retired send returns true and lets the finally's ownership
-        // logic settle its own placeholder ("not delivered").
+        // Grounded round-8 (dedup): ONE helper owns the callTool round-trip —
+        // the try/catch, the fence-first catch (round-7 F11: only a CURRENT,
+        // non-aborted failure settles the placeholder; aborted/retired
+        // returns "fenced" and the finally's ownership logic settles its own
+        // placeholder), and the error-message normalization. The first call
+        // and the adopt-and-retry share it; the throw contract can no longer
+        // drift between the two arms.
+        const callFollowupQuery = (): Promise<McpResult | "settled"> =>
+          client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal })
+            .catch((err: unknown): McpResult | "settled" => {
+              // Fences first (round-7 F11): an aborted (superseded/
+              // cancelled) or retired send settles via the finally's
+              // ownership logic — its placeholder gets the "not delivered"
+              // note, never the failure text.
+              if (controller.signal.aborted) return "settled";
+              if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return "settled";
+              // Grounded round-8: a wired callback can throw a non-Error —
+              // normalize so the outcome contract always carries a string.
+              const message = err instanceof Error ? err.message : String(err);
+              onOutcome?.({ kind: "error", message });
+              updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
+              return "settled";
+            });
         let result: McpResult;
-        try {
-          result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
-        } catch (err) {
-          if (controller.signal.aborted) return true;
-          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
-          onOutcome?.({ kind: "error", message: (err as Error).message });
-          updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
-          return true;
+        {
+          const outcome = await callFollowupQuery();
+          if (outcome === "settled") return true;
+          result = outcome;
         }
         // Fences BEFORE the adopt-and-continue (post-implementation review,
         // async-lifecycle finding 3): an aborted or retired send never
@@ -807,19 +823,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (reuse) {
           client.adoptSession(reuse.sessionId);
           // OCR round-4 high: the RETRY round-trip gets the same throw
-          // contract as the first call — an adopt-and-continue must not
-          // resurrect the streaming-bubble hazard one frame later.
-          try {
-            result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
-          } catch (err) {
-            // Grounded round-7 (F11): same fence-first ordering as the
-            // first call's catch.
-            if (controller.signal.aborted) return true;
-            if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
-            onOutcome?.({ kind: "error", message: (err as Error).message });
-            updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
-            return true;
-          }
+          // contract as the first call — via the SAME helper, so the arms
+          // cannot drift.
+          const retry = await callFollowupQuery();
+          if (retry === "settled") return true;
+          result = retry;
           // Re-fence after the retry round-trip: a cancel during it must
           // still discard the late answer.
           if (controller.signal.aborted) return true;
@@ -878,6 +886,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const owner = abortRef.current === controller && !controller.signal.aborted;
         if (owner && isCurrentConversation() && (authCtx?.lifecycle?.isCurrent() ?? true)) {
           setIsStreaming(false);
+          setConnectionStatus("idle");
         } else {
           // OCR round-2 fb3cc491: a superseded/aborted/retired send must
           // never leave its placeholder stuck as a streaming bubble —

@@ -33,10 +33,13 @@ export function followupFetchStub(options: {
   let override = () => options.answer ?? { rr_id: "rr-test-001", answer: "as of terminal: the pod restarted" };
   const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
     const method = String(init?.method ?? "POST");
-    // A DELETE carries no body — record it without parsing (an earlier
-    // harness version parsed unconditionally and THREW on DELETE, making
-    // every zero-DELETE assertion vacuously pass).
-    if (method === "DELETE") {
+    // ANY bodiless request (DELETE, GET, a POST without a body) is
+    // recorded without parsing — an earlier harness version parsed
+    // unconditionally and THREW on DELETE, making every zero-DELETE
+    // assertion vacuously pass. Grounded round-8: the guard lives HERE so
+    // sibling wrappers (e.g. IT-CONSOLE-397-040's local re-derivation)
+    // cannot drift from it.
+    if (method === "DELETE" || !init?.body) {
       requests.push({ method, body: {}, headers: (init?.headers ?? {}) as Record<string, string> });
       return new Response("{}", { status: 200 });
     }

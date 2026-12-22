@@ -128,5 +128,11 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
 
     expect(outcomes).toHaveLength(0);
     expect(result.current.messages.filter((m) => m.role === "agent").every((m) => !m.text.includes("failed unexpectedly"))).toBe(true);
+    // Grounded round-8: the POSITIVE pin — the retired send's placeholder
+    // settled via the finally's ownership logic ("not delivered"), never
+    // left stuck streaming.
+    const settled = result.current.messages.filter((m) => m.role === "agent").at(-1);
+    expect(settled?.isStreaming).toBe(false);
+    expect(settled?.text).toContain("was not delivered");
   });
 });

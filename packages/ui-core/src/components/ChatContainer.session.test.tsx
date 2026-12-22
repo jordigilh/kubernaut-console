@@ -134,7 +134,9 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     let rotationCount = 0;
     const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
       rotationCount += 1;
-      return `00000000-0000-4000-8000-00000000000${rotationCount}`;
+      // Grounded round-8: fixed-width last group — the former single-digit
+      // interpolation broke the v4 shape at 10+ draws.
+      return `00000000-0000-4000-8000-${String(rotationCount).padStart(12, "0")}`;
     });
     let statusOpts: StatusSubscribeOptions | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
@@ -190,7 +192,9 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     let rotationCount = 0;
     const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
       rotationCount += 1;
-      return `10000000-0000-4000-8000-00000000000${rotationCount}`;
+      // Grounded round-8: fixed-width last group (sibling of SESSION-001's
+      // generator — both stay well-formed for any counter).
+      return `10000000-0000-4000-8000-${String(rotationCount).padStart(12, "0")}`;
     });
     let statusOpts: StatusSubscribeOptions | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {

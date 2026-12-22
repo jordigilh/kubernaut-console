@@ -252,7 +252,8 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
       <ul>
         {transcript.exchanges.map((exchange) => (
           <li key={exchange.anchorEventId} data-followup-exchange={followupExchangeKind(exchange)}>
-            <Field label="Question" value={exchange.question} />
+            {/* Grounded round-8: the empty-string anomaly rule applies here too — a preserved "" question is named, never masked as Unknown (Field value || "Unknown"). */}
+            {exchange.question === "" ? <p>Question: empty on the record</p> : <Field label="Question" value={exchange.question} />}
             {renderFollowupAnswer(exchange, incomplete)}
             {exchange.contextAsOf && <Field label="Context as of" value={exchange.contextAsOf} />}
             {exchange.mcpSessionId && <Field label="Follow-up session" value={exchange.mcpSessionId} />}

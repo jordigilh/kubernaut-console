@@ -49,17 +49,12 @@
 /* The continuation error keeps the #381 error-marker treatment (red-edge
    surface, both themes carry their own err tokens) — an audit continuity
    failure must not read as an annotation. */
-.kn-audit-more-error {
-  background: var(--kn-err-bg, #fdecec);
-  border: 1px solid var(--kn-err-edge, #a83226);
-  border-radius: 6px;
-  padding: 0.45rem 0.7rem;
-  margin: 0.75rem 0 0;
-}
-
-/* OCR round-4: the informational paging note gets its OWN class name —
-   same honest surfacing treatment as the continuation error, distinct
-   semantics (a stop condition, not a retryable failure). */
+/* OCR round-4: the informational paging note keeps its OWN class name
+   (distinct semantics — a stop condition, not a retryable failure) but
+   shares the #381 error-marker treatment with the continuation error via
+   ONE grouped rule — Grounded round-8: the former byte-for-byte duplicate
+   rules could drift apart. */
+.kn-audit-more-error,
 .kn-audit-paging-note {
   background: var(--kn-err-bg, #fdecec);
   border: 1px solid var(--kn-err-edge, #a83226);

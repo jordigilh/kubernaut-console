@@ -150,7 +150,13 @@ const byTime = (a: { time: string }, b: { time: string }): number => {
  * notAfter adds the explicit sameInstant rule on top of the ladder.
  */
 const sameInstant = (x: string, y: string): boolean =>
-  timeKey(x) === timeKey(y) && compareFraction(fractionDigits(x), fractionDigits(y)) === 0;
+  // Grounded round-8: mutual eligibility requires BOTH times parseable —
+  // two UNPARSEABLE strings both key -Infinity and would otherwise be
+  // treated as the same instant, making them mutually eligible regardless
+  // of string order; they fall to byTime's string order instead (one-way),
+  // exactly as the adjacent ladder documents.
+  Number.isFinite(timeKey(x)) && Number.isFinite(timeKey(y))
+  && timeKey(x) === timeKey(y) && compareFraction(fractionDigits(x), fractionDigits(y)) === 0;
 
 const notAfter = (a: { time: string }, b: { time: string }): boolean =>
   byTime(a, b) <= 0 || sameInstant(a.time, b.time);

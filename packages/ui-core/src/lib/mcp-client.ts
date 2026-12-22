@@ -85,7 +85,11 @@ export function isUnauthenticatedTypedGate(error: McpResult["error"] | undefined
 // async-lifecycle finding 6): a bare "(session X)" parenthetical on an
 // unrelated -32600 must never trigger adoption.
 const FOLLOWUP_REUSE_REJECTION_CODE = -32600;
-const FOLLOWUP_REUSE_SESSION_PATTERN = /a follow-up session already exists for this remediation \(session ([^)]+)\)/;
+// Grounded round-8: ANCHORED — the phrasing must START the message
+// (optionally behind a "Label: " prefix); a -32600 that merely CONTAINS
+// the phrase (a proxy-wrapped or unrelated error quoting it) must never
+// trigger adoption.
+const FOLLOWUP_REUSE_SESSION_PATTERN = /^(?:[^:]{1,80}: )?a follow-up session already exists for this remediation \(session ([^)]+)\)/;
 
 /** Parse the carried session id from a follow-up reuse rejection; null when the rejection carries none. */
 export function parseFollowupReuseRejection(error: McpResult["error"] | undefined): { sessionId: string } | null {
@@ -429,12 +433,11 @@ export class McpClient {
       // holds, a DIFFERING header can only belong to that stale round —
       // the adopted id wins. A 404 reset clears `adopted` first, so a
       // genuine fresh initialize still lands normally.
-      if (sessionHeader !== this.mcpSessionId) {
-        if (this.adopted) return true;
-        // A differing header on a client that is NOT adopted learns a NEWLY
-        // OWNED session (a fresh initialize after a 404 reset) — `adopted`
-        // is already false here; no assignment is needed.
-      }
+      // Grounded round-8: while an adoption holds, a DIFFERING header can
+      // only belong to the stale pre-adoption round — keep the adopted id.
+      // Otherwise a differing header learns a NEWLY OWNED session (a fresh
+      // initialize after a 404 reset).
+      if (this.adopted && sessionHeader !== this.mcpSessionId) return true;
       this.mcpSessionId = sessionHeader;
     }
     return true;
@@ -463,10 +466,6 @@ export class McpClient {
       stale: () => (this.isCurrent() ? undefined : staleResult()),
       authenticationRequired: (error) => this.authenticationRejection(error),
     });
-  }
-
-  private nonOkResult(response: Response): Promise<McpResult> {
-    return nonOkMcpResult(response);
   }
 
   private async sendMcpRequest(method: string, params?: Record<string, unknown>, externalSignal?: AbortSignal): Promise<McpResult> {
@@ -499,10 +498,12 @@ export class McpClient {
         // error body is read — a plain `return` ran cleanup before the
         // body read completed, stalling every later call behind
         // initializingPromise on a hung error body.
-        const parsed = await this.nonOkResult(response);
-        // OCR round-4: the non-ok tail (currency recheck -> 404-expiry
-        // normalization -> unauthenticated gate) is ONE helper shared by
-        // the request and notification paths.
+        const parsed = await nonOkMcpResult(response);
+        // OCR round-4: the non-ok tail (stale fence -> unauthenticated
+        // gate -> 404-expiry normalization — see normalizeNonOkMcpResult
+        // for the recorded order: the auth gate deliberately runs BEFORE
+        // the 404 rewrite) is ONE helper shared by the request and
+        // notification paths.
         return this.normalizeNonOkResult(response, parsed);
       }
       let text: string;
@@ -643,10 +644,12 @@ export class McpClient {
         // finally below runs only after it settles); currency re-checked
         // after the read. 404/unauthenticated parity with the request path
         // (OCR round-2 ee34ded0/525ae529).
-        const parsed = await this.nonOkResult(response);
-        // OCR round-4: the non-ok tail (currency recheck -> 404-expiry
-        // normalization -> unauthenticated gate) is ONE helper shared by
-        // the request and notification paths.
+        const parsed = await nonOkMcpResult(response);
+        // OCR round-4: the non-ok tail (stale fence -> unauthenticated
+        // gate -> 404-expiry normalization — see normalizeNonOkMcpResult
+        // for the recorded order: the auth gate deliberately runs BEFORE
+        // the 404 rewrite) is ONE helper shared by the request and
+        // notification paths.
         return this.normalizeNonOkResult(response, parsed);
       }
       return { result: null };

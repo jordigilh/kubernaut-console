@@ -872,10 +872,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // silently lose the typed question — restore the draft.
       void sendMessage(text, { followup: { client: followupClient, rrId: terminalRrId!, onOutcome: handleFollowupOutcome } })
         .then((dispatched) => { if (!dispatched) setInput(text); })
-        .catch(() => {
+        .catch((err: unknown) => {
           // OCR round-2 16894b4: wired-callback failures must not become
           // unhandled rejections — the operator sees the honest retryable
           // error instead of a stuck streaming bubble.
+          // Grounded round-8: the draft-restore contract holds on the
+          // REJECTION path too — submitInput already cleared the composer;
+          // losing the typed question here is the exact failure mode the
+          // contract exists to prevent. The underlying error is logged for
+          // diagnosability before the user-facing message replaces it.
+          console.error("follow-up dispatch failed", err);
+          setInput(text);
           setError("The follow-up query failed unexpectedly; ask again in a moment.");
         });
       requestAnimationFrame(() => {
@@ -903,7 +910,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // unhandled rejection here either.
     void sendMessage(text)
       .then((dispatched) => { if (!dispatched) setInput(text); })
-      .catch(() => setError("The message failed to send; try again."));
+      .catch((err: unknown) => {
+        // Grounded round-8: same draft-restore + diagnosability contract
+        // as the follow-up chain — the A2A sibling cannot drift from it.
+        console.error("message dispatch failed", err);
+        setInput(text);
+        setError("The message failed to send; try again.");
+      });
     requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
