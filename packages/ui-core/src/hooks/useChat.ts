@@ -2029,12 +2029,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
       });
       setResyncOutcome(truncatedOutcome(result, exact));
-      } catch {
+      } catch (error) {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled
         // rejection — fenced identically to the success path (gate finding:
         // the fences must hold here too; a rotated/signed-out page renders
         // nothing). An ABORTED read is a cancelled read: nothing renders.
+        // The error is logged (gate round: the bare catch discarded all
+        // diagnostic information).
+        console.error("[useChat] resync read failed:", error);
         if (controller.signal.aborted) return;
         if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
         settled = true;

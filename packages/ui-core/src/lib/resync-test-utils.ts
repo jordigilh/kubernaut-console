@@ -1,11 +1,12 @@
-import { act } from "@testing-library/react";
-import { CHAT_HISTORY_VERSION, deriveChatHistoryKeys, type ChatHistoryScope } from "./chat-history-store";
-
 /**
  * #402 shared resync-test helpers (gate finding: the jsonResponse helper and
  * the settle-flush pattern were duplicated across ChatOwner suites — one
  * definition, imported everywhere, so the flush discipline cannot drift).
  */
+import { act } from "@testing-library/react";
+import { CHAT_HISTORY_VERSION, deriveChatHistoryKeys, type ChatHistoryScope } from "./chat-history-store";
+import { SESSION_EVENTS_PATH } from "../console/session-transcript-read";
+
 
 export const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -33,7 +34,6 @@ export async function settleResync(): Promise<void> {
  * composes from the adapter's pinned route constant (no hand-rolled
  * duplication of the production path — gate round).
  */
-import { SESSION_EVENTS_PATH } from "../console/session-transcript-read";
 export const expectedReadUrl = (session: string): string =>
   SESSION_EVENTS_PATH.replace("{sessionID}", encodeURIComponent(session));
 

@@ -72,8 +72,16 @@ const apiPage = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const firstReadUrl = () => fetchMock.mock.calls[0]![0] as string;
-const retryReadUrl = () => fetchMock.mock.calls[1]![0] as string;
+const firstReadUrl = (): string => {
+  const call = fetchMock.mock.calls[0];
+  if (!call) throw new Error("no read issued");
+  return call[0] as string;
+};
+const retryReadUrl = (): string => {
+  const call = fetchMock.mock.calls[1];
+  if (!call) throw new Error("no retry issued");
+  return call[0] as string;
+};
 
 let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 
@@ -88,7 +96,16 @@ beforeEach(() => {
   vi.mocked(subscribeRRStatus).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(callMcpTool).mockReset();
   installScrollStubs();
-  fetchMock = vi.fn(async () => jsonResponse(apiPage()));
+  // Route-scoped default (gate round: answering EVERY fetch with a
+  // transcript page could mask stray non-transcript requests): the
+  // transcript route gets the full page echoing sess-1's fixtures;
+  // anything else 404s, making stray requests visible in cell failures.
+  fetchMock = vi.fn(async (url: string) => {
+    if (String(url).includes("/api/v1/console/sessions/")) {
+      return jsonResponse(apiPage());
+    }
+    return jsonResponse({ state: "not_found" }, 404);
+  });
   vi.stubGlobal("fetch", fetchMock);
 });
 

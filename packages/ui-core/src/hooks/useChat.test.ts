@@ -3148,9 +3148,11 @@ describe("useChat", () => {
 describe("useChat #402 keyed merge (D4)", () => {
   beforeEach(() => {
     sessionStorage.clear();
-    // Self-contained timer state (gate finding: the outer describe installs
-    // fake timers; this block's cells need real timers, so the reset lives
-    // here too rather than only inside each cell).
+    // Self-contained timer state (gate round: the outer describe's
+    // beforeEach uses FAKE timers and its afterEach RESTORES them, so this
+    // block MUST reset to real timers here — relying on the outer
+    // afterEach's vi.useRealTimers left the block's first cell running
+    // under fake timers inherited from the outer beforeEach).
     vi.useRealTimers();
   });
   afterEach(() => {
@@ -3194,6 +3196,11 @@ describe("useChat #402 keyed merge (D4)", () => {
     const agent = result.current.messages.at(-1)!;
     expect(agent.serverMessageId).toBe("mid-valid");
     expect(agent.serverTime).toBe("2026-12-21T10:00:02Z");
+    // Exactly ONE stamp survived three events: the two rejected shapes
+    // never stamped (the id is mid-valid, NOT 42-coerced, NOT empty).
+    expect(String(agent.serverMessageId)).not.toBe("42");
+    expect(agent.serverMessageId).not.toBe("");
+    expect(agent.serverMessageId).not.toContain("undefined");
   });
 
   it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
