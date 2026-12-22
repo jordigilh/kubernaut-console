@@ -2,11 +2,18 @@
  * #402 shared resync-test helpers (gate finding: the jsonResponse helper and
  * the settle-flush pattern were duplicated across ChatOwner suites — one
  * definition, imported everywhere, so the flush discipline cannot drift).
- * SIBLING NOTE (gate round): the scroll stubs below are consumed by the
+ * SIBLING NOTE (gate rounds): the scroll stubs below are consumed by the
  * #402 suites only — the family's older suites keep their own inline
- * Element.prototype.scrollIntoView assignments (pre-existing code, out of
- * this PR's diff); consolidating them onto installScrollStubs is
- * #424-class family debt.
+ * Element.prototype.scrollIntoView assignments (verified this round:
+ * investigations-page.test.tsx, ChatOwner.memory.test.tsx,
+ * ChatContainer.status-stream.test.tsx, ChatContainer.integration.test.tsx,
+ * ChatContainer.followup.test.tsx, ChatContainer.auth.test.tsx,
+ * ChatContainer.owner-fences.test.tsx, InvestigationChatHost.test.tsx,
+ * InvestigationChatHost.presenter-wiring.test.tsx,
+ * KubernautChat.composition.integration.test.tsx and
+ * execution-history-page.test.tsx — all pre-existing code, out of this
+ * PR's diff); consolidating them onto installScrollStubs is #424-class
+ * family debt.
  */
 import { act } from "@testing-library/react";
 import { CHAT_HISTORY_VERSION, deriveChatHistoryKeys, type ChatHistoryScope } from "./chat-history-store";

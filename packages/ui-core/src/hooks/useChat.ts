@@ -898,15 +898,25 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
                 : undefined;
             const adopted: ChatMessage = {
               ...existing,
-              ...placeholder,
+              // gate HIGH: when the placeholder carries a PREVIOUSLY ADOPTED
+              // key (re-materialized above), its text is that key's content —
+              // already preserved in its own entry. Letting it spread here
+              // would CORRUPT this key's recorded copy with the other key's
+              // text. Everything else (thinking, stream flags) still flows;
+              // the unmarked case keeps the full placeholder spread.
+              ...(rematerializedFromPlaceholder && placeholder
+                ? (({ text: _previousKeyText, ...rest }: ChatMessage) => rest)(placeholder)
+                : placeholder),
               ...updates,
               id: agentMsgId,
               serverMessageId: key,
               // Pair preservation (gate round): the bridge pair is re-pinned
               // explicitly — a spread carrying an explicit undefined (a
               // future update shape) must never strip the identity or the
-              // floor contribution from the adopted entry.
-              serverTime: updates.serverTime ?? existing.serverTime,
+              // floor contribution from the adopted entry. The placeholder's
+              // stream-received stamp is the LAST fallback (gate round: the
+              // two deeper sources absent, dropping it regressed the floor).
+              serverTime: updates.serverTime ?? existing.serverTime ?? placeholder?.serverTime,
               timestamp: existing.timestamp,
             };
             // The EXPLICIT adoption marker (gate round): pure, transient,
@@ -1327,6 +1337,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // it does not normalize identity — the stream stamp and the resynced
       // event's key must match byte-for-byte or adoption and dedupe miss;
       // the adapter keeps the server's bytes on both paths).
+      // EVENT-KIND-SCOPED, not metadata-type-scoped (gate round): this
+      // handler IS the status-update path — the surface the kubernaut#2903
+      // EventBridge emission contract defines — and the bridge stamps
+      // message_id on BOTH metadata classes it emits here ("status" AND
+      // "output" message content: UT-402-009/010 pin both). A metadata.type
+      // gate was tried and REVERTED (it broke the output-class stamp).
       if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.trim().length > 0) {
         const stamp: Partial<ChatMessage> = { serverMessageId: event.metadata.message_id };
         if (typeof event.status?.timestamp === "string" && RFC3339_SHAPE.test(event.status.timestamp)) stamp.serverTime = event.status.timestamp;
@@ -1895,6 +1911,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // a failed resync leaves the projection and the persisted snapshot
   // byte-identical.
   useEffect(() => {
+    // DISPOSITION (gate round): a falsy context id alongside a present
+    // `restored` is UNREACHABLE BY CONSTRUCTION — `restored` is the store's
+    // projection loaded INTO a conversation the hook already owns, so the
+    // context id exists before a snapshot can restore. Adding the id to the
+    // dep array was tried and REVERTED: it re-fires the effect on the
+    // rotation path (the old snapshot + new id spurious read — IT-021
+    // failed), and D2 pins ONE read per owner mount with the commit fences
+    // carrying currency. The guard remains defensive, not load-bearing.
     if (!restored || !contextIdRef.current) return;
     // By design (D2): ONE resync per owner mount — `restored` is a stable
     // object per mount (the store's validated projection), so this effect

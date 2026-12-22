@@ -331,6 +331,25 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   // terminal-followup surface (this PR's base branch) and is probed there.
 });
 
+it("the shared route stub's REJECTION branches (gate round: they had no probe): stray paths and malformed encodings 404 visibly, never a page", async () => {
+  const stub = vi.fn(transcriptRouteStub(() => ({ unexpected: true })));
+  // A non-transcript route 404s (the visible-stray-request contract).
+  const stray = await stub("/api/v1/console/audit-events/list");
+  expect(stray.status).toBe(404);
+  // A near-miss under the sessions prefix (a sibling route) 404s too —
+  // the ANCHORED shape only answers the exact events path.
+  const sibling = await stub("/api/v1/console/sessions/sess-1/audit");
+  expect(sibling.status).toBe(404);
+  // A malformed percent-encoding 404s instead of throwing.
+  const malformed = await stub("/api/v1/console/sessions/%zz/events?tail=200");
+  expect(malformed.status).toBe(404);
+  // The exact transcript route answers with the page.
+  const page = await stub(`/api/v1/console/sessions/${encodeURIComponent("sess-1")}/events?tail=200`);
+  expect(page.status).toBe(200);
+  const body = await page.json() as Record<string, unknown>;
+  expect(body.unexpected).toBe(true);
+});
+
 it("IT-CONSOLE-402-023: the echo-verification fence — a mismatched session_id echo fails the whole read visibly (gate round)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",
@@ -344,6 +363,10 @@ it("IT-CONSOLE-402-023: the echo-verification fence — a mismatched session_id 
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
+  // The count is pinned AFTER the settle flush too (gate round: a second
+  // read fired during the flush would have slipped past the before-only
+  // pin — the echo fence must fail the SAME single read visibly).
+  expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(screen.queryByText("should never render")).not.toBeInTheDocument();
   expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument();
   expect(screen.getByText(/could not be loaded/i)).toBeInTheDocument();

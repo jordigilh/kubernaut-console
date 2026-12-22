@@ -3407,6 +3407,10 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(aEntries).toHaveLength(1);
     expect(bEntries).toHaveLength(1);
     expect(aEntries[0]!.text).toBe("recorded copy A");
+    // The corruption pin (gate HIGH): B's entry must carry B's OWN recorded
+    // copy — the placeholder's inherited text (A's content) must not spread
+    // over it when the adoption consumes the placeholder.
+    expect(bEntries[0]!.text).toBe("recorded copy B");
     // The B entry is the ACTIVE (adopted): it carries B's stream copy.
     expect(bEntries[0]!.serverTime).toBe("2026-12-21T10:00:01Z");
     expect(aEntries[0]!.id).not.toBe(bEntries[0]!.id);
