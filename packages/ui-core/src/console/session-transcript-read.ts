@@ -68,7 +68,7 @@ export interface SessionTranscriptRead {
   message?: string;
   /** Present on ready (and partial/stale when events survive validation). */
   events?: SessionTranscriptEvent[];
-  /** Present on ready — drives the incomplete-history note when truncated. */
+  /** Present on ready (and partial/stale if ever emitted) — drives the incomplete-history note when truncated. */
   completeness?: "complete" | "truncated";
   /** Echoed session ID for the orchestrator's exact-key verification. */
   sessionId?: string;
@@ -271,13 +271,13 @@ const TRANSCRIPT_API_VERSION = "console.kubernaut.ai/v1";
 const TRANSCRIPT_KIND = "SessionTranscriptList";
 /** #402: the forbidden fallback shared by the 403 handler and mapPage (gate finding: the duplication invited drift). */
 const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include session transcript read access.";
-/** #402: the deadline message shared by every race's timeout exit (gate finding: four verbatim copies invited drift). */
+/** #402: the deadline message used by every timeout exit (transportStateMessage and the race checks). */
 const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
 /** #402: the missing-session fallback shared by mapNotFound and mapPage (gate finding: verbatim duplication). */
 const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
-/** #402: the auth-required fallback shared by the 401 handler and the token-race catch. */
+/** #402: the auth-required fallback used by the 401 handler and the token-race catch. */
 const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
-/** #402: the generic unavailable message shared by mapPage, the 503 fallback and the catch-all. */
+/** #402: the generic unavailable message used by mapPage's fallback, the 503 fallback and the catch-all. */
 const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
 
 export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: SessionTranscriptAdapterOptions = {}): SessionTranscriptAdapter {
@@ -390,6 +390,9 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             headers,
             credentials: "same-origin",
             signal: controller.signal,
+          // The generated client rejects only on transport-class failures
+          // by construction; any other rejection is a client defect surfaced
+          // as the honest unreachable state either way (disposition).
           }).catch((): typeof TRANSPORT_FAILURE => TRANSPORT_FAILURE),
           deadline,
         ]);

@@ -1767,6 +1767,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (!(restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined)) return undefined;
       const base = "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).";
       if (resyncOutcome.kind === "applied" || resyncOutcome.kind === "recorded" || resyncOutcome.kind === "truncated") {
+        // Accurate for every settled read outcome, including truncated
+        // (partial/stale withhold loaded nothing — "from the catch-up read"
+        // still holds: nothing from it counts as live-observed).
         return base + " Recorded progress from the catch-up read does not count as live-observed.";
       }
       return base;
@@ -2276,7 +2279,12 @@ export function ChatPresenter() {
             // #402 (D7): the resync seam marker renders as a distinct,
             // labeled boundary — recorded content, stored form, never a
             // stream-parity claim (announced text, not color-only: WCAG
-            // 1.3.1).
+            // 1.3.1). SIBLING-SWEEP DISPOSITION (gate round): this branch
+            // sits BEFORE AgentBubble and intercepts every resyncMarker
+            // message — AgentBubble never renders one, so no AgentBubble
+            // sibling needs marker handling; restored marker messages from
+            // the snapshot flow through this same branch (the store
+            // round-trips resyncMarker: true).
             if (msg.resyncMarker === true) {
               return (
                 <div key={msg.id} className="kn-resync-marker" role="note" style={{ padding: "0.25rem 1rem" }}>

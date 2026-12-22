@@ -326,14 +326,15 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // up to TWO calls under the AC-7 smaller-tail retry) is the catch-up
     // read the owner-ratified plan permits on restore — it is not a
     // handback, resend or status subscription; the unload itself must still
-    // add nothing. Every session call must address THIS session (startsWith,
-    // never a substring near-miss).
-    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
+    // add nothing. The SETTLE comes first (gate finding: filtering a
+    // snapshot of mock.calls before the async read settles made late calls
+    // invisible to the bound). Every session call must address THIS session
+    // (startsWith, never a substring near-miss).
     await settleResync();
+    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
     // EXACT bound (gate finding: <=2 accepts zero reads, which the title
     // does not claim): the restore deterministically fires exactly ONE
-    // read here (the mock serves a malformed 200, no 503 retry) — asserted
-    // AFTER the settle flush.
+    // read here (the mock serves a malformed 200, no 503 retry).
     expect(sessionCalls.length).toBe(1);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
       expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
@@ -367,13 +368,12 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // fired on restore; the unload must contribute exactly ONE call — the
     // cancellation request — and nothing else. The cancellation call is
     // IDENTIFIED by its exact endpoint (gate finding: a counted-but-
-    // unidentified call could be anything).
+    // unidentified call could be anything). All snapshots are taken AFTER
+    // the settle (a pre-settle filter misses late calls).
     const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
-    await settleResync();
     // EXACT bound (gate finding: <=2 accepts zero reads, which the title
     // does not claim): the restore deterministically fires exactly ONE
-    // read here (the mock serves a malformed 200, no 503 retry) — asserted
-    // AFTER the settle flush.
+    // read here (the mock serves a malformed 200, no 503 retry).
     expect(sessionCalls.length).toBe(1);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
       expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);

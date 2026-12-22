@@ -3069,10 +3069,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(store.load()).toBeNull();
     write(base([msg({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
-    // The unstamped lone-ID rejection above (:3041) plus this unstamped
-    // lone-TIME rejection complete BOTH halves of the unstamped branch.
-    write(base([msg({ serverMessageId: "mid-1", serverTime: undefined })]));
-    expect(store.load()).toBeNull();
+    // Both halves of the unstamped branch are covered above: the lone-TIME
+    // probe (:3068) and the earlier lone-ID probe — the cross-check rejects
+    // ANY keyed message in an unstamped snapshot, so an explicit
+    // id-without-time variant would duplicate the lone-ID case.
 
     // SAVE-side symmetry probe (gate finding): an in-memory message carrying
     // an empty or unparseable bridge value never persists the pair — the

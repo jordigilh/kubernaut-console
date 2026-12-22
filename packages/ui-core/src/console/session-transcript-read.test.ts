@@ -55,7 +55,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect(result.events?.[0]?.payload).toEqual({ approval_ref: "rar-1" });
   });
 
-  it("sends the tail-first-then-after composition the contract pins (SI-10: canonical param order, never an empty value)", async () => {
+  it("sends both query params (SI-10: never an empty value omitted implicitly; composition is server-side)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
     const adapter = adapterWith(fetchImpl);
     await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z", tail: 100 });
@@ -247,12 +247,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
         const adapter = createSessionTranscriptAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: bad });
         const pending = adapter.read("sess-1");
-        // At 1ms the read must STILL be pending AND the deadline timer
-        // still scheduled (a clamped-to-1ms budget would have fired the
-        // timer and aborted the transport by now — timer count 0).
+        // At 1ms the read must STILL be pending — the OBSERVABLE outcome
+        // (gate finding: timer counts are implementation details): a
+        // clamped-to-1ms budget would have settled by now.
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
-        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        const state = await Promise.race([pending.then(() => "resolved" as const), Promise.resolve("pending" as const)]);
+        expect(state).toBe("pending");
         pending.catch(() => undefined);
       }
       const passthrough = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
@@ -315,7 +316,7 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
   });
 });
 
-describe("UT-CONSOLE-402-004: one-deadline budget — a stalled token, error body or success body all resolve as the honest timeout", () => {
+describe("UT-CONSOLE-402-004: one-deadline budget — a stalled success body resolves as the honest timeout; an aborted signal never starts", () => {
   it("a stalled success body resolves within the budget (whole-stack budget invariant)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
       new Response(new ReadableStream({
