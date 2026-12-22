@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-token-pin";
 
 // #355: the standalone entry is the only shipping path for ui-core authored
 // stylesheets -- the standalone consumes ui-core's dist JS, so CSS imported
@@ -135,24 +136,20 @@ describe("standalone entry ships the ui-core authored screen stylesheets (#355)"
     );
     // No color-ish declaration may bypass the tokens on the interactive
     // controls (the WCAG-relevant surface): every painted property on the
-    // buttons must resolve through var(--kn-*), in any theme. var()
-    // fallbacks are stripped first -- their hex is the theme value, not a
-    // literal -- so the scan catches shorthand bypasses that place a hex
-    // after the width and style keywords (the overview precedent's rule).
-    // Scope: button rules only. The fixture notice's #825000 accent is
-    // deliberately literal (no --kn-warning token exists in the shell
-    // palette; adding one is out of #355 scope) and is fixture-only
-    // chrome, not an interactive surface.
+    // buttons must resolve through var(--kn-*), in any theme. The shared
+    // engine strips var() fallbacks first (their hex is the theme value,
+    // not a literal) and fails on hex, CSS color functions and named-color
+    // keywords (CodeRabbit r5009579995). Scope: button rules only. The
+    // fixture notice's #825000 accent is deliberately literal (no
+    // --kn-warning token exists in the shell palette; adding one is out of
+    // #355 scope) and is fixture-only chrome, not an interactive surface.
     const buttonBlocks = [
       ...investigations.matchAll(/\.kn-investigation-fixture button[^{]*\{[^}]*\}/g),
       ...scopeVisual.matchAll(/\.kn-scope-visual button[^{]*\{[^}]*\}/g),
     ].map((m) => m[0]);
     expect(buttonBlocks.length).toBeGreaterThanOrEqual(4);
     for (const block of buttonBlocks) {
-      const withoutTokenValues = block.replace(/var\([^)]*\)/g, "");
-      expect(withoutTokenValues).not.toMatch(
-        /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left|color))?)\s*:\s*[^;}{]*#/,
-      );
+      expectPaintedDeclarationsResolveThroughShellTokens(block, "fixture interactive controls");
     }
   });
 });
