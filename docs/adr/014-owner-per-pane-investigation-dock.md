@@ -280,6 +280,15 @@ page dispatching same-user tool calls. The two options were one `McpClient`
 per owner (pane) vs one shared instance. **Decision: one per pane — Option 1 —
 per the maintainer decision rule, on wire-contract evidence:**
 
+> **#397 amendment (2026-12-20, kubernaut#2884 consumption):** the follow-up
+> session class is selected at initialize via `params._meta`
+> (`kubernaut_session_type: "followup"` + `followup_context.rr_id`), and a
+> class is fixed at initialize — so the rule becomes **one `McpClient` per
+> (pane, session-class)**: the terminal pane arms a second, lazily-created
+> follow-up client alongside the investigation client. Both carry their own
+> session ids, fences and `dispose()` DELETE discipline; the investigation
+> client is never disposed at the terminal transition.
+
 - **The wire contract does NOT carry rr-keyed end-to-end correlation in the
   result envelope.** Every `tools/call` is one HTTP POST whose response is
   correlated to its caller by the per-request promise
@@ -525,7 +534,20 @@ chat popover**, replacing the bottom-overlay dock composition:
     presenter is untouched. The bell/switcher remains Rev 2.
 11. **Terminal while detached:** the window STAYS — the pill flips to
     Complete, the composer remains for follow-up; nothing is discarded by a
-    terminal transition.
+    terminal transition. **#397 amendment (2026-12-20):** the terminal
+    composer's follow-up semantics are now concrete — it drives
+    `kubernaut_followup_query` over the pane's follow-up `McpClient`
+    (initialize `params._meta` carries the session class and the pane's live
+    rr_id, AC-4), **never** `kubernaut_investigate`/`kubernaut_message`
+    (no A2A send from a terminal pane; no KA session, no live cluster
+    reads). Follow-up mode arms only on live-observed terminal state
+    (a `not_found` verdict or the pre-connect visibility-race latch never
+    arms it); typed rejections (`followup_unavailable`, `not_terminal`,
+    `missing_rr_id`, `sar_denied`, the `-32600` reuse rejection carrying the
+    existing session id) render verbatim and disable the composer only for
+    the session-class rejections. The same composer component is kept
+    (rule 8 continuity). ADR-008's same-pane deferred-context prepend is
+    superseded — see its dated note.
 12. **Stacking order:** page chrome < popover (z 70) < in-pane modals
     (z 100); toasts render at the top of the viewport so they never fight
     the window. Window position is re-clamped on viewport resize.

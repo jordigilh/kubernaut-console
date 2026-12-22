@@ -1,0 +1,542 @@
+// #397 — terminal follow-up Q&A transcript projection over the #2749
+// correlation lifecycle read (kubernaut#2884 consumption, BR-INTERACTIVE-012).
+//
+// PR #2887's typed writes persist everything a reconstructable projection
+// needs (question / answer / context_as_of / mcp_session_id); the #2749
+// read surfaces them as the followup family's typed payload columns (the
+// upstream read-extension request, kubernaut#2899). This module is the
+// pure projection: it pairs query/answer/refusal events by
+// mcp_session_id with a chronological-precedence rule (the rr binding is
+// the lifecycle scope itself), dedups re-served ids, and fails closed —
+// an unpaired question renders the honest "no answer recorded"
+// degradation and a content-less followup event set renders the
+// version-skew note, never fabricated content. Round-12: repeated
+// identical question text is attribution-ambiguous when a group's
+// demand-eligible attempts outnumber its text-bearing consumers —
+// flagged and rendered as such, never presented as a determinate
+// per-attempt attribution.
+// (OCR round-3: requested_rr_id / bound_principal are persisted and
+// mapped but not read here.)
+//
+// FedRAMP AU-2/AU-3: the Q&A exchange is reconstructable from the audit
+// store (CC7.2 projection parity). AC-6: refusals render as refusals, and
+// the projection renders only behind the hosting screen's auditAccess
+// fence (presentation visibility is never authorization).
+
+import type { AuditEventRecord } from "./audit-screen";
+
+/** The five typed follow-up lifecycle/Q&A event types (data-storage OpenAPI family, `apifronted.*` prefix as specified). */
+export const FOLLOWUP_EVENT_TYPES = {
+  sessionStarted: "apifronted.followup.session_started",
+  queryReceived: "apifronted.followup.query_received",
+  answerDelivered: "apifronted.followup.answer_delivered",
+  outOfScopeRefused: "apifronted.followup.out_of_scope_refused",
+  sessionDisposed: "apifronted.followup.session_disposed",
+} as const;
+
+/**
+ * Version-skew note (owner decision 4 on PR #2887): DataStorage must
+ * upgrade together with AF; older correlation readers reject the new
+ * apifronted.followup.* event types — and a pre-extension #2749 read does
+ * not carry the Q&A payload columns. Both degrade to this honest note.
+ */
+export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
+  "Follow-up Q&A content is not carried by this audit read yet: DataStorage must upgrade together with API Frontend (kubernaut#2899), and older correlation readers reject the apifronted.followup.* event types. The transcript projection fails closed.";
+
+/** One Q&A exchange, reconstructed from typed follow-up events. */
+export interface FollowupExchange {
+  /** The recorded question (query_received; answer_delivered may re-carry it). */
+  question?: string;
+  /** The recorded answer; absent on refusals and unanswered questions. */
+  answer?: string;
+  /** True when the question was refused (out_of_scope_refused). */
+  refused?: boolean;
+  refusalReason?: string;
+  /** The as-of-terminal context label recorded with the answer/refusal. */
+  contextAsOf?: string;
+  /** The AF follow-up MCP session the exchange ran in (AC-4 binding). */
+  mcpSessionId?: string;
+  /** The anchor event id (the answer/refusal event, else the question event). */
+  anchorEventId: string;
+  /** ISO time of the anchor event. */
+  time: string;
+  /** True when no answer/refusal event recorded — honest degradation, never fabrication. */
+  answerNotRecorded?: boolean;
+  /** True when an answer_delivered event carried no answer content (an honest record anomaly). */
+  // OCR round-4: present ONLY when the anomaly holds — a normal answered
+  // exchange carries no hard-false noise.
+  answerEmptyOnRecord?: true;
+  /** True when the loaded trail carries the exchange's session_disposed
+   *  event — the unanswered note then names disposal instead of hedging
+   *  ("may still be open") against the record on screen. Grounded round-9. */
+  sessionDisposed?: true;
+  /**
+   * Round-12 (CodeRabbit review 6461539705): true when the exchange belongs
+   * to a (question-text, session-bucket) group whose demand-eligible
+   * attempts outnumber its text-bearing consumers — the record carries no
+   * exchange-level link, so WHICH attempt an outcome answers (or which
+   * attempt is the unanswered one) is not derivable from the loaded trail. Present ONLY
+   * when the ambiguity holds (no hard-false noise), per exchange (round-13,
+   * CodeRabbit r5021984003): the outcome exchanges whose own temporal
+   * attribution is underdetermined (more than one demand-eligible attempt
+   * notAfter-eligible for them) AND the leftover answerNotRecorded attempts
+   * that are themselves demand-eligible. Temporally unreachable attempts
+   * and uniquely attributable outcomes stay unflagged. Durable fix:
+   * upstream exchange-level link
+   * (kubernaut#2899). Fresh-eyes caveats: (a) an attempt notAfter-eligible
+   * for no consumer of its group is determinately unanswered and never
+   * counts toward the ambiguity; (b) a TEXTLESS consumer is not demand —
+   * its pairing is the guess the flag discloses; (c) with zero consumers
+   * the group never flags (outside the finding's one-session scope;
+   * residual §5 names it).
+   */
+  attributionAmbiguous?: true;
+}
+
+export type FollowupTranscriptRead =
+  /** No follow-up events in the loaded lifecycle. */
+  | { status: "absent" }
+  /** Follow-up events exist but the read carries none of the Q&A payload columns (pre-extension reader / version skew). */
+  | { status: "degraded"; message: string; followupEventCount: number }
+  /** A reconstructable exchange list, oldest-first. */
+  | { status: "ready"; exchanges: FollowupExchange[] };
+
+/**
+ * OCR round-2 652fb53c/16dac801: family membership is PREFIX-based, matching
+ * the adapter's `apifronted.followup.` gate — the exact five known types
+ * drive pairing; unknown future subtypes stay family members (fail-closed
+ * toward degraded, never silently absent).
+ */
+const isFollowupEvent = (event: AuditEventRecord): boolean =>
+  // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
+  // "apifronted.followup." (trailing dot, empty subtype) is a malformed
+  // type, not a family member. All five known types have suffixes.
+  event.type !== undefined
+  && event.type.startsWith("apifronted.followup.")
+  && event.type.length > "apifronted.followup.".length;
+
+/**
+ * Chronological ordering key (post-implementation review, store finding 5):
+ * Date.parse handles timezone offsets that lexicographic localeCompare
+ * mis-orders (".500Z" sorts before "Z"). An UNPARSEABLE (NaN) time maps to
+ * -Infinity: it sorts before every parseable event (key order). Grounded
+ * round-11 (O7): this is ASYMMETRIC in pairing eligibility — an
+ * unparseable QUERY is pairing-eligible (it precedes every outcome), but
+ * an unparseable OUTCOME is not provably after its query and FAILS TO
+ * PAIR (fail-closed, mirroring the fabricated-pairing guard): the answer
+ * renders as an orphan exchange and the query degrades to
+ * answerNotRecorded. Never fabricate a temporal order on a malformed row.
+ */
+const timeKey = (time: string): number => {
+  const parsed = Date.parse(time);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+};
+const isUnparseable = (time: string): boolean => Number.isNaN(Date.parse(time));
+/**
+ * CodeRabbit PR #407 (r5005195362/r5008585701): sub-millisecond precision.
+ * Date.parse collapses fractional seconds to whole milliseconds, and a
+ * NUMERIC conversion of the digits loses precision beyond ~16 significant
+ * digits — .12345678901234567Z and .123456789012345670001Z compared EQUAL
+ * numerically, falling through to the lexical order which placed the LATER
+ * first. The fractional digits are therefore compared as STRINGS, padded
+ * to equal length ("" ≡ "0" ≡ "000…"), never converted to a number.
+ */
+const fractionDigits = (time: string): string => {
+  const match = /\.(\d+)/.exec(time);
+  return match ? match[1] : "";
+};
+const compareFraction = (a: string, b: string): number => {
+  const len = Math.max(a.length, b.length);
+  const pa = a.padEnd(len, "0");
+  const pb = b.padEnd(len, "0");
+  return pa === pb ? 0 : pa < pb ? -1 : 1;
+};
+/**
+ * Total chronological order: numeric key, then the string-padded fraction,
+ * then the localeCompare only as the final stable tie-break (equal key AND
+ * equal fraction — semantically the same instant, so this is display
+ * stability only, never an ordering claim).
+ */
+const byTime = (a: { time: string }, b: { time: string }): number => {
+  // OCR round-2 8f405b9: with BOTH times unparseable the -Infinity keys
+  // subtract to NaN — never let it leak into the comparator; go straight
+  // to the fraction/string order. (A single unparseable side keeps the
+  // -Infinity key semantics: sorts first.)
+  if (isUnparseable(a.time) && isUnparseable(b.time)) {
+    return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
+  }
+  const keyDiff = timeKey(a.time) - timeKey(b.time);
+  if (keyDiff !== 0) return keyDiff;
+  return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
+};
+
+/**
+ * Pairing ELIGIBILITY (CodeRabbit PR #407 round 2, r5008427466/r5008588095):
+ * a query is eligible for an outcome only when it is NOT chronologically
+ * after it. Semantically equal timestamps (equal key and fraction —
+ * "10:00:00Z" vs "10:00:00.000Z") are eligible; BOTH-unparseable times
+ * fall to the string order (the -Infinity keys would subtract to NaN,
+ * which must never leak into a boolean); a single unparseable side keeps
+ * the -Infinity key semantics above (sorts first; eligible only as the
+ * QUERY side — see the asymmetry note at timeKey, grounded round-11 O7).
+ */
+/**
+ * OCR round-4 (medium): notAfter DERIVES from byTime — one comparison
+ * ladder, no re-implementation to drift. byTime's STRING tiebreak is a
+ * total-order device (sort stability) that must NOT leak into pairing
+ * eligibility: semantically equal instants of different precision
+ * ("...10:00:00Z" vs "...10:00:00.000Z") are MUTUALLY eligible, so
+ * notAfter adds the explicit sameInstant rule on top of the ladder.
+ */
+const sameInstant = (x: string, y: string): boolean =>
+  // Grounded round-8: mutual eligibility requires BOTH times parseable —
+  // two UNPARSEABLE strings both key -Infinity and would otherwise be
+  // treated as the same instant, making them mutually eligible regardless
+  // of string order; they fall to byTime's string order instead (one-way),
+  // exactly as the adjacent ladder documents.
+  Number.isFinite(timeKey(x)) && Number.isFinite(timeKey(y))
+  && timeKey(x) === timeKey(y) && compareFraction(fractionDigits(x), fractionDigits(y)) === 0;
+
+const notAfter = (a: { time: string }, b: { time: string }): boolean =>
+  byTime(a, b) <= 0 || sameInstant(a.time, b.time);
+
+/**
+ * Project the follow-up Q&A transcript from a loaded lifecycle's events.
+ * Pure and total: it never throws and never fabricates — every degradation
+ * is named. Re-served event ids (insert-induced re-serve across cursor
+ * pages) dedup here in addition to the container's paging dedup
+ * (producer-independence: reader-side validation over the full space of
+ * storable/re-servable rows).
+ */
+export function projectFollowupTranscript(events: readonly AuditEventRecord[]): FollowupTranscriptRead {
+  // Dedup by id first: a re-served row must not double-render an exchange.
+  const seen = new Set<string>();
+  const followup: AuditEventRecord[] = [];
+  for (const event of events) {
+    if (!isFollowupEvent(event)) continue;
+    if (seen.has(event.id)) continue;
+    seen.add(event.id);
+    followup.push(event);
+  }
+  if (followup.length === 0) return { status: "absent" };
+
+  // CodeRabbit PR #407: lifecycle-only events (session_started/disposed
+  // with no question ever asked) are NOT version skew — they carry no Q&A
+  // content by design. The degraded diagnosis applies only when a
+  // CONTENT-BEARING event (query/answer/refusal) exists and the read
+  // supplied none of its payload columns.
+  const contentEvents = followup.filter((event) =>
+    event.type !== FOLLOWUP_EVENT_TYPES.sessionStarted && event.type !== FOLLOWUP_EVENT_TYPES.sessionDisposed);
+  if (contentEvents.length === 0) return { status: "absent" };
+
+  // Degraded arm: a content-bearing event exists but the read carries none
+  // of the Q&A payload columns — the pre-extension #2749 wire (or a
+  // version-skewed reader that rejects the family). Fail closed with the
+  // honest note rather than rendering an empty transcript that would read
+  // as "no Q&A happened".
+  // OCR round-2 ed01d8f1: the refusal arm falls back to the generic
+  // `reason` column when refusal_reason is absent — the degraded gate must
+  // recognize the same fields the projection consumes, scoped to refusal
+  // events (reason exists on every record; an approval rationale on another
+  // followup row must not count as Q&A content).
+  const carriesContent = contentEvents.some((event) =>
+    event.question !== undefined
+    || event.answer !== undefined
+    || event.refusalReason !== undefined
+    || (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused && event.reason !== undefined));
+  if (!carriesContent) {
+    return { status: "degraded", message: FOLLOWUP_CONTENT_UNAVAILABLE_NOTE, followupEventCount: followup.length };
+  }
+
+  // Grounded round-11 (CR2): an UNKNOWN followup subtype that carries
+  // content must degrade — the read DID carry the payload columns; the
+  // console projection does not know the subtype, and rendering a
+  // ready-but-empty transcript would silently hide recorded Q&A. The note
+  // names the CONSOLE-side gap (distinct from the pre-extension reader's
+  // version-skew framing above).
+  const knownTypes = new Set<string>(Object.values(FOLLOWUP_EVENT_TYPES));
+  const unknownContentBearing = contentEvents.find(
+    (event) => event.type !== undefined && !knownTypes.has(event.type)
+      && (event.question !== undefined || event.answer !== undefined || event.refusalReason !== undefined
+        || (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused && event.reason !== undefined)));
+  if (unknownContentBearing !== undefined) {
+    return {
+      status: "degraded",
+      message: `This console build does not recognize the recorded follow-up event type "${unknownContentBearing.type}" — the Q&A transcript cannot be reconstructed. Upgrade the console.`,
+      followupEventCount: followup.length,
+    };
+  }
+
+  // Pair queries with their answer/refusal within the same follow-up MCP
+  // session (AC-4: session-to-rr binding; the rr binding is the lifecycle
+  // scope itself). Oldest-first so the transcript reads chronologically.
+  // OCR round-2 672c3c32: candidates come from the TIME-SORTED query list
+  // (no Map insertion order), so "earliest unconsumed" is chronological
+  // earliest by construction.
+  const ordered = followup.slice().sort(byTime);
+  const orderedQueries = ordered.filter((event) => event.type === FOLLOWUP_EVENT_TYPES.queryReceived);
+  // Cross-bucket fallback scope (post-implementation review, store finding
+  // 6): a session-less answer matches the earliest unconsumed query across
+  // buckets ONLY while the trail holds a single session (upstream enforces
+  // one active follow-up session per (principal, rr_id)); with more than
+  // one session on record, cross-pairing would fabricate a match.
+  const distinctSessions = new Set(
+    followup.map((event) => event.mcpSessionId).filter((id): id is string => id !== undefined),
+  );
+  const crossBucketSafe = distinctSessions.size <= 1;
+
+  const exchanges: FollowupExchange[] = [];
+  const consumedQueries = new Set<string>();
+  // Round-12: the pass-1 query each outcome CONSUMED (query id → the
+  // outcome event and its exchange index), for the group-ambiguity
+  // post-pass. An outcome that found no candidate (self-contained,
+  // orphaned, or unparseable-time fail-closed) consumed nothing and maps
+  // to no group.
+  const consumedBy = new Map<string, { outcome: AuditEventRecord; exchangeIndex: number }>();
+  const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
+    // Prefer the question carried by the answer/refusal event itself;
+    // otherwise match the earliest unconsumed PRECEDING query of the same
+    // session (CodeRabbit PR #407: on a newest-first partial page a later
+    // query can be loaded while its predecessor remains unloaded —
+    // consuming it fabricates a pairing; unmatched outcomes stay unpaired).
+    // Grounded round-10 (symmetry): the cross-bucket fallback is MIRRORED —
+    // on a single-session trail an outcome CARRYING a session id also
+    // falls back to a session-LESS query (the former asymmetry left such a
+    // query unconsumed and fabricated a phantom "answerNotRecorded"
+    // exchange for a question that was in fact answered).
+    // Round-12: candidate ENUMERATION is hoisted (find → filtered list) —
+    // pairing semantics unchanged; the list feeds the group accounting.
+    // The group-ambiguity post-pass below flags exchanges whose repeated
+    // identical question text outnumbers its text-bearing consumers;
+    // TEXTLESS pairings made here are not demand for that count (the
+    // finding scopes the flag to the text-bearing arm).
+    const candidateScope = event.mcpSessionId === undefined
+      ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
+      : (crossBucketSafe
+        ? orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined)
+        : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId));
+    const candidates = candidateScope.filter((candidate) =>
+      !consumedQueries.has(candidate.id) && notAfter(candidate, event)
+      && (requireQuestionText === undefined || candidate.question === requireQuestionText));
+    const match = candidates[0];
+    if (match) {
+      consumedQueries.add(match.id);
+      return match;
+    }
+    return undefined;
+  };
+
+  // Grounded round-9: the sessions the loaded trail shows DISPOSED — the
+  // unanswered note names disposal instead of hedging against the record.
+  const disposedSessions = new Set<string>();
+  for (const event of followup) {
+    if (event.type === FOLLOWUP_EVENT_TYPES.sessionDisposed && event.mcpSessionId !== undefined) {
+      disposedSessions.add(event.mcpSessionId);
+    }
+  }
+
+  for (const event of ordered) {
+    if (event.type === FOLLOWUP_EVENT_TYPES.answerDelivered) {
+      // CodeRabbit PR #407 (architecture): an outcome that CARRIES its own
+      // question text is self-contained — it must not consume an unrelated
+      // query row (a pending earlier question would otherwise be silently
+      // answered by it and render as unanswered). Only an outcome WITHOUT
+      // its question text pairs with a recorded query. Round-12: whatever it
+      // consumes feeds the group-ambiguity accounting below.
+      const query = event.question === undefined
+        ? takeQuery(event)
+        : takeQuery(event, event.question);
+      const question = event.question ?? query?.question;
+      // Grounded round-10: the resolved session id hoisted ONCE — the
+      // branch and its disposed-flag derivation share it, no re-evaluation
+      // drift.
+      const session = event.mcpSessionId ?? query?.mcpSessionId;
+      if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length });
+      exchanges.push({
+        question,
+        answer: event.answer,
+        contextAsOf: event.contextAsOf,
+        mcpSessionId: session,
+        anchorEventId: event.id,
+        time: event.time,
+        // Store finding 3 + OCR round-2 4feb8164: an answer_delivered row
+        // with no answer content (undefined OR empty string — the adapter
+        // PRESERVES empty strings as a record anomaly, flagged below;
+        // direct consumers may pass them through) is an honest record
+        // anomaly — flagged, never a silently content-less "answered"
+        // exchange. OCR round-4: the flag is set
+        // ONLY when the anomaly holds (no hard-false on every exchange).
+        ...(!event.answer ? { answerEmptyOnRecord: true as const } : {}),
+        ...(session !== undefined && disposedSessions.has(session) ? { sessionDisposed: true as const } : {}),
+      });
+    } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
+      const query = event.question === undefined
+        ? takeQuery(event)
+        : takeQuery(event, event.question);
+      // Grounded round-11 (O1): the same one-home hoist as the answer
+      // branch — no triple re-evaluation, no non-null assertions.
+      const session = event.mcpSessionId ?? query?.mcpSessionId;
+      if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length });
+      exchanges.push({
+        question: event.question ?? query?.question,
+        refused: true,
+        refusalReason: event.refusalReason ?? event.reason,
+        contextAsOf: event.contextAsOf,
+        mcpSessionId: session,
+        anchorEventId: event.id,
+        time: event.time,
+        ...(session !== undefined && disposedSessions.has(session) ? { sessionDisposed: true as const } : {}),
+      });
+    }
+  }
+
+  // Unpaired queries render the honest degradation entry — the question
+  // was asked and recorded, and no outcome event determinately answers THIS
+  // attempt. (Round-12 rewording: under group ambiguity an outcome may in
+  // fact exist for the identical-text attempt; the ambiguity flag below
+  // discloses that the attempt-level attribution is underdetermined, so the
+  // prose claims only what the record shows.)
+  const unansweredIndices = new Map<string, number>();
+  for (const event of ordered) {
+    if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived || consumedQueries.has(event.id)) continue;
+    unansweredIndices.set(event.id, exchanges.length);
+    exchanges.push({
+      question: event.question,
+      mcpSessionId: event.mcpSessionId,
+      anchorEventId: event.id,
+      time: event.time,
+      answerNotRecorded: true,
+      ...(event.mcpSessionId !== undefined && disposedSessions.has(event.mcpSessionId) ? { sessionDisposed: true as const } : {}),
+    });
+  }
+
+  // Round-12 group-ambiguity post-pass (CodeRabbit review 6461539705,
+  // per-exchange application per round-13 r5021984003): attempts are
+  // grouped by (question text, session bucket); a group is ambiguous when
+  // its DEMAND-ELIGIBLE attempts OUTNUMBER its text-bearing consumers
+  // (with at least one consumer) — the record carries no exchange-level
+  // link, so which attempt an outcome answers is underdetermined. The
+  // flag then applies PER EXCHANGE (round-13): an outcome exchange only
+  // when more than one demand-eligible attempt is notAfter-eligible for
+  // it (a uniquely attributable outcome is determinate); an unanswered
+  // attempt only when itself demand-eligible (a temporally unreachable
+  // attempt is determinately unanswered).
+  // Fresh-eyes round-12, defect 1 (false positive): an attempt that no
+  // consumer could temporally claim (notAfter-eligible for no consumer of
+  // the group) is DETERMINATELY unanswered — it never counts toward the
+  // ambiguity (q1, a, q2: q2 postdates the answer; attribution is
+  // derivable, the group must not flag).
+  // Fresh-eyes round-12, defect 2 (false negative): a TEXTLESS consumer
+  // (outcome without its own question text, paired by the round-2
+  // chronological-precedence rule) does not count toward a text group's
+  // demand — its pairing is itself the guess the flag exists to disclose;
+  // counting it would bake the guess in and suppress the flag. Round-13:
+  // its exchange flags only when more than one group attempt precedes it
+  // (per-exchange rule; P15's single-attempt textless consumer is
+  // temporally forced and stays unflagged).
+  // When eligible attempts ≤ consumers, some perfect matching consumes every
+  // attempt and the rendered multiset is identical under every consistent
+  // matching (identical text) — no flag, no noise. A query with
+  // `question === undefined` joins no group: the textless fallback keeps the
+  // round-2 owner-accepted chronological-precedence rule (the finding itself
+  // scopes the fix to the text-bearing arm; the textless-only arm is pinned
+  // UNFLAGGED by P18). The bucket mirrors the pass-1
+  // candidate-pool scope: "*" when crossBucketSafe, else the event's own
+  // session id (session-less → "").
+  // Fresh-eyes round-12, defect 3 (scope caveat, recorded as a plan
+  // residual): with ZERO consumers (e.g. a session-less outcome on a
+  // multi-session trail that cannot cross-pair), repeated-text attempts
+  // render determinately unanswered alongside the orphan outcome — outside
+  // the finding's "twice in one session" scope; named in residual §5.
+  const bucketOf = (event: AuditEventRecord): string =>
+    crossBucketSafe ? "*" : (event.mcpSessionId ?? "");
+  const groupKey = (event: AuditEventRecord): string =>
+    `${JSON.stringify(event.question)}\u0000${bucketOf(event)}`;
+  // Round-13 (CodeRabbit r5021984003): the flag application is PER
+  // EXCHANGE, not blanket group membership — a group's ambiguity is
+  // decided once (eligible attempts vs text-bearing consumers), but each
+  // exchange is flagged only when ITS OWN attribution is underdetermined:
+  // an unanswered attempt only when demand-eligible (a temporally
+  // unreachable attempt is determinately unanswered), an outcome only when
+  // MORE THAN ONE group attempt is notAfter-eligible for it (a uniquely
+  // attributable outcome is determinate). The rendered multiset of an
+  // unflagged exchange is identical under every consistent matching.
+  const ambiguousGroups = new Map<string, Set<string>>();
+  {
+    const attemptsByKey = new Map<string, AuditEventRecord[]>();
+    const consumersByKey = new Map<string, AuditEventRecord[]>();
+    const push = (map: Map<string, AuditEventRecord[]>, key: string, event: AuditEventRecord): void => {
+      const list = map.get(key);
+      if (list === undefined) map.set(key, [event]);
+      else list.push(event);
+    };
+    for (const event of ordered) {
+      if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived || event.question === undefined) continue;
+      push(attemptsByKey, groupKey(event), event);
+    }
+    for (const [queryId, { outcome }] of consumedBy) {
+      // consumedBy keys are query ids; find the query row to read its text.
+      const query = orderedQueries.find((q) => q.id === queryId);
+      // A consumed query always exists in orderedQueries (takeQuery drew
+      // from it); undefined only if ids collided, which the dedup prevents.
+      // Defect 2: only outcomes CARRYING their own question text are
+      // demand — a textless consumer's exchange still flags below.
+      if (query !== undefined && query.question !== undefined && outcome.question !== undefined) {
+        push(consumersByKey, groupKey(query), outcome);
+      }
+    }
+    for (const [key, attempts] of attemptsByKey) {
+      const consumers = consumersByKey.get(key) ?? [];
+      if (consumers.length < 1) continue;
+      // Defect 1: only attempts notAfter-eligible for at least one consumer
+      // count — a temporally unreachable attempt is determinately
+      // unanswered, never ambiguity. Their ids are RETAINED (round-13) so
+      // the unanswered flag application can apply the same per-exchange
+      // rule instead of blanket group membership.
+      const eligible = attempts.filter((attempt) =>
+        consumers.some((consumer) => notAfter(attempt, consumer)));
+      if (eligible.length > consumers.length) {
+        ambiguousGroups.set(key, new Set(eligible.map((attempt) => attempt.id)));
+      }
+    }
+  }
+  // Round-13: an outcome exchange flags only when ITS temporal attribution
+  // is ambiguous — more than one of the group's demand-eligible attempts
+  // is notAfter-eligible for that outcome. This covers textless consumers
+  // too: their FIFO pairing is disclosed as a guess exactly when more than
+  // one attempt could have been theirs (P15's single-attempt textless
+  // consumer is temporally forced and stays unflagged).
+  const outcomeAmbiguous = (outcome: AuditEventRecord, query: AuditEventRecord): boolean => {
+    const eligibleAttemptIds = ambiguousGroups.get(groupKey(query));
+    if (eligibleAttemptIds === undefined) return false;
+    return Array.from(eligibleAttemptIds)
+      .filter((attemptId) => {
+        const attempt = orderedQueries.find((q) => q.id === attemptId);
+        return attempt !== undefined && notAfter(attempt, outcome);
+      }).length > 1;
+  };
+  for (const [queryId, { outcome, exchangeIndex }] of consumedBy) {
+    const query = orderedQueries.find((q) => q.id === queryId);
+    if (query !== undefined && outcomeAmbiguous(outcome, query)) {
+      exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
+    }
+  }
+  for (const [queryId, exchangeIndex] of unansweredIndices) {
+    const query = ordered.find((q) => q.id === queryId);
+    // Round-13: only DEMAND-ELIGIBLE attempts flag — a temporally
+    // unreachable unanswered attempt is determinately unanswered.
+    if (query !== undefined) {
+      const eligibleAttemptIds = ambiguousGroups.get(groupKey(query));
+      if (eligibleAttemptIds !== undefined && eligibleAttemptIds.has(query.id)) {
+        exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
+      }
+    }
+  }
+
+  // Store finding 4: unpaired queries appended after answers broke
+  // chronological order — a stable time sort restores the transcript's
+  // oldest-first reading order.
+  exchanges.sort((a, b) => byTime(a, b));
+
+  return { status: "ready", exchanges };
+}

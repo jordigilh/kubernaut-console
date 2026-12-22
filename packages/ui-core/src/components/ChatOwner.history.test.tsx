@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import * as Chat from "./ChatContainer";
+import { followupFetchStub } from "./followup-test-support";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -69,7 +70,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); cleanup(); });
 
 function submit(text: string) {
   const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -331,12 +332,18 @@ it("IT-CONSOLE-167-011: a WelcomeState suggestion clears restored read-only mode
 // CodeRabbit review (liveRrIdVersion): a restored rrId that becomes
 // live-observed must have its one-shot terminal reset re-enabled even when
 // the message-list rrId does not change.
-it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the terminal reset exactly once", async () => {
+it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the terminal reset exactly once (#397 boundary)", async () => {
   await seedSnapshot(SCOPE_A);
   let stream: Parameters<typeof streamA2A>[1] | undefined;
   vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
   let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
+  // #397: the terminal composer drives the follow-up session — stub the
+  // global fetch so its MCP wire is observable and off the network.
+  // Grounded round-7 (F4): the shared followupFetchStub.
+  const followupStub = followupFetchStub({ sessionId: "sess-fu", answer: { rr_id: "fixture/rr-1", answer: "as of terminal" } });
+  vi.stubGlobal("fetch", followupStub.fetchMock);
+  const followupRequests = followupStub.requests;
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
 
@@ -349,24 +356,64 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
 
   // Terminal phase fires the one-shot reset (deferred context recorded +
   // context rotated) — only possible because the restored id left the Set.
+  // CodeRabbit PR #407: assert the reset DIRECTLY (one context rotation
+  // after the first terminal; none after the second — the
+  // sessionResetRef guard), not merely via follow-up initialization,
+  // which is independent of the reset.
+  // r5008586449: baseline the counter BEFORE the terminal event so the
+  // once-ness is exact, not merely positive.
+  // OCR a73749e5: capture the baseline IMMEDIATELY before the act so
+  // unrelated randomUUID calls (React keys etc.) between captures cannot
+  // inflate the delta — the assertions are act-block-relative.
+  const randomUUID = vi.spyOn(crypto, "randomUUID");
+  const rotationsBeforeTerminal = randomUUID.mock.calls.length;
+  // #420 (medium): the A2A baseline is captured BEFORE the terminal act so
+  // growth inside the act is visible — the terminal reset never dispatches
+  // A2A (#397 supersession), so the count must not grow off this baseline.
+  // Direct expect (no waitFor): the former toBeGreaterThanOrEqual(1) was
+  // vacuous (the initial submit already made the count 1) and waitFor
+  // would return on the first instant the count matches.
+  const a2aBeforeTerminal = vi.mocked(buildStreamRequest).mock.calls.length;
   act(() => status!.onTerminal!("Completed"));
-  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
-  // The next explicit send reattaches with a rotated context id that
-  // differs from the restored conversation id (resetContext ran).
+  expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aBeforeTerminal);
+  await act(async () => {}); // settle async microtasks before the captures below
+  const rotationsAfterFirstTerminal = randomUUID.mock.calls.length;
+  expect(rotationsAfterFirstTerminal).toBe(rotationsBeforeTerminal + 1);
+  const a2aAfterReset = vi.mocked(buildStreamRequest).mock.calls.length;
+
+  // #397 supersession: the post-terminal send routes to the follow-up
+  // session (zero A2A growth). The once-ness of the reset is observable
+  // through the follow-up path: a SECOND terminal event cannot re-fire the
+  // reset body (sessionResetRef guard), so the pane's follow-up session
+  // receives exactly one initialize sequence.
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); }); // send throttle
   submit("Follow-up after terminal");
-  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(2));
-  const followUpContext = vi.mocked(buildStreamRequest).mock.calls[1][1];
-  expect(followUpContext).toBeTruthy();
-  expect(followUpContext).not.toBe(CONVERSATION);
-  // And the deferred context was prepended to the follow-up prompt.
-  const followUpText = vi.mocked(buildStreamRequest).mock.calls[1][0];
-  expect(followUpText).toContain("fixture/rr-1");
+  await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
+  expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aAfterReset);
+
+  // r5008586449: the second onTerminal alone does not re-run the reset
+  // effect's deps — a REAL status update (new metadata) must precede the
+  // guard check so the once-ness is exercised, not vacuously passed.
+  const beforeSecond = randomUUID.mock.calls.length;
+  act(() => status!.onPhaseChange!("Completed", { target: "fixture-target", note: "second-update" }));
+  act(() => status!.onTerminal!("Completed"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+  // The one-shot guard: the status updates fire NO additional rotation
+  // (relative to the re-captured baseline).
+  expect(randomUUID.mock.calls.length).toBe(beforeSecond);
+  submit("Second follow-up");
+  await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(2));
+  // Exactly ONE initialize for the pane's follow-up session across both
+  // sends — the reset body fired once, so the session was never re-armed.
+  expect(followupRequests.filter((r) => r.body.method === "initialize")).toHaveLength(1);
+  expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aAfterReset);
+  randomUUID.mockRestore();
 });
 
 // CodeRabbit round-3 follow-up: a restored id AT Number.MAX_SAFE_INTEGER is
 // itself "safe", but ++ saturates immediately after it — new ids must switch
 // to a collision-free namespace instead of colliding.
+// IT-CONSOLE-167-013: a MAX_SAFE_INTEGER restored id does not cause duplicate new ids
 it("IT-CONSOLE-167-013: a MAX_SAFE_INTEGER restored id does not cause duplicate new ids", async () => {
   let stream: Parameters<typeof streamA2A>[1] | undefined;
   vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
@@ -393,39 +440,63 @@ it("IT-CONSOLE-167-013: a MAX_SAFE_INTEGER restored id does not cause duplicate 
 // CodeRabbit round-3 follow-up (UZnn): the one-shot terminal reset must not
 // fire for the NEWLY selected RR using the PREVIOUS RR's stale terminal
 // state during the transition commit.
-it("IT-CONSOLE-167-014: a stale terminal from the previous RR does not reset the new RR's context", async () => {
+// IT-CONSOLE-167-014 — RE-PINNED (#397 owner decision 2026-12-21): the
+// original scenario (a second investigation from the SAME pane after the
+// first went terminal) is now reachable only through the New conversation
+// button — the terminal composer drives kubernaut_followup_query and never
+// sends A2A (ADR-014 rule 11). The re-pin holds the invariant against that
+// live path: New conversation rotates to a fresh context (no silent
+// reattach, the ADR-008 #43/#44 lesson), RR B's terminal arms follow-up
+// mode bound to B's own rr_id, and A's stale terminal state never bleeds
+// into B's session class. The original composer-path fixture is retired
+// with the legacy chat window (plan §12.6).
+it("IT-CONSOLE-167-014 (re-pinned): same-pane RR succession via New conversation — fresh context, B's terminal arms B's follow-up, no cross-RR bleed", async () => {
   await seedSnapshot(SCOPE_A);
   let stream: Parameters<typeof streamA2A>[1] | undefined;
   vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
   let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
+  // Grounded round-7 (F4): the shared followupFetchStub (scope B session).
+  const followupStub = followupFetchStub({ sessionId: "sess-fu-b", answer: { rr_id: "fixture/rr-2", answer: "as of B terminal" } });
+  vi.stubGlobal("fetch", followupStub.fetchMock);
+  const followupRequests = followupStub.requests;
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
 
-  // Live-observe RR A and drive it terminal.
+  // Live-observe RR A and drive it terminal (A's one-shot reset fires).
   submit("First investigation");
   await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
   act(() => stream!.onEvent({ kind: "status-update", taskId: "t", contextId: CONVERSATION,
     status: { state: "working", message: { role: "agent", parts: [] } }, metadata: { rr_id: "fixture/rr-1", phase: "Investigating" } }));
   await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("fixture/rr-1", expect.anything()));
   act(() => status!.onTerminal!("Completed"));
-  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBeGreaterThanOrEqual(1));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
 
-  // Start RR B: the transition commit must not consume a reset for B.
+  // New conversation: the pane rotates to a FRESH context (no silent
+  // reattach to A's session — the clearConversation seam is mandatory).
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear history" }));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); }); // send throttle
+
   submit("Second investigation for RR B");
   await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(2));
-  const contextAfterB = vi.mocked(buildStreamRequest).mock.calls[1][1];
+  const contextAfterClear = vi.mocked(buildStreamRequest).mock.calls[1][1];
+  expect(contextAfterClear).toBeTruthy();
+  expect(contextAfterClear).not.toBe(CONVERSATION);
+  // A's stale terminal state must not bleed: the A2A request carries no
+  // deferred-context prefix from A's terminal reset.
+  expect(vi.mocked(buildStreamRequest).mock.calls[1][0]).not.toContain("fixture/rr-1");
+
+  // RR B goes live and terminal: B's terminal arms follow-up mode bound to
+  // B's own rr_id (the initialize _meta carries rr-2, never rr-1), and no
+  // follow-up session was ever created for A on this pane.
   act(() => stream!.onEvent({ kind: "status-update", taskId: "t2", contextId: CONVERSATION,
     status: { state: "working", message: { role: "agent", parts: [] } }, metadata: { rr_id: "fixture/rr-2", phase: "Investigating" } }));
-  // B's own terminal DOES fire the reset (not skipped as a transition).
   await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("fixture/rr-2", expect.anything()));
   act(() => status!.onTerminal!("Completed"));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
   submit("Follow-up after B terminal");
-  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(3));
-  const contextAfterBTerminal = vi.mocked(buildStreamRequest).mock.calls[2][1];
-  expect(contextAfterBTerminal).toBeTruthy();
-  expect(contextAfterBTerminal).not.toBe(contextAfterB);
-  expect(vi.mocked(buildStreamRequest).mock.calls[2][0]).toContain("fixture/rr-2");
+  await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
+  const init = followupRequests.find((r) => r.body.method === "initialize");
+  expect((init?.body as { params?: { _meta?: { kubernaut_followup_context?: { rr_id?: string } } } } | undefined)?.params?._meta?.kubernaut_followup_context?.rr_id).toBe("fixture/rr-2");
 });

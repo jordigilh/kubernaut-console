@@ -24,6 +24,10 @@ const page = (overrides: Partial<AuditLifecyclePageRead> = {}): AuditLifecyclePa
 
 const adapterWith = (impl: (correlationId: string, options?: { limit?: number; cursor?: string }) => Promise<AuditLifecyclePageRead>): AuditLifecycleAdapter => ({ read: vi.fn(impl) });
 
+// #397 (short-page stop rule): a legitimate continuation requires a FULL
+// first page — a short page with hasMore:true is the defensive-stop case.
+const fullEvents = (prefix: string) => Array.from({ length: 200 }, (_, i) => ({ ...event, id: `${prefix}-${i}`, time: "2026-02-01T09:00:00Z" }));
+
 afterEach(() => cleanup());
 
 describe("UT-CONSOLE-114-LIVE3: live audit list container", () => {
@@ -62,7 +66,7 @@ describe("UT-CONSOLE-114-LIVE3: live audit list container", () => {
     const adapter = adapterWith(async (_correlationId, _options) => {
       call += 1;
       return call === 1
-        ? page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: [event] } })
+        ? page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-p1") } })
         : page({ hasMore: false, lifecycle: { correlationId: "corr-1", caseId: "case-1", events: [{ ...event, id: "evt-2", time: "2026-02-01T09:20:00Z" }] } });
     });
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
@@ -119,7 +123,7 @@ describe("UT-CONSOLE-114-LIVE4: live audit event detail container", () => {
     const adapter = adapterWith(async () => {
       call += 1;
       return call === 1
-        ? page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: [event] } })
+        ? page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-p1") } })
         : page({ lifecycle: { correlationId: "corr-1", caseId: "case-1", events: [{ ...event, id: "evt-2", time: "2026-02-01T09:20:00Z" }] } });
     });
     render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-2", "?correlation=corr-1")!} adapter={adapter} />);
@@ -187,7 +191,7 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     const adapter = adapterWith(async () => {
       call += 1;
       return call === 1
-        ? page({ hasMore: true, nextCursor: "cur-expired" })
+        ? page({ hasMore: true, nextCursor: "cur-expired", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-p1") } })
         : { status: "unavailable", message: "The cursor has expired." };
     });
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
@@ -196,7 +200,7 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
     fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
     await waitFor(() => expect(screen.getByText(/cursor has expired/)).toBeVisible());
-    expect(screen.getByText("Event ID: evt-1")).toBeVisible();
+    expect(screen.getByText("Event ID: evt-p1-0")).toBeVisible();
     expect(screen.getByRole("button", { name: "Load more events" })).toBeEnabled();
   });
 
@@ -227,7 +231,7 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     const adapter = adapterWith(async () => {
       call += 1;
       return call === 1
-        ? page({ hasMore: true, nextCursor: "cur-2" })
+        ? page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-p1") } })
         : { status: "forbidden" as const, message: "grant revoked mid-read" };
     });
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
@@ -236,7 +240,7 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
     fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
     await waitFor(() => expect(screen.getByText(/Access denied/)).toBeVisible());
-    expect(screen.queryByText(/Event ID: evt-1/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Event ID: evt-p1-0/)).not.toBeInTheDocument();
   });
 
   it("fails closed when the supplied case filter does not match the resolved case (list)", async () => {
@@ -248,14 +252,14 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
 
   it("keeps loaded events when a continuation rejects (same guarantee as in-band failure)", async () => {
     let call = 0;
-    const adapter = { read: vi.fn(async () => { call += 1; if (call === 1) return page({ hasMore: true, nextCursor: "cur-2" }); throw new Error("cursor read failed"); }) };
+    const adapter = { read: vi.fn(async () => { call += 1; if (call === 1) return page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-p1") } }); throw new Error("cursor read failed"); }) };
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
     fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
     fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
     await waitFor(() => expect(screen.getByText(/next page could not be read/)).toBeVisible());
-    expect(screen.getByText("Event ID: evt-1")).toBeVisible();
+    expect(screen.getByText("Event ID: evt-p1-0")).toBeVisible();
     expect(screen.getByRole("button", { name: "Load more events" })).toBeEnabled();
   });
 
@@ -268,7 +272,7 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
       if (call === 2) return new Promise<AuditLifecyclePageRead>(() => {});
       return page({
         correlationId,
-        lifecycle: { correlationId, caseId: "case-1", events: [{ ...event, correlationId }] },
+        lifecycle: { correlationId, caseId: "case-1", events: [...fullEvents(`evt-p${call}`), { ...event, correlationId }] },
         hasMore: true,
         nextCursor: `cur-${call}`,
       });
@@ -298,17 +302,25 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
   });
 
   it("never appends a drifted page when the total changes while paging (frozen-contract drift signal)", async () => {
+    // #397: first page is FULL (200 events) so the continuation is
+    // legitimate under the short-page stop rule; the drift arm itself is
+    // unchanged pre-existing behavior (GREEN-pinned regression guard,
+    // UT-CONSOLE-397-032 trail arm).
     let call = 0;
+    // OCR round-4 (low): the full-page fixture reuses the shared fullEvents
+    // factory — no third inline 200-element rebuild to drift from the
+    // short-page stop-rule cells.
+    const full = fullEvents("evt-1");
     const adapter = adapterWith(async () => {
       call += 1;
       return page({
         hasMore: call === 1,
         nextCursor: call === 1 ? "cur-2" : undefined,
-        total: call === 1 ? 2 : 3,
+        total: call === 1 ? 201 : 202,
         lifecycle: {
           correlationId: "corr-1",
           caseId: "case-1",
-          events: call === 1 ? [event] : [{ ...event, id: "evt-drifted", time: "2026-02-01T09:30:00Z" }],
+          events: call === 1 ? full : [{ ...event, id: "evt-drifted", time: "2026-02-01T09:30:00Z" }],
         },
       });
     });
@@ -319,7 +331,7 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
     await waitFor(() => expect(screen.getByText(/record count changed while paging/)).toBeVisible());
     // The drifted page is never appended: loaded events kept, drifted event absent.
-    expect(screen.getByText("Event ID: evt-1")).toBeVisible();
+    expect(screen.getByText("Event ID: evt-1-0")).toBeVisible();
     expect(screen.queryByText("Event ID: evt-drifted")).not.toBeInTheDocument();
   });
 
@@ -332,4 +344,267 @@ describe("UT-CONSOLE-114-LIVE5: live audit list navigation and paging failures",
     expect(screen.getByText(/Stale/)).toBeVisible();
     expect(screen.queryByText(/Partial/)).not.toBeInTheDocument();
   });
+});
+
+describe("UT-CONSOLE-397-031: short-page stop rule (R4-2 consumer port) — a short page with an offered continuation stops paging", () => {
+  it("trail loop: retires Load-more, keeps the page's own status (no Partial coercion) and shows the honest short-page note", async () => {
+    const adapter = adapterWith(async () => page({ hasMore: true, nextCursor: "cur-2" }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText(/short page/)).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Partial/)).not.toBeInTheDocument();
+    expect(screen.getByText("Event ID: evt-1")).toBeVisible();
+  });
+
+  it("trail loop: a short terminal page (hasMore:false) stays a normal terminal read — no defensive note", async () => {
+    const adapter = adapterWith(async () => page());
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-1")).toBeVisible());
+    expect(screen.queryByText(/short page/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+  });
+
+  it("scan loop: a short page stops the scan even when the server offers a continuation", async () => {
+    let call = 0;
+    const fullPage = (n: number, count: number) => page({
+      hasMore: true,
+      nextCursor: `cur-${n + 1}`,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: count }, (_, i) => ({ ...event, id: `evt-${n}-${i}`, time: "2026-02-01T09:00:00Z" })) },
+    });
+    const adapter = adapterWith(async () => {
+      call += 1;
+      if (call === 1) return fullPage(1, 200);
+      if (call === 2) return fullPage(2, 50);
+      return fullPage(3, 10);
+    });
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    // Grounded round-5: the defensive stop fails closed to unavailable with
+    // the honest hedge — the read cannot prove absence, so the definitive
+    // "missing" label must not render.
+    await waitFor(() => expect(screen.getByText(/may exist beyond the loaded records/)).toBeVisible());
+    expect(screen.queryByText(/Missing or out of scope/)).not.toBeInTheDocument();
+    // The short page is terminal: the offered cur-3 continuation is never read.
+    expect(adapter.read).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Grounded round-7 (F6): hasMore without a usable cursor is surfaced honestly", () => {
+  it("a full page with hasMore:true and NO cursor renders the note, retires Load-more, and keeps the trail", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: undefined,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-nocursor") },
+    }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    // The rejected shape is NAMED — never a silent terminal read.
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    // No retry affordance that could never succeed.
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    // Loaded events are kept.
+    expect(screen.getByText(`Event ID: evt-nocursor-0`)).toBeVisible();
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OCR 074e31c: exactly-AUDIT_PAGE_SIZE continuation boundary", () => {
+  it("a page of EXACTLY 200 events with hasMore:true is a legitimate continuation — Load-more stays visible", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: "cur-2",
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-exact") },
+    }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-exact-0")).toBeVisible());
+    expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible();
+    expect(screen.queryByText(/short page/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-397-030: full-page terminal behavior stays terminal (GREEN-pinned guard)", () => {
+  it("trail loop: a full 200-event page with hasMore:false renders ready with no Load-more button", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: false,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-full") },
+    }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-full-0")).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Partial/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/short page/)).not.toBeInTheDocument();
+  });
+
+  it("Grounded round-11 (O4): a short CONTINUATION page stops paging mid-trail — events kept, Load-more retired, note rendered", async () => {
+    // The stop rule also fires on a short page 2 (a full 200-event first
+    // page, then <200 with hasMore:true + cursor) — the accumulated events
+    // are kept and the composed read keeps the page's own status.
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      if (call === 1) return page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-p1") } });
+      return page({ hasMore: true, nextCursor: "cur-3", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 50 }, (_, i) => ({ ...event, id: `evt-p2-${i}`, time: "2026-02-01T09:10:00Z" })) } });
+    });
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByText(/short page despite the offered continuation/)).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    // The accumulated trail is kept: page 1 + page 2 both render.
+    expect(screen.getByText("Event ID: evt-p1-0")).toBeVisible();
+    expect(screen.getByText("Event ID: evt-p2-0")).toBeVisible();
+    expect(adapter.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("Grounded round-10: scan loop — a SHORT page with hasMore:true and no usable cursor also fails closed (the combined shape)", async () => {
+    // The round-9 order bug: this shape previously fell into the
+    // short-page branch's definitive "missing". The no-cursor check must
+    // hold for short pages too.
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: undefined,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 50 }, (_, i) => ({ ...event, id: `evt-short-nocursor-${i}`, time: "2026-02-01T09:00:00Z" })) },
+    }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    expect(screen.queryByText(/Missing or out of scope/)).not.toBeInTheDocument();
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("Grounded round-8: scan loop — hasMore without a usable cursor fails closed to unavailable, never a definitive missing", async () => {
+    // The server CLAIMED more records but offered no way to read them —
+    // absence cannot be proven; the sibling of the trail loop's
+    // rejected-shape honesty.
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: undefined,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-scan-nocursor") },
+    }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    expect(screen.queryByText(/not among the records/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Missing or out of scope/)).not.toBeInTheDocument();
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("scan loop: a full terminal page without the event stays missing, never a bound error", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: false,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-full") },
+    }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/not among the records/)).toBeVisible());
+  });
+});
+
+describe("UT-CONSOLE-397-032b: drift runs before every short-page/terminal return (ordering pin)", () => {
+  it("scan loop: a short terminal page whose total changed surfaces the drift error, never a false missing", async () => {
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      if (call === 1) return page({
+        hasMore: true,
+        nextCursor: "cur-2",
+        total: 201,
+        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-a") },
+      });
+      return page({
+        hasMore: false,
+        total: 150,
+        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 50 }, (_, i) => ({ ...event, id: `evt-b-${i}`, time: "2026-02-01T09:10:00Z" })) },
+      });
+    });
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/record count changed while paging/)).toBeVisible());
+    expect(screen.queryByText(/not among the records/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-397-032: scan-loop drift stays fail-closed when the continuation is offered (GREEN-pinned guard)", () => {
+  it("a full page with hasMore:true and a changed total surfaces the drift error", async () => {
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      return page({
+        hasMore: true,
+        nextCursor: "cur-2",
+        total: call === 1 ? 201 : 150,
+        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-a") },
+      });
+    });
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/record count changed while paging/)).toBeVisible());
+  });
+});
+
+describe("UT-CONSOLE-397-033b: scan-loop paging bound — the existing unavailable shape (GREEN-pinned guard)", () => {
+  it("a 100-page scan without the event resolves to the honest unavailable bound state, never silent truncation", async () => {
+    // The scan loop does not accumulate DOM (each page is consumed then
+    // dropped), so the walk is cheap without a stubbed screen.
+    const adapter: AuditLifecycleAdapter = {
+      read: vi.fn(async () => ({
+        status: "ready" as const,
+        correlationId: "corr-1",
+        lifecycle: {
+          correlationId: "corr-1",
+          caseId: "case-1",
+          events: fullEvents("evt-page"),
+        },
+        completeness: "partial",
+        retention: "Minimum 90 days",
+        paging: "20,000 events on record",
+        hasMore: true,
+        nextCursor: "cur-next",
+      })),
+    };
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/could not be resolved within the paging bound/)).toBeVisible());
+    expect(screen.getByText(/Unavailable/)).toBeVisible();
+    expect(adapter.read).toHaveBeenCalledTimes(100);
+  }, 30_000);
+});
+
+describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced re-serve)", () => {
+  it("a re-served event id appends once, and the dedup set resets on a fresh load", async () => {
+    let readCount = 0;
+    const fullWith = (first: AuditEventRecord, prefix: string) => [
+      first,
+      ...Array.from({ length: 199 }, (_, i) => ({ ...event, id: `${prefix}-${i}`, time: "2026-02-01T09:00:00Z" })),
+    ];
+    const adapter = adapterWith(async () => {
+      readCount += 1;
+      if (readCount === 1) return page({ hasMore: true, nextCursor: "cur-2", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullWith(event, "evt-p1") } });
+      if (readCount === 2) return page({ hasMore: true, nextCursor: "cur-3", lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullWith({ ...event, id: "evt-1" }, "evt-p2") } });
+      return page({ hasMore: false, lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullWith({ ...event, id: "evt-1" }, "evt-p3") } });
+    });
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-p2-1")).toBeVisible());
+    expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { cursor: "cur-2", limit: 200 });
+    // evt-1 was re-served on page 2: it must render exactly once.
+    expect(screen.getAllByText("Event ID: evt-1").length).toBe(1);
+    // A fresh load resets the dedup set: the fresh page's events all render
+    // (evt-1 once, evt-p3-* despite the prior trail's ids).
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-p3-1")).toBeVisible(), { timeout: 10_000 });
+    expect(screen.getAllByText("Event ID: evt-1").length).toBe(1);
+    expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { limit: 200 });
+    // The trail renders three full pages (600 events) in jsdom — under
+    // parallel-worker load the wall clock exceeds the 5s default (mirrors
+    // UT-033b's bound-walk timeout).
+  }, 20_000);
 });

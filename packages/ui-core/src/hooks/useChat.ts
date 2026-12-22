@@ -14,6 +14,13 @@ import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, ty
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
+import {
+  FOLLOWUP_MAX_QUESTION_BYTES,
+  parseFollowupQueryResult,
+  parseFollowupReuseRejection,
+  type McpClient,
+  type McpResult,
+} from "../lib/mcp-client";
 
 const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
 
@@ -26,6 +33,18 @@ const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
 const PENDING_CONTEXT_SLOT = "pending-context";
 /** Test/owner seam surface for the pending-context slot name (see above). */
 export { PENDING_CONTEXT_SLOT };
+
+/**
+ * #397 (kubernaut#2884, ADR-014 Rev 1 rule 11 follow-up semantics): the
+ * typed outcome of one terminal follow-up send, surfaced to the owner so
+ * it can disable the composer on typed session-class rejections
+ * (followup_unavailable / not_terminal / missing_rr_id) — availability is
+ * never assumed (mcp.followup.enabled opts out).
+ */
+export type FollowupSendOutcome =
+  | { kind: "answered" }
+  | { kind: "refused" }
+  | { kind: "error"; message: string };
 
 /**
  * Build a Kind/Name resource display string, guarding against double-prefixing.
@@ -640,16 +659,55 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
   const nextId = () => (idNamespaceSaturatedRef.current ? `msg-${crypto.randomUUID()}` : `msg-${++messageIdRef.current}`);
 
-  const sendMessage = useCallback(async (text: string, options?: { silent?: boolean }) => {
-    if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return;
+  const sendMessage = useCallback(async (text: string, options?: {
+    silent?: boolean;
+    /**
+     * #397: when present, this send runs the terminal follow-up branch —
+     * one kubernaut_followup_query tools/call over the pane's follow-up
+     * McpClient, NEVER the A2A path (AC-4: no KA forwarding). The branch
+     * splits after the placeholder agent message exists, before the
+     * pendingContext merge (deferred context must never inflate the
+     * question), and settles its own streaming state.
+     */
+    followup?: {
+      client: McpClient;
+      rrId: string;
+      onOutcome?: (outcome: FollowupSendOutcome) => void;
+    };
+  }): Promise<boolean> => {
+    /**
+     * True once the send is DISPATCHED (the placeholder agent message is
+     * published and the wire call/stream begun); false on the pre-dispatch
+     * bails (stale lifecycle, no context, the 500ms rate limit) AND on the
+     * follow-up oversize refusal — which per the round-9 corpus ruling
+     * (#394 §8: unsent text is not captured) fires BEFORE publication: no
+     * user bubble, the typed refusal in the error note, the draft restored
+     * by the dispatch contract. #397 (post-implementation review, async-lifecycle
+     * finding 4): the follow-up submit path restores the draft on false so
+     * the typed question is never silently lost.
+     */
+    if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return false;
     if (!canSendMessage()) {
       setError(FRESH_CONTEXT_ERROR);
-      return;
+      return false;
+    }
+    // Grounded round-9 (corpus ruling — #394 §8 owner disposition, ratified
+    // in PR #396's closure record: "unsent composer text is not captured by
+    // design"): the SI-10 byte budget gates BEFORE any publication and
+    // BEFORE the rate-limit budget. An oversize follow-up question never
+    // reaches the wire, so it is UNSENT text — no user bubble, no transcript
+    // exchange; the AC-6 typed refusal renders as the error note with the
+    // composer kept (IT-CONSOLE-CANCEL-002 kept-affordance precedent), the
+    // restored draft is the sole record, and no rate-limit budget is
+    // consumed (the refusal instructs "shorten it and ask again").
+    if (options?.followup && new TextEncoder().encode(text).byteLength > FOLLOWUP_MAX_QUESTION_BYTES) {
+      setError(`The question exceeds the follow-up ${FOLLOWUP_MAX_QUESTION_BYTES}-byte limit; shorten it and ask again.`);
+      return false;
     }
     const conversationGeneration = conversationGenerationRef.current;
     const isCurrentConversation = () => isConversationCurrent(conversationGeneration);
     const now = Date.now();
-    if (now - lastSendRef.current < 500) return;
+    if (now - lastSendRef.current < 500) return false;
     lastSendRef.current = now;
 
     if (abortRef.current) {
@@ -687,6 +745,171 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     setMessages((prev) => [...prev, agentMsg]);
     setIsStreaming(true);
 
+    const updateAgent = (updates: Partial<ChatMessage>) => {
+      if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m))
+      );
+    };
+
+    // #397: the terminal follow-up branch (ADR-014 Rev 1 rule 11). It
+    // splits AFTER the placeholder agent message exists but BEFORE the
+    // pendingContext merge — deferred investigation context must never
+    // inflate the follow-up question (the server enforces the 8192-byte
+    // budget on the question alone). A single tools/call has no A2A stream,
+    // so the stream-epoch machinery does not apply; the branch-local fenced
+    // updateAgent + the shared abortRef carry the lifecycle and
+    // dispose-mid-flight fences (a late answer never enters a retired
+    // conversation and never settles streaming state post-dispose).
+    if (options?.followup) {
+      const { client, rrId, onOutcome } = options.followup;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      try {
+        // Grounded round-8 (connectionStatus parity): the follow-up wire
+        // exchange manages connectionStatus like every sibling send path —
+        // "connected" while the round-trip is in flight, "idle" when the
+        // OWNING send settles (the finally's ownership check keeps a
+        // superseded send from clobbering its successor's status).
+        setConnectionStatus("connected");
+        // OCR round-2 fb3cc491: the per-send signal is wired INTO the wire
+        // request — a superseding send or cancelStream aborts the in-flight
+        // request itself, not merely the result.
+        // Grounded round-8 (dedup): ONE helper owns the callTool round-trip —
+        // the try/catch, the fence-first catch (round-7 F11: only a CURRENT,
+        // non-aborted failure settles the placeholder; aborted/retired
+        // returns "fenced" and the finally's ownership logic settles its own
+        // placeholder), and the error-message normalization. The first call
+        // and the adopt-and-retry share it; the throw contract can no longer
+        // drift between the two arms.
+        const callFollowupQuery = (): Promise<McpResult | "settled"> =>
+          client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal })
+            .catch((err: unknown): McpResult | "settled" => {
+              // Fences first (round-7 F11): an aborted (superseded/
+              // cancelled) or retired send settles via the finally's
+              // ownership logic — its placeholder gets the "not delivered"
+              // note, never the failure text.
+              if (controller.signal.aborted) return "settled";
+              if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return "settled";
+              // Grounded round-8: a wired callback can throw a non-Error —
+              // normalize so the outcome contract always carries a string.
+              const message = err instanceof Error ? err.message : String(err);
+              onOutcome?.({ kind: "error", message });
+              updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
+              return "settled";
+            });
+        let result: McpResult;
+        {
+          const outcome = await callFollowupQuery();
+          if (outcome === "settled") return true;
+          result = outcome;
+        }
+        // Grounded round-10: ONE dead-send fence helper — the three copies
+        // (post-first-call, pre-retry, post-retry) cannot drift.
+        const isDeadSend = (): boolean =>
+          controller.signal.aborted
+          || !(authCtx?.lifecycle?.isCurrent() ?? true)
+          || !isCurrentConversation();
+        // Fences BEFORE the adopt-and-continue (post-implementation review,
+        // async-lifecycle finding 3): an aborted or retired send never
+        // adopts a session and never re-dispatches after a cancel — the
+        // reuse check below must not run on a dead send.
+        if (isDeadSend()) return true;
+        // kubernaut#2884 owner decision 1: adopt-and-continue on the typed
+        // reuse rejection — the carried session id is adopted and the
+        // pending question delivered exactly once more. Never a
+        // re-initialize loop, never a dispose of a session another tab may
+        // be using; the in-flight variant carries no id and never adopts.
+        const reuse = parseFollowupReuseRejection(result.error);
+        if (reuse) {
+          client.adoptSession(reuse.sessionId);
+          // OCR round-4 high: the RETRY round-trip gets the same throw
+          // contract as the first call — via the SAME helper, so the arms
+          // cannot drift.
+          const retry = await callFollowupQuery();
+          if (retry === "settled") return true;
+          result = retry;
+          // Re-fence after the retry round-trip: a cancel during it must
+          // still discard the late answer.
+          if (isDeadSend()) return true;
+        }
+        if (result.stale) {
+          onOutcome?.({ kind: "error", message: "session-expired" });
+          updateAgent({
+            isStreaming: false,
+            text: "The follow-up session is no longer active; ask again to open a new one.",
+          });
+          return true;
+        }
+        if (result.authenticationRequired) {
+          onOutcome?.({ kind: "error", message: "unauthenticated" });
+          updateAgent({ isStreaming: false, text: "The follow-up query was rejected: authentication is required." });
+          return true;
+        }
+        if (result.error) {
+          onOutcome?.({ kind: "error", message: result.error.message });
+          updateAgent({ isStreaming: false, text: `Follow-up query failed: ${result.error.message}` });
+          return true;
+        }
+        const parsed = parseFollowupQueryResult(result.result);
+        if (!parsed) {
+          onOutcome?.({ kind: "error", message: "malformed-response" });
+          updateAgent({ isStreaming: false, text: "Follow-up query failed: the server returned a malformed response." });
+          return true;
+        }
+        if (parsed.refused) {
+          // AC-6: the marker-anywhere refusal renders verbatim with its
+          // reason; the composer stays enabled for the next question.
+          onOutcome?.({ kind: "refused" });
+          updateAgent({
+            isStreaming: false,
+            text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
+          });
+          return true;
+        }
+        onOutcome?.({ kind: "answered" });
+        // Grounded round-5: parseFollowupQueryResult extracts the server's
+        // asOfTerminal marker — surface it under the answer instead of
+        // discarding it (the audit trail's "Context as of" is the
+        // record-side home; this is the chat-side honesty).
+        updateAgent({
+          isStreaming: false,
+          text: parsed.asOfTerminal ? `${parsed.answer ?? ""}\n\nAs of terminal: ${parsed.asOfTerminal}` : (parsed.answer ?? ""),
+        });
+        return true;
+      } finally {
+        // Ownership check (post-implementation review, async-lifecycle
+        // finding 1): settle isStreaming ONLY when this send still owns the
+        // shared abortRef AND was not aborted — a superseding send (newer
+        // controller in abortRef) or cancelStream (settles itself) must not
+        // have a late follow-up finally clear the flag mid-stream.
+        const owner = abortRef.current === controller && !controller.signal.aborted;
+        if (owner && isCurrentConversation() && (authCtx?.lifecycle?.isCurrent() ?? true)) {
+          setIsStreaming(false);
+          setConnectionStatus("idle");
+        } else {
+          // OCR round-2 fb3cc491: a superseded/aborted/retired send must
+          // never leave its placeholder stuck as a streaming bubble —
+          // settle it honestly with a not-delivered note when no content
+          // was applied (a completed arm already wrote its text).
+          setMessages((prev) => prev.map((m) =>
+            m.id === agentMsgId && m.isStreaming
+              ? { ...m, isStreaming: false, text: m.text || "The follow-up question was not delivered." }
+              : m));
+          // Grounded round-9/11 (CR3): a send that ends non-owner because
+          // the LIFECYCLE RETIRED mid-flight (no supersede, no cancelStream)
+          // strands the hook-level state — nothing else will reset it. The
+          // reset requires CONTROLLER OWNERSHIP TOO: a late send from a
+          // superseded conversation must never clear the flags a successor
+          // send in the current conversation still owns.
+          if (abortRef.current === controller && (!isCurrentConversation() || !(authCtx?.lifecycle?.isCurrent() ?? true))) {
+            setIsStreaming(false);
+            setConnectionStatus("idle");
+          }
+        }
+      }
+    }
+
     let effectiveText = text;
     if (pendingContextRef.current.length > 0 && !options?.silent) {
       const ctx = pendingContextRef.current.join('\n');
@@ -706,13 +929,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // stream it was dispatched against (cancelStream is unrecoverable —
     // it aborts whatever stream is current).
     streamEpochRef.current += 1;
-
-    const updateAgent = (updates: Partial<ChatMessage>) => {
-      if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-      setMessages((prev) =>
-        prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m))
-      );
-    };
 
     const DISCOVERY_PHASE_PATTERN = /discover.*workflow|remediation option|available workflow|searching.*workflow/i;
 
@@ -1304,18 +1520,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     if (USE_MOCK) {
       await mockStreamA2A(text, handleEvent, controller.signal);
-      if (!isCurrentConversation()) return;
+      if (!isCurrentConversation()) return true;
       updateAgent({ isStreaming: false });
       setIsStreaming(false);
       setConnectionStatus("idle");
-      return;
+      return true;
     }
 
     let token: string | undefined;
     try {
       token = authCtx?.provider ? await authCtx.provider.getToken() : undefined;
     } catch { /* proceed without token */ }
-    if (!isCurrentConversation()) return;
+    if (!isCurrentConversation()) return true;
 
     await streamA2A(request, {
       baseUrl: configCtx?.backendUrl,
@@ -1364,6 +1580,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       },
       signal: controller.signal,
     });
+    // The A2A stream was dispatched: report dispatched=true (#397 draft-
+    // restore contract; the stream callbacks own the streaming settle).
+    return true;
   }, [authCtx, configCtx, storage, canSendMessage, isConversationCurrent, recordLiveRrId]);
 
   const cancelStream = useCallback(() => {

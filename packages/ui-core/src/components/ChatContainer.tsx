@@ -1,8 +1,8 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage } from "../hooks/useChat";
+import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
-import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
+import { callMcpTool, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
@@ -97,6 +97,11 @@ const RESTORED_READ_ONLY_ERROR = "This conversation was restored from this brows
 export const APPROVAL_RESYNC_INTERVAL_MS = 30_000;
 /** Per-RR bound for the resync watchdog: stops even if nothing ever lands. */
 export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
+
+// Grounded round-10: ONE literal for the blocked-session message — the
+// presenter's persistent banner and the keyboard-path setError share it so
+// the two adjacent alerts can never drift apart.
+const followupBlockedMessage = (reason: string): string => `The follow-up session is unavailable (${reason}).`;
 
 function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? history?.seedDraft ?? "");
@@ -294,6 +299,75 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     return () => client.dispose();
   }, [configCtx?.backendUrl, configCtx?.fetchFn, configCtx?.requireBackendIncarnation, authProvider, lifecycle]);
   const mcpOptions: McpClientOptions = useMemo(() => ({ client: mcpClient ?? undefined }), [mcpClient]);
+  // #397 (kubernaut#2884): follow-up mode — armed on the STABLE triple
+  // (live-observed rrId ∧ terminal ∧ not-found-excluded). The pre-connect
+  // not_found latch (#295: a visibility race is not a genuine terminal —
+  // statusConnection stays non-not_found there) is excluded too: follow-up
+  // requires a LIVE-OBSERVED terminal, never a latch (D10 discipline).
+  // ADR-014 §7 becomes "one McpClient per (pane, session-class)": the
+  // follow-up client is a SEPARATE lazily-created instance carrying the
+  // follow-up class at initialize; the investigation client above is never
+  // disposed at the terminal transition. Composer engagement NEVER enters
+  // the arming condition (it gates sending only); statusConnection enters
+  // as a boolean projection so a reconnecting/error blip cannot run
+  // cleanup → dispose() → DELETE /mcp on a possibly adopted cross-tab
+  // session (UT-CONSOLE-397-042).
+  //
+  // CodeRabbit PR #407 (Major): the terminal binding is LATCHED — arming
+  // once observed, it must not derive its lifetime from classification of
+  // the LATEST question. isInvestigationEngaged keys on the last user
+  // message: a read-only follow-up question ("show alerts...") on an
+  // autonomous transcript (no RCA/options/approval) would otherwise clear
+  // effectiveRrId and disarm the live session mid-conversation. The latch
+  // clears only on an explicit conversation change (confirmClear) or owner
+  // teardown; the server re-verifies every query (not_terminal) regardless.
+  const [terminalRrId, setTerminalRrId] = useState<string | undefined>();
+  useEffect(() => {
+    if (effectiveRrId === undefined || !isTerminal || statusConnection === "not_found" || neverConnectedNotFound) return;
+    if (terminalRrId !== effectiveRrId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setTerminalRrId(effectiveRrId);
+    }
+  }, [effectiveRrId, isTerminal, statusConnection, neverConnectedNotFound, terminalRrId]);
+  const followupArmed = terminalRrId !== undefined;
+  const [followupClient, setFollowupClient] = useState<McpClient | null>(null);
+  // Typed session-class rejections (followup_unavailable / not_terminal /
+  // missing_rr_id) block the composer with the honest reason — availability
+  // is never assumed (mcp.followup.enabled opts out upstream).
+  const [followupBlocked, setFollowupBlocked] = useState<string | undefined>();
+  useLayoutEffect(() => {
+    if (!followupArmed) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setFollowupClient(null);
+      return;
+    }
+    const rrId = terminalRrId;
+    const client = new McpClient({
+      baseUrl: configCtx?.backendUrl,
+      fetchFn: configCtx?.fetchFn,
+      getToken: authProvider ? () => authProvider.getToken() : undefined,
+      lifecycle,
+      requireBackendIncarnation: configCtx?.requireBackendIncarnation,
+      onBackendIncarnation: (incarnation) => lifecycle?.observeBackendIncarnation?.(incarnation),
+      onAuthenticationRequired: lifecycle
+        ? () => lifecycle.invalidate("authentication-required")
+        : undefined,
+      initializeMeta: { kubernaut_session_type: "followup", kubernaut_followup_context: { rr_id: rrId } },
+    });
+    // Published after creation so StrictMode replay never exposes a disposed
+    // instance; the same fences as the investigation client apply.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setFollowupClient(client);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setFollowupBlocked(undefined);
+    return () => client.dispose();
+    // Deps: boolean projections deliberately (a raw statusConnection dep
+    // would dispose the session on every reconnect blip); the latch itself
+    // is terminalRrId — arming is the boolean triple in the state effect
+    // above, so a not_found verdict or the #295 pre-connect latch never
+    // re-runs this effect (OCR round-2 43e4889).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configCtx?.backendUrl, configCtx?.fetchFn, configCtx?.requireBackendIncarnation, authProvider, lifecycle, terminalRrId]);
   // #167: the draft is owner-layer state seeded from a validated restore.
   // The ref is the pagehide-flush source of truth (never a stale closure).
   const [input, setInputState] = useState(() => history?.restored?.draft ?? history?.seedDraft ?? "");
@@ -740,9 +814,96 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // resync must not reset the 30s countdown).
   }, [watchdogArmed, effectiveRrId, isStreaming, sawExecutionPhase, statusPhase, isTerminal, neverConnectedNotFound, approvalDenied, interactiveShapeBlocksWatchdog, hasRenderedApproval, resync]);
 
+  // OCR round-2 25be9c7: both conversation-clear success branches reset the
+  // latched follow-up state; one helper keeps them from drifting.
+  const clearFollowupState = useCallback(() => {
+    setTerminalRrId(undefined);
+    setFollowupBlocked(undefined);
+  }, []);
+
+  // #397: typed session-class rejections disable the follow-up composer with
+  // the honest reason (the owner surfaces followupBlocked; the presenter
+  // disables the send affordance). Refusals and per-question errors do NOT
+  // block — the composer stays enabled for the next question. Owner
+  // decision (2026-12-21, corpus-grounded): the blocking set is the
+  // session-class trio only — per-action denials follow the corpus AC-6
+  // pattern (IT-CONSOLE-CANCEL-002: denied action renders its error, the
+  // affordance stays), and unauthenticated loss fences the whole lifecycle
+  // making composer state moot. Prefix-matched for prose-embedded tolerance.
+  const handleFollowupOutcome = useCallback((outcome: FollowupSendOutcome) => {
+    if (outcome.kind === "error") {
+      // OCR round-4: the matcher is the shared isFollowupBlockingRejection
+      // helper (one shape, boundary = non-identifier delimiter).
+      const blocked = isFollowupBlockingRejection(outcome.message);
+      if (blocked) setFollowupBlocked(outcome.message);
+    }
+  }, []);
+
+  // Grounded round-11 (O3): the shared dispatch tail. Clears the composer,
+  // anchors the scroll, restores the draft when the send did NOT dispatch
+  // (pre-dispatch bail: rate limit, stale lifecycle, the SI-10 byte
+  // refusal) AND when the dispatch REJECTS (wired-callback failures —
+  // never unhandled, always logged for diagnosability before the
+  // user-facing message). logLabel/userMessage are parameterized so the
+  // follow-up and A2A branches keep their distinct surfaces without
+  // duplicating the contract.
+  const dispatchWithDraftRestore = (text: string, dispatch: () => Promise<boolean>, logLabel: string, userMessage: string): void => {
+    setInput("");
+    if (inputRef.current) inputRef.current.style.height = "auto";
+    userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
+    void dispatch()
+      .then((dispatched) => { if (!dispatched) setInput(text); })
+      .catch((err: unknown) => {
+        console.error(logLabel, err);
+        setInput(text);
+        setError(userMessage);
+      });
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
+  };
+
   const submitInput = (text: string) => {
     if (!canSendMessage()) {
       setError(FRESH_CONTEXT_ERROR);
+      return;
+    }
+    // #397 (ADR-014 Rev 1 rule 11): a terminal pane's composer drives
+    // kubernaut_followup_query over the follow-up client — NEVER the A2A
+    // path (AC-4: no KA forwarding). The armed-but-unpublished window (the
+    // client publishes via setState after the effect) renders the honest
+    // preparing state instead of falling through to A2A or dropping the
+    // message silently.
+    if (followupArmed) {
+      if (followupBlocked) {
+        setError(followupBlockedMessage(followupBlocked));
+        return;
+      }
+      if (!followupClient) {
+        setError("Preparing the follow-up session — ask again in a moment.");
+        return;
+      }
+      setInvestigationCancelled(false);
+      // #397 (post-implementation review, wiring finding 3): a LIVE-observed
+      // armed pane is live again — end the restored read-only state so the
+      // operational affordances unfence. Defense-in-depth: unreachable today
+      // (the A2A send that live-observes the rrId clears the flag first,
+      // below), kept so a future arming path cannot leave the flag latched.
+      if (restoredReadOnly) {
+        setRestoredReadOnly(false);
+        setCurrentPhase(undefined);
+      }
+      // Grounded round-11 (O3): ONE dispatch tail — the follow-up and A2A
+      // branches share dispatchWithDraftRestore (clear, scroll, draft
+      // restore on pre-dispatch bail AND on rejection, diagnosable error
+      // logging) so the contract cannot drift between siblings.
+      dispatchWithDraftRestore(
+        text,
+        () => sendMessage(text, { followup: { client: followupClient, rrId: terminalRrId!, onOutcome: handleFollowupOutcome } }),
+        "follow-up dispatch failed",
+        "The follow-up query failed unexpectedly; ask again in a moment.",
+      );
       return;
     }
     setInvestigationCancelled(false);
@@ -753,14 +914,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setRestoredReadOnly(false);
       setCurrentPhase(undefined);
     }
-    setInput("");
-    if (inputRef.current) inputRef.current.style.height = "auto";
-    userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
-    sendMessage(text);
-    requestAnimationFrame(() => {
-      const el = scrollRef.current;
-      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    });
+    // Grounded round-11 (O3): the A2A sibling routes through the SAME
+    // dispatchWithDraftRestore — one contract, two branch-specific
+    // messages.
+    dispatchWithDraftRestore(
+      text,
+      () => sendMessage(text),
+      "message dispatch failed",
+      "The message failed to send; try again.",
+    );
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -779,16 +941,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
   };
 
-  const handleSuggest = useCallback(
-    (text: string) => {
-      // #167 (D7): an explicit suggestion send is an explicit send — it ends
-      // the restored read-only state like any other message.
-      setRestoredReadOnly(false);
-      setCurrentPhase(undefined);
-      sendMessage(text);
-    },
-    [sendMessage],
-  );
+  // #397 (post-implementation review, wiring finding 1): suggestion chips
+  // route through submitInput so an armed terminal pane can NEVER send A2A
+  // from a suggestion (ADR-014 rule 11) and the blocked-composer gate
+  // applies. The old direct sendMessage bypassed both.
+  const handleSuggest = (text: string) => {
+    submitInput(text);
+  };
 
   // WelcomeState's "Investigate ..."/"Fix ..." mode hints are templates, not
   // complete commands -- filling+focusing (not sending) lets the user just
@@ -1607,6 +1766,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // (the empty conversation is not restored). The live-RR guard
           // (sessionResetRef) keeps restored rrIds inert until re-observed.
           setRestoredReadOnly(false);
+          // CodeRabbit PR #407 round 2 (Major): a failed first clear wipes
+          // messages locally, so the RETRY lands here — this branch must
+          // reset the follow-up state exactly like confirmClear, or the
+          // latched terminal binding survives over a wiped transcript with
+          // a fresh context.
+          clearFollowupState();
         }
       } catch {
         // #294: the only throwable here is the #167 scoped-history sweep;
@@ -1625,6 +1790,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setError(null);
         // Round 16 R16-9: same reset on the confirmed clear.
         setRestoredReadOnly(false);
+        // CodeRabbit PR #407 (Major): the latched terminal RR binding is
+        // an explicit conversation-change boundary — New conversation
+        // disarms follow-up mode so the fresh conversation starts clean.
+        clearFollowupState();
       }
     } catch {
       setError("Unable to clear conversation history from this browser. Retry clearing history.");
@@ -1680,6 +1849,20 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // only — the escape hatches stay on the workflowActionTaken gate so a
     // terminal RR that executed nothing remains dismissible.
     workflowSelectBlocked: isTerminal,
+    // #397: terminal follow-up surface state for the presenter.
+    followupArmed,
+    followupBlocked,
+    // #397: true in the armed-but-unpublished window (the effect publishes
+    // the client via setState) — the presenter disables the send button so
+    // the preparing state is honest BEFORE a failed submit, never an A2A
+    // fallthrough (plan §5 IT-010).
+    followupPreparing: followupArmed && !followupClient,
+    // #397 residual §12.4: a restored terminal conversation has no
+    // live-observed rrId, so a follow-up session cannot be bound; the note
+    // says why (#167 is the tracked fix).
+    followupRestoredNotice: restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined
+      ? "Follow-up questions need a live-observed investigation; this restored conversation cannot open one yet (reload-safe restoration is not yet available)."
+      : undefined,
   };
 }
 
@@ -2031,6 +2214,7 @@ export function ChatPresenter() {
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
+    followupArmed, followupBlocked, followupPreparing, followupRestoredNotice,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
   useLayoutEffect(() => {
@@ -2283,6 +2467,22 @@ export function ChatPresenter() {
         <div className="kn-error" role="alert">{error}</div>
       )}
 
+      {/* #397: terminal follow-up composer state — typed availability
+       * blocking and the restored-conversation limitation render as honest
+       * alerts; the composer is disabled (not hidden) while blocked. */}
+      {followupArmed && followupBlocked && (
+        <div className="kn-error" role="alert" data-followup-blocked={followupBlocked}>
+          {followupBlockedMessage(followupBlocked)}
+        </div>
+      )}
+      {/* Grounded round-9: the restored-terminal notice is INFORMATIONAL
+          ("reload-safe restoration is not yet available") — a polite note,
+          never the assertive error alert reserved for the blocked-session
+          error above (WCAG 4.1.3; AU-2 presentation adjunct). */}
+      {followupRestoredNotice && (
+        <div className="kn-note" role="note" data-followup-restored-note="true">{followupRestoredNotice}</div>
+      )}
+
       {/* Input Bar */}
       <form
         id="chat-input"
@@ -2327,9 +2527,10 @@ export function ChatPresenter() {
           ) : (
             <button
               type="submit"
-              disabled={!input.trim()}
+              disabled={!input.trim() || (followupArmed && Boolean(followupBlocked)) || followupPreparing}
               className="kn-send-btn"
               aria-label="Send message"
+              data-followup-preparing={followupPreparing ? "true" : undefined}
             >
               <svg style={{ width: 16, height: 16 }} viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M7 12V2M3 6l4-4 4 4" />

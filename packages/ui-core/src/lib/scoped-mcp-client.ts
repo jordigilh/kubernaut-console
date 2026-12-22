@@ -1,9 +1,17 @@
 import type { McpClientOptions, McpResult } from "./mcp-client";
+import { boundedBodyText, normalizeNonOkMcpResult, nonOkMcpResult } from "./mcp-client";
 import { parseMcpResponse, parseScopedMcpMessage, readScopedMessages, type ScopedMcpServerRequest } from "./mcp-wire";
 
 type TransportOptions = Pick<McpClientOptions, "baseUrl"> & {
   fetchFn?: typeof fetch;
   onServerRequest?: (request: ScopedMcpServerRequest) => McpResult | Promise<McpResult>;
+  /**
+   * #397 (kubernaut#2884): initialize-time _meta — the follow-up session
+   * class is selected here ({ kubernaut_session_type: "followup",
+   * kubernaut_followup_context: { rr_id } }). Absent on ordinary sessions;
+   * mirrored from McpClientOptions for parity.
+   */
+  initializeMeta?: Record<string, unknown>;
   /**
    * Backend-incarnation fencing, mirroring McpClient.observeResponse and
    * scoped to CLIENT-INITIATED exchanges (initialize,
@@ -298,8 +306,24 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
 
     const reader = response.body?.getReader();
     if (!reader) {
-      const text = await whileActive(response.text());
-      if (text === STOPPED) return invalidated();
+      // Grounded round-7 (F13): the no-reader fallback read is bounded by
+      // boundedBodyText's content-length PRECHECK (a declared-oversized
+      // body throws before any read — the incremental cap requires a
+      // readable stream, unavailable on this path), and a STOPPED
+      // mid-read cancels the body so it stops consuming the socket.
+      const text = await whileActive(boundedBodyText(response, MAX_SCOPED_RESPONSE_BYTES).catch((err: unknown) => {
+        // Grounded round-9: normalize ONLY the bound throw to the SAME
+        // message the reader path emits (one failure, one message);
+        // every other read error propagates verbatim.
+        if (err instanceof Error && err.message.includes("read bound")) {
+          throw new Error("MCP response exceeds the configured size limit");
+        }
+        throw err;
+      }));
+      if (text === STOPPED) {
+        void response.body?.cancel?.().catch(() => { /* best effort */ });
+        return invalidated();
+      }
       return consumeCompleteBody(text, expectedId);
     }
     let streamDone = false;
@@ -426,7 +450,33 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
       // Client-initiated exchange: the incarnation gate applies here.
       const incarnationError = observeIncarnation(response);
       if (incarnationError) return incarnationError;
-      if (!response.ok) return { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
+      if (!response.ok) {
+        // CodeRabbit PR #407: race the error-body parse against invalidation
+        // (whileActive) — a stalled error body must not keep the call's fence
+        // waiting past invalidate(); STOPPED converts to the honest
+        // invalidated result.
+        // Grounded round-10: this transport's OWN bound threads through —
+        // one transport, one limit, never mcp-client's default.
+        const parsed = (await whileActive(nonOkMcpResult(response, MAX_SCOPED_RESPONSE_BYTES))) as McpResult | typeof STOPPED;
+        if (parsed === STOPPED) {
+          // Grounded round-7 (F13): the invalidated read cancels the body —
+          // the socket stops consuming after invalidation.
+          void response.body?.cancel?.().catch(() => { /* best effort */ });
+          return invalidated();
+        }
+        // Grounded round-5: the shared non-ok tail (normalizeNonOkMcpResult)
+        // — ONE ordering across both clients: epoch fence AFTER the read
+        // (525ae529 parity with r5008585038), unauthenticated gate BEFORE
+        // the 404 rewrite, then 404-expiry normalization. This seam
+        // contributes its epoch fence and its authenticationRequired
+        // surfacing so the host can fence its own lifecycle; the 401 clause
+        // is reachable HERE (no responseAuthenticationRejection pre-check)
+        // and dead in McpClient, as documented at the core.
+        return normalizeNonOkMcpResult(response, parsed, {
+          stale: () => fenceError(epoch),
+          authenticationRequired: (error) => ({ authenticationRequired: true, error }),
+        });
+      }
 
       const nextSession = response.headers.get("mcp-session-id") ?? undefined;
       if (notification) {
@@ -468,6 +518,9 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
         protocolVersion: SUPPORTED_PROTOCOL_VERSION,
         capabilities: {},
         clientInfo: { name: "kubernaut-console", version: "1.0.0" },
+        // #397: the session class rides initialize params._meta (mirrored
+        // from McpClient.ensureInitialized for parity).
+        ...(options?.initializeMeta ? { _meta: options.initializeMeta } : {}),
       });
       if (!active) return invalidated();
       if (init.error) { sessionId = undefined; return init; }

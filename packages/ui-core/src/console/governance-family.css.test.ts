@@ -89,7 +89,7 @@ describe("governance family composition (#354)", () => {
     // AU-2/AU-3 adjunct: a continuation failure must not read as an
     // annotation — the red-edge surface tokens, both themes.
     expect(auditScreen).toMatch(
-      /\.kn-audit-more-error\s*\{[^}]*background: var\(--kn-err-bg, #fdecec\);[^}]*border: 1px solid var\(--kn-err-edge, #a83226\);/,
+      /\.kn-audit-more-error,\s*\.kn-audit-paging-note\s*\{[^}]*background: var\(--kn-err-bg, #fdecec\);[^}]*border: 1px solid var\(--kn-err-edge, #a83226\);/,
     );
   });
 

@@ -43,6 +43,124 @@ function adapterWith(fetchImpl: ReturnType<typeof vi.fn<(url: string, init?: Req
   return createAuditLifecycleAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken });
 }
 
+describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and whole-page fail-closed on wrong types", () => {
+  it("maps the follow-up family's typed payload columns onto the record (validate-and-throw convention)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{
+        ...apiEvent,
+        id: "evt-fu-1",
+        type: "apifronted.followup.answer_delivered",
+        question: "what changed?",
+        answer: "the deployment scaled to 3",
+        context_as_of: "2026-02-01T09:55:00Z",
+        mcp_session_id: "sess-fu-1",
+        refusal_reason: "",
+        bound_principal: "operator-b",
+        requested_rr_id: "rr-42",
+      }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0]).toMatchObject({
+      question: "what changed?",
+      answer: "the deployment scaled to 3",
+      contextAsOf: "2026-02-01T09:55:00Z",
+      mcpSessionId: "sess-fu-1",
+      // OCR round-3 (medium 20): an empty string is PRESERVED on
+      // followup-typed rows — a record anomaly, never silently absent.
+      // OCR round-4 (boundary): the null/undefined arm stays ABSENT —
+      // only "" is the preserved anomaly; a null column is an honestly
+      // unset column.
+      refusalReason: "",
+      boundPrincipal: "operator-b",
+      requestedRrId: "rr-42",
+    });
+  });
+
+  it("Grounded round-10: a BLANKED payload column on a NON-followup row fails the page closed (the redaction-layer arm of the gate)", async () => {
+    // The gate deliberately treats "" as present payload — a redaction
+    // layer that blanks a column on a row whose type discriminator was
+    // dropped must not silently pass the row through.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-blanked-notype", type: "approval.decided.event", question: "" }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
+
+  it("Grounded round-10: a NEAR-MISS followup type prefix carrying payload columns fails closed (incidental no longer — pinned)", async () => {
+    // "apifronted.followup" (no trailing dot) and "apifronted.followupX"
+    // are NOT family members — payload-carrying rows under them are the
+    // discriminator-dropped shape, not a followup row.
+    // Grounded round-11 (O5): the empty-suffix boundary joins the pinned
+    // near-misses — "apifronted.followup." (trailing dot) is malformed,
+    // not a family member.
+    for (const nearMiss of ["apifronted.followup", "apifronted.followupX", "apifronted.followup."]) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+        events: [{ ...apiEvent, id: `evt-nearmiss-${nearMiss}`, type: nearMiss, question: "what changed?" }],
+      })));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read.status).toBe("unavailable");
+    }
+  });
+
+  it("a null follow-up payload column maps to absent — only the empty string is the preserved anomaly", async () => {
+    // OCR round-4 (boundary): followupString's null/undefined arm returns
+    // undefined (absent) while "" is preserved — both arms of the same
+    // gate, pinned separately so neither can drift into the other.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{
+        ...apiEvent,
+        id: "evt-fu-null",
+        type: "apifronted.followup.answer_delivered",
+        question: "what changed?",
+        answer: "scaled to 3",
+        context_as_of: null,
+      }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0].contextAsOf).toBeUndefined();
+  });
+
+  it("a wrong-typed answer fails the whole page closed as malformed, never a silent drop (AC-6 fail-closed)", async () => {
+    // Round-2 finding 5: silently dropping a wrong-typed answer would
+    // fabricate a false "answer not recorded" degradation downstream.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-bad", type: "apifronted.followup.answer_delivered", answer: { nested: "object" } }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
+
+  it("a payload-carrying row WITHOUT a followup type fails the page closed (discriminator dropped by a redaction layer)", async () => {
+    // Round-1 store finding 8: a redaction layer dropping the type
+    // discriminator would silently vanish the transcript's exchanges;
+    // the payload-without-type shape is malformed instead.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-notype", question: "what changed?", answer: "scaled to 3" }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
+
+  it("a non-followup row carrying a followup payload column via an unrelated future type is a contract coupling, still fail-closed", async () => {
+    // Deliberate contract coupling (recorded in the plan): the payload
+    // columns are followup-family-only — a future non-followup type
+    // legitimately carrying e.g. requested_rr_id must fail the page here
+    // and be re-classified in the adapter when that type exists.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-future", type: "apifronted.config.reloaded", requested_rr_id: "rr-42" }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned a malformed event.");
+  });
+});
+
 describe("UT-CONSOLE-114-LIVE1: adapter maps the frozen kubernaut#2749 contract", () => {
   it("maps a success page onto the sanitized record seam with actor and acting user distinct", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));

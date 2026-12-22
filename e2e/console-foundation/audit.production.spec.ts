@@ -102,6 +102,11 @@ test("maps the 403 forbidden envelope to access denied (AC-6, server-authoritati
 
 test("pages through Load more and refuses to append a drifted page (honest paging)", async ({ page }) => {
   let call = 0;
+  // #397 (short-page stop rule): a legitimate continuation requires a FULL
+  // first page — a short page with has_more:true is the defensive-stop case
+  // (the production-lane twin of the vitest fixture correction; the stop
+  // rule is pinned by audit-followup.production.spec.ts).
+  const fullEvents = Array.from({ length: 200 }, (_, i) => contractEvent({ id: `evt-e2e-full-${i}`, time: "2026-02-01T09:15:00Z" }));
   await page.route(`**${API}?*`, (route) => {
     call += 1;
     if (call === 1) {
@@ -109,13 +114,14 @@ test("pages through Load more and refuses to append a drifted page (honest pagin
         state: "partial",
         completeness: "partial",
         truncated: true,
-        paging: { total: 3, limit: 200, offset: 0, has_more: true, next_cursor: "1" },
+        paging: { total: 201, limit: 200, offset: 0, has_more: true, next_cursor: "1" },
+        events: fullEvents,
       }));
     }
     // Second page reports a changed total: the frozen drift signal.
     return fulfill(route, 200, contractPage({
       events: [contractEvent({ id: "evt-e2e-drifted", time: "2026-02-01T09:20:00Z" })],
-      paging: { total: 4, limit: 200, offset: 200, has_more: false, next_cursor: "" },
+      paging: { total: 202, limit: 200, offset: 200, has_more: false, next_cursor: "" },
     }));
   });
   await page.goto("/audit");
@@ -124,7 +130,7 @@ test("pages through Load more and refuses to append a drifted page (honest pagin
   await expect(page.getByText(/Partial/)).toBeVisible();
   await page.getByRole("button", { name: "Load more events" }).click();
   await expect(page.getByText(/record count changed while paging/)).toBeVisible();
-  await expect(page.getByText("Event ID: evt-e2e-approval")).toBeVisible();
+  await expect(page.getByText("Event ID: evt-e2e-full-0")).toBeVisible();
   await expect(page.getByText("Event ID: evt-e2e-drifted")).not.toBeVisible();
 });
 
