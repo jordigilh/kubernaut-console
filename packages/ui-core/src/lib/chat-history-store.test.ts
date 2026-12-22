@@ -2949,12 +2949,14 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
 
   it("UT-CONSOLE-402-006: the stamping invariant — provenance is stamped ONLY when the save carries ≥1 bridge id", async () => {
     const stamped = createChatHistoryStore({ keys, storage, now: clock });
-    stamped.save({
+    // The save SUCCEEDED before the raw parse (gate round: a silently
+    // failed save left getItem null and JSON.parse(null) parsing "null").
+    expect(stamped.save({
       conversationId: CONVERSATION_A,
       messages: [message({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })],
       draft: "",
       phase: undefined,
-    });
+    })).toBe(true);
     const persisted = JSON.parse(storage.getItem(keys.snapshot)!) as { stitchingProvenance?: string };
     expect(persisted.stitchingProvenance).toBe("bridge");
 
@@ -3028,12 +3030,14 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // SAVE-side positive probe (gate finding: the symmetry probes asserted
     // only negative properties): a GOOD pair persists and stamps.
     const positiveStore = createChatHistoryStore({ keys, storage, now: clock });
-    positiveStore.save({
+    // The save SUCCEEDED before the raw parse (gate round — the same
+    // discipline as the stamped probe above).
+    expect(positiveStore.save({
       conversationId: CONVERSATION_A,
       messages: [message({ serverMessageId: "mid-good", serverTime: "2026-12-21T10:00:00Z" })],
       draft: "",
       phase: undefined,
-    });
+    })).toBe(true);
     const positiveRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
     expect(positiveRaw.messages[0]!.serverMessageId).toBe("mid-good");
     expect(positiveRaw.messages[0]!.serverTime).toBe("2026-12-21T10:00:00Z");

@@ -330,7 +330,9 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
       const onOuterAbort = () => { outerAborted = true; controller.abort(); };
       if (signal) {
         if (signal.aborted) {
-          return unavailable("The session transcript read was aborted before it started.");
+          // The SAME honest aborted state as every other abort point (gate
+          // round: a bespoke near-duplicate message added no caller value).
+          return unavailable(ABORTED_MESSAGE);
         }
         signal.addEventListener("abort", onOuterAbort, { once: true });
       }
@@ -383,13 +385,21 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             abortPromise.catch(() => undefined);
             onAbortReject = tokenAbortReject;
             const acquired = await Promise.race([tokenPromise, abortPromise, deadline]);
+            // BOTH disjuncts are load-bearing (gate round): acquired ===
+            // TIMEBOX covers the deadline WINNING this race; timedOut
+            // covers the deadline having already fired in an EARLIER race
+            // of this read (a stalled token that resolves after a fired
+            // deadline must still report timeout, and the promise-race
+            // winner is the token value, not the sentinel).
             if (acquired === TIMEBOX || timedOut) {
               return unavailable(TIMED_OUT_MESSAGE);
             }
             // A non-string truthy value (a host-provider defect) is
             // coerced to nothing — the header is omitted rather than
-            // serializing an object into Authorization (gate round).
-            token = typeof acquired === "string" ? acquired : "";
+            // serializing an object into Authorization (gate round). A
+            // string carrying FORBIDDEN HEADER CHARACTERS (CR/LF — header
+            // injection) is treated identically: omitted, never smuggled.
+            token = typeof acquired === "string" && !/[\r\n]/.test(acquired) ? acquired : "";
           } catch {
             if (outerAborted) return unavailable(ABORTED_MESSAGE);
             if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
@@ -450,6 +460,11 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // catch-all, never surfaces unhandled.
         const guardedJson: Promise<unknown> = response.json().catch(() => undefined);
         const body: unknown = await Promise.race([guardedJson, deadline]);
+        // BOTH disjuncts are load-bearing (the same pair as the token
+        // race): body === TIMEBOX covers the deadline winning THIS race;
+        // timedOut covers the deadline having fired earlier (a slow json
+        // that resolves after an already-fired deadline must still report
+        // timeout).
         if (body === TIMEBOX || timedOut) {
           // The deadline won this race (TIMEBOX symbol) or had already fired:
           // timed out, not aborted — an outer abort without the deadline

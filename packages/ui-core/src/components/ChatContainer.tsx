@@ -1,4 +1,4 @@
-import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type CSSProperties, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
@@ -2114,9 +2114,9 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
  * unavailable/failed, truncated, recorded AND the pre-#402
  * history-storage-degraded notice (role=status, announced text per WCAG
  * 1.3.1/4.1.2; the composer stays usable in every state). */
-function ResyncNote({ title, text, style }: { title: string; text: string; style?: CSSProperties }) {
+function ResyncNote({ title, text }: { title: string; text: string }) {
   return (
-    <div className="kn-restored-notice" role="status" style={style}>
+    <div className="kn-restored-notice" role="status">
       <div className="kn-approval-denied-card">
         <strong>{title}</strong>
         <p>{text}</p>
@@ -2396,9 +2396,10 @@ export function ChatPresenter() {
       )}
       {historyDegraded && (
         // The pre-#402 degraded notice now uses the SAME shared note surface
-        // (gate round: it hand-rolled the identical DOM); its extra padding
-        // is preserved verbatim through the style prop.
-        <ResyncNote title="History storage unavailable" text="This browser is not persisting conversation history. It will not survive a reload." style={{ padding: "0.5rem 1rem" }} />
+        // (gate round: it hand-rolled the identical DOM). No inline padding:
+        // the .kn-chat .kn-restored-notice rule carries the identical
+        // value — one source, not two.
+        <ResyncNote title="History storage unavailable" text="This browser is not persisting conversation history. It will not survive a reload." />
       )}
       {/* Round 15 A2 (review 6374708954): a destructive op was skipped
        * because another tab holds this conversation — the local action

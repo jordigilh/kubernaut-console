@@ -262,12 +262,14 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // The shared settle flush: a future macrotask in the fence chain must not
   // let a broken fence pass this cell (round-2 hygiene finding 8).
   await settleResync();
-  // Mutation-verified discriminating power (test-hygiene round): disabling
-  // the commit fence FAILS this cell — the negative assertions below are
-  // real (the owner stays mounted; a broken fence's commit renders the tail
-  // text), not vacuous post-sign-out no-ops. The PERSISTED SNAPSHOT gives
-  // the second, self-contained proof: a broken fence's commit would persist
-  // the tail content through the persist effect (gate round).
+  // Mutation-verified discriminating power (re-verified this gate round by
+  // DISABLED-FENCE RUN): with the D6 commit fence commented out, this cell
+  // FAILS at the "Recorded tail turn" DOM assertion below — the owner stays
+  // mounted after sign-out and a broken fence's commit renders the tail
+  // text, so the negative assertions are real, not vacuous post-sign-out
+  // no-ops. The PERSISTED SNAPSHOT gives the second, self-contained proof:
+  // a broken fence's commit would persist the tail content through the
+  // persist effect (gate round).
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   const postFence = await deriveChatHistoryKeys(SCOPE, CONVERSATION);

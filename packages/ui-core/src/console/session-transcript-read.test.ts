@@ -328,15 +328,14 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         // At 1ms the read must STILL be pending — the OBSERVABLE outcome
         // (gate finding: timer counts are implementation details): a
         // clamped-to-1ms budget would have settled by now.
+        // Pin the clamp in two steps. STEP 1 (after 1ms total): the
+        // transport FIRED (fetchImpl called — a pre-read abort would have
+        // skipped it) AND the read is still pending — a 1ms-clamped budget
+        // would have settled (the call assertion alone proves nothing).
+        // STEP 2 (the remaining 9_999ms): the FULL 10s default fires the
+        // honest timeout.
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
-        // Pin the clamp in two steps. STEP 1 (1ms): fetchImpl was called
-        // (the transport FIRED — a pre-read abort would have skipped it)
-        // AND the read is still pending (a 1ms-clamped budget would have
-        // settled — the call assertion alone proves nothing). STEP 2
-        // (the remaining 9_999ms): the FULL 10s default fires the honest
-        // timeout.
-        await vi.advanceTimersByTimeAsync(1);
         const after1ms = await Promise.race([pending.then(() => "resolved" as const), Promise.resolve("pending" as const)]);
         expect(after1ms).toBe("pending");
         await vi.advanceTimersByTimeAsync(9_999);
@@ -387,6 +386,25 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     })));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+  });
+
+  it("RFC3339 near-misses a Date.parse ACCEPTS still fail the read (cross-seam: the adapter enforces the SAME shape as the store — gate round)", async () => {
+    // Date.parse accepts all three; the RFC3339_SHAPE rejects them. The
+    // two layers can no longer disagree.
+    for (const nearMiss of ["2026-12-21", "2026", "2026-12-21T10:00:00"]) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+        events: [{ ...apiEvent, time: nearMiss }],
+      })));
+      expect((await readWith(fetchImpl)).status).toBe("unavailable");
+    }
+    // The family pattern's accepted permissive forms pass (probed
+    // positively — the space separator and lowercase z).
+    for (const accepted of ["2026-12-21 10:00:00Z", "2026-12-21T10:00:00z"]) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+        events: [{ ...apiEvent, time: accepted }],
+      })));
+      expect((await readWith(fetchImpl)).status).toBe("ready");
+    }
   });
 
   it("a version-drifted envelope (wrong apiVersion/kind consts) fails the whole read closed, never a silent ready (round-2 hygiene finding 1)", async () => {
