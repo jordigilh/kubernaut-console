@@ -220,13 +220,16 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
   // randomUUID calls occur; baseline-relative instead.
   const beforeTerminal = (crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length;
   act(() => { status!.onPhaseChange("Completed", { target: "fixture-target" }); status!.onTerminal?.("Completed"); });
-  // #420 (round-3 strengthening of the rotation pin): EXACTLY ONE draw
+  // #420 (medium): EXACTLY ONE draw
   // fires at terminal — the reset body's resetContext rotation draw. A
   // zero delta means the rotation never fired; a delta of 2+ means the
   // one-shot reset double-invoked or an unrelated randomUUID consumer
   // fired — both must fail this cell. This is the discriminating
   // replacement for the former vacuous `results[1].value === ID_B` pin.
-  await waitFor(() => expect((crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length).toBe(beforeTerminal + 1));
+  // Direct expect (no waitFor): waitFor would return on the FIRST instant
+  // the count matches, so a transient unrelated draw could satisfy it —
+  // the reset effect flushes synchronously inside the act() above.
+  expect((crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length).toBe(beforeTerminal + 1);
   // #420 (medium, sig 3fe753c7c82ef040): the former VALUE pin here
   // (`mock.results[1].value === ID_B`) was VACUOUS — the mock is
   // `.mockReturnValueOnce(ID_A).mockReturnValueOnce(ID_B)`, so asserting

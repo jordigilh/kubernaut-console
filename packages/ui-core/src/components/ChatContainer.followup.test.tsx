@@ -458,6 +458,12 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     let firstCallAborted = false;
     const firstCall = new Promise<Response>((resolve) => { resolveFirst = resolve; });
     const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
+      // #420: a bodiless DELETE /mcp (dispose) must be recorded by the
+      // transport WITHOUT parsing — unconditional JSON.parse here would
+      // throw on it (the exact harness-bug class the transport's own
+      // guard documents, see followupTransport).
+      const method = String(init?.method ?? "POST");
+      if (method === "DELETE" || !init?.body) return transport.fetchMock(url, init);
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if (body.method === "tools/call" && (body.params as { arguments?: { question?: string } })?.arguments?.question === "slow question") {
         const signal = init?.signal as AbortSignal | undefined;

@@ -383,13 +383,16 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   // inflate the delta — the assertions are act-block-relative.
   const randomUUID = vi.spyOn(crypto, "randomUUID");
   const rotationsBeforeTerminal = randomUUID.mock.calls.length;
-  act(() => status!.onTerminal!("Completed"));
-  // #420: baseline-relative — the former toBeGreaterThanOrEqual(1) was
-  // vacuous (the initial submit already made the count 1). The terminal
-  // reset never dispatches A2A (#397 supersession), so the count must not
-  // grow off this baseline.
+  // #420 (medium): the A2A baseline is captured BEFORE the terminal act so
+  // growth inside the act is visible — the terminal reset never dispatches
+  // A2A (#397 supersession), so the count must not grow off this baseline.
+  // Direct expect (no waitFor): the former toBeGreaterThanOrEqual(1) was
+  // vacuous (the initial submit already made the count 1) and waitFor
+  // would return on the first instant the count matches.
   const a2aBeforeTerminal = vi.mocked(buildStreamRequest).mock.calls.length;
-  await waitFor(() => expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aBeforeTerminal));
+  act(() => status!.onTerminal!("Completed"));
+  expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aBeforeTerminal);
+  await act(async () => {}); // settle async microtasks before the captures below
   const rotationsAfterFirstTerminal = randomUUID.mock.calls.length;
   expect(rotationsAfterFirstTerminal).toBe(rotationsBeforeTerminal + 1);
   const a2aAfterReset = vi.mocked(buildStreamRequest).mock.calls.length;
