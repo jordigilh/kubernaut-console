@@ -233,12 +233,15 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
   // owner decision 2026-12-20; ADR-008's dated supersession note): the
   // sticky note still accumulates (hygiene) but nothing sends it, and
   // post-terminal sends route to kubernaut_followup_query, so ID_B never
-  // reaches any wire. The rotation IS still observable from the follow-up
-  // lane's side via the rr_id VALUE pin below.
-  // The rotation fired (context rotated to ID_B) and the deferred context
-  // was stashed — ADR-008's hygiene half. The superseded prepend flow has
-  // no live consumer (#397, plan §12.6); the post-terminal sends route to
-  // the follow-up session with zero A2A growth.
+  // reaches any wire. The rr_id VALUE pin below pins the FOLLOW-UP LANE
+  // (post-terminal dispatch and the latched rr_id on the wire), not the
+  // rotation itself — the rr_id was latched pre-terminal and is independent
+  // of the rotated context UUID. The rotation is pinned ONLY by the
+  // draw-order assertion above.
+  // The rotation fired and the deferred context was stashed — ADR-008's
+  // hygiene half. The superseded prepend flow has no live consumer (#397,
+  // plan §12.6); the post-terminal sends route to the follow-up session
+  // with zero A2A growth.
   const a2aCount = vi.mocked(buildStreamRequest).mock.calls.length;
 
   now += 1_000;
