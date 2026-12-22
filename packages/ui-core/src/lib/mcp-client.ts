@@ -112,12 +112,19 @@ export const FOLLOWUP_MAX_QUESTION_BYTES = 8192;
 export const MAX_MCP_BODY_BYTES = 2 * 1024 * 1024;
 
 /**
- * Bounded body read: streams the body and throws past the limit (the
- * caller's catch maps the throw to its honest error), cancelling the
- * stream so a hostile body stops consuming the socket. Environments
- * without a readable body (jsdom's Response) fall back to text().
+ * Bounded body read: refuses DECLARED-oversized bodies up front via
+ * content-length (covers every environment, including bodies without a
+ * readable stream), then streams and throws past the limit while reading
+ * (cancelling the stream so a hostile body stops consuming the socket).
+ * Environments without a readable body (jsdom's Response, consumed
+ * bodies) fall back to text() — bounded there only by the content-length
+ * precheck; the incremental cap requires a readable stream.
  */
 export async function boundedBodyText(response: Response, limit: number = MAX_MCP_BODY_BYTES): Promise<string> {
+  const declaredLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > limit) {
+    throw new Error(`MCP response exceeds the ${limit}-byte read bound`);
+  }
   const reader = response.body?.getReader?.();
   if (!reader) return response.text();
   const decoder = new TextDecoder();

@@ -36,12 +36,6 @@ const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const INITIALIZE_RESULT = {
-  protocolVersion: "2025-03-26",
-  capabilities: {},
-  serverInfo: { name: "kubernaut-af", version: "1.0.0" },
-};
-
 /**
  * #397: the terminal pane's follow-up McpClient rides the global fetch; a
  * minimal MCP transport keeps the follow-up wire observable (and off the

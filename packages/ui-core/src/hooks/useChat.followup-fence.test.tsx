@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { AuthContext, type AuthContextValue, type AuthLifecycle, type KubernautAuthProvider } from "../providers/auth";
+import { ConfigContext } from "../providers/config";
 import { useChatWithSession } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
 import type { McpClient, McpResult } from "../lib/mcp-client";
@@ -83,5 +85,48 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
 
     expect(outcomes).toContainEqual({ kind: "error", message: "wired callback threw" });
     await waitFor(() => expect(lastAgent(result)?.text).toContain("failed unexpectedly"));
+  });
+
+  it("a RETIRED-lifecycle send's callTool rejection settles silently — the fence returns before the failure surfacing", async () => {
+    // The lifecycle is current at dispatch, retires mid-flight, THEN the
+    // callTool rejects — the catch's lifecycle fence must fire before the
+    // error outcome/placeholder write.
+    let current = true;
+    const lifecycle: AuthLifecycle = { generation: 1, isCurrent: () => current, invalidate: () => { current = false; } };
+    const provider: KubernautAuthProvider = {
+      getToken: async () => "tok-123",
+      getUser: async () => ({ name: "op", email: "op@example", initials: "OP", principalKey: "op" }),
+    };
+    let rejectCall!: (err: Error) => void;
+    const held = new Promise<McpResult>((_resolve, reject) => { rejectCall = reject; });
+    const client = {
+      callTool: vi.fn(async () => held),
+    } as unknown as McpClient;
+    const outcomes: FollowupSendOutcome[] = [];
+    const followup = { client, rrId: "rr-42", onOutcome: (o: FollowupSendOutcome) => { outcomes.push(o); } };
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthContext.Provider value={{ provider, user: null, isLoading: false, error: null, lifecycle }}>
+        <ConfigContext.Provider value={{ backendUrl: "https://backend.example" }}>
+          {children}
+        </ConfigContext.Provider>
+      </AuthContext.Provider>
+    );
+    const { result } = renderHook(() => useTestChat(), { wrapper });
+
+    let dispatched!: Promise<boolean>;
+    act(() => {
+      dispatched = result.current.sendMessage("only question", { followup });
+    });
+    await act(async () => { await Promise.resolve(); });
+    // Retire the lifecycle mid-flight, then reject.
+    current = false;
+    await act(async () => {
+      rejectCall(new Error("wired callback threw"));
+      await dispatched;
+    });
+
+    expect(outcomes).toHaveLength(0);
+    expect(result.current.messages.filter((m) => m.role === "agent").every((m) => !m.text.includes("failed unexpectedly"))).toBe(true);
   });
 });

@@ -306,10 +306,11 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
 
     const reader = response.body?.getReader();
     if (!reader) {
-      // Grounded round-7 (F13): the no-reader fallback read is bounded too
-      // (consumeCompleteBody's byte check runs only AFTER the full read),
-      // and a STOPPED mid-read cancels the body so it stops consuming the
-      // socket after invalidation.
+      // Grounded round-7 (F13): the no-reader fallback read is bounded by
+      // boundedBodyText's content-length PRECHECK (a declared-oversized
+      // body throws before any read — the incremental cap requires a
+      // readable stream, unavailable on this path), and a STOPPED
+      // mid-read cancels the body so it stops consuming the socket.
       const text = await whileActive(boundedBodyText(response, MAX_SCOPED_RESPONSE_BYTES));
       if (text === STOPPED) {
         void response.body?.cancel?.().catch(() => { /* best effort */ });

@@ -153,6 +153,38 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
     expect(screen.getByText("Correlation ID: corr-remediation-042")).toBeVisible();
   });
 
+  it("Grounded round-7 (F7): a preserved empty-string follow-up payload column renders 'empty on the record', never Unknown", () => {
+    // The adapter PRESERVES "" as a record anomaly; followupValue must name
+    // it explicitly — Field's value || "Unknown" would mask the anomaly.
+    render(
+      <AuditEventScreen
+        route={eventRoute}
+        read={{
+          status: "ready",
+          event: {
+            ...approvalEvent,
+            type: "apifronted.followup.answer_delivered",
+            category: "followup",
+            question: "",
+            answer: "",
+            contextAsOf: "2026-02-01T09:55:00Z",
+            mcpSessionId: "sess-fu-1",
+            refusalReason: "",
+            boundPrincipal: "operator-b",
+            requestedRrId: "rr-42",
+          },
+        }}
+        auditAccess
+      />,
+    );
+    expect(screen.getByText("Follow-up question: empty on the record")).toBeVisible();
+    expect(screen.getByText("Follow-up answer: empty on the record")).toBeVisible();
+    expect(screen.getByText("Refusal reason: empty on the record")).toBeVisible();
+    // Non-empty columns render verbatim.
+    expect(screen.getByText("Context as of: 2026-02-01T09:55:00Z")).toBeVisible();
+    expect(screen.getByText("Follow-up session: sess-fu-1")).toBeVisible();
+  });
+
   it("renders the optional qualified-read context honestly when supplied, Unknown when absent", () => {
     render(
       <AuditEventScreen

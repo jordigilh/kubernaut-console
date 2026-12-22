@@ -10,7 +10,7 @@
 // binding), AC-6 (typed refusal honesty), SI-10 (validation surfacing).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { McpClient, parseFollowupReuseRejection, type McpResult } from "./mcp-client";
+import { isFollowupBlockingRejection, McpClient, parseFollowupReuseRejection, type McpResult } from "./mcp-client";
 
 const INITIALIZE_RESULT = {
   protocolVersion: "2025-03-26",
@@ -428,9 +428,56 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     expect(methods.slice(1)).toEqual(["initialize", "notifications/initialized", "tools/call"]);
   });
 
-  // F13: the bounded body read — an oversized response fails honestly
+  // F13(a): the NON-OK read is bounded — an oversized error body hits the
+  // honest fallback instead of buffering unbounded bytes.
+  it("F13(a): an oversized non-ok body is bounded — the generic HTTP error surfaces, never a hang", async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    const oversized = () => new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(chunk);
+          controller.enqueue(chunk);
+          controller.enqueue(chunk); // 3 MiB > the 2 MiB bound
+          controller.close();
+        },
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+    globalThis.fetch = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      if (body.method === "initialize") return successResponse({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }, "sess-a");
+      if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+      return oversized();
+    }) as unknown as typeof fetch;
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    // The non-ok read maps ANY read failure to its honest HTTP fallback
+    // (nonOkMcpResult's catch) — the cap's observable effect is that the
+    // fallback arrives without buffering past the 2 MiB bound; the bound
+    // message itself is pinned by the (b) cell on the success path.
+    expect(result.error).toMatchObject({ code: 400 });
+    expect(result.error?.message).toContain("HTTP 400");
+  });
+
+  // F13(c): a DECLARED-oversized body on a path with no readable stream is
+  // refused by the content-length precheck BEFORE any read.
+  it("F13(c): a declared-oversized body without a readable stream is refused by the content-length precheck", async () => {
+    globalThis.fetch = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      if (body.method === "initialize") return successResponse({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }, "sess-a");
+      if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+      // body: null — no readable stream; the declared length is over the cap.
+      return new Response(null, { status: 200, headers: { "Content-Length": String(3 * 1024 * 1024) } });
+    }) as unknown as typeof fetch;
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toContain("read bound");
+  });
+
+  // F13(b): the bounded body read — an oversized response fails honestly
   // instead of buffering unbounded bytes.
-  it("F13: an oversized body is bounded — the read fails with the bound message, never hangs", async () => {
+  it("F13(b): an oversized body is bounded — the read fails with the bound message, never hangs", async () => {
     const chunk = new Uint8Array(1024 * 1024);
     const oversizedResponse = () => new Response(
       new ReadableStream({
@@ -495,5 +542,33 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     expect((await c4).result).toBeDefined();
     expect((await c1).stale).toBe(true);
     expect(methods.filter((m) => m === "initialize")).toHaveLength(2);
+  });
+});
+
+describe("Grounded round-7 (F10 probe): the blocking-rejection matcher — boundary and rejected shapes", () => {
+  // The pane's composer-blocking set is the session-class trio only,
+  // prefix-matched for prose-embedded tolerance (owner decision
+  // 2026-12-21, corpus-grounded). These cells pin the compiled pattern's
+  // boundary: exact codes, delimiter-embedded prose, near-misses that
+  // must NOT block, and unrelated messages.
+  it("blocks on the exact codes and delimiter-embedded prose", () => {
+    expect(isFollowupBlockingRejection("followup_unavailable")).toBe(true);
+    expect(isFollowupBlockingRejection("not_terminal")).toBe(true);
+    expect(isFollowupBlockingRejection("missing_rr_id")).toBe(true);
+    expect(isFollowupBlockingRejection("followup_unavailable: session ended")).toBe(true);
+    expect(isFollowupBlockingRejection("not_terminal because the pane was restored mid-flight")).toBe(true);
+    expect(isFollowupBlockingRejection("missing_rr_id.")).toBe(true);
+  });
+
+  it("rejects near-misses and unrelated messages — the boundary is a non-identifier delimiter", () => {
+    // Supertype-with-suffix must NOT block (identifier continuation).
+    expect(isFollowupBlockingRejection("not_terminalized")).toBe(false);
+    expect(isFollowupBlockingRejection("followup_unavailableX")).toBe(false);
+    // Unrelated errors keep the composer enabled (AC-6: per-question
+    // denials do not block).
+    expect(isFollowupBlockingRejection("sar_denied")).toBe(false);
+    expect(isFollowupBlockingRejection("unauthenticated")).toBe(false);
+    expect(isFollowupBlockingRejection("a follow-up session already exists for this remediation (session sess-x); dispose it first")).toBe(false);
+    expect(isFollowupBlockingRejection("")).toBe(false);
   });
 });

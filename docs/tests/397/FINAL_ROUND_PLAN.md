@@ -58,11 +58,11 @@ owner-dispositioned residual with receipts).
 | F4 | four suites on the shared followupFetchStub | memory 28/28, history 28/28, session+followup 21/21 |
 | F5 | grep "drops empty strings" | 0 occurrences |
 | F6 | audit-live rejected-shape cells (absent + empty cursor) | 39/39 across audit-live suites |
-| F7 | followupValue helper + screen cells | full suite 3018 passed |
+| F7 | followupValue helper + empty-arm screen cell | full suite green; the cell (AuditEventFields renders "empty on the record" for "" columns, 19/19) added round-7 fixup |
 | F8 | SESSION-002 exact +1 (deferred-terminal discipline) | green |
 | F9 | F9 interleaving probe (2 initializes, no spurious third) | passed |
-| F10 | matcher cells | green |
-| F11 | fence probes (superseded-silent + current-honest) | 2/2 passed |
+| F10 | matcher boundary cells (exact codes, delimiter prose, near-misses, unrelated) | 26/26 green in mcp-client.followup.test — cells added round-7 fixup (the original citation was unbacked) |
+| F11 | fence probes (superseded-silent + retired-silent + current-honest) | 3/3 passed — retired arm added round-7 fixup |
 | F12 | F12 scenario (methods tail = full round on ORIGINAL client) | passed |
-| F13 | F13 oversized-body probe ("read bound" error) | passed |
+| F13 | F13(b) oversized-body + F13(a) non-ok + F13(c) content-length-precheck probes | all passed — (a)/(c) and the precheck added round-7 fixup |
 | gates | vitest 3018 passed / 2 skipped; eslint 0 errors; tsc no new-error files | all green |

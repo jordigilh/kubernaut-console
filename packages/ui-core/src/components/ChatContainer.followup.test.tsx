@@ -54,8 +54,6 @@ const mockStreamA2A = vi.mocked(streamA2A);
 const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
 const mockCallMcpTool = vi.mocked(callMcpTool);
 
-type CapturedRequest = { method: string; body: Record<string, unknown>; headers: Record<string, string> };
-
 type StatusStreamOpts = Parameters<typeof subscribeRRStatus>[1];
 
 // Grounded round-7 (F4): followupTransport delegates to the shared
