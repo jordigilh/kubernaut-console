@@ -212,6 +212,21 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
 });
 
+it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — the reset is observable (gate finding: the reset had no test)", async () => {
+  await seedSnapshot();
+  // A failing read renders the unavailable note.
+  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "The session transcript read is unavailable." }, 503));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument());
+  // New conversation (confirm modal flow) resets the outcome: the successor
+  // conversation carries no inherited notes.
+  fireEvent.click(screen.getByRole("button", { name: /new conversation/i }));
+  fireEvent.click(screen.getByRole("button", { name: /clear history/i }));
+  await waitFor(() => expect(screen.queryByText("Recorded progress unavailable")).not.toBeInTheDocument());
+  // resetContext (the automatic terminal rotation) shares the same reset
+  // mechanism — fact-cited here; the explicit path above carries the probe.
+});
+
 it("IT-CONSOLE-402-023: the echo-verification fence — a mismatched session_id echo fails the whole read visibly (gate round)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",

@@ -1792,7 +1792,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // fires once; a re-restored conversation (after a rotation or reselect)
     // goes through a FRESH owner mount with a fresh hook state, so the
     // settled ref never blocks a legitimate new resync — it only blocks
-    // re-runs within the same mount (StrictMode included).
+    // post-settle re-runs within the same mount. StrictMode precision: the
+    // dev-mode double-invoke aborts the FIRST run before it settles (the
+    // cleanup abort), so the second run proceeds and settles — one
+    // effective read; the aborted first run's wire call may still have
+    // reached the transport (bounded, fenced at commit, no observable
+    // effect beyond the extra call in dev mode only).
     if (resyncSettledRef.current) return;
     const controller = new AbortController();
     let settled = false;
@@ -1882,12 +1887,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // interleave with the live projection; the honest outcome is the note,
       // never a merge. abortRef alone is NOT the signal: it persists after a
       // stream completes (only cancel/clear paths null it), so the streaming
-      // ref disambiguates active from finished. The check is repeated INSIDE
-      // the commit updater (reads only — pure): JavaScript cannot interleave
-      // the synchronous check-to-setMessages span, but the UPDATER runs at
-      // render time where a just-started send's placeholder may already
-      // exist; the in-updater re-check closes that window (gate TOCTOU
-      // finding) by returning the projection unchanged.
+      // ref disambiguates active from finished. RESIDUAL (accepted, named):
+      // a send starting between this check and the commit updater's render
+      // execution interleaves benignly — keyed appends of unknown events
+      // cannot collide with the placeholder, both entries land, nothing is
+      // lost; the updater stays pure rather than withholding silently (an
+      // in-updater withhold would report success while merging nothing).
       if (abortRef.current !== null && isStreamingRef.current) {
         setResyncOutcome({ kind: "unavailable", message: RESYNC_OVERLAP_TEXT });
         return;
@@ -1926,10 +1931,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       projectedIds.push(nextId());
       const markerTimestamp = Date.now();
       setMessages((prev) => {
-        // In-updater send-overlap re-check (pure — reads only): the updater
-        // runs at render time where a just-started send's placeholder may
-        // already exist; unchanged-return closes the TOCTOU window.
-        if (abortRef.current !== null && isStreamingRef.current) return prev;
         // Precedence stream > snapshot > tail: events whose key the snapshot
         // already holds were stream-received — the snapshot copy stays, only
         // unknown keys append. Pre-change snapshots hold no keys, so the

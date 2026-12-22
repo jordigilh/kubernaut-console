@@ -14,10 +14,14 @@
 // and a 404 that is not the contract's state-only JSON is reported as
 // unavailable rather than "session not found".
 //
-// Query COMPOSITION (server-side semantics): the tail window selects the
-// most recent N events FIRST, then the inclusive after floor applies INSIDE
-// that window. Query SERIALIZATION (the wire order of the two keys) is the
-// generated client's detail and carries no semantic meaning.
+// Query COMPOSITION per the PINNED spec (c84b591c7): the tail window
+// selects the most recent N events FIRST, then the inclusive after floor
+// applies INSIDE that window (a floor-qualifying event CAN be cut by the
+// tail bound — the truncated flag and the console's unkeyed-append rule
+// handle that). NOTE: kubernaut#2908's owner-ruled prose amendment flips
+// this to floor-then-tail and stabilizes message_id; the console repins
+// and updates this prose when the amended spec commits — the merge logic
+// is composition-agnostic either way.
 //
 // The 503 outcome carries mayRetryWithSmallerTail: true — a HEURISTIC, not a
 // contract fact (the envelope cannot discriminate response-budget rejection
@@ -244,11 +248,13 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
 
 /** Distinguish the contract's state-only 404 envelope from an undeployed endpoint. */
 function mapNotFound(body: unknown): SessionTranscriptRead {
-  // Frozen contract: the shared ConsoleStateEnvelope carries state
-  // "not_found" AND the envelope consts — any other 404 body (or a
-  // version-drifted envelope) means the endpoint is not this read.
-  const page = body as ApiSessionTranscriptPage | undefined;
-  if (string(page?.state) === "not_found" && string(page?.apiVersion) === TRANSCRIPT_API_VERSION && string(page?.kind) === TRANSCRIPT_KIND) {
+  // Frozen contract: the ConsoleStateEnvelope carries state + message (and
+  // request_id) — NO apiVersion/kind (those are SessionTranscriptPage, the
+  // 200 schema). The envelope's state IS the discriminator (gate critical:
+  // requiring the 200-schema consts here made every contract-conformant
+  // 404 unmatchable).
+  const page = body as { state?: unknown; message?: unknown } | undefined;
+  if (string(page?.state) === "not_found") {
     return { status: "missing", message: string(page?.message) ?? MISSING_FALLBACK_MESSAGE };
   }
   return unavailable("The session transcript read is not available in this deployment.");
@@ -276,15 +282,18 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
   return {
     async read(sessionId, options = {}) {
       // Generated, schema-typed query surface (SI-10): the contract composes
-      // tail-first-then-after (the tail window selects the most recent N,
-      // then the inclusive after floor applies inside that window); the
-      // client omits nothing and never sends an empty value. The WIRE order
-      // of the two keys is the generated client's detail; the server-side
-      // COMPOSITION is floor-then-tail per the amended spec (kubernaut#2908
-      // prose amendment: the inclusive after floor applies first, then tail
-      // selects the most recent N floor-passing events).
+      // COMPOSITION per the PINNED spec (c84b591c7): tail-first — the tail
+      // window selects the most recent N, then the inclusive after floor
+      // applies inside that window. The kubernaut#2908 prose amendment
+      // flips this to floor-then-tail at repin; the console merge logic is
+      // composition-agnostic. The WIRE order of the two keys is the
+      // generated client's detail.
       const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= 1 && options.tail <= 500 ? options.tail : 200;
-      const query: ConsoleGetQuery<typeof SESSION_EVENTS_PATH> = options?.after ? { after: options.after, tail } : { tail };
+      // Only an UNDEFINED after omits the param (gate finding: the falsy
+      // check silently dropped an empty string — the server rejects an
+      // empty value with an honest 400 rather than the client inventing a
+      // different query).
+      const query: ConsoleGetQuery<typeof SESSION_EVENTS_PATH> = options?.after !== undefined ? { after: options.after, tail } : { tail };
       // One deadline across token acquisition, the whole generated-client
       // call (transport plus the client's non-ok body consumption) AND the
       // success-body read: a stalled token provider, a stalled error body or
@@ -399,9 +408,9 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // 503 is ambiguous (source unwired, authorization fail-closed, or
         // response budget): the heuristic flag is the most the wire
         // justifies, and the orchestrator's one bounded smaller-tail retry
-        // is the honest maximum (plan D1, round-1 finding 5). The envelope's
-        // own message wins when present (parity with every sibling branch).
-        if (response.status === 503) return unavailable(string((errorBody as { message?: unknown } | undefined)?.message) ?? "The session transcript read is unavailable.", true);
+        // is the honest maximum (plan D1). The envelope's message wins via
+        // the shared precedence (parity with 401/403).
+        if (response.status === 503) return unavailable(problemDetailMessage(errorBody, "The session transcript read is unavailable."), true);
         if (!response.ok) return unavailable(`The session transcript read is unavailable (HTTP ${response.status}).`);
         let body: unknown;
         try {
