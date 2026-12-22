@@ -379,7 +379,9 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
  */
 function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "serverTime">): boolean {
   return (
-    typeof message.serverMessageId === "string" && message.serverMessageId.length > 0 &&
+    // TRIM-gated id (gate round: a whitespace-only id passed the
+    // zero-length check — an unkeyable blank masquerading as a key).
+    typeof message.serverMessageId === "string" && message.serverMessageId.trim().length > 0 &&
     typeof message.serverTime === "string" && RFC3339_SHAPE.test(message.serverTime) &&
     Number.isFinite(Date.parse(message.serverTime))
   );

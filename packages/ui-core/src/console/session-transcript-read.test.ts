@@ -147,6 +147,17 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const presentAdapter = createSessionTranscriptAdapter({ fetchImpl: present as unknown as typeof fetch, getToken: () => "token-1" });
     await presentAdapter.read("sess-1");
     expect((present.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
+    // The sanitization guards (gate round): a token carrying FORBIDDEN
+    // HEADER CHARACTERS (CR/LF — injection) is OMITTED like the empty
+    // token; a non-string truthy value likewise.
+    const injected = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const injectedAdapter = createSessionTranscriptAdapter({ fetchImpl: injected as unknown as typeof fetch, getToken: () => "tok\r\nHost: evil" });
+    await injectedAdapter.read("sess-1");
+    expect((injected.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
+    const nonString = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const nonStringAdapter = createSessionTranscriptAdapter({ fetchImpl: nonString as unknown as typeof fetch, getToken: () => 42 as unknown as string });
+    await nonStringAdapter.read("sess-1");
+    expect((nonString.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 
   it("composes the path segment for the exact session ID and attaches a Bearer token (AC-6)", async () => {
@@ -197,7 +208,11 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(partialResult.status).toBe("partial");
     expect(partialResult.completeness).toBe("complete");
     const stale = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "stale" })));
-    expect((await readWith(stale)).status).toBe("stale");
+    const staleResult = await readWith(stale);
+    expect(staleResult.status).toBe("stale");
+    // BOTH never-emitted states carry their completeness (gate round: the
+    // stale half of the assertion was missing).
+    expect(staleResult.completeness).toBe("complete");
   });
 
   it("an unknown state ⇒ unavailable (audit-adapter:162 precedent)", async () => {
@@ -217,6 +232,12 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const missingResult = await readWith(missing);
     expect(missingResult.status).toBe("missing");
     expect(missingResult.message).toBe("session was retained away");
+    // The FALLBACK half of the 404 precedence (gate round): a state-only
+    // not_found envelope carries the pinned fallback message.
+    const missingBare = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "not_found" }, 404));
+    const missingBareResult = await readWith(missingBare);
+    expect(missingBareResult.status).toBe("missing");
+    expect(missingBareResult.message).toBe("No session resolves for this session ID in scope.");
 
     const budget = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Service Unavailable", status: 503, state: "unavailable", message: "budget guard fired" }, 503));
     const budgetResult = await readWith(budget);
@@ -224,6 +245,14 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(budgetResult.mayRetryWithSmallerTail).toBe(true);
     // The envelope's message is carried through (gate finding: asserted).
     expect(budgetResult.message).toBe("budget guard fired");
+  });
+
+  it("the GENERIC non-ok fallback (gate round): any other status reports the honest unavailable with the code — never a misclassified state", async () => {
+    const teapot = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Teapot", status: 418 }, 418));
+    const teapotResult = await readWith(teapot);
+    expect(teapotResult.status).toBe("unavailable");
+    expect(teapotResult.message).toBe("The session transcript read is unavailable (HTTP 418).");
+    expect(teapotResult.mayRetryWithSmallerTail).toBeFalsy();
   });
 
   it("a non-envelope 404 is an undeployed endpoint, not a missing session (audit-adapter:208-216 pattern)", async () => {
@@ -249,6 +278,14 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
   it("the 403 handler shares the same precedence (envelope message, detail, title, then the fallback)", async () => {
     const fromDetail = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Forbidden", status: 403, detail: "capability revoked" }, 403));
     expect((await readWith(fromDetail)).message).toBe("capability revoked");
+    // Title wins when no message/detail (gate round: the cell name claimed
+    // four steps but probed one).
+    const fromTitle = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "SAR denial", status: 403 }, 403));
+    expect((await readWith(fromTitle)).message).toBe("SAR denial");
+    // The pinned fallback when nothing is present.
+    const bare403 = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({}, 403));
+    expect((await readWith(bare403)).status).toBe("forbidden");
+    expect((await readWith(bare403)).message).toBe("The wired capability source does not include session transcript read access.");
   });
 
   it("a 200 body carrying a state-only label is a contract violation rejected closed (the former defensive branch, fixed in-scope)", async () => {
@@ -290,6 +327,10 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect((fetchImpl.mock.calls[1][0] as string)).toMatch(/[?&]after=/);
     await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z" });
     expect((fetchImpl.mock.calls[2][0] as string)).toMatch(/[?&]after=2026-12-21T09%3A00%3A00Z(&|$)/);
+    // Encoding breadth (gate round: only ':' was pinned): space, ampersand
+    // and equals must be encoded — a raw '&' would INJECT a query param.
+    await adapter.read("sess-1", { after: "a b&c=d" });
+    expect((fetchImpl.mock.calls[3][0] as string)).toMatch(/[?&]after=a%20b%26c%3Dd(&|$)/);
   });
 
   it("the token race: an outer ABORT during acquisition rejects immediately with the aborted message; a STALLED token falls to the deadline (gate round — both paths now exercised)", async () => {

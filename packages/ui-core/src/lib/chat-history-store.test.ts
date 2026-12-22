@@ -3121,6 +3121,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       msg({ serverMessageId: "mid-bad" }),
     ], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
+    // The WHITESPACE-ONLY id (gate round): the load-side cross-check's
+    // trim-gated predicate rejects it exactly like the save side.
+    write(base([msg({ serverMessageId: "   ", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
     // Both halves of the unstamped branch are covered by the probes in
     // this cell: the lone-TIME rejection immediately above and the earlier
     // lone-ID rejection — the cross-check rejects ANY keyed message in an
@@ -3133,26 +3137,38 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // the stored snapshot stays loadable and unstamped (gate round: assert
     // BOTH halves — the lone time must not persist beside the dropped id).
     const saveStore = createChatHistoryStore({ keys, storage, now: clock });
-    saveStore.save({
+    expect(saveStore.save({
       conversationId: CONVERSATION_A,
       messages: [message({ serverMessageId: "", serverTime: "2026-12-21T10:00:00Z" })],
       draft: "",
       phase: undefined,
-    });
+    })).toBe(true);
     const savedRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
     expect(savedRaw.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw.stitchingProvenance).toBeUndefined();
-    saveStore.save({
+    expect(saveStore.save({
       conversationId: CONVERSATION_A,
       messages: [message({ serverMessageId: "mid-1", serverTime: "banana" })],
       draft: "",
       phase: undefined,
-    });
+    })).toBe(true);
     const savedRaw2 = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
     expect(savedRaw2.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw2.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw2.stitchingProvenance).toBeUndefined();
+    // WHITESPACE-ONLY id (gate round): the trim-gated predicate rejects it
+    // like the empty string — neither half persists.
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "   ", serverTime: "2026-12-21T10:00:00Z" })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw3 = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    expect(savedRaw3.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw3.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw3.stitchingProvenance).toBeUndefined();
     // The snapshot the strict save wrote still loads.
     expect(createChatHistoryStore({ keys, storage, now: clock }).load()).not.toBeNull();
 
