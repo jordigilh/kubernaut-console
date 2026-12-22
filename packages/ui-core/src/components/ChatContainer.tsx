@@ -1767,9 +1767,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (!(restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined)) return undefined;
       const base = "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).";
       if (resyncOutcome.kind === "applied" || resyncOutcome.kind === "recorded" || resyncOutcome.kind === "truncated") {
-        // Accurate for every settled read outcome, including truncated
-        // (partial/stale withhold loaded nothing — "from the catch-up read"
-        // still holds: nothing from it counts as live-observed).
+        // Accurate for every settled read outcome (gate round: the earlier
+        // prose named only partial/stale, but truncated ALSO covers
+        // truncated-ready reads where SOME content loaded and the rest was
+        // cut — in both shapes nothing from the read is live-observed, so
+        // the "does not count" clause holds for the whole outcome kind).
         return base + " Recorded progress from the catch-up read does not count as live-observed.";
       }
       return base;

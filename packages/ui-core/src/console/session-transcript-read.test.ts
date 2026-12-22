@@ -187,18 +187,23 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const fetchImpl = pageFetch(apiPage({ events: [] }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+    // The MESSAGE names the cause (gate round: status-only assertions
+    // pass for any unavailable path — the message discriminates).
+    expect(result.message).toContain("malformed page");
   });
 
   it("empty with one event is a malformed page ⇒ whole-read unavailable", async () => {
     const fetchImpl = pageFetch(apiPage({ state: "empty" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("malformed page");
   });
 
   it("empty + truncated is an inconsistent pairing ⇒ whole-read unavailable (round-3 nit: nothing satisfying the floor was cut)", async () => {
     const fetchImpl = pageFetch(apiPage({ state: "empty", events: [], completeness: "truncated" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("malformed page");
   });
 
   it("completeness absent or outside {complete, truncated} ⇒ whole-read unavailable (AC-3 depends on this validation)", async () => {
@@ -417,6 +422,8 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+    // The per-event failure class, not a page-level one (gate round).
+    expect(result.message).toContain("malformed event");
   });
 
   it("a missing required field fails the whole read, never a row drop", async () => {
@@ -425,6 +432,7 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("malformed event");
   });
 
   it("an unparseable time fails the whole read (orderability is load-bearing for the seam marker)", async () => {
@@ -433,6 +441,7 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("malformed event");
   });
 
   it("RFC3339 near-misses a Date.parse ACCEPTS still fail the read (cross-seam: the adapter enforces the SAME shape as the store — gate round)", async () => {

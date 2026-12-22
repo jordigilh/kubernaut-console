@@ -24,7 +24,7 @@ vi.mock("../lib/auth-notifications", () => ({
 }));
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
-import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
+import { settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
 
 /** The contract-clean zero-delta page (gate round: the body was duplicated
  * verbatim between the stub and its consumer cells). */

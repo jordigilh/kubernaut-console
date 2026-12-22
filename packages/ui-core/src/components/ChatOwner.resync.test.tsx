@@ -108,6 +108,9 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // Sibling parity (gate round: the history suite restores mocks here; a
+  // mock leaking across cells mutates their outcome class invisibly).
+  vi.restoreAllMocks();
   restoreScrollStubs();
   cleanup();
 });
@@ -349,8 +352,13 @@ it("IT-CONSOLE-402-017: resynced content persists through the next snapshot save
   const derived = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
   await waitFor(() => {
-    const raw = localStorage.getItem(derived.snapshot)!;
-    const parsed = JSON.parse(raw) as { stitchingProvenance?: string };
+    // Null-guarded INSIDE the retry (gate round: the non-null assertion
+    // crashed the callback before the persist effect landed, failing the
+    // cell instead of retrying). The assertion throws → waitFor retries
+    // until the snapshot exists AND carries the stamp.
+    const raw = localStorage.getItem(derived.snapshot);
+    expect(raw).not.toBeNull();
+    const parsed = JSON.parse(raw!) as { stitchingProvenance?: string };
     expect(parsed.stitchingProvenance).toBe("bridge");
   });
   const raw = localStorage.getItem(derived.snapshot)!;
