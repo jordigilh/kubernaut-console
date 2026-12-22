@@ -26,8 +26,7 @@ const apiPage = (overrides: Record<string, unknown> = {}): Record<string, unknow
   ...overrides,
 });
 
-const jsonResponse = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+import { jsonResponse } from "../components/resync-test-utils";
 
 function adapterWith(fetchImpl: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>, getToken?: () => string) {
   return createSessionTranscriptAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken });
@@ -225,7 +224,41 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(transportResult.status).toBe("unavailable");
     expect(transportResult.message).toContain("could not be reached");
     expect(transportResult.message).not.toContain("timed out");
-    expect(transportResult.message).not.toContain("aborted");  });
+    expect(transportResult.message).not.toContain("aborted");
+  });
+
+  it("the after param: undefined omits it, an EMPTY STRING is sent (the server's honest 400), a value is URL-encoded (gate round)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const adapter = adapterWith(fetchImpl);
+    await adapter.read("sess-1", {});
+    expect((fetchImpl.mock.calls[0][0] as string)).not.toContain("after=");
+    await adapter.read("sess-1", { after: "" });
+    expect((fetchImpl.mock.calls[1][0] as string)).toMatch(/[?&]after=/);
+    await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z" });
+    expect((fetchImpl.mock.calls[2][0] as string)).toContain("after=2026-12-21T09%3A00%3A00Z");
+  });
+
+  it("the budget clamp: NaN/Infinity/zero/negative degrade to the 10s default; a finite positive value passes through (gate round)", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 0, -5]) {
+        const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
+        const adapter = createSessionTranscriptAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: bad });
+        const pending = adapter.read("sess-1");
+        // At 1ms the read must STILL be pending (the default 10s budget
+        // governs — a clamped-to-1ms budget would have aborted already).
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+        pending.catch(() => undefined);
+      }
+      const passthrough = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+      const adapter = createSessionTranscriptAdapter({ fetchImpl: passthrough as unknown as typeof fetch, timeoutMs: 25 });
+      const result = await adapter.read("sess-1");
+      expect(result.status).toBe("ready");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("a non-JSON success body is the honest non-JSON state, never records (AC-6 fail-closed)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response("<html>proxy error</html>", { status: 200, headers: { "content-type": "text/html" } }));

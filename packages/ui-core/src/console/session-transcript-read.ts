@@ -197,10 +197,13 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   const state = string(body.state);
   const status = state !== undefined ? STATE_MAP[state] : undefined;
   if (status === undefined) return unavailable("The session transcript read returned an unknown state.");
-  // Envelope-consts validation comes FIRST (gate round): the spec-required
-  // apiVersion/kind consts pin the read's identity on EVERY 200 body — a
-  // version-drifted envelope fails closed before any state is trusted,
-  // including the state-only outcomes.
+  // Envelope-consts validation comes before the events path (gate round):
+  // the spec-required apiVersion/kind consts pin the read's identity on
+  // every 200 body — a version-drifted envelope fails closed before any
+  // downstream shape is consulted. The state-only branch sits AFTER this
+  // check by design: it answers "which honest state-only label" for a body
+  // whose envelope IS current but whose state arrives on a 200 (never per
+  // the contract — defensive breadth; see the waiver).
   if (string(body.apiVersion) !== TRANSCRIPT_API_VERSION || string(body.kind) !== TRANSCRIPT_KIND) {
     return unavailable("The session transcript read returned an unknown envelope.");
   }

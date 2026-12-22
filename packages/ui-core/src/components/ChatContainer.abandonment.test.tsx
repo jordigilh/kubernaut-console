@@ -373,7 +373,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     for (const [url] of sessionCalls as [string, RequestInit][]) {
       expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
     }
-    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(`/api/v1/console/investigations/${encodeURIComponent(RR_ID)}/cancel`));
+    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(abandonmentCancelPath(RR_ID)));
     expect(cancellationCalls).toHaveLength(1);
     // The unload itself adds exactly the cancellation request.
     expect(fetchMock.mock.calls.length).toBe(beforeUnload + 1);

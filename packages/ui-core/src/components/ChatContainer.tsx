@@ -1767,7 +1767,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (!(restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined)) return undefined;
       const base = "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).";
       if (resyncOutcome.kind === "applied" || resyncOutcome.kind === "recorded" || resyncOutcome.kind === "truncated") {
-        return base + " Recorded progress loaded by the catch-up read does not count as live-observed.";
+        return base + " Recorded progress from the catch-up read does not count as live-observed.";
       }
       return base;
     })(),

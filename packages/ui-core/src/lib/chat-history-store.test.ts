@@ -3047,12 +3047,9 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write(base([msg({})], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
 
-    // Wrong-TYPED bridge fields reject the snapshot (gate round: the
-    // wrong-VALUE probes existed; the type probes did not).
-    write(base([msg({ serverMessageId: 42 })]));
-    expect(store.load()).toBeNull();
-    write(base([msg({ serverTime: 42 })]));
-    expect(store.load()).toBeNull();
+    // Wrong-TYPED resyncMarker rejects (the id/time type probes at the top
+    // of this cell already cover 42-as-id and 42-as-time; this completes the
+    // type matrix without duplicating them).
     write(base([msg({ resyncMarker: "yes" })]));
     expect(store.load()).toBeNull();
 
@@ -3071,6 +3068,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write(base([msg({ serverTime: "2026-12-21T10:00:00Z" })]));
     expect(store.load()).toBeNull();
     write(base([msg({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // The unstamped lone-ID rejection above (:3041) plus this unstamped
+    // lone-TIME rejection complete BOTH halves of the unstamped branch.
+    write(base([msg({ serverMessageId: "mid-1", serverTime: undefined })]));
     expect(store.load()).toBeNull();
 
     // SAVE-side symmetry probe (gate finding): an in-memory message carrying
