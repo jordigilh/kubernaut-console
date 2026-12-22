@@ -351,16 +351,14 @@ export async function expectNavLiveCount(page: Page, count: number): Promise<voi
     await expect(page.locator(".kn-nav-live-count")).toHaveCount(0, { timeout: 30_000 });
     return;
   }
-  // OCR finding 7: ANCHORED text — an unanchored toContainText("1 live")
-  // also matched "11 live"/"21 live", so a registry-count bug could pass
-  // as the wrong count. OCR round 6: toHaveText NORMALIZES whitespace
-  // (collapsed, trimmed) before matching, so the pattern matches the
-  // NORMALIZED text — "· N live" with plain spaces, no leading \s (the
-  // raw nbsp is normalized away).
-  await expect(page.locator(".kn-nav-live-count")).toHaveText(
-    new RegExp(`^· ${count} live$`),
-    { timeout: 30_000 },
-  );
+  // CodeRabbit round 10: the STRING form — Playwright 1.66.1 does NOT
+  // normalize whitespace for RegExp expectations (only string matching
+  // normalizes), so the anchored regex rejected the raw \u00a0-leading
+  // text on every positive count. The string form normalizes AND is an
+  // exact full-text match, keeping "1 live" distinct from "11 live".
+  await expect(page.locator(".kn-nav-live-count")).toHaveText(`· ${count} live`, {
+    timeout: 30_000,
+  });
 }
 
 // ── Pane actions (M-5 three-way distinctness) ───────────────────────────────
@@ -518,20 +516,33 @@ export async function cancelAndAwaitTerminal(page: Page, namespace: string, time
     // OCR round 3 teardown race: a missing RR may mean the cell's send is
     // still propagating (the RR appears moments later) — silently
     // returning would orphan a live RR for the next cell's dedup. Poll
-    // briefly for it to appear; only a namespace the cell never used
-    // stays empty and legitimately returns as nothing-to-clean.
-    try {
-      rr = await poll(
-        `an RR to appear for target namespace ${namespace} (teardown)`,
-        () => getRemediationRequestForTarget(namespace),
-        (candidate) => candidate !== null,
-        20_000,
-      );
-    } catch {
-      return; // nothing was ever created on this target — nothing to clean
+    // briefly for it to appear; CodeRabbit round 10: a PERSISTENT read
+    // failure must PROPAGATE (the old catch returned "nothing to clean"
+    // even when every read threw — the finally would complete with the
+    // RR still active). Only SUCCESSFUL reads establishing that no RR
+    // exists return as nothing-to-clean.
+    const deadline = Date.now() + 20_000;
+    let lastReadError: unknown;
+    for (;;) {
+      try {
+        rr = getRemediationRequestForTarget(namespace);
+        lastReadError = undefined;
+        if (rr) break;
+      } catch (err) {
+        lastReadError = err;
+      }
+      if (Date.now() >= deadline) {
+        if (lastReadError !== undefined) {
+          throw new Error(
+            `teardown read for target namespace ${namespace} kept failing for 20s (check LIVE_E2E_KUBE_TOOL/kubeconfig): ${String(lastReadError).slice(0, 300)}`,
+          );
+        }
+        return; // successful reads established no RR exists — nothing to clean
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
     }
   }
-  if (!rr) return; // narrows the poll's union type; unreachable by construction
+  if (!rr) return; // narrows the loop's union type; unreachable by construction
   if (isTerminalRRPhase(rr.phase)) return;
   // OCR round 2: a failed cancel POST must not vanish — the failure is
   // threaded into the poll's timeout message so an auth/lane problem
@@ -764,13 +775,18 @@ export function countInvestigationInvokes(page: Page): { count: () => number } {
 export interface McpPostObservation {
   id: string;
   at: number;
+  /** The JSON-RPC method (always "tools/call" for tool dispatches). */
   method: string | null;
+  /** The MCP tool name for tools/call requests (params.name — e.g.
+   * "kubernaut_select_workflow"); CodeRabbit round 10: the JSON-RPC
+   * method alone never identifies the tool. */
+  toolName: string | null;
 }
 
 export function captureMcpSessionIds(page: Page): {
-  lastFor: (method: string) => string | undefined;
+  lastFor: (toolOrMethod: string) => string | undefined;
   posts: () => McpPostObservation[];
-  countFor: (sessionId: string) => number;
+  countFor: (sessionId: string, tool?: string) => number;
 } {
   const observations: McpPostObservation[] = [];
   page.on("request", (req) => {
@@ -778,28 +794,39 @@ export function captureMcpSessionIds(page: Page): {
     const header = req.headers()["mcp-session-id"];
     if (!header) return;
     let method: string | null;
+    let toolName: string | null;
     try {
       const body = req.postData();
-      const parsed = body ? (JSON.parse(body) as { method?: unknown }) : null;
+      const parsed = body ? (JSON.parse(body) as { method?: unknown; params?: { name?: unknown } }) : null;
       method = parsed && typeof parsed.method === "string" ? parsed.method : null;
+      const name = parsed?.params?.name;
+      toolName = typeof name === "string" ? name : null;
     } catch {
-      // A non-JSON body (or a parse failure) records no method.
+      // A non-JSON body (or a parse failure) records no method or tool.
       method = null;
+      toolName = null;
     }
-    observations.push({ id: header, at: observations.length, method });
+    observations.push({ id: header, at: observations.length, method, toolName });
   });
   return {
-    // OCR round 4: `last()` was removed as dead API surface — every
-    // capture is METHOD-scoped (lastFor), which is also the race-free
-    // read (a bare last-after-click raced whatever POST landed last).
-    lastFor: (method: string) => {
+    // CodeRabbit round 10: lookups are TOOL-scoped (params.name), falling
+    // back to the JSON-RPC method — and remain the race-free read (a bare
+    // last-after-click raced whatever POST landed last).
+    lastFor: (toolOrMethod: string) => {
       for (let i = observations.length - 1; i >= 0; i--) {
-        if (observations[i].method === method) return observations[i].id;
+        if (observations[i].toolName === toolOrMethod || observations[i].method === toolOrMethod) {
+          return observations[i].id;
+        }
       }
       return undefined;
     },
     posts: () => [...observations],
-    countFor: (sessionId) => observations.filter((o) => o.id === sessionId).length,
+    // CodeRabbit round 10: an optional tool filter — counting EVERY POST
+    // on a session lets a non-approve dispatch (an approval-card re-read,
+    // a status-path get_approval_request) inflate the bracket and pass a
+    // survival assertion vacuously.
+    countFor: (sessionId, tool) =>
+      observations.filter((o) => o.id === sessionId && (!tool || o.toolName === tool)).length,
   };
 }
 
@@ -934,9 +961,9 @@ export async function invalidateNextMcpSession(
   page: Page,
   sessionId: string,
   incarnation: string | undefined,
-): Promise<{ fired: () => number; faultedMethod: () => string | null; dispose: () => Promise<void> }> {
+): Promise<{ fired: () => number; faultedTool: () => string | null; dispose: () => Promise<void> }> {
   let faultHits = 0;
-  let faultedMethod: string | null = null;
+  let faultedTool: string | null = null;
   // OCR findings 11 + 10: the route is removed BY HANDLER (a bare glob
   // unroute would disarm every other "**/mcp*" route on the page), and a
   // dispose() exists so a fault that never fired cannot outlive the cell
@@ -950,10 +977,11 @@ export async function invalidateNextMcpSession(
     faultHits += 1;
     try {
       const body = request.postData();
-      const parsed = body ? (JSON.parse(body) as { method?: unknown }) : null;
-      faultedMethod = parsed && typeof parsed.method === "string" ? parsed.method : null;
+      const parsed = body ? (JSON.parse(body) as { params?: { name?: unknown } }) : null;
+      const name = parsed?.params?.name;
+      faultedTool = typeof name === "string" ? name : null;
     } catch {
-      faultedMethod = null;
+      faultedTool = null;
     }
     return route.fulfill({
       status: 404,
@@ -964,12 +992,13 @@ export async function invalidateNextMcpSession(
   };
   await page.route("**/mcp*", handler);
   // The caller asserts `fired()` so the cell cannot pass on a reset the
-  // injection never caused (CodeRabbit round 6): a page-wide
-  // fresh-session-id observation alone is not proof the fault hit R's
-  // session. `dispose()` removes the route when the fault never fired.
+  // injection never caused (CodeRabbit round 6). `faultedTool` records
+  // the MCP TOOL the fault consumed (CodeRabbit round 10: the JSON-RPC
+  // method is always "tools/call" and never identifies it).
+  // `dispose()` removes the route when the fault never fired.
   return {
     fired: () => faultHits,
-    faultedMethod: () => faultedMethod,
+    faultedTool: () => faultedTool,
     dispose: () => page.unroute("**/mcp*", handler),
   };
 }

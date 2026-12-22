@@ -993,7 +993,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
         .toBe(1);
       test.info().annotations.push({
         type: "note",
-        description: `P-2 fault consumed a ${fault!.faultedMethod() ?? "unknown"} dispatch on R's session (a poll consumption still exercises the reset; one-shot injection)`,
+        description: `P-2 fault consumed a ${fault!.faultedTool() ?? "unknown"} dispatch on R's session (a poll consumption still exercises the reset; one-shot injection)`,
       });
       // Sibling Q through R's reset window: same RR, still at its gate,
       // its own session untouched. (OCR round 7: no fixed sleep — the
@@ -1029,7 +1029,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // succeed THROUGH Q's captured session (scoped countFor, not
       // page-wide last()) and execute Q's RR.
       await presentCaseAtSeatViaList(page, rrQ.name);
-      const qDispatchesBefore = sessionIds.countFor(paneQSessionId!);
+      const qDispatchesBefore = sessionIds.countFor(paneQSessionId!, "kubernaut_approve");
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
       await approveIfRequested(page);
       const rrQExecuting = await waitForRRPhase(
@@ -1038,7 +1038,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
         REAL_VERIFICATION_TIMEOUT_MS,
       );
       expect(
-        sessionIds.countFor(paneQSessionId!),
+        sessionIds.countFor(paneQSessionId!, "kubernaut_approve"),
         "Q's approval must have dispatched through Q's own captured session",
       ).toBeGreaterThan(qDispatchesBefore);
       test.info().annotations.push({ type: "note", description: `P-2 sibling Q's client survived: Q's approval dispatched through its own session (RR-Q ${rrQExecuting.phase})` });
@@ -1101,7 +1101,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // execution. Scoped countFor (round 7 / synthesis B), not a
       // page-wide last() equality.
       await presentCaseAtSeatViaList(page, rrP.name);
-      const pDispatchesBefore = sessionIds.countFor(panePSessionId!);
+      const pDispatchesBefore = sessionIds.countFor(panePSessionId!, "kubernaut_approve");
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: REAL_INVESTIGATION_TIMEOUT_MS });
       await approveIfRequested(page);
@@ -1111,7 +1111,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
         REAL_VERIFICATION_TIMEOUT_MS,
       );
       expect(
-        sessionIds.countFor(panePSessionId!),
+        sessionIds.countFor(panePSessionId!, "kubernaut_approve"),
         "P's approval must have dispatched through P's own captured session",
       ).toBeGreaterThan(pDispatchesBefore);
       expect(deletes.per(panePSessionId!), "no DELETE ever touched P's session").toBe(0);
