@@ -371,6 +371,21 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
  * restorable sibling either. TTL/skew windows and fence checks stay at
  * their own call sites.
  */
+/**
+ * #402 (D5): the load-side stamping cross-check — pair-atomicity, both
+ * directions. Stamped: >=1 bridge id, every id paired with a parseable
+ * serverTime. Unstamped: zero bridge ids (the save-side pair-atomicity
+ * drops lone ids, so any id without the stamp is tampered). A null stamp
+ * value is rejected upstream; this helper only sees "bridge" | undefined.
+ */
+function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistorySnapshotMessage[]): boolean {
+  const keyed = messages.filter((message) => message.serverMessageId !== undefined);
+  if (stamp === "bridge") {
+    return keyed.length > 0 && keyed.every((message) => message.serverTime !== undefined && Number.isFinite(Date.parse(message.serverTime)));
+  }
+  return keyed.length === 0;
+}
+
 function isLoadableStoredSnapshotShape(parsed: unknown): parsed is StoredSnapshot {
   if (typeof parsed !== "object" || parsed === null) return false;
   const snapshot = parsed as StoredSnapshot;
@@ -393,13 +408,7 @@ function isLoadableStoredSnapshotShape(parsed: unknown): parsed is StoredSnapsho
     // lone ids, so any id without the stamp is tampered). Either mismatch
     // is tampered data that never reaches exact mode.
     (snapshot.stitchingProvenance === undefined || snapshot.stitchingProvenance === "bridge") &&
-    ((): boolean => {
-      const keyed = snapshot.messages.filter((message) => message.serverMessageId !== undefined);
-      if (snapshot.stitchingProvenance === "bridge") {
-        return keyed.length > 0 && keyed.every((message) => message.serverTime !== undefined && Number.isFinite(Date.parse(message.serverTime)));
-      }
-      return keyed.length === 0;
-    })()
+    stampingCrossCheckHolds(snapshot.stitchingProvenance, snapshot.messages)
   );
 }
 

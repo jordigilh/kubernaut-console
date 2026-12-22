@@ -173,7 +173,11 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   const status = state !== undefined ? STATE_MAP[state] : undefined;
   if (status === undefined) return unavailable("The session transcript read returned an unknown state.");
   // State-only outcomes (contract): no events accompany them, and they keep
-  // their honest label rather than fail shape validation.
+  // their honest label rather than fail shape validation. Defensive breadth:
+  // per the contract these states arrive with their HTTP status, never in a
+  // 200 body — this branch keeps them honest if a deployment ever does, and
+  // costs nothing when they don't (the mapPage dead-state question,
+  // dispositioned as deliberate defense).
   if (status === "forbidden" || status === "unavailable" || status === "missing") {
     return {
       status,
@@ -280,7 +284,12 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         let token = "";
         if (getToken) {
           try {
-            const acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+            // The losing promise gets a noop catch so a late rejection after
+            // the deadline wins can never surface as unhandled (the same
+            // guard the json and read races carry — the class swept whole).
+            const tokenPromise = Promise.resolve(getToken());
+            tokenPromise.catch(() => undefined);
+            const acquired = await Promise.race([tokenPromise, deadline]);
             if (acquired === TIMEBOX || timedOut) {
               return unavailable("The session transcript read timed out.");
             }

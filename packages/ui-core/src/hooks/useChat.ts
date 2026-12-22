@@ -1754,13 +1754,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // #402 (D2): the catch-up resync — ONE bounded as-of read per owner mount,
   // fired only when a validated snapshot was hydrated, between the
   // conversation reseed and first user interaction. Restored panes are not
-  // streaming at fire time (armed panes never resync); a send that STARTS
-  // while the read is in flight is fenced at commit time by the lifecycle,
-  // generation and session-id checks below — the commit is a SINGLE atomic
-  // setMessages (D6), and a failed resync leaves the projection and the
-  // persisted snapshot byte-identical.
+  // streaming at fire time (armed panes never resync). A send that STARTS
+  // while the read is in flight does NOT bump the generation, so the commit
+  // is fenced by FOUR checks below — lifecycle currency, the conversation
+  // generation (explicit clears), the fire-time session id (rotations), and
+  // abortRef (an active same-conversation stream: the honest note, never an
+  // interleaved merge). The commit is a SINGLE atomic setMessages (D6), and
+  // a failed resync leaves the projection and the persisted snapshot
+  // byte-identical.
   useEffect(() => {
     if (!restored || !contextIdRef.current) return;
+    // By design (D2): ONE resync per owner mount — `restored` is a stable
+    // object per mount (the store's validated projection), so this effect
+    // fires once; a re-restored conversation (after a rotation or reselect)
+    // goes through a FRESH owner mount with a fresh hook state, so the
+    // settled ref never blocks a legitimate new resync — it only blocks
+    // re-runs within the same mount (StrictMode included).
     if (resyncSettledRef.current) return;
     const controller = new AbortController();
     let settled = false;
@@ -1792,6 +1801,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const ms = Date.parse(m.serverTime);
           if (Number.isFinite(ms) && ms > floorMs) { floorMs = ms; floor = m.serverTime; }
         }
+        // Second-layer defense: the load-side stamping cross-check already
+        // rejects a stamped snapshot without a complete bridge pair
+        // (IT-CONSOLE-402-015 pins that layer), so a missing floor here is
+        // unreachable through real storage — this branch keeps the failure
+        // visible anyway for any future path that bypasses the store.
         if (!floor) {
           settled = true;
           resyncSettledRef.current = true;
