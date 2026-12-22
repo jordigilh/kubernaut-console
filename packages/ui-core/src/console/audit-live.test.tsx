@@ -392,6 +392,26 @@ describe("UT-CONSOLE-397-031: short-page stop rule (R4-2 consumer port) — a sh
   });
 });
 
+describe("Grounded round-7 (F6): hasMore without a usable cursor is surfaced honestly", () => {
+  it("a full page with hasMore:true and NO cursor renders the note, retires Load-more, and keeps the trail", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: undefined,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-nocursor") },
+    }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    // The rejected shape is NAMED — never a silent terminal read.
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    // No retry affordance that could never succeed.
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    // Loaded events are kept.
+    expect(screen.getByText(`Event ID: evt-nocursor-0`)).toBeVisible();
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("OCR 074e31c: exactly-AUDIT_PAGE_SIZE continuation boundary", () => {
   it("a page of EXACTLY 200 events with hasMore:true is a legitimate continuation — Load-more stays visible", async () => {
     const adapter = adapterWith(async () => page({

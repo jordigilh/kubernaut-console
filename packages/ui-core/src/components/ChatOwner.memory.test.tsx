@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import * as Chat from "./ChatContainer";
+import { followupFetchStub } from "./followup-test-support";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -186,27 +187,11 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
   // #397: the terminal composer drives the follow-up session — stub the
   // global fetch so its MCP wire is observable and off the network.
-  const followupRequests: Array<Record<string, unknown>> = [];
-  vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
-    const method = String(init?.method ?? "POST");
-    // OCR round-2 680ecf24: dispose() sends a bodiless DELETE /mcp — record
-    // it without parsing (guard mirrors the followup transport).
-    if (method === "DELETE") return new Response("{}", { status: 200 });
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    followupRequests.push(body);
-    if (body.method === "initialize") {
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "af", version: "1" } } }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu" },
-      });
-    }
-    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
-    return new Response(JSON.stringify({
-      jsonrpc: "2.0",
-      id: body.id,
-      result: { content: [{ type: "text", text: JSON.stringify({ rr_id: "fixture/rr-1", answer: "as of terminal" }) }] },
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
-  }));
+  // Grounded round-7 (F4): the shared followupFetchStub — one home for the
+  // wire-shape recording rules (session id + answer parameterized).
+  const followupStub = followupFetchStub({ sessionId: "sess-fu", answer: { rr_id: "fixture/rr-1", answer: "as of terminal" } });
+  vi.stubGlobal("fetch", followupStub.fetchMock);
+  const followupRequests = followupStub.requests;
   for (const [key, value] of Object.entries(LEGACY)) sessionStorage.setItem(key, value);
   render(<MemoryOwner><Chat.ChatPresenter /></MemoryOwner>);
   const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -255,15 +240,15 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
 
   now += 1_000;
   submit(input, "First follow-up");
-  await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
+  await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
   // OCR round-4 (medium): the follow-up wire VALUE pin — the latched rr_id
   // travels on every post-terminal tools/call frame.
-  expect(followupRequests.filter((r) => r.method === "tools/call")[0]).toMatchObject({
+  expect(followupRequests.filter((r) => r.body.method === "tools/call")[0].body).toMatchObject({
     params: { name: "kubernaut_followup_query", arguments: { rr_id: "fixture/rr-1" } },
   });
   now += 1_000;
   submit(input, "Second follow-up");
-  await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));
+  await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(2));
   expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aCount);
   // Legacy pending data never binds to the fresh owner.
   for (const [key, value] of Object.entries(LEGACY)) expect(sessionStorage.getItem(key)).toBe(value);

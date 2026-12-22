@@ -1,5 +1,5 @@
 import type { McpClientOptions, McpResult } from "./mcp-client";
-import { normalizeNonOkMcpResult, nonOkMcpResult } from "./mcp-client";
+import { boundedBodyText, normalizeNonOkMcpResult, nonOkMcpResult } from "./mcp-client";
 import { parseMcpResponse, parseScopedMcpMessage, readScopedMessages, type ScopedMcpServerRequest } from "./mcp-wire";
 
 type TransportOptions = Pick<McpClientOptions, "baseUrl"> & {
@@ -306,8 +306,15 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
 
     const reader = response.body?.getReader();
     if (!reader) {
-      const text = await whileActive(response.text());
-      if (text === STOPPED) return invalidated();
+      // Grounded round-7 (F13): the no-reader fallback read is bounded too
+      // (consumeCompleteBody's byte check runs only AFTER the full read),
+      // and a STOPPED mid-read cancels the body so it stops consuming the
+      // socket after invalidation.
+      const text = await whileActive(boundedBodyText(response, MAX_SCOPED_RESPONSE_BYTES));
+      if (text === STOPPED) {
+        void response.body?.cancel?.().catch(() => { /* best effort */ });
+        return invalidated();
+      }
       return consumeCompleteBody(text, expectedId);
     }
     let streamDone = false;
@@ -440,7 +447,12 @@ export function createScopedMcpClient(options: ScopedMcpClientOptions) {
         // waiting past invalidate(); STOPPED converts to the honest
         // invalidated result.
         const parsed = (await whileActive(nonOkMcpResult(response))) as McpResult | typeof STOPPED;
-        if (parsed === STOPPED) return invalidated();
+        if (parsed === STOPPED) {
+          // Grounded round-7 (F13): the invalidated read cancels the body —
+          // the socket stops consuming after invalidation.
+          void response.body?.cancel?.().catch(() => { /* best effort */ });
+          return invalidated();
+        }
         // Grounded round-5: the shared non-ok tail (normalizeNonOkMcpResult)
         // — ONE ordering across both clients: epoch fence AFTER the read
         // (525ae529 parity with r5008585038), unauthenticated gate BEFORE

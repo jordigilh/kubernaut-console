@@ -52,6 +52,30 @@ const fullPage = (n: number): AuditLifecyclePageRead => ({
 afterEach(() => cleanup());
 
 describe("UT-CONSOLE-397-033: trail paging bound — loop-appropriate honesty", () => {
+  it("Grounded round-7 (F6): a page with hasMore:true and an EMPTY-STRING cursor is the same rejected shape — note, no Load-more, incomplete flag", async () => {
+    const rejectedShapePage: AuditLifecyclePageRead = {
+      status: "ready",
+      correlationId: "corr-1",
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullPage(1).lifecycle?.events ?? [] },
+      completeness: "partial",
+      retention: "Minimum 90 days",
+      paging: "20,000 events on record",
+      hasMore: true,
+      nextCursor: "",
+    };
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async () => rejectedShapePage) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    // The incompleteness signal reaches the screen (hasMore is the
+    // server's own claim; the cursor is unusable).
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+
   it("at the 100-page bound loaded events are KEPT, Load-more retires, and the bound note is not the retry-continuation text", async () => {
     let readCount = 0;
     const adapter: AuditLifecycleAdapter = { read: vi.fn(async () => { readCount += 1; return fullPage(readCount); }) };

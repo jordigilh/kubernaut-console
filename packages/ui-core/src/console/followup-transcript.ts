@@ -263,9 +263,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         time: event.time,
         // Store finding 3 + OCR round-2 4feb8164: an answer_delivered row
         // with no answer content (undefined OR empty string — the adapter
-        // drops empty strings, but direct consumers may pass them through)
-        // is an honest record anomaly — flagged, never a silently
-        // content-less "answered" exchange. OCR round-4: the flag is set
+        // PRESERVES empty strings as a record anomaly, flagged below;
+        // direct consumers may pass them through) is an honest record
+        // anomaly — flagged, never a silently content-less "answered"
+        // exchange. OCR round-4: the flag is set
         // ONLY when the anomaly holds (no hard-false on every exchange).
         ...(!event.answer ? { answerEmptyOnRecord: true as const } : {}),
       });

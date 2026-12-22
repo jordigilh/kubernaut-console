@@ -81,6 +81,11 @@ function Field({ label, value }: { label: string; value?: string }) {
 }
 
 function AuditEventFields({ event }: { event: AuditEventRecord }) {
+  // Grounded round-7 (F7): ONE rule for the follow-up payload columns —
+  // undefined skips the field (the caller's guard), "" names the record
+  // anomaly, anything else renders verbatim. A future payload column
+  // cannot forget the empty-string arm.
+  const followupValue = (value: string): string => (value === "" ? "empty on the record" : value);
   return <>
     <Field label="Event ID" value={event.id} />
     <Field label="Event version" value={event.version} />
@@ -108,13 +113,13 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
      * Field's `value || "Unknown"` would collapse it to "Unknown" and mask
      * the anomaly, so the empty value is named explicitly instead (every
      * column, one rule — no sibling drift). */}
-    {event.question !== undefined && <Field label="Follow-up question" value={event.question === "" ? "empty on the record" : event.question} />}
-    {event.answer !== undefined && <Field label="Follow-up answer" value={event.answer === "" ? "empty on the record" : event.answer} />}
-    {event.contextAsOf !== undefined && <Field label="Context as of" value={event.contextAsOf === "" ? "empty on the record" : event.contextAsOf} />}
-    {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={event.mcpSessionId === "" ? "empty on the record" : event.mcpSessionId} />}
-    {event.refusalReason !== undefined && <Field label="Refusal reason" value={event.refusalReason === "" ? "empty on the record" : event.refusalReason} />}
-    {event.boundPrincipal !== undefined && <Field label="Bound principal" value={event.boundPrincipal === "" ? "empty on the record" : event.boundPrincipal} />}
-    {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={event.requestedRrId === "" ? "empty on the record" : event.requestedRrId} />}
+    {event.question !== undefined && <Field label="Follow-up question" value={followupValue(event.question)} />}
+    {event.answer !== undefined && <Field label="Follow-up answer" value={followupValue(event.answer)} />}
+    {event.contextAsOf !== undefined && <Field label="Context as of" value={followupValue(event.contextAsOf)} />}
+    {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={followupValue(event.mcpSessionId)} />}
+    {event.refusalReason !== undefined && <Field label="Refusal reason" value={followupValue(event.refusalReason)} />}
+    {event.boundPrincipal !== undefined && <Field label="Bound principal" value={followupValue(event.boundPrincipal)} />}
+    {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={followupValue(event.requestedRrId)} />}
   </>;
 }
 

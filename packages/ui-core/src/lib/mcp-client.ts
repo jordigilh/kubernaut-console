@@ -46,8 +46,13 @@ export const FOLLOWUP_BLOCKING_REJECTIONS = ["followup_unavailable", "not_termin
  * non-identifier delimiter (colon, space, punctuation, end-of-string):
  * "not_terminal: session ended" blocks; "not_terminalized" does not.
  */
+// Grounded round-7 (F10): the compiled pattern lives at module scope next
+// to the list it matches — allocation-free per call (it runs on every
+// follow-up rejection surfaced by the pane).
+const FOLLOWUP_BLOCKING_RE = new RegExp(`^(?:${FOLLOWUP_BLOCKING_REJECTIONS.join("|")})(?![\\w])`);
+
 export function isFollowupBlockingRejection(message: string): boolean {
-  return new RegExp(`^(?:${FOLLOWUP_BLOCKING_REJECTIONS.join("|")})(?![\\w])`).test(message);
+  return FOLLOWUP_BLOCKING_RE.test(message);
 }
 
 /**
@@ -96,6 +101,41 @@ export function parseFollowupReuseRejection(error: McpResult["error"] | undefine
  * SI-10); the server re-validates.
  */
 export const FOLLOWUP_MAX_QUESTION_BYTES = 8192;
+
+/**
+ * Grounded round-7 (F13): the transport's body reads are size-limited like
+ * the scoped client's MAX_SCOPED_RESPONSE_BYTES — an oversized body
+ * resolves to the caller's honest fallback rather than buffering unbounded
+ * bytes. Shared by the non-ok read, the success-path read, and the scoped
+ * no-reader fallback.
+ */
+export const MAX_MCP_BODY_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Bounded body read: streams the body and throws past the limit (the
+ * caller's catch maps the throw to its honest error), cancelling the
+ * stream so a hostile body stops consuming the socket. Environments
+ * without a readable body (jsdom's Response) fall back to text().
+ */
+export async function boundedBodyText(response: Response, limit: number = MAX_MCP_BODY_BYTES): Promise<string> {
+  const reader = response.body?.getReader?.();
+  if (!reader) return response.text();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > limit) {
+      void reader.cancel().catch(() => { /* best-effort */ });
+      throw new Error(`MCP response exceeds the ${limit}-byte read bound`);
+    }
+    chunks.push(decoder.decode(value, { stream: true }));
+  }
+  chunks.push(decoder.decode());
+  return chunks.join("");
+}
 
 /** kubernaut_followup_query's typed result (af_followup.go FollowupQueryResult). */
 export interface FollowupQueryResult {
@@ -150,7 +190,9 @@ export async function nonOkMcpResult(response: Response): Promise<McpResult> {
   const fallback: McpResult = { error: { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` } };
   let text: string;
   try {
-    text = await response.text();
+    // Grounded round-7 (F13): bounded — an oversized error body hits the
+    // fallback instead of buffering unbounded bytes.
+    text = await boundedBodyText(response);
   } catch {
     return fallback;
   }
@@ -300,18 +342,20 @@ export class McpClient {
    */
   private makeRequestSignal(externalSignal?: AbortSignal): RequestSignal {
     const controller = new AbortController();
+    // Grounded round-7 (F1): ONE named handler serves the timeout, the
+    // external-signal listener, and the lifecycle listener — the previous
+    // externalAbort duplicate of abort could drift from it.
     const abort = () => controller.abort();
-    const externalAbort = () => controller.abort();
     const timeout = setTimeout(abort, 30_000);
     if (externalSignal?.aborted) controller.abort();
-    else if (externalSignal) externalSignal.addEventListener("abort", externalAbort, { once: true });
+    else if (externalSignal) externalSignal.addEventListener("abort", abort, { once: true });
     this.lifecycleAbort.signal.addEventListener("abort", abort, { once: true });
     return {
       signal: controller.signal,
       cleanup: () => {
         clearTimeout(timeout);
         this.lifecycleAbort.signal.removeEventListener("abort", abort);
-        externalSignal?.removeEventListener("abort", externalAbort);
+        externalSignal?.removeEventListener("abort", abort);
       },
     };
   }
@@ -456,7 +500,9 @@ export class McpClient {
       }
       let text: string;
       try {
-        text = await response.text();
+        // Grounded round-7 (F13): the SUCCESS-path read is bounded too —
+        // every body read in this transport is size-limited.
+        text = await boundedBodyText(response);
       } catch (err) {
         if (!this.isCurrent()) return staleResult();
         return { error: { code: -1, message: (err as Error).message } };
@@ -615,7 +661,18 @@ export class McpClient {
     // ADOPTED session id, since headers() reads mcpSessionId at send time)
     // and before re-asserting sessionInitialized over the adoption.
     const epoch = this.initEpoch;
-    this.initializingPromise = (async () => {
+    // Grounded round-7 (F9): retire() nulls the shared field ONLY while it
+    // still refers to THIS round's promise — every checkpoint uses it, so a
+    // late (severed or errored) round can never clobber a NEWER round's
+    // promise (the adopt → 404-reset → round-B interleaving).
+    const retire = (result: McpResult | null): McpResult | null => {
+      if (this.initializingPromise === promise) this.initializingPromise = null;
+      return result;
+    };
+    // `const` is safe: the IIFE's synchronous prefix suspends at its first
+    // await before any retire() call, so the closure's capture of `promise`
+    // is always initialized by the time it runs.
+    const promise: Promise<McpResult | null> = (async () => {
       const initResult = await this.sendMcpRequest("initialize", {
         protocolVersion: "2025-03-26",
         capabilities: {},
@@ -625,29 +682,17 @@ export class McpClient {
         // so _meta is the only field that survives (shared.go:572).
         ...(this.options.initializeMeta ? { _meta: this.options.initializeMeta } : {}),
       });
-      if (initResult.error || initResult.stale) {
-        this.initializingPromise = null;
-        return initResult;
-      }
-      if (this.initEpoch !== epoch) {
-        this.initializingPromise = null;
-        return staleResult();
-      }
+      if (initResult.error || initResult.stale) return retire(initResult);
+      if (this.initEpoch !== epoch) return retire(staleResult());
       const notifyResult = await this.sendMcpNotification("notifications/initialized");
-      if (notifyResult.error || notifyResult.stale) {
-        this.initializingPromise = null;
-        return notifyResult;
-      }
+      if (notifyResult.error || notifyResult.stale) return retire(notifyResult);
       await new Promise((resolve) => setTimeout(resolve, 300));
-      if (this.initEpoch !== epoch || !this.isCurrent()) {
-        this.initializingPromise = null;
-        return staleResult();
-      }
+      if (this.initEpoch !== epoch || !this.isCurrent()) return retire(staleResult());
       this.sessionInitialized = true;
-      this.initializingPromise = null;
-      return null;
+      return retire(null);
     })();
-    return this.initializingPromise;
+    this.initializingPromise = promise;
+    return promise;
   }
 
   /**

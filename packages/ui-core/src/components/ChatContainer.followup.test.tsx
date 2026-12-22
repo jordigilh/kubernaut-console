@@ -22,6 +22,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 // makes the reference explicit and lint-observable.
 import type { ContextType } from "react";
 import { ChatPresenter, ChatOwnerContext, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { followupFetchStub } from "./followup-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import type { A2AEvent } from "../lib/a2a-types";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
@@ -53,54 +54,20 @@ const mockStreamA2A = vi.mocked(streamA2A);
 const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
 const mockCallMcpTool = vi.mocked(callMcpTool);
 
-const INITIALIZE_RESULT = {
-  protocolVersion: "2025-03-26",
-  capabilities: {},
-  serverInfo: { name: "kubernaut-af", version: "1.0.0" },
-};
-
 type CapturedRequest = { method: string; body: Record<string, unknown>; headers: Record<string, string> };
 
 type StatusStreamOpts = Parameters<typeof subscribeRRStatus>[1];
 
-// Grounded round-5: the initialize-status override keeps every harness in
-// this file on the SHARED transport (the 403 cell previously built its own
-// fetchMock — a sibling-divergent harness the reviewer flagged; a fixture
-// drift here would silently bypass the recording rules above).
+// Grounded round-7 (F4): followupTransport delegates to the shared
+// followupFetchStub (one home for the wire-shape recording rules); the
+// initializeStatus override, mutable setAnswer, and header recording stay
+// expressible through its options.
 function followupTransport(options?: { initializeStatus?: number }) {
-  const requests: CapturedRequest[] = [];
-  let override: () => Record<string, unknown> = () => ({ rr_id: "rr-test-001", answer: "as of terminal: the pod restarted" });
-  const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
-    const method = String(init?.method ?? "POST");
-    // A DELETE carries no body — record it without parsing (an earlier
-    // harness version parsed unconditionally and THREW on DELETE, making
-    // every zero-DELETE assertion vacuously pass).
-    if (method === "DELETE") {
-      requests.push({ method, body: {}, headers: (init?.headers ?? {}) as Record<string, string> });
-      return new Response("{}", { status: 200 });
-    }
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    requests.push({ method, body, headers: (init?.headers ?? {}) as Record<string, string> });
-    if (body.method === "initialize") {
-      if (options?.initializeStatus !== undefined && options.initializeStatus !== 200) {
-        return new Response("{}", { status: options.initializeStatus, headers: { "Content-Type": "application/json" } });
-      }
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu-1" },
-      });
-    }
-    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
-    return new Response(JSON.stringify({
-      jsonrpc: "2.0",
-      id: body.id,
-      result: { content: [{ type: "text", text: JSON.stringify(override()) }] },
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
-  });
+  const stub = followupFetchStub({ sessionId: "sess-fu-1", ...(options?.initializeStatus !== undefined ? { initializeStatus: options.initializeStatus } : {}) });
   return {
-    requests,
-    fetchMock,
-    setAnswer: (value: Record<string, unknown>) => { override = () => value; },
+    requests: stub.requests,
+    fetchMock: stub.fetchMock,
+    setAnswer: stub.setAnswer,
   };
 }
 

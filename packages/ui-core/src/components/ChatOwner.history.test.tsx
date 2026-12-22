@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import * as Chat from "./ChatContainer";
+import { followupFetchStub } from "./followup-test-support";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -339,27 +340,10 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
   // #397: the terminal composer drives the follow-up session — stub the
   // global fetch so its MCP wire is observable and off the network.
-  const followupRequests: Array<Record<string, unknown>> = [];
-  vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
-    const method = String(init?.method ?? "POST");
-    // OCR round-2 27cb0a2c: dispose() sends a bodiless DELETE /mcp — record
-    // it without parsing (guard mirrors the followup transport).
-    if (method === "DELETE") return new Response("{}", { status: 200 });
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    followupRequests.push(body);
-    if (body.method === "initialize") {
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "af", version: "1" } } }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu" },
-      });
-    }
-    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
-    return new Response(JSON.stringify({
-      jsonrpc: "2.0",
-      id: body.id,
-      result: { content: [{ type: "text", text: JSON.stringify({ rr_id: "fixture/rr-1", answer: "as of terminal" }) }] },
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
-  }));
+  // Grounded round-7 (F4): the shared followupFetchStub.
+  const followupStub = followupFetchStub({ sessionId: "sess-fu", answer: { rr_id: "fixture/rr-1", answer: "as of terminal" } });
+  vi.stubGlobal("fetch", followupStub.fetchMock);
+  const followupRequests = followupStub.requests;
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
 
@@ -404,7 +388,7 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   // receives exactly one initialize sequence.
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); }); // send throttle
   submit("Follow-up after terminal");
-  await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
+  await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
   expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aAfterReset);
 
   // r5008586449: the second onTerminal alone does not re-run the reset
@@ -418,10 +402,10 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   // (relative to the re-captured baseline).
   expect(randomUUID.mock.calls.length).toBe(beforeSecond);
   submit("Second follow-up");
-  await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));
+  await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(2));
   // Exactly ONE initialize for the pane's follow-up session across both
   // sends — the reset body fired once, so the session was never re-armed.
-  expect(followupRequests.filter((r) => r.method === "initialize")).toHaveLength(1);
+  expect(followupRequests.filter((r) => r.body.method === "initialize")).toHaveLength(1);
   expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aAfterReset);
   randomUUID.mockRestore();
 });
@@ -472,25 +456,10 @@ it("IT-CONSOLE-167-014 (re-pinned): same-pane RR succession via New conversation
   vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
   let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
-  const followupRequests: Array<Record<string, unknown>> = [];
-  vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
-    const method = String(init?.method ?? "POST");
-    if (method === "DELETE") return new Response("{}", { status: 200 });
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    followupRequests.push(body);
-    if (body.method === "initialize") {
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "af", version: "1" } } }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu-b" },
-      });
-    }
-    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
-    return new Response(JSON.stringify({
-      jsonrpc: "2.0",
-      id: body.id,
-      result: { content: [{ type: "text", text: JSON.stringify({ rr_id: "fixture/rr-2", answer: "as of B terminal" }) }] },
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
-  }));
+  // Grounded round-7 (F4): the shared followupFetchStub (scope B session).
+  const followupStub = followupFetchStub({ sessionId: "sess-fu-b", answer: { rr_id: "fixture/rr-2", answer: "as of B terminal" } });
+  vi.stubGlobal("fetch", followupStub.fetchMock);
+  const followupRequests = followupStub.requests;
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
 
@@ -527,7 +496,7 @@ it("IT-CONSOLE-167-014 (re-pinned): same-pane RR succession via New conversation
   act(() => status!.onTerminal!("Completed"));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
   submit("Follow-up after B terminal");
-  await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
-  const init = followupRequests.find((r) => r.method === "initialize") as { params?: { _meta?: { kubernaut_followup_context?: { rr_id?: string } } } } | undefined;
-  expect(init?.params?._meta?.kubernaut_followup_context?.rr_id).toBe("fixture/rr-2");
+  await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
+  const init = followupRequests.find((r) => r.body.method === "initialize");
+  expect((init?.body as { params?: { _meta?: { kubernaut_followup_context?: { rr_id?: string } } } } | undefined)?.params?._meta?.kubernaut_followup_context?.rr_id).toBe("fixture/rr-2");
 });

@@ -19,6 +19,7 @@ import {
   parseFollowupQueryResult,
   parseFollowupReuseRejection,
   type McpClient,
+  type McpResult,
 } from "../lib/mcp-client";
 
 const USE_MOCK = import.meta.env.VITE_MOCK_A2A === "true";
@@ -776,11 +777,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // failures propagate by the 491715904 contract) — catch here so
         // the placeholder settles honestly instead of sticking as a
         // streaming bubble; the dispatch .catch in ChatContainer is the
-        // second line of defense.
-        let result;
+        // second line of defense. Grounded round-7 (F11): the catch FENCES
+        // FIRST — only a CURRENT, non-aborted failure settles the
+        // placeholder with the error; an aborted (superseded/cancelled)
+        // or retired send returns true and lets the finally's ownership
+        // logic settle its own placeholder ("not delivered").
+        let result: McpResult;
         try {
           result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
         } catch (err) {
+          if (controller.signal.aborted) return true;
+          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
           onOutcome?.({ kind: "error", message: (err as Error).message });
           updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
           return true;
@@ -805,6 +812,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           try {
             result = await client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal });
           } catch (err) {
+            // Grounded round-7 (F11): same fence-first ordering as the
+            // first call's catch.
+            if (controller.signal.aborted) return true;
+            if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
             onOutcome?.({ kind: "error", message: (err as Error).message });
             updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
             return true;

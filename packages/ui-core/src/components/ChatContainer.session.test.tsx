@@ -19,6 +19,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { StatusSubscribeOptions } from "../lib/a2a-status-client";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { followupFetchStub } from "./followup-test-support";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 
 vi.mock("../lib/a2a-client", () => ({
@@ -46,30 +47,16 @@ const INITIALIZE_RESULT = {
  * minimal MCP transport keeps the follow-up wire observable (and off the
  * real network) for the post-terminal sends in the cells below.
  */
+// Grounded round-7 (F4): delegates to the shared followupFetchStub — the
+// recording rules have ONE home; this wrapper keeps the file's call sites
+// (session id + answer fixed for this suite).
 function stubFollowupFetch() {
-  const requests: Array<Record<string, unknown>> = [];
-  const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
-    const method = String(init?.method ?? "POST");
-    // OCR round-2 be25d14c: dispose() sends a bodiless DELETE /mcp — record
-    // it without parsing (the same harness bug the followup transport fixed).
-    if (method === "DELETE") return new Response("{}", { status: 200 });
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    requests.push(body);
-    if (body.method === "initialize") {
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu" },
-      });
-    }
-    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
-    return new Response(JSON.stringify({
-      jsonrpc: "2.0",
-      id: body.id,
-      result: { content: [{ type: "text", text: JSON.stringify({ rr_id: "kubernaut-system/rr-redis-oom-42", answer: "as of terminal answer" }) }] },
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  const stub = followupFetchStub({
+    sessionId: "sess-fu",
+    answer: { rr_id: "kubernaut-system/rr-redis-oom-42", answer: "as of terminal answer" },
   });
-  vi.stubGlobal("fetch", fetchMock);
-  return requests;
+  vi.stubGlobal("fetch", stub.fetchMock);
+  return stub.requests;
 }
 
 beforeAll(() => {
@@ -188,9 +175,9 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     // design; the server enforces the 8192-byte budget on the question).
     await send(input, "show audit traces");
     await waitFor(() => {
-      const toolCalls = followupRequests.filter((r) => r.method === "tools/call");
+      const toolCalls = followupRequests.filter((r) => r.body.method === "tools/call");
       expect(toolCalls).toHaveLength(1);
-      expect(toolCalls[0].params).toMatchObject({
+      expect(toolCalls[0].body.params).toMatchObject({
         name: "kubernaut_followup_query",
         arguments: { rr_id: "kubernaut-system/rr-redis-oom-42", question: "show audit traces" },
       });
@@ -211,9 +198,10 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
       rotationCount += 1;
       return `10000000-0000-4000-8000-00000000000${rotationCount}`;
     });
+    let statusOpts: StatusSubscribeOptions | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
       opts.onPhaseChange("Completed", {});
-      opts.onTerminal("Completed");
     });
 
     renderChat();
@@ -222,10 +210,21 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     const [, firstContext] = requestCall(0);
     expect(firstContext).toBeTruthy();
 
+    // Grounded round-7 (F8): baseline-relative exact +1 (SESSION-001's
+    // discipline) — the initial send already drew, so a bare
+    // toBeGreaterThan(0) pinned nothing about the terminal rotation. The
+    // terminal event is deferred to an explicit act (the sibling pattern)
+    // so the rotation draw lands INSIDE the pinned window.
+    const rotationsBeforeTerminal = rotationCount;
+    await act(async () => {
+      statusOpts?.onTerminal("Completed");
+      vi.advanceTimersByTime(100);
+    });
     completingStream();
     await act(async () => { vi.advanceTimersByTime(600); });
-    // The rotation fired on terminal (fresh UUID context — hygiene).
-    expect(rotationCount).toBeGreaterThan(0);
+    // The rotation fired on terminal (fresh UUID context — hygiene): exactly
+    // one draw, at the terminal boundary.
+    expect(rotationCount).toBe(rotationsBeforeTerminal + 1);
 
     // The terminal composer send never reaches A2A: the rotated context is
     // not observable on the wire because the pane's composer is now the
@@ -236,8 +235,8 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     // The send actually DISPATCHED to the follow-up session (a silent no-op
     // send must fail this cell — post-implementation review, test finding 1).
     await waitFor(() => {
-      expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1);
-      expect((followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments.question).toBe("follow-up");
+      expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(1);
+      expect((followupRequests.find((r) => r.body.method === "tools/call")?.body.params as { arguments: { question: string } }).arguments.question).toBe("follow-up");
     });
     // #420: kept the absolute lifetime count per the grounded re-triage
     // (the baseline-relative variant was superseded) — the pane's only
@@ -271,18 +270,24 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     completingStream();
     await act(async () => { vi.advanceTimersByTime(600); });
 
+    // Grounded round-7 (F3): zero A2A growth — the sibling regression
+    // contract (SESSION-001/002/004 all pin it). Baseline captured after
+    // the A2A investigation send: a pendingContext fall-through to the A2A
+    // path would double-send and grow the count.
+    const a2aBeforeFollowup = vi.mocked(buildStreamRequest).mock.calls.length;
     await send(input, "show audit traces");
     await waitFor(() => {
-      const toolCalls = followupRequests.filter((r) => r.method === "tools/call");
+      const toolCalls = followupRequests.filter((r) => r.body.method === "tools/call");
       expect(toolCalls).toHaveLength(1);
     });
-    const args = (followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments;
+    const args = (followupRequests.find((r) => r.body.method === "tools/call")?.body.params as { arguments: { question: string } }).arguments;
     // Exact question, no deferred-context inflation (plan §1.5: the branch
     // splits before the pendingContext merge). #420: the exact toBe pin
     // makes any further substring checks vacuous — removed the former
     // not.toContain("<previous_investigation>") / not.toContain("rr_id:")
     // pair (same finding class as the :199 pin).
     expect(args.question).toBe("show audit traces");
+    expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aBeforeFollowup);
   });
 
   it("IT-CONSOLE-SESSION-004: every post-terminal send routes to the follow-up session — the A2A count never grows (#397 supersession of the consume-once flow)", async () => {
@@ -310,11 +315,11 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     await act(async () => { vi.advanceTimersByTime(600); });
 
     await send(input, "first post-terminal");
-    await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1));
+    await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
 
     await send(input, "second message");
-    await waitFor(() => expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(2));
+    await waitFor(() => expect(followupRequests.filter((r) => r.body.method === "tools/call")).toHaveLength(2));
     // Zero A2A growth across both post-terminal sends.
     expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aAfterInvestigation);
   });

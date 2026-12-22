@@ -384,3 +384,116 @@ describe("UT-CONSOLE-397-005: non-2xx bodies without a JSON-RPC envelope keep th
     expect(result.error).toMatchObject({ code: 503, message: expect.stringMatching(/^HTTP 503/) });
   });
 });
+
+describe("Grounded round-7 probes (F12/F13/F9)", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; vi.useRealTimers(); });
+
+  // F12: the ORIGINAL (non-disposed) client re-initializes after a
+  // timeout-settled stalled read — proving it is not wedged behind a dead
+  // initializingPromise (the fresh-client tail in the r5008585038 cell
+  // proves nothing about the original instance).
+  it("F12: a timeout-settled stalled INITIALIZE body never wedges the original client — the next call runs the full round", async () => {
+    vi.useFakeTimers();
+    let call = 0;
+    const methods: string[] = [];
+    globalThis.fetch = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+      call += 1;
+      const body = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      methods.push(body.method);
+      if (body.method === "initialize" && call === 1) return stalledBodyResponse(init?.signal);
+      if (body.method === "initialize") return successResponse({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }, `sess-${call}`);
+      if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+      return successResponse({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "{}" }] } });
+    }) as unknown as typeof fetch;
+    const client = new McpClient();
+    const first = client.callTool("kubernaut_dummy", {});
+    await vi.advanceTimersByTimeAsync(20);
+    // The stalled initialize body is settled by the 30s REQUEST TIMEOUT
+    // alone (no dispose — the original client stays alive).
+    await vi.advanceTimersByTimeAsync(30_000);
+    const settled = await first;
+    expect(settled.error).toBeDefined();
+    // THE ORIGINAL CLIENT: the next call runs the FULL initialize →
+    // notifications/initialized → tools/call round (a wedged
+    // initializingPromise would hang here).
+    const secondPending = client.callTool("kubernaut_dummy", {});
+    // The round's 300ms init sleep runs on the fake clock — advance past it.
+    await vi.advanceTimersByTimeAsync(400);
+    const second = await secondPending;
+    expect(second.result).toBeDefined();
+    // Round A's stalled initialize is methods[0]; the ORIGINAL client's
+    // recovery round is the tail — the full initialize →
+    // notifications/initialized → tools/call sequence.
+    expect(methods.slice(1)).toEqual(["initialize", "notifications/initialized", "tools/call"]);
+  });
+
+  // F13: the bounded body read — an oversized response fails honestly
+  // instead of buffering unbounded bytes.
+  it("F13: an oversized body is bounded — the read fails with the bound message, never hangs", async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    const oversizedResponse = () => new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(chunk);
+          controller.enqueue(chunk);
+          controller.enqueue(chunk); // 3 MiB > the 2 MiB MAX_MCP_BODY_BYTES
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+    globalThis.fetch = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      if (body.method === "initialize") return successResponse({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }, "sess-a");
+      if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+      return oversizedResponse();
+    }) as unknown as typeof fetch;
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toContain("read bound");
+  });
+
+  // F9: a severed initialize round's late checkpoint never clobbers a
+  // NEWER round's initializingPromise (the adopt → 404-reset → round-B
+  // interleaving).
+  it("F9: an epoch-severed round's late checkpoint cannot null a newer round's promise — no spurious third initialize", async () => {
+    vi.useFakeTimers();
+    let releaseInitA!: (r: Response) => void;
+    const initA = new Promise<Response>((resolve) => { releaseInitA = resolve; });
+    let n = 0;
+    const methods: string[] = [];
+    globalThis.fetch = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+      n += 1;
+      const body = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      methods.push(body.method);
+      if (body.method === "initialize" && n === 1) return initA; // round A: held
+      if (body.method === "initialize") return successResponse({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }, `sess-${n}`);
+      if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+      if (n === 2) return new Response("{}", { status: 404 }); // c2: adopted call expires → reset
+      return successResponse({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "{}" }] } });
+    }) as unknown as typeof fetch;
+    const client = new McpClient();
+    const c1 = client.callTool("kubernaut_dummy", {}); // round A starts, awaiting held initialize
+    await vi.advanceTimersByTimeAsync(20);
+    client.adoptSession("sess-adopted");                // epoch bump — severs round A
+    const c2 = await client.callTool("kubernaut_dummy", {}); // adopted: direct tools/call → 404 → reset
+    expect(c2.error?.code).toBe(404);
+    const c3 = client.callTool("kubernaut_dummy", {});  // round B: initialize + notification + sleep
+    await vi.advanceTimersByTimeAsync(20);              // round B is now in its 300ms sleep — promiseB stored
+    // Round A's initialize resolves NOW: its epoch checkpoint must NOT
+    // null round B's promise (the retire() guard).
+    releaseInitA(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-a"));
+    await vi.advanceTimersByTimeAsync(1);               // let round A's checkpoint run
+    // Discriminator: a concurrent call during round B's sleep must AWAIT
+    // promiseB — if round A had nulled it, this call would start a THIRD
+    // initialize round.
+    const c4 = client.callTool("kubernaut_dummy", {});
+    await vi.advanceTimersByTimeAsync(400);             // round B completes; c3/c4 proceed
+    expect((await c3).result).toBeDefined();
+    expect((await c4).result).toBeDefined();
+    expect((await c1).stale).toBe(true);
+    expect(methods.filter((m) => m === "initialize")).toHaveLength(2);
+  });
+});
