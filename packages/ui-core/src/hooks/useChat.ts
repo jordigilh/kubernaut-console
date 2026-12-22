@@ -1792,15 +1792,38 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // already holds were stream-received — the snapshot copy stays, only
         // unknown keys append. Pre-change snapshots hold no keys, so the
         // whole tail appends (labeled recorded append).
+        //
+        // kubernaut#2908 CodeRabbit finding C (owner-dispositioned): on a
+        // TRUNCATED page the tail window can split a same-timestamp tie
+        // group, giving a surviving later part the earlier part's
+        // message_id — exact-key conclusions are INVALID there (in EITHER
+        // mode). Truncated pages append EVERYTHING (visible duplication is
+        // recoverable; a silently skipped later part is not), and appended
+        // events carry no key (every key can name a CUT part): recorded
+        // content, no collision with the live projection, and a later
+        // complete re-read appends again visibly rather than silently
+        // skipping a part that was never seen. The truncated note carries
+        // the overlap wording.
+        const keysInvalid = result.completeness === "truncated";
+        const exactKeysValid = exact && !keysInvalid;
         const seen = new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined));
-        const unknown = ordered.filter((ev) => !seen.has(ev.messageId));
+        const unknown = exactKeysValid
+          ? ordered.filter((ev) => !seen.has(ev.messageId))
+          : ordered;
         if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
         let out = prev;
-        for (const ev of unknown) out = mergeServerKeyedMessage(out, projectTranscriptEvent(ev, nextId));
+        const appendedIds: string[] = [];
+        for (const ev of unknown) {
+          const projected = projectTranscriptEvent(ev, nextId);
+          if (keysInvalid) delete projected.serverMessageId;
+          appendedIds.push(projected.id);
+          out = mergeServerKeyedMessage(out, projected);
+        }
         // The seam marker labels the boundary (D7): recorded content, stored
-        // form — never a stream-parity claim.
+        // form — never a stream-parity claim. Placed before the first
+        // appended entry (tracked by client id — keys may be stripped above).
         const marker: ChatMessage = { id: nextId(), role: "agent", text: RESYNC_MARKER_TEXT, timestamp: Date.now(), resyncMarker: true };
-        const firstIdx = out.findIndex((m) => m.serverMessageId === unknown[0]!.messageId);
+        const firstIdx = out.findIndex((m) => m.id === appendedIds[0]);
         return firstIdx === -1 ? out : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
       });
       setResyncOutcome(exact

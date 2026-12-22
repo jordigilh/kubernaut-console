@@ -198,21 +198,31 @@ it("IT-CONSOLE-402-017: resynced content persists through the next snapshot save
   expect(persisted.messages.some((m) => m.resyncMarker === true)).toBe(true);
 });
 
-it("IT-CONSOLE-402-018: truncated completeness renders the incomplete-history note (AC-3)", async () => {
+it("IT-CONSOLE-402-018: truncated completeness renders the incomplete-history note AND invalidates exact-key skip — known keys append too (kubernaut#2908 CodeRabbit finding C)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",
     messages: [
       { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+      { id: "m2", role: "agent", text: "live part one", timestamp: 2, serverMessageId: "mid-tie-0", serverTime: "2026-12-21T09:45:00Z" },
     ],
   });
+  // A truncated window splits the tie group: the surviving later part
+  // carries the earlier part's key (the collision). Exact-key skip would
+  // drop it — the truncated rule appends it instead.
   fetchMock.mockImplementation(async () => jsonResponse(apiPage({
     completeness: "truncated",
-    events: [apiEvent({ message_id: "mid-9", text: "tail turn past the window" })],
+    events: [
+      apiEvent({ message_id: "mid-tie-0", text: "later surviving part (key collided with live part one)" }),
+      apiEvent({ message_id: "mid-9", text: "genuinely new turn" }),
+    ],
   })));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
-  await waitFor(() => expect(screen.getByText("tail turn past the window")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("later surviving part (key collided with live part one)")).toBeInTheDocument());
+  expect(screen.getByText("genuinely new turn")).toBeInTheDocument();
+  // The snapshot's live copy is still present (appended, not replaced).
+  expect(screen.getByText("live part one")).toBeInTheDocument();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
-  expect(screen.getByText(/recorded window reached its size limit/i)).toBeInTheDocument();
+  expect(screen.getByText(/may repeat what is already shown above/i)).toBeInTheDocument();
 });
 
 it("IT-CONSOLE-402-019: pre-change recorded append renders the overlap-possible note (D7, plan-amended pre-change mode)", async () => {
