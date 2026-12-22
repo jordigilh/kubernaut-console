@@ -638,8 +638,11 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
 
       // Re-login (same lane identity) and confirm the successor session
       // reads the same server state without adoption of stale owners.
-      const username = process.env.LIVE_E2E_DEX_USERNAME ?? process.env.LIVE_E2E_KEYCLOAK_USERNAME ?? process.env.LIVE_E2E_USERNAME;
-      const password = process.env.LIVE_E2E_DEX_PASSWORD ?? process.env.LIVE_E2E_KEYCLOAK_PASSWORD ?? process.env.LIVE_E2E_PASSWORD;
+      // OCR round 9: the credential chain is KEYCLOAK-ONLY — the cell is
+      // proxy-lane-gated, so the Dex fallbacks were dead variables that
+      // muddied the lane-scoping.
+      const username = process.env.LIVE_E2E_KEYCLOAK_USERNAME;
+      const password = process.env.LIVE_E2E_KEYCLOAK_PASSWORD;
       // OCR round 5: a silently-skipped re-login would let the successor
       // reads pass against the WRONG session state — missing credentials
       // or a missing login form fail loudly instead of skipping.
