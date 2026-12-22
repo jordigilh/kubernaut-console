@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import React from "react";
 import * as Chat from "./ChatContainer";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
-import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot } from "./resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "./resync-test-utils";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
 // objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
@@ -73,27 +73,14 @@ let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Prom
 beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();
-  // Save the NATIVE methods before stubbing (afterEach restores them —
-  // `delete` would remove the property entirely; gate finding).
-  const proto = Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown; scrollTo: unknown; scrollIntoView: unknown };
-  if (proto.__knSavedScrollTo === undefined) proto.__knSavedScrollTo = proto.scrollTo;
-  if (proto.__knSavedScrollIntoView === undefined) proto.__knSavedScrollIntoView = proto.scrollIntoView;
-  proto.scrollTo = vi.fn();
-  proto.scrollIntoView = vi.fn();
+  installScrollStubs();
   fetchMock = vi.fn(async () => jsonResponse(apiPage()));
   vi.stubGlobal("fetch", fetchMock);
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  // Restore the NATIVE prototype methods (gate finding: `delete` removes
-  // the property entirely; the originals are saved in beforeEach and
-  // reassigned here).
-  const saved = (Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown });
-  if (saved.__knSavedScrollTo !== undefined) Element.prototype.scrollTo = saved.__knSavedScrollTo as () => void;
-  if (saved.__knSavedScrollIntoView !== undefined) Element.prototype.scrollIntoView = saved.__knSavedScrollIntoView as () => void;
-  delete saved.__knSavedScrollTo;
-  delete saved.__knSavedScrollIntoView;
+  restoreScrollStubs();
   cleanup();
 });
 
@@ -109,7 +96,7 @@ it("IT-CONSOLE-402-011: a restored snapshot triggers exactly one resync read who
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   const url = fetchMock.mock.calls[0]![0];
-  expect(url.startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
+  expect(url.startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   expect(url).toContain("tail=200");
   // Pre-change snapshot: no client-clock floor crosses the wire (D3).
   expect(url).not.toContain("after=");
@@ -167,8 +154,8 @@ it("IT-CONSOLE-402-014: unavailable/not_found reads leave the transcript byte-id
   // Both reads address the SAME session (the fire-time id): full-path
   // assertions, not derived from each other (the previous form compared the
   // two calls' prefixes — tautological, both came from the same capture).
-  expect(firstReadUrl().startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
-  expect(retryReadUrl().startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
+  expect(firstReadUrl().startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
+  expect(retryReadUrl().startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   expect(retryReadUrl()).toMatch(/[?&]tail=100(&|$)/);
   expect(retryReadUrl()).not.toMatch(/[?&]tail=200(&|$)/);
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();

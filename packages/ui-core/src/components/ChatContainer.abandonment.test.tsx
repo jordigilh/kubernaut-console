@@ -337,14 +337,14 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // read here (the mock serves a malformed 200, no 503 retry).
     expect(sessionCalls.length).toBe(1);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
-      expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
+      expect(String(url).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
     }
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
     await settleResync();
     expect(fetchMock.mock.calls.length).toBe(beforeUnload);
     for (const [url] of fetchMock.mock.calls as [string, RequestInit][]) {
-      expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
+      expect(String(url).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
     }
   });
 
@@ -377,9 +377,13 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // read here (the mock serves a malformed 200, no 503 retry).
     expect(sessionCalls.length).toBe(1);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
-      expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
+      expect(String(url).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
     }
-    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(abandonmentCancelPath(RR_ID)));
+    const cancelPath = abandonmentCancelPath(RR_ID);
+    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => {
+      const u = String(url);
+      return u === cancelPath || u.startsWith(cancelPath + "?");
+    });
     expect(cancellationCalls).toHaveLength(1);
     // The unload itself adds exactly the cancellation request.
     expect(fetchMock.mock.calls.length).toBe(beforeUnload + 1);

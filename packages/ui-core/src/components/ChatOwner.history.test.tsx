@@ -24,7 +24,7 @@ vi.mock("../lib/auth-notifications", () => ({
 }));
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
-import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot } from "./resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "./resync-test-utils";
 
 const ScopedOwner = Chat.ScopedChatOwnerProvider;
 const CONVERSATION = "44444444-4444-4444-8444-444444444444";
@@ -64,13 +64,7 @@ beforeEach(() => {
   vi.mocked(streamA2A).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(subscribeRRStatus).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(callMcpTool).mockReset();
-  // Save the NATIVE methods before stubbing (afterEach restores them —
-  // `delete` would remove the property entirely; gate finding).
-  const proto = Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown; scrollTo: unknown; scrollIntoView: unknown };
-  if (proto.__knSavedScrollTo === undefined) proto.__knSavedScrollTo = proto.scrollTo;
-  if (proto.__knSavedScrollIntoView === undefined) proto.__knSavedScrollIntoView = proto.scrollIntoView;
-  proto.scrollTo = vi.fn();
-  proto.scrollIntoView = vi.fn();
+  installScrollStubs();
   // #402 sibling sweep (gate finding): EVERY restored snapshot in this
   // suite now triggers the resync read — a default stub keeps the
   // un-stubbed cells deterministic. The stub serves a CONTRACT-CLEAN
@@ -83,14 +77,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  // Restore the NATIVE prototype methods (gate finding: `delete` removes
-  // the property entirely; the originals are saved in beforeEach and
-  // reassigned here).
-  const saved = (Element.prototype as unknown as { __knSavedScrollTo?: unknown; __knSavedScrollIntoView?: unknown });
-  if (saved.__knSavedScrollTo !== undefined) Element.prototype.scrollTo = saved.__knSavedScrollTo as () => void;
-  if (saved.__knSavedScrollIntoView !== undefined) Element.prototype.scrollIntoView = saved.__knSavedScrollIntoView as () => void;
-  delete saved.__knSavedScrollTo;
-  delete saved.__knSavedScrollIntoView;
+  restoreScrollStubs();
   cleanup();
 });
 
@@ -126,15 +113,16 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
+  expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
 
   // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration
   // performs ONE bounded catch-up read (the resync) — still no replay, no
-  // resend, no RR status stream. The suite's default fetch stub serves the
-  // honest state-only-unavailable envelope, so every restored cell in this
-  // suite runs a deterministic failed read; cells that need a merged
-  // transcript stub their own fetch (IT-167-001 above) or live in
-  // ChatOwner.resync.test.tsx with full pages.
+  // resend, no RR status stream. The suite's default fetch stub serves a
+  // contract-clean ZERO-DELTA page (empty + complete + no events), so every
+  // restored cell in this suite runs a deterministic one-read applied
+  // outcome; cells that need a merged transcript stub their own fetch
+  // (IT-167-001 above) or live in ChatOwner.resync.test.tsx with full
+  // pages.
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
   // Round 15 A1 (review 6374708954): the drawer lives under the v2 drawer

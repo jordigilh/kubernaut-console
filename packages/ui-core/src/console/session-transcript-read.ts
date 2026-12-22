@@ -142,7 +142,7 @@ function unavailable(message: string, mayRetryWithSmallerTail = false): SessionT
 /** #402: the transport-race failure state — abort, deadline, or unreachable,
  * each with its own honest message (never a nested ternary). */
 function transportStateMessage(outerAborted: boolean, timedOut: boolean): string {
-  if (outerAborted) return "The session transcript read was aborted.";
+  if (outerAborted) return ABORTED_MESSAGE;
   if (timedOut) return TIMED_OUT_MESSAGE;
   return "The session transcript read could not be reached.";
 }
@@ -273,6 +273,8 @@ const TRANSCRIPT_KIND = "SessionTranscriptList";
 const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include session transcript read access.";
 /** #402: the deadline message used by every timeout exit (transportStateMessage and the race checks). */
 const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
+/** #402: the abort message shared by the race exits (transportStateMessage + the guarded json path). */
+const ABORTED_MESSAGE = "The session transcript read was aborted.";
 /** #402: the missing-session fallback shared by mapNotFound and mapPage (gate finding: verbatim duplication). */
 const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
 /** #402: the auth-required fallback used by the 401 handler and the token-race catch. */
@@ -368,8 +370,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             const abortPromise = new Promise<never>((_, reject) => {
               if (signal) {
                 tokenAbortReject = () => reject(new Error("aborted"));
-                if (signal.aborted) tokenAbortReject();
-                else signal.addEventListener("abort", tokenAbortReject, { once: true });
+                signal.addEventListener("abort", tokenAbortReject, { once: true });
               }
             });
             abortPromise.catch(() => undefined);
@@ -427,28 +428,26 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // the shared precedence (parity with 401/403).
         if (response.status === 503) return unavailable(problemDetailMessage(errorBody, UNAVAILABLE_MESSAGE), true);
         if (!response.ok) return unavailable(`The session transcript read is unavailable (HTTP ${response.status}).`);
-        let body: unknown;
-        try {
-          // The success-body read stays inside the deadline: a 200 whose
-          // body stalls resolves as the honest timeout, never an open-ended
-          // wait; a body that arrives but is not JSON keeps the honest
-          // non-JSON state. The race resolves the TIMEBOX SYMBOL itself when
-          // the deadline wins — compared symbolically, never by string. The
-          // losing promise gets a noop catch so its rejection can never
-          // surface as unhandled after the race settles.
-          const jsonPromise = response.json();
-          jsonPromise.catch(() => undefined);
-          body = await Promise.race([jsonPromise, deadline]);
-        } catch {
-          if (outerAborted) return unavailable("The session transcript read was aborted.");
-          if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
-          return unavailable("The session transcript read returned a non-JSON response.");
-        }
+        // The success-body read stays inside the deadline: a 200 whose
+        // body stalls resolves as the honest timeout, never an open-ended
+        // wait. The jsonPromise catch guard prevents an unhandled rejection
+        // AFTER the deadline wins; a guarded rejection resolves the race as
+        // undefined — handled explicitly below (gate HIGH finding: without
+        // the undefined branch, a parse error fell through to mapPage and
+        // misreported as an unknown state).
+        const jsonPromise = response.json();
+        jsonPromise.catch(() => undefined);
+        const body: unknown = await Promise.race([jsonPromise, deadline]);
         if (body === TIMEBOX || timedOut) {
           // The deadline won this race (TIMEBOX symbol) or had already fired:
           // timed out, not aborted — an outer abort without the deadline
           // surfaces through the json rejection above.
           return unavailable(TIMED_OUT_MESSAGE);
+        }
+        if (body === undefined) {
+          // The json promise REJECTED (a parse error) — the honest non-JSON
+          // state, never an unknown-state misreport.
+          return unavailable(outerAborted ? ABORTED_MESSAGE : "The session transcript read returned a non-JSON response.");
         }
         return mapPage(body as ApiSessionTranscriptPage);
       } catch {
