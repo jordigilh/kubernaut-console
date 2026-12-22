@@ -266,7 +266,8 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   // finite timestamp (a tampered non-timestamp value must not silently
   // become a floor candidate).
   if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.length === 0)) return false;
-  // serverTime must be a full RFC3339 TIMESTAMP (the shared shape regex).
+  // serverTime must be a full RFC3339 TIMESTAMP (the shared shape regex —
+  // the codebase's canonical pattern: clusters-read.ts:46 and siblings).
   if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !RFC3339_SHAPE.test(m.serverTime) || !Number.isFinite(Date.parse(m.serverTime)))) return false;
   if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
@@ -366,16 +367,16 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
 
 /**
  * #402 (D4/D5): the COMPLETE BRIDGE PAIR predicate — the ONE definition
- * shared by the save side (toSnapshotMessage), the stamping (serialize) and
- * the load-side cross-check. A pair is a non-empty string serverMessageId
- * with a non-empty parseable serverTime; anything less never persists and
- * never stamps.
+ * shared by the save side (toSnapshotMessage), the stamping (serialize),
+ * the load-side cross-check and the restore-trim re-derivation. A pair is
+ * a non-empty string serverMessageId with an RFC3339-shaped serverTime;
+ * anything less never persists and never stamps.
  */
 /** #402: the RFC3339 timestamp SHAPE — one definition shared by the message
  * validator and the bridge-pair predicate (gate round: Date.parse accepts
  * near-misses like "2026" or "2026-12-21" — date-only strings that parse
  * fine but are not timestamps and must not become floor candidates). */
-const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "serverTime">): boolean {
   return (

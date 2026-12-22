@@ -3060,6 +3060,16 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write(base([msg({ serverTime: "" })]));
     expect(store.load()).toBeNull();
 
+    // RFC3339 near-miss probes (gate round): shapes Date.parse ACCEPTS but
+    // the canonical pattern REJECTS — date-only, year-only, no timezone —
+    // must never become floor candidates.
+    write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write(base([msg({ serverMessageId: "mid-1", serverTime: "2026" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+
     // Pair-atomicity boundary probes (gate finding — BOTH halves): a LONE
     // TIME is as tampered as a lone id — the save-side all-or-neither write
     // never persists either half alone, in stamped OR unstamped snapshots.

@@ -446,9 +446,14 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           return unavailable(TIMED_OUT_MESSAGE);
         }
         if (body === undefined) {
-          // The json promise REJECTED (a parse error) — the honest non-JSON
-          // state, never an unknown-state misreport.
-          return unavailable(outerAborted ? ABORTED_MESSAGE : "The session transcript read returned a non-JSON response.");
+          // The json promise REJECTED (a parse error or an abort-induced
+          // rejection) — the honest state per cause, never an unknown-state
+          // misreport: an outer abort reports aborted; a deadline-induced
+          // abort is already covered by the timedOut check above; a genuine
+          // parse error reports non-JSON (gate round: the timeout path can
+          // settle here first when the deadline's abort beats its resolve).
+          if (outerAborted || timedOut) return unavailable(outerAborted ? ABORTED_MESSAGE : TIMED_OUT_MESSAGE);
+          return unavailable("The session transcript read returned a non-JSON response.");
         }
         if (body === null || typeof body !== "object") {
           // A 200 body of literal JSON null (or a non-object scalar) IS

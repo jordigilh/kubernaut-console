@@ -5,7 +5,7 @@ import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
-import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "./resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "../lib/resync-test-utils";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
 // objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
@@ -243,9 +243,14 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // Mutation-verified discriminating power (test-hygiene round): disabling
   // the commit fence FAILS this cell — the negative assertions below are
   // real (the owner stays mounted; a broken fence's commit renders the tail
-  // text), not vacuous post-sign-out no-ops.
+  // text), not vacuous post-sign-out no-ops. The PERSISTED SNAPSHOT gives
+  // the second, self-contained proof: a broken fence's commit would persist
+  // the tail content through the persist effect (gate round).
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  const postFence = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  const postFenceRaw = localStorage.getItem(postFence!.snapshot);
+  expect(postFenceRaw === null || !postFenceRaw.includes("Recorded tail turn")).toBe(true);
 });
 
 it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — the reset is observable (gate finding: the reset had no test)", async () => {

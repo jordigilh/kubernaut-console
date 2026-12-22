@@ -1,4 +1,4 @@
-import { jsonResponse } from "../components/resync-test-utils";
+import { jsonResponse } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { createSessionTranscriptAdapter, type SessionTranscriptRead } from "./session-transcript-read";
 

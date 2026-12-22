@@ -24,7 +24,7 @@ vi.mock("../lib/auth-notifications", () => ({
 }));
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
-import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "./resync-test-utils";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs } from "../lib/resync-test-utils";
 
 /** The contract-clean zero-delta page (gate round: the body was duplicated
  * verbatim between the stub and its consumer cells). */
@@ -82,7 +82,13 @@ beforeEach(() => {
   // zero-delta page (empty + complete + no events): one read, applied
   // outcome, no notes — the least-invasive deterministic shape (a
   // state-only 200 body is a contract violation the adapter rejects).
-  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(zeroDeltaPage(CONVERSATION))));
+  // The stub ECHOES the requested session id (parsed from the URL — gate
+  // round: the hardcoded CONVERSATION made the echo check fail cells that
+  // seed a different conversation id, changing their outcome class).
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const match = /\/api\/v1\/console\/sessions\/([^/?]+)/.exec(String(url));
+    return jsonResponse(zeroDeltaPage(match?.[1] ?? CONVERSATION));
+  }));
 });
 
 afterEach(() => {

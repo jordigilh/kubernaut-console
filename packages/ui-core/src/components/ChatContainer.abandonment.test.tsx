@@ -21,7 +21,7 @@ import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { abandonmentCancelPath } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
-import { expectedReadUrl, settleResync, installScrollStubs, restoreScrollStubs } from "./resync-test-utils";
+import { expectedReadUrl, settleResync, installScrollStubs, restoreScrollStubs } from "../lib/resync-test-utils";
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),

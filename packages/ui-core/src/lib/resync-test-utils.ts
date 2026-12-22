@@ -35,6 +35,10 @@ export const expectedReadUrl = (session: string): string => `/api/v1/console/ses
 let savedScrollTo: unknown;
 let savedScrollIntoView: unknown;
 let scrollSaved = false;
+// CONTRACT: install/restore are paired by the suites' beforeEach/afterEach;
+// a cell that crashes before afterEach leaves the stubs installed for the
+// NEXT suite's beforeEach to re-save over (idempotent by the flag). The
+// natives are never lost: the first install captured them.
 
 export function installScrollStubs(): void {
   // Module-scoped save with an explicit flag (gate round: the undefined
