@@ -570,7 +570,12 @@ function compareTranscriptEvents(a: SessionTranscriptEvent, b: SessionTranscript
 
 /** #402 (D4): project one validated transcript event onto a ChatMessage.
  * The display timestamp uses the parsed SERVER time (the projection's
- * ordering then matches the recorded chronology, not the merge wall-clock). */
+ * ordering then matches the recorded chronology, not the merge wall-clock).
+ * ROLE MAPPING (disposition): the spec's author is free-form ("user, model,
+ * service identity" as recorded); "user" maps to the user role and EVERY
+ * other author to the agent role — the transcript is agent-side recording,
+ * so a service/model author renders as agent-side content. The projection's
+ * role is presentational; the adapter validated the author is non-empty. */
 function projectTranscriptEvent(event: SessionTranscriptEvent, nextId: () => string): ChatMessage {
   return {
     id: nextId(),
@@ -863,7 +868,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // (synthesis splice-hazard finding).
             return prev.flatMap((m) => {
               if (m.id === agentMsgId) return [];
-              if (m.serverMessageId === key) return [adopted];
+              // Exact-entry match (gate finding: the rebuild must not match
+              // BROADLY by key — only the found entry is adopted).
+              if (m.id === existing.id) return [adopted];
               return [m];
             });
           }
@@ -1810,7 +1817,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const conversationGeneration = conversationGenerationRef.current;
     const sessionId = contextIdRef.current;
     const lifecycleCurrent = () => authCtx?.lifecycle?.isCurrent() ?? true;
-    (async () => {
+    (async (): Promise<void> => {
+      try {
       // #402 (D5): mode by snapshot provenance — stamped ⇒ exact (a
       // serverTime floor always exists by the stamping invariant; the
       // defensive no-floor case fails visibly per the §4 N1 cell), unstamped
@@ -1986,6 +1994,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
       });
       setResyncOutcome(truncatedOutcome(result, exact));
+      } catch {
+        // The adapter never rejects by contract, but a future defect must
+        // surface as the honest unavailable note, never an unhandled
+        // rejection (gate finding: the async IIFE had no catch).
+        settled = true;
+        resyncSettledRef.current = true;
+        setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
+      }
     })();
     return () => {
       if (!settled) controller.abort();

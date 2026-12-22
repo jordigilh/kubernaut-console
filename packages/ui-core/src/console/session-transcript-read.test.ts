@@ -1,3 +1,4 @@
+import { jsonResponse } from "../components/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
 import { createSessionTranscriptAdapter, type SessionTranscriptRead } from "./session-transcript-read";
 
@@ -25,8 +26,6 @@ const apiPage = (overrides: Record<string, unknown> = {}): Record<string, unknow
   events: [apiEvent],
   ...overrides,
 });
-
-import { jsonResponse } from "../components/resync-test-utils";
 
 function adapterWith(fetchImpl: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>, getToken?: () => string) {
   return createSessionTranscriptAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken });
@@ -85,6 +84,9 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect((fetchImpl.mock.calls[4][0] as string)).toContain("tail=200");
     await adapter.read("sess-1", { tail: Number.NaN });
     expect((fetchImpl.mock.calls[5][0] as string)).toContain("tail=200");
+    // An explicitly-undefined tail takes the documented default too.
+    await adapter.read("sess-1", { tail: undefined });
+    expect((fetchImpl.mock.calls[6][0] as string)).toContain("tail=200");
   });
 
   it("an empty token omits the Authorization header; a non-empty token attaches it (the documented boundary, gate finding)", async () => {
@@ -245,10 +247,12 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
         const adapter = createSessionTranscriptAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: bad });
         const pending = adapter.read("sess-1");
-        // At 1ms the read must STILL be pending (the default 10s budget
-        // governs — a clamped-to-1ms budget would have aborted already).
+        // At 1ms the read must STILL be pending AND the deadline timer
+        // still scheduled (a clamped-to-1ms budget would have fired the
+        // timer and aborted the transport by now — timer count 0).
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
         pending.catch(() => undefined);
       }
       const passthrough = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));

@@ -329,9 +329,11 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // add nothing. Every session call must address THIS session (startsWith,
     // never a substring near-miss).
     const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
+    await settleResync();
     // EXACT bound (gate finding: <=2 accepts zero reads, which the title
     // does not claim): the restore deterministically fires exactly ONE
-    // read here (the mock serves a malformed 200, no 503 retry).
+    // read here (the mock serves a malformed 200, no 503 retry) — asserted
+    // AFTER the settle flush.
     expect(sessionCalls.length).toBe(1);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
       expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);
@@ -356,7 +358,8 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     submit("investigate redis");
     await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
 
-    // Capture the pre-unload call set, then unload.
+    // Capture the pre-unload call set AFTER the async resync read settles.
+    await settleResync();
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
     await settleResync();
@@ -366,9 +369,11 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // IDENTIFIED by its exact endpoint (gate finding: a counted-but-
     // unidentified call could be anything).
     const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
+    await settleResync();
     // EXACT bound (gate finding: <=2 accepts zero reads, which the title
     // does not claim): the restore deterministically fires exactly ONE
-    // read here (the mock serves a malformed 200, no 503 retry).
+    // read here (the mock serves a malformed 200, no 503 retry) — asserted
+    // AFTER the settle flush.
     expect(sessionCalls.length).toBe(1);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
       expect(String(url).startsWith(expectedReadUrl(CONVERSATION))).toBe(true);

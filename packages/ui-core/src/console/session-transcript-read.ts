@@ -141,7 +141,7 @@ function unavailable(message: string, mayRetryWithSmallerTail = false): SessionT
 function stateOnlyFallbackMessage(status: SessionTranscriptReadStatus): string {
   if (status === "forbidden") return FORBIDDEN_FALLBACK_MESSAGE;
   if (status === "missing") return MISSING_FALLBACK_MESSAGE;
-  return "The session transcript read is unavailable.";
+  return UNAVAILABLE_MESSAGE;
 }
 
 /** #402: the transport-race failure state — abort, deadline, or unreachable,
@@ -275,6 +275,10 @@ const FORBIDDEN_FALLBACK_MESSAGE = "The wired capability source does not include
 const TIMED_OUT_MESSAGE = "The session transcript read timed out.";
 /** #402: the missing-session fallback shared by mapNotFound and mapPage (gate finding: verbatim duplication). */
 const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID in scope.";
+/** #402: the auth-required fallback shared by the 401 handler and the token-race catch. */
+const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
+/** #402: the generic unavailable message shared by mapPage, the 503 fallback and the catch-all. */
+const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
 
 export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: SessionTranscriptAdapterOptions = {}): SessionTranscriptAdapter {
   const client = createConsoleApiClient({ fetchImpl, baseUrl });
@@ -372,7 +376,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           } catch {
             if (outerAborted) return unavailable("The session transcript read was aborted.");
             if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
-            return { status: "forbidden", message: "Authentication is required for the session transcript read." };
+            return { status: "forbidden", message: AUTH_REQUIRED_MESSAGE };
           }
         }
         if (token) headers.Authorization = `Bearer ${token}`;
@@ -402,7 +406,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // fallbacks cover the rest — the same shared precedence both
         // handlers implement (gate finding: sibling consistency).
         if (response.status === 403) return { status: "forbidden", message: problemDetailMessage(errorBody, FORBIDDEN_FALLBACK_MESSAGE) };
-        if (response.status === 401) return { status: "forbidden", message: problemDetailMessage(errorBody, "Authentication is required for the session transcript read.") };
+        if (response.status === 401) return { status: "forbidden", message: problemDetailMessage(errorBody, AUTH_REQUIRED_MESSAGE) };
         if (response.status === 400) {
           const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
           const detail = string(problem?.detail) ?? string(problem?.title);
@@ -413,7 +417,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // justifies, and the orchestrator's one bounded smaller-tail retry
         // is the honest maximum (plan D1). The envelope's message wins via
         // the shared precedence (parity with 401/403).
-        if (response.status === 503) return unavailable(problemDetailMessage(errorBody, "The session transcript read is unavailable."), true);
+        if (response.status === 503) return unavailable(problemDetailMessage(errorBody, UNAVAILABLE_MESSAGE), true);
         if (!response.ok) return unavailable(`The session transcript read is unavailable (HTTP ${response.status}).`);
         let body: unknown;
         try {
