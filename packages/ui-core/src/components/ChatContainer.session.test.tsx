@@ -223,6 +223,10 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     await act(async () => { vi.advanceTimersByTime(600); });
     // The rotation fired on terminal (fresh UUID context — hygiene).
     expect(rotationCount).toBeGreaterThan(0);
+    // #420 (low, sig 628aad659ec3161a): baseline-relative A2A count — the
+    // former absolute `toBe(1)` asserted TOTAL lifetime calls including
+    // setup, coupling this cell to unrelated setup-side call changes.
+    const a2aCallsBeforeFollowup = vi.mocked(buildStreamRequest).mock.calls.length;
 
     // The terminal composer send never reaches A2A: the rotated context is
     // not observable on the wire because the pane's composer is now the
@@ -236,7 +240,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
       expect(followupRequests.filter((r) => r.method === "tools/call")).toHaveLength(1);
       expect((followupRequests.find((r) => r.method === "tools/call")?.params as { arguments: { question: string } }).arguments.question).toBe("follow-up");
     });
-    expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(1);
+    expect(vi.mocked(buildStreamRequest).mock.calls.length).toBe(a2aCallsBeforeFollowup);
     randomUUID.mockRestore();
   });
 

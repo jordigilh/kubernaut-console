@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuditEventLiveScreen, AuditTrailLiveScreen } from "./audit-live";
+import { AuditEventLiveScreen, AuditTrailLiveScreen, AUDIT_PAGE_SIZE } from "./audit-live";
 import type { AuditLifecycleAdapter, AuditLifecyclePageRead } from "./audit-adapter";
 import type { AuditEventRecord } from "./audit-screen";
 import { parseConsoleRoute } from "./routes";
@@ -450,6 +450,40 @@ describe("UT-CONSOLE-397-032b: drift runs before every short-page/terminal retur
     await waitFor(() => expect(screen.getByText(/record count changed while paging/)).toBeVisible());
     expect(screen.queryByText(/not among the records/)).not.toBeInTheDocument();
   });
+
+  // #420 (low, sig f3761326717ae546): the drift-before-short-page ordering
+  // pin above covered only the SCAN loop; this is the trail-loop sibling —
+  // the same shrunken-total page must surface the drift error BEFORE the
+  // short-page stop note fires, and the drifted page is never appended.
+  it("trail loop: a short continuation page whose total changed surfaces the drift error, never the short-page stop", async () => {
+    let call = 0;
+    const adapter = adapterWith(async () => {
+      call += 1;
+      if (call === 1) return page({
+        hasMore: true,
+        nextCursor: "cur-2",
+        total: 201,
+        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-a") },
+      });
+      return page({
+        hasMore: true,
+        nextCursor: "cur-3",
+        total: 150,
+        lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 50 }, (_, i) => ({ ...event, id: `evt-b-${i}`, time: "2026-02-01T09:10:00Z" })) },
+      });
+    });
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-a-0")).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByText(/record count changed while paging/)).toBeVisible());
+    // Drift won the ordering race: the short-page stop note never fired.
+    expect(screen.queryByText(/Paging stopped on a short page/)).not.toBeInTheDocument();
+    // The drifted page is never appended; the loaded events are kept.
+    expect(screen.queryByText("Event ID: evt-b-0")).not.toBeInTheDocument();
+    expect(screen.getByText("Event ID: evt-a-0")).toBeVisible();
+  });
 });
 
 describe("UT-CONSOLE-397-032: scan-loop drift stays fail-closed when the continuation is offered (GREEN-pinned guard)", () => {
@@ -515,7 +549,9 @@ describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced r
     await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
     fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
     await waitFor(() => expect(screen.getByText("Event ID: evt-p2-1")).toBeVisible());
-    expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { cursor: "cur-2", limit: 200 });
+    // #420 (low, sig 76bdabe6aed3bd4b): the paging assertions pin the
+    // production page size by its exported name, not a hardcoded 200.
+    expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { cursor: "cur-2", limit: AUDIT_PAGE_SIZE });
     // evt-1 was re-served on page 2: it must render exactly once.
     expect(screen.getAllByText("Event ID: evt-1").length).toBe(1);
     // A fresh load resets the dedup set: the fresh page's events all render
@@ -524,7 +560,7 @@ describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced r
     fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
     await waitFor(() => expect(screen.getByText("Event ID: evt-p3-1")).toBeVisible(), { timeout: 10_000 });
     expect(screen.getAllByText("Event ID: evt-1").length).toBe(1);
-    expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { limit: 200 });
+    expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { limit: AUDIT_PAGE_SIZE });
     // The trail renders three full pages (600 events) in jsdom — under
     // parallel-worker load the wall clock exceeds the 5s default (mirrors
     // UT-033b's bound-walk timeout).
