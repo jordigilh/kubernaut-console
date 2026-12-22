@@ -29,8 +29,13 @@ export async function settleResync(): Promise<void> {
 /** The exact session-scoped read URL. CONTRACT: consumers MUST assert with
  * `startsWith(expectedReadUrl(id) + "?")` (or an exact match) — a bare
  * `startsWith(url)` still accepts near-miss paths like `/events/extra`,
- * and `toContain` cannot catch a wrong session id (gate round). */
-export const expectedReadUrl = (session: string): string => `/api/v1/console/sessions/${session}/events`;
+ * and `toContain` cannot catch a wrong session id (gate round). The path
+ * composes from the adapter's pinned route constant (no hand-rolled
+ * duplication of the production path — gate round).
+ */
+import { SESSION_EVENTS_PATH } from "../console/session-transcript-read";
+export const expectedReadUrl = (session: string): string =>
+  SESSION_EVENTS_PATH.replace("{sessionID}", encodeURIComponent(session));
 
 /** #402: save-stub-restore for the Element.prototype scroll methods used by
  * the ChatOwner suites. DISPOSITION (gate round): jsdom does not define

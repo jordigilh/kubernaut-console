@@ -255,12 +255,12 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   const postFence = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!postFence) throw new Error("key derivation unavailable in test environment");
   const postFenceRaw = localStorage.getItem(postFence.snapshot);
-  // The sweep outcome is one of exactly two honest states, BOTH pinned:
-  // null (the sign-out sweep cleared the drawer — correct) or a surviving
-  // snapshot WITHOUT the tail content (a broken fence's commit would have
-  // persisted it). The DOM assertions above carry the primary
-  // discrimination; this closes the persisted alternative.
-  expect(postFenceRaw === null || !postFenceRaw.includes("Recorded tail turn")).toBe(true);
+  // The sweep CLEARS this drawer (the same-principal sign-out sweep —
+  // pinned as the EXPECTED outcome, not a conditional): null here. The
+  // alternative (a snapshot surviving the sweep carrying the tail) is the
+  // broken-fence signature; both outcomes are named, the cleared one is
+  // the pinned expectation in this environment.
+  expect(postFenceRaw).toBeNull();
 });
 
 it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — the reset is observable (gate finding: the reset had no test)", async () => {
@@ -277,8 +277,9 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   // weak): the transcript clears and the composer renders ready.
   await waitFor(() => expect(screen.queryByText("Recorded progress unavailable")).not.toBeInTheDocument());
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
-  // The fresh conversation renders its WELCOME state (the meaningful empty
-  // observable — gate round: the vacuous toHaveValue dropped).
+  // The fresh conversation's composer is READY (the reset's remaining
+  // observable after the transcript clears — the vacuous toHaveValue was
+  // dropped; the composer's presence is the honest check).
   expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
   // resetContext (the automatic terminal rotation) shares the same reset
   // mechanism — fact-cited here; the explicit path above carries the probe.

@@ -35,7 +35,7 @@ import { RFC3339_SHAPE } from "../lib/rfc3339";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).
-const SESSION_EVENTS_PATH = "/api/v1/console/sessions/{sessionID}/events" satisfies ConsoleGetPath;
+export const SESSION_EVENTS_PATH = "/api/v1/console/sessions/{sessionID}/events" satisfies ConsoleGetPath;
 
 /** One sanitized transcript event; payload stays opaque (unknown kind ⇒ text rendering). */
 export interface SessionTranscriptEvent {
@@ -162,11 +162,12 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
   const messageId = nonEmptyString(api.message_id);
   const invocationId = nonEmptyString(api.invocation_id);
   const time = nonEmptyString(api.time);
-  // author/kind accept EMPTY strings (schema: type string, required — no
-  // minLength): an empty kind renders opaquely (D7), an empty author maps
+  // author/kind accept EMPTY strings and any case (spec: type string,
+  // required — no minLength, no pattern; the upstream records authors as
+  // free-form): an empty kind renders opaquely (D7), an empty author maps
   // to the agent role — the projection's role is presentational. Only the
-  // IDENTITY fields (message_id, invocation_id, time) are strictly
-  // non-empty (gate round: the strict rejection exceeded the schema).
+  // IDENTITY fields (message_id, invocation_id) are strictly non-empty;
+  // time is the RFC3339 shape (gate rounds).
   const author = typeof api.author === "string" ? api.author : undefined;
   const kind = typeof api.kind === "string" ? api.kind : undefined;
   if (!messageId || !invocationId || !time || author === undefined || kind === undefined) throw new Error("malformed event");
@@ -416,6 +417,9 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           return unavailable(TIMED_OUT_MESSAGE);
         }
         const { response, errorBody } = raceResult;
+        // An outer abort during non-ok error-body consumption reports the
+        // honest aborted state (gate round: the non-ok path had no guard).
+        if (outerAborted && response.status !== 200) return unavailable(ABORTED_MESSAGE);
         if (response.status === 404) return mapNotFound(errorBody);
         // The envelope's own message wins when present (message, then the
         // ProblemDetail detail/title per the pinned spec), the honest

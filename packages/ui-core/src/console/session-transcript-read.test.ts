@@ -108,13 +108,20 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect(result.message).not.toContain("could not be reached");
   });
 
-  it("an EMPTY session id still issues the read (the server rejects it honestly — the adapter does not invent client-side validation the spec does not define)", async () => {
+  it("an EMPTY session id still issues the read (the spec requires a non-empty exact sessionID and the SERVER enforces it — the adapter's own echo check fails it closed; no client-side pre-validation the spec does not define)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ session_id: "" })));
     const adapter = adapterWith(fetchImpl);
-    await adapter.read("");
-    // The read FIRED with the empty segment — the echo check or the
-    // server's honest 400 owns the outcome, not a client-side guard.
+    const result = await adapter.read("");
+    // The read FIRED with the empty segment; the ECHO CHECK fails it
+    // closed (the echoed id is empty, the requested id is empty — the
+    // hook-level check is the boundary; the adapter itself returns the
+    // page whose echo the orchestrator rejects).
     expect((fetchImpl.mock.calls[0][0] as string).startsWith("/api/v1/console/sessions//events")).toBe(true);
+    // The ADAPTER fails the empty echo closed (the malformed-page state —
+    // nonEmptyString rejects the empty session_id): the honest outcome at
+    // every layer, never a silent success.
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("malformed page");
   });
 
   it("a state of __proto__ resolves to unavailable (the null-prototype map closes the prototype-chain lookup — gate HIGH)", async () => {
@@ -199,15 +206,17 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     // The envelope's own message wins when present.
     expect(forbiddenResult.message).toBe("SAR denial");
 
-    const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "not_found", message: "No session resolves for this session ID in scope." }, 404));
-    expect((await readWith(missing)).status).toBe("missing");
+    const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "not_found", message: "session was retained away" }, 404));
+    const missingResult = await readWith(missing);
+    expect(missingResult.status).toBe("missing");
+    expect(missingResult.message).toBe("session was retained away");
 
-    const budget = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Service Unavailable", status: 503, state: "unavailable", message: "The session transcript read is unavailable." }, 503));
+    const budget = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Service Unavailable", status: 503, state: "unavailable", message: "budget guard fired" }, 503));
     const budgetResult = await readWith(budget);
     expect(budgetResult.status).toBe("unavailable");
     expect(budgetResult.mayRetryWithSmallerTail).toBe(true);
     // The envelope's message is carried through (gate finding: asserted).
-    expect(budgetResult.message).toBe("The session transcript read is unavailable.");
+    expect(budgetResult.message).toBe("budget guard fired");
   });
 
   it("a non-envelope 404 is an undeployed endpoint, not a missing session (audit-adapter:208-216 pattern)", async () => {
