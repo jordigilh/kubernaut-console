@@ -31,6 +31,7 @@
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { problemDetailMessage } from "../lib/problem-detail";
+import { RFC3339_SHAPE } from "../lib/rfc3339";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).
@@ -123,7 +124,10 @@ interface ApiSessionEvent {
 // HTTP status (401/403 forbidden, 404 not_found, 503 unavailable). "missing"
 // is not a contract state for this read (unlike the audit-lifecycle family)
 // and is deliberately absent so an unknown value fails closed.
-const STATE_MAP: Record<string, SessionTranscriptReadStatus> = {
+// Null-prototype map (gate round: a plain object literal lets a body with
+// state "__proto__" resolve to Object.prototype through the prototype
+// chain — a truthy non-status that sailed past the undefined check).
+const STATE_MAP: Readonly<Record<string, SessionTranscriptReadStatus>> = Object.assign(Object.create(null) as Record<string, SessionTranscriptReadStatus>, {
   success: "ready",
   empty: "empty",
   partial: "partial",
@@ -131,7 +135,7 @@ const STATE_MAP: Record<string, SessionTranscriptReadStatus> = {
   unavailable: "unavailable",
   forbidden: "forbidden",
   not_found: "missing",
-};
+});
 
 function unavailable(message: string, mayRetryWithSmallerTail = false): SessionTranscriptRead {
   return mayRetryWithSmallerTail ? { status: "unavailable", message, mayRetryWithSmallerTail: true } : { status: "unavailable", message };
@@ -167,6 +171,10 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
   const kind = typeof api.kind === "string" ? api.kind : undefined;
   if (!messageId || !invocationId || !time || author === undefined || kind === undefined) throw new Error("malformed event");
   if (typeof api.text !== "string") throw new Error("malformed event");
+  // Cross-seam consistency (gate HIGH): the SAME RFC3339 shape the store
+  // validates with — a date-only near-miss must fail HERE, not survive the
+  // adapter only to be rejected at persistence.
+  if (!RFC3339_SHAPE.test(time)) throw new Error("malformed event");
   const timeMs = Date.parse(time);
   if (!Number.isFinite(timeMs)) throw new Error("malformed event");
   if (seenMessageIds.has(messageId)) throw new Error("malformed event");

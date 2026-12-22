@@ -270,9 +270,10 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   // finite timestamp (a tampered non-timestamp value must not silently
   // become a floor candidate).
   if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.length === 0)) return false;
-  // serverTime must be a full RFC3339 TIMESTAMP (the shared shape regex —
-  // the codebase's canonical pattern: clusters-read.ts:46 and siblings).
-  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !RFC3339_SHAPE.test(m.serverTime) || !Number.isFinite(Date.parse(m.serverTime)))) return false;
+  // serverTime must be a full RFC3339 TIMESTAMP — the SAME shape the
+  // bridge-pair predicate enforces (gate round: the inlined duplication
+  // invited drift; isCompleteBridgePair is the one definition).
+  if (m.serverTime !== undefined && !isCompleteBridgePair({ serverMessageId: m.serverMessageId ?? "", serverTime: m.serverTime })) return false;
   if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }

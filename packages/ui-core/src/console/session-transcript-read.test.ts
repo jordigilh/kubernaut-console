@@ -108,6 +108,22 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect(result.message).not.toContain("could not be reached");
   });
 
+  it("an EMPTY session id still issues the read (the server rejects it honestly — the adapter does not invent client-side validation the spec does not define)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ session_id: "" })));
+    const adapter = adapterWith(fetchImpl);
+    await adapter.read("");
+    // The read FIRED with the empty segment — the echo check or the
+    // server's honest 400 owns the outcome, not a client-side guard.
+    expect((fetchImpl.mock.calls[0][0] as string).startsWith("/api/v1/console/sessions//events")).toBe(true);
+  });
+
+  it("a state of __proto__ resolves to unavailable (the null-prototype map closes the prototype-chain lookup — gate HIGH)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "__proto__" })));
+    const result = await readWith(fetchImpl);
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toContain("unknown state");
+  });
+
   it("an empty token omits the Authorization header; a non-empty token attaches it (the documented boundary, gate finding)", async () => {
     const empty = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
     const emptyAdapter = createSessionTranscriptAdapter({ fetchImpl: empty as unknown as typeof fetch, getToken: () => "" });

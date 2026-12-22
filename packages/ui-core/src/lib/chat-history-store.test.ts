@@ -2990,9 +2990,13 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       id: "m-1", role: "agent", text: "hello", timestamp: 1234, ...extra,
     });
 
-    // A pre-#402 snapshot (no provenance, no bridge fields) loads unchanged.
+    // A pre-#402 snapshot (no provenance, no bridge fields) loads unchanged —
+    // the RESTORED value is asserted, not just non-nullity (gate round).
     write(base([msg({})]));
-    expect(store.load()).not.toBeNull();
+    const preSnapshot = store.load();
+    expect(preSnapshot).not.toBeNull();
+    expect(preSnapshot!.stitchingProvenance).toBeUndefined();
+    expect(preSnapshot!.messages).toHaveLength(1);
 
     // Wrong-typed serverMessageId rejects the message and the snapshot.
     write(base([msg({ serverMessageId: 42 })]));
@@ -3062,12 +3066,24 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
 
     // RFC3339 near-miss probes (gate round): shapes Date.parse ACCEPTS but
     // the canonical pattern REJECTS — date-only, year-only, no timezone —
-    // must never become floor candidates.
+    // must never become floor candidates. The space-separator and
+    // lowercase-z forms are ACCEPTED by the family pattern (probe the
+    // accepted boundary positively).
     write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
     write(base([msg({ serverMessageId: "mid-1", serverTime: "2026" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
     write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write(base([msg({ serverMessageId: "mid-acc", serverTime: "2026-12-21 10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).not.toBeNull();
+    write(base([msg({ serverMessageId: "mid-acc2", serverTime: "2026-12-21T10:00:00z" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).not.toBeNull();
+
+    // The unstamped-with-COMPLETE-pair rejection (gate round: the reverse
+    // cross-check direction had no probe — a pair present without the
+    // stamp is as tampered as a stamp without a pair).
+    write(base([msg({ serverMessageId: "mid-unstamped", serverTime: "2026-12-21T10:00:00Z" })]));
     expect(store.load()).toBeNull();
 
     // Pair-atomicity boundary probes (gate finding — BOTH halves): a LONE

@@ -158,7 +158,7 @@ it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idemp
 
 it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical after its one bounded retry — nothing appended, composer usable (AC-2, finding 4)", async () => {
   await seedSnapshot();
-  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "The session transcript read is unavailable." }, 503));
+  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "budget exceeded upstream" }, 503));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   await settleResync();
@@ -175,10 +175,11 @@ it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   // AC-2: the honest note renders — never an empty-but-successful chat.
-  // The note's body carries the ENVELOPE'S message (the read returned it —
-  // gate round: the fixture pinned nothing).
+  // The note's body carries the ENVELOPE'S UNIQUE message — the default
+  // text would prove nothing (gate round: the fixture's message was the
+  // same string as the default fallback).
   expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument();
-  expect(screen.getByText("The session transcript read is unavailable.")).toBeInTheDocument();
+  expect(screen.getByText("budget exceeded upstream")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
 });
 
@@ -252,7 +253,8 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   const postFence = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
-  const postFenceRaw = localStorage.getItem(postFence!.snapshot);
+  if (!postFence) throw new Error("key derivation unavailable in test environment");
+  const postFenceRaw = localStorage.getItem(postFence.snapshot);
   // The sweep outcome is one of exactly two honest states, BOTH pinned:
   // null (the sign-out sweep cleared the drawer — correct) or a surviving
   // snapshot WITHOUT the tail content (a broken fence's commit would have
@@ -264,7 +266,7 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
 it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — the reset is observable (gate finding: the reset had no test)", async () => {
   await seedSnapshot();
   // A failing read renders the unavailable note.
-  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "The session transcript read is unavailable." }, 503));
+  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "budget exceeded upstream" }, 503));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument());
   // New conversation (confirm modal flow) resets the outcome: the successor
@@ -374,6 +376,10 @@ it("IT-CONSOLE-402-021: a mid-read New-conversation rotation fences the delayed 
   let resolveRead: ((r: Response) => void) | undefined;
   fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  // Wait for the READ to be in flight (gate round: unlike the sibling
+  // fence cells, this cell never waited for fetchMock — the rotation could
+  // complete before the read started, testing nothing).
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
   // Rotate while the read is in flight. The New-conversation button opens
   // the confirm modal first; confirm to complete the rotation, then wait
