@@ -23,6 +23,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, validRouteParameter, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord, ManagedScopeRecord, ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
@@ -259,14 +260,7 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   };
 
   if (!access.includes("resources")) {
-    return (
-      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
-      // the screen wrapper (the #175 dark-canvas rationale — see
-      // administration-page.tsx).
-      <section className="kn-console-screen">
-        <ReadStatePanel label="Managed resources read" state={{ status: "forbidden", message: "The managed-resources area is not available." }} />
-      </section>
-    );
+    return <ForbiddenScreen label="Managed resources read" message="The managed-resources area is not available." />;
   }
 
   return <div className="kn-console-screen kn-console-resources" data-read-state={combined?.status ?? current.status}>

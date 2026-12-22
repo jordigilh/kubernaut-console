@@ -16,6 +16,7 @@
 
 import { useEffect, useState } from "react";
 import { ReadStatePanel } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId } from "./registry";
 import type { PolicyContextReadOutcome, PolicyEngineContextRecord } from "./policy-context-read";
@@ -120,14 +121,7 @@ export function PolicyContextScreen({ route, access, navigate, readPolicyContext
   }, [readPolicyContext, retryNonce]);
 
   if (!access.includes("policies")) {
-    return (
-      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
-      // the screen wrapper (the #175 dark-canvas rationale — see
-      // administration-page.tsx).
-      <section className="kn-console-screen">
-        <ReadStatePanel label="Policy-context read" state={{ status: "forbidden", message: "The policies area is not available." }} />
-      </section>
-    );
+    return <ForbiddenScreen label="Policy-context read" message="The policies area is not available." />;
   }
 
   // An outcome is only usable for the read identity that produced it: during

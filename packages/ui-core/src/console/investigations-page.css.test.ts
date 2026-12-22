@@ -70,15 +70,35 @@ describe("investigations family composition (#354)", () => {
         new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"),
       );
       expect(match, selector).not.toBeNull();
-      return match![1].replace(/\s+/g, " ").trim();
+      return match![1];
     };
-    const core = (block: string) =>
-      ["display", "font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"]
-        .map((prop) => ((block.match(new RegExp(prop + ":\\s*([^;]+);")) ?? [])[1]?.trim() ?? "").toLowerCase())
-        .join(" | ");
-    expect(
-      core(pillCore(fixtureInvestigations, ":is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase")),
-    ).toBe(core(pillCore(executionsSheet, ".kn-exec-phase")));
+    // CodeRabbit r5010064875: parse EXACT declaration names, require every
+    // property present in BOTH blocks, and compare the LAST declared value
+    // (the CSS cascade's winner) — the earlier whole-value regex let a
+    // declaration missing from both blocks read as "" == "", and a
+    // duplicated declaration hide its later value.
+    const declarations = (block: string) => {
+      const map = new Map<string, string>();
+      for (const declaration of block.split(";")) {
+        const parsed = declaration.match(/^\s*([a-z-]+)\s*:\s*(\S.*?)\s*$/);
+        if (parsed) map.set(parsed[1], parsed[2].toLowerCase());
+      }
+      return map;
+    };
+    const REQUIRED = ["display", "font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"] as const;
+    const inv = declarations(pillCore(fixtureInvestigations, ":is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase"));
+    const exec = declarations(pillCore(executionsSheet, ".kn-exec-phase"));
+    for (const property of REQUIRED) {
+      expect(inv.get(property), `.kn-inv-phase is missing ${property}`).toBeDefined();
+      expect(exec.get(property), `.kn-exec-phase is missing ${property}`).toBeDefined();
+    }
+    expect(inv).toEqual(exec);
+    // The finding's two false-pass scenarios must fail the extractor:
+    // (a) a declaration missing from both blocks.
+    const noDisplay = declarations("display-x: none; font-weight: 700;");
+    expect(noDisplay.get("display")).toBeUndefined();
+    // (b) a duplicated declaration — the LAST value wins, not the first.
+    expect(declarations("font-size: 1rem; font-size: 2rem;").get("font-size")).toBe("2rem");
   });
 
   it("styles every mount hook the family's markup renders", () => {

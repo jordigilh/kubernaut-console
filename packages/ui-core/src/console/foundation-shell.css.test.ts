@@ -213,20 +213,26 @@ describe("console-screen shell reaches every screen root (#354)", () => {
     expect(matches).toHaveLength(roots);
   });
 
-  it.each(rootFiles)("wraps the %s forbidden early-return in the screen wrapper", (file, _hook, roots = 1) => {
+  it.each(rootFiles)("routes the %s forbidden branch through ForbiddenScreen", (file, _hook, roots = 1) => {
     // #354 follow-up (owner ruling 2026-12-21): a bare ReadStatePanel has
     // no .kn-console-screen ancestor, so the shell's card treatment and
     // paired-theme text never reach it — on the dark canvas the message
     // rendered UA-default near-black text and was unreadable (the #175
-    // WCAG 1.4.3 class). Every forbidden early-return carries the wrapper,
-    // and no bare `return <ReadStatePanel` may return.
+    // WCAG 1.4.3 class). The shared ForbiddenScreen (console-screens.tsx)
+    // owns the wrapper; every screen's permission gate routes through it
+    // and no bare return may remain — same-line OR multiline.
     const source = readFileSync(resolve(process.cwd(), "src/console", file), "utf8");
-    const bare = source.match(/return <ReadStatePanel/g) ?? [];
-    expect(bare, `${file}: a forbidden branch lost its screen wrapper`).toHaveLength(0);
-    const wrapped = source.match(/<section className="kn-console-screen">/g) ?? [];
-    // One wrapper per forbidden branch (+ any root-level usage the file
-    // already had): settings has two forbidden branches; the others one.
-    expect(wrapped.length, `${file}: the wrapper count drifted`).toBeGreaterThanOrEqual(roots);
+    const bare = source.match(/return\s*\(\s*(?:\/\*[\s\S]*?\*\/\s*)*<ReadStatePanel|return\s+<ReadStatePanel/g) ?? [];
+    expect(bare, `${file}: a forbidden branch bypasses ForbiddenScreen`).toHaveLength(0);
+    const routed = source.match(/<ForbiddenScreen /g) ?? [];
+    expect(routed.length, `${file}: the ForbiddenScreen count drifted`).toBeGreaterThanOrEqual(roots);
+  });
+
+  it("defines ForbiddenScreen with the screen wrapper and forbidden state", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/console/console-screens.tsx"), "utf8");
+    expect(source).toMatch(
+      /export function ForbiddenScreen\([\s\S]*?<section className="kn-console-screen">\s*\n?\s*<ReadStatePanel label=\{label\} state=\{\{ status: "forbidden", message \}\} \/>/,
+    );
   });
 
   it("keeps the shell token graduated in the hook manifest", () => {

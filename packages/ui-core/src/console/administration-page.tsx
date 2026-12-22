@@ -8,7 +8,7 @@
 // content. Nothing here manages credentials, roles or platform writes
 // (FedRAMP AC-6/CM-5; no mutation surface exists).
 
-import { ReadStatePanel } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId } from "./registry";
 
@@ -27,15 +27,7 @@ function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
 export function AdministrationScreen({ route, access, navigate }: AdministrationPageProps) {
   void route; // The hub has no route parameters.
   if (!access.includes("administration")) {
-    return (
-      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
-      // the screen wrapper so the panel keeps the card treatment and
-      // paired-theme text — a bare ReadStatePanel rendered UA-default
-      // near-black text on the dark canvas (the #175 WCAG 1.4.3 class).
-      <section className="kn-console-screen">
-        <ReadStatePanel label="Settings" state={{ status: "forbidden", message: "The settings area is not available." }} />
-      </section>
-    );
+    return <ForbiddenScreen label="Settings" message="The settings area is not available." />;
   }
   const link = (path: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (plainClick(event)) {
