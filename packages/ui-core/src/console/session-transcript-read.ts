@@ -312,6 +312,10 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
   // NaN-safe budget: a NaN/Infinity OR non-positive timeoutMs degrades to
   // the default — never a 1ms or immediate-fire deadline (gate finding:
   // Math.max(1, 0) produced a 1ms budget, not the default).
+  // SIBLING NOTE (gate round): the family's sibling adapters keep their
+  // own budget clamps (audit-adapter et al., pre-existing code, out of
+  // this PR's diff); hoisting this to a shared helper is #424-class
+  // family debt — THIS adapter's clamp is the one new code imports.
   const budget = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TRANSCRIPT_TIMEOUT_MS;
   return {
     async read(sessionId, options = {}) {
@@ -414,6 +418,11 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             // rejects other illegal header values, e.g. controls, DEL,
             // non-ASCII; anything outside [\x21-\x7E] is omitted, never
             // smuggled and never thrown).
+            // SIBLING NOTE (gate round): the family's sibling adapters keep
+            // their own token handling (audit-adapter et al., pre-existing
+            // code, out of this PR's diff); hoisting this sanitizer to a
+            // shared lib helper is #424-class family debt — THIS one is the
+            // canonical form new code imports.
             token = typeof acquired === "string" && /^[\x21-\x7E]+$/.test(acquired) ? acquired : "";
           } catch {
             if (outerAborted) return unavailable(ABORTED_MESSAGE);
@@ -447,7 +456,13 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         if (raceResult === TRANSPORT_FAILURE) {
           return unavailable(transportStateMessage(outerAborted, timedOut));
         }
-        if (raceResult === TIMEBOX || timedOut) {
+        if (raceResult === TIMEBOX) {
+          // The deadline won this race — the ONLY timeout condition here
+          // (gate round: the `|| timedOut` disjunct was removed at both
+          // sibling sites and here for the same invariant — every race in
+          // this read includes the deadline, so a fired deadline always
+          // wins the race it fires during, and no macrotask boundary exists
+          // between race start and this check for the timer to fire in).
           return unavailable(TIMED_OUT_MESSAGE);
         }
         const { response, errorBody } = raceResult;
@@ -521,9 +536,15 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // The catch-all is logged (gate round: a future regression inside
         // mapPage/mapEvent would otherwise surface only as a generic
         // unavailable, discarding all diagnostics — the same discipline as
-        // the orchestrator's catch).
+        // the orchestrator's catch). A GENUINE mapping failure is reported
+        // as its own honest state (gate round: transportStateMessage here
+        // misreported mapping regressions as transport failures); the
+        // abort/timeout states keep their precedence when THEY are the
+        // cause (a thrown error alongside them is incidental).
         console.error("[session-transcript-read] page mapping failed:", error);
-        return unavailable(transportStateMessage(outerAborted, timedOut));
+        if (outerAborted) return unavailable(ABORTED_MESSAGE);
+        if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
+        return unavailable("The session transcript read failed while mapping the response.");
       } finally {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
         if (signal) {

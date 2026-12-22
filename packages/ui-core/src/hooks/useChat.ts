@@ -899,7 +899,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             const rematerializedFromPlaceholder =
               placeholder !== undefined && placeholderKey !== undefined && placeholderKey !== key &&
               ADOPTED_MARKER in placeholder &&
-              !prev.some((m) => m.serverMessageId === placeholderKey && m.id !== agentMsgId)
+              // AGENT-ONLY (gate round): a keyed USER entry carrying the
+              // same key must not mask the active's sole-carrier status —
+              // the pathological user-key state never renders agent content
+              // and must not re-open the deletion hole.
+              !prev.some((m) => m.serverMessageId === placeholderKey && m.id !== agentMsgId && m.role === "agent")
                 ? ((copy) => { delete (copy as Record<symbol, unknown>)[ADOPTED_MARKER]; return copy; })({ ...placeholder, id: rematerializedId!, isStreaming: false } as ChatMessage)
                 : undefined;
             const adopted: ChatMessage = {
@@ -979,7 +983,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (
             activeKey !== undefined && activeKey !== key &&
             ADOPTED_MARKER in (activeEntry as object) &&
-            !prev.some((m) => m.serverMessageId === activeKey && m.id !== agentMsgId)
+            // AGENT-ONLY (gate round): the same role-blindness fix as the
+            // adoption branch — a keyed USER entry must not mask the
+            // active's sole-carrier status and re-open the deletion hole.
+            !prev.some((m) => m.serverMessageId === activeKey && m.id !== agentMsgId && m.role === "agent")
           ) {
             // The copy is UNMARKED (gate round): the marker means "this
             // object IS the active adopted message" — a standalone
