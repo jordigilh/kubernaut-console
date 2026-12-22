@@ -29,6 +29,8 @@
 // orchestrator may attempt at most one bounded smaller-tail retry (plan D1).
 
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
+import { nonEmptyString } from "../lib/non-empty-string";
+import { problemDetailMessage } from "../lib/problem-detail";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).
@@ -131,10 +133,6 @@ const STATE_MAP: Record<string, SessionTranscriptReadStatus> = {
   not_found: "missing",
 };
 
-// #402: non-empty-string extraction (renamed from the audit-family `string` helper
-// per the inline-review rule — never shadow the built-in type name).
-const nonEmptyString = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
-
 function unavailable(message: string, mayRetryWithSmallerTail = false): SessionTranscriptRead {
   return mayRetryWithSmallerTail ? { status: "unavailable", message, mayRetryWithSmallerTail: true } : { status: "unavailable", message };
 }
@@ -145,14 +143,6 @@ function transportStateMessage(outerAborted: boolean, timedOut: boolean): string
   if (outerAborted) return ABORTED_MESSAGE;
   if (timedOut) return TIMED_OUT_MESSAGE;
   return "The session transcript read could not be reached.";
-}
-
-/** #402: the shared message precedence for 401/403 error bodies — envelope
- * message, ProblemDetail detail, title, then the fallback (gate finding: the
- * four-step chain was duplicated verbatim across the two handlers). */
-function problemDetailMessage(errorBody: unknown, fallback: string): string {
-  const body = errorBody as { message?: unknown; detail?: unknown; title?: unknown } | undefined;
-  return nonEmptyString(body?.message) ?? nonEmptyString(body?.detail) ?? nonEmptyString(body?.title) ?? fallback;
 }
 
 /**
@@ -179,7 +169,7 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
   if (typeof api.text !== "string") throw new Error("malformed event");
   const timeMs = Date.parse(time);
   if (!Number.isFinite(timeMs)) throw new Error("malformed event");
-  if (seenMessageIds.has(messageId)) throw new Error("duplicate message_id");
+  if (seenMessageIds.has(messageId)) throw new Error("malformed event");
   seenMessageIds.add(messageId);
   return {
     messageId,
@@ -287,9 +277,9 @@ const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
 /** #402: the malformed-page message shared by mapPage's rejection paths (gate finding: four verbatim copies). */
 const MALFORMED_PAGE_MESSAGE = "The session transcript read returned a malformed page.";
 /** #402: the contract's tail window and default, named (gate finding: bare magic numbers). */
-const TAIL_MIN = 1;
-const TAIL_MAX = 500;
-const TAIL_DEFAULT = 200;
+export const TAIL_MIN = 1;
+export const TAIL_MAX = 500;
+export const TAIL_DEFAULT = 200;
 /** #402: the never-emitted partial/stale pages' honest label (the withheld-events disposition). */
 const INCOMPLETE_PAGE_MESSAGE = "The session transcript read returned an incomplete page.";
 
@@ -393,7 +383,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // failure, connection reset) is DISTINCT from the deadline and from
         // an outer abort — each maps to its own honest state (the sentinel
         // replaces the earlier value-erasing catch, gate finding).
-        const read = await Promise.race([
+        const raceResult = await Promise.race([
           consoleApiGet(client, SESSION_EVENTS_PATH, {
             params: { path: { sessionID: sessionId }, query },
             headers,
@@ -405,13 +395,13 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           }).catch((): typeof TRANSPORT_FAILURE => TRANSPORT_FAILURE),
           deadline,
         ]);
-        if (read === TRANSPORT_FAILURE) {
+        if (raceResult === TRANSPORT_FAILURE) {
           return unavailable(transportStateMessage(outerAborted, timedOut));
         }
-        if (read === TIMEBOX || timedOut) {
+        if (raceResult === TIMEBOX || timedOut) {
           return unavailable(TIMED_OUT_MESSAGE);
         }
-        const { response, errorBody } = read;
+        const { response, errorBody } = raceResult;
         if (response.status === 404) return mapNotFound(errorBody);
         // The envelope's own message wins when present (message, then the
         // ProblemDetail detail/title per the pinned spec), the honest
@@ -452,7 +442,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           // abort is already covered by the timedOut check above; a genuine
           // parse error reports non-JSON (gate round: the timeout path can
           // settle here first when the deadline's abort beats its resolve).
-          if (outerAborted || timedOut) return unavailable(outerAborted ? ABORTED_MESSAGE : TIMED_OUT_MESSAGE);
+          if (outerAborted) return unavailable(ABORTED_MESSAGE);
           return unavailable("The session transcript read returned a non-JSON response.");
         }
         if (body === null || typeof body !== "object") {

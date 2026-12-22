@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
-import { createSessionTranscriptAdapter, type SessionTranscriptEvent } from "../console/session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import {
@@ -544,7 +544,6 @@ export type ResyncOutcome =
   | { kind: "unavailable"; message: string }
   | { kind: "failed"; message: string };
 
-const RESYNC_TAIL_DEFAULT = 200;
 const RESYNC_TAIL_RETRY = 100;
 const RESYNC_OVERLAP_TEXT = "Recorded progress could not be merged while a message was being sent. Reload to resync.";
 const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";

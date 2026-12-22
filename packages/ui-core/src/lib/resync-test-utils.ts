@@ -1,5 +1,5 @@
 import { act } from "@testing-library/react";
-import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
+import { CHAT_HISTORY_VERSION, deriveChatHistoryKeys, type ChatHistoryScope } from "./chat-history-store";
 
 /**
  * #402 shared resync-test helpers (gate finding: the jsonResponse helper and
@@ -28,21 +28,17 @@ export async function settleResync(): Promise<void> {
 export const expectedReadUrl = (session: string): string => `/api/v1/console/sessions/${session}/events`;
 
 /** #402: save-stub-restore for the Element.prototype scroll methods used by
- * the ChatOwner suites (gate round: the block was duplicated verbatim —
- * one definition; `delete` would remove the property entirely, so the
- * natives are saved and reassigned). Call installScrollStubs() in
- * beforeEach and restoreScrollStubs() in afterEach. */
+ * the ChatOwner suites. DISPOSITION (gate round): jsdom does not define
+ * scrollTo/scrollIntoView as own properties of Element.prototype, so
+ * vi.spyOn cannot attach — direct assignment with an explicit flag-guarded
+ * save/restore is the ONLY workable mechanism in this environment; the
+ * natives are captured once and reinstated by restoreScrollStubs. Call
+ * installScrollStubs() in beforeEach and restoreScrollStubs() in afterEach. */
 let savedScrollTo: unknown;
 let savedScrollIntoView: unknown;
 let scrollSaved = false;
-// CONTRACT: install/restore are paired by the suites' beforeEach/afterEach;
-// a cell that crashes before afterEach leaves the stubs installed for the
-// NEXT suite's beforeEach to re-save over (idempotent by the flag). The
-// natives are never lost: the first install captured them.
 
 export function installScrollStubs(): void {
-  // Module-scoped save with an explicit flag (gate round: the undefined
-  // sentinel conflated "no save yet" with a legitimately undefined native).
   if (!scrollSaved) {
     savedScrollTo = Element.prototype.scrollTo;
     savedScrollIntoView = Element.prototype.scrollIntoView;
@@ -70,7 +66,7 @@ export async function seedRawSnapshot(scope: ChatHistoryScope, conversationId: s
   if (!derived) throw new Error("key derivation unavailable in test environment");
   const overrides = Object.fromEntries(Object.entries(snapshot).filter(([, value]) => value !== undefined));
   localStorage.setItem(derived.snapshot, JSON.stringify({
-    version: 1,
+    version: CHAT_HISTORY_VERSION,
     conversationId,
     savedAt: Date.now(),
     messages: [],

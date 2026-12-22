@@ -300,12 +300,14 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         expect(fetchImpl).toHaveBeenCalledTimes(1);
         // Pin the clamp in two steps: after 1ms the read is STILL PENDING
         // (a 1ms-clamped budget would have settled — fetchImpl being called
-        // alone proves nothing); at 10s the DEFAULT budget fires the honest
-        // timeout.
+        // alone proves nothing); advancing to the FULL 10s default then
+        // fires the honest timeout (the race assertion uses the same
+        // microtask snapshot, so the second 1ms is subsumed by the 10s
+        // advance below).
         await vi.advanceTimersByTimeAsync(1);
         const after1ms = await Promise.race([pending.then(() => "resolved" as const), Promise.resolve("pending" as const)]);
         expect(after1ms).toBe("pending");
-        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.advanceTimersByTimeAsync(9_999);
         const settledResult = await pending;
         expect(settledResult.status).toBe("unavailable");
         expect(settledResult.message).toContain("timed out");

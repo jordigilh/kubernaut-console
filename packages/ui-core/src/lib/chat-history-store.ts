@@ -365,6 +365,12 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   return out;
 }
 
+/** #402: the RFC3339 timestamp SHAPE — one definition shared by the message
+ * validator and the bridge-pair predicate (gate round: Date.parse accepts
+ * near-misses like "2026" or "2026-12-21" — date-only strings that parse
+ * fine but are not timestamps and must not become floor candidates). */
+const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
 /**
  * #402 (D4/D5): the COMPLETE BRIDGE PAIR predicate — the ONE definition
  * shared by the save side (toSnapshotMessage), the stamping (serialize),
@@ -372,12 +378,6 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
  * a non-empty string serverMessageId with an RFC3339-shaped serverTime;
  * anything less never persists and never stamps.
  */
-/** #402: the RFC3339 timestamp SHAPE — one definition shared by the message
- * validator and the bridge-pair predicate (gate round: Date.parse accepts
- * near-misses like "2026" or "2026-12-21" — date-only strings that parse
- * fine but are not timestamps and must not become floor candidates). */
-const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
-
 function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "serverTime">): boolean {
   return (
     typeof message.serverMessageId === "string" && message.serverMessageId.length > 0 &&
