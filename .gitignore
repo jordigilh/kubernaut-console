@@ -45,5 +45,6 @@ coverage*/
 __pycache__/
 .openchamber/
 .zvec-grep/
+.opencodereview/
 tsconfig.tsbuildinfo
 .opencodereview/

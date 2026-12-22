@@ -19,7 +19,7 @@ import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
-import { abandonmentCancelPath } from "../lib/abandonment-cancel";
+import { abandonmentCancelPath, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
@@ -344,5 +344,83 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // The rest of the flushed snapshot is intact — the record appends to the
     // final state, it does not race or truncate it.
     expect(Array.isArray(stored.messages)).toBe(true);
+  });
+
+  it("IT-CONSOLE-340-011c [AC-6]: a FOREGROUND long-armed investigation re-prewarms on the interval — the unload request carries the refreshed credential, not the arm-time one (OCR review)", async () => {
+    vi.useFakeTimers();
+    try {
+      // Observably-fresh tokens: each refresh acquires a NEW credential; the
+      // assertion is the Authorization header the unload request actually
+      // carries, never a call count.
+      let tokenSeq = 0;
+      const getToken = vi.fn(async () => `token-${++tokenSeq}`);
+      activeInvestigationStream();
+      const fetchMock = mockFetchSpy();
+      render(
+        <AuthContext.Provider value={{ ...authValue, provider: { ...authValue.provider, getToken } }}>
+          <Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
+        </AuthContext.Provider>,
+      );
+
+      submit("investigate redis");
+      await act(async () => {});
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const armTimeToken = `token-${tokenSeq}`;
+
+      // Foreground tab, hours pass with no visibilitychange: the interval
+      // refreshes the credential, and the pagehide dispatch carries it.
+      await act(async () => { await vi.advanceTimersByTimeAsync(ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS * 2 + 1_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      pagehide();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const authHeader = (init.headers as Record<string, string>).Authorization;
+      // Observable behavior: the dispatched request carries a credential
+      // acquired AFTER arm time — the interval kept it fresh. (Not the exact
+      // latest seq: the final tick's async resolution may trail the dispatch.)
+      const headerSeq = Number(authHeader.replace("Bearer token-", ""));
+      const armSeq = Number(armTimeToken.replace("token-", ""));
+      expect(headerSeq).toBeGreaterThan(armSeq);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("IT-CONSOLE-340-020 [M-6, AC-12]: a restored cancellation record survives a pagehide draft-flush — the markers ride the save input end to end (OCR review)", async () => {
+    // Seed a snapshot carrying the abandonment markers, restore it, then
+    // fire pagehide: the flush's save input must carry the restored record
+    // (the ref is seeded during render, so no post-mount effect window
+    // exists — the probe pins the observable: the stored snapshot still
+    // holds the markers after the unload flush).
+    const keys = await seedSnapshot(SCOPE_A, [{ id: "m1", role: "user", text: "Investigate", timestamp: 1 }], ["rr-restored-1"]);
+    activeInvestigationStream();
+    mockFetchSpy();
+    render(<Chat.ScopedChatOwnerProvider scope={SCOPE_A}><Chat.ChatPresenter /></Chat.ScopedChatOwnerProvider>);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+
+    pagehide();
+    const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(stored.abandonmentCancelledRrIds).toEqual(["rr-restored-1"]);
+  });
+
+  it("IT-CONSOLE-340-021 [M-6, AC-12]: an armed abandonment on a restored session preserves the restored markers — the dispatched rr_id appends, never replaces (OCR review)", async () => {
+    // The ensureSeeded discipline: every read/write site of the marker ref
+    // seeds from the validated restore first, so a handler's first write
+    // can never strand the restored markers out of the saved snapshot.
+    const keys = await seedSnapshot(SCOPE_A, [{ id: "m1", role: "user", text: "Investigate", timestamp: 1 }], ["rr-restored-1"]);
+    activeInvestigationStream();
+    const fetchMock = mockFetchSpy();
+    render(<Chat.ScopedChatOwnerProvider scope={SCOPE_A}><Chat.ChatPresenter /></Chat.ScopedChatOwnerProvider>);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+
+    // Re-arm a live investigation on the restored scope, then abandon it:
+    // the dispatched cancellation and the restored marker must BOTH be in
+    // the stored record.
+    submit("investigate redis");
+    await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+    pagehide();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
+    expect(stored.abandonmentCancelledRrIds).toEqual(expect.arrayContaining(["rr-restored-1", RR_ID]));
   });
 });
