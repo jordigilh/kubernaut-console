@@ -260,8 +260,9 @@ export interface ChatMessage {
  * message object, no external state): symbol-keyed properties survive
  * object spreads (so the marker persists through every later restamp) and
  * are dropped by JSON.stringify (so the store's snapshot never sees it).
- * The placeholder of each new turn is a fresh object — unmarked by
- * construction.
+ * Re-materialized COPIES are stripped of the marker at creation — only the
+ * active adopted message carries it. The placeholder of each new turn is a
+ * fresh object — unmarked by construction.
  */
 const ADOPTED_MARKER = Symbol("kubernautResyncAdoptedActive");
 
@@ -857,10 +858,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const updateAgent = (updates: Partial<ChatMessage>) => {
       if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
       // Pre-allocated OUTSIDE the updater (pure-updater discipline: nextId()
-      // mutates a ref), and only for KEYED updates (gate round: the
-      // unconditional allocation burned an id on every unkeyed artifact
-      // update too). Used ONLY when a keyed update re-materializes a
-      // previously adopted entry (gate HIGH — see the fall-through).
+      // mutates a ref), and only for KEYED updates. DELIBERATELY not lazier
+      // (gate round): keyed updates are rare (stamped events only), the
+      // allocation is a counter bump, and the only lazier forms — in-updater
+      // allocation or a messagesRef pre-read — each violate a STRONGER rule
+      // (updater purity / stale-ref reads) than the waste they remove.
+      // Used ONLY when a keyed update re-materializes a previously adopted
+      // entry (gate HIGH — see the fall-through).
       const rematerializedId = updates.serverMessageId !== undefined ? nextId() : undefined;
       setMessages((prev) => {
         // #402 (D4): key-aware routing. When the bridge stamps a
@@ -894,7 +898,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               placeholder !== undefined && placeholderKey !== undefined && placeholderKey !== key &&
               ADOPTED_MARKER in placeholder &&
               !prev.some((m) => m.serverMessageId === placeholderKey && m.id !== agentMsgId)
-                ? { ...placeholder, id: rematerializedId!, isStreaming: false }
+                ? ((copy) => { delete (copy as Record<symbol, unknown>)[ADOPTED_MARKER]; return copy; })({ ...placeholder, id: rematerializedId!, isStreaming: false } as ChatMessage)
                 : undefined;
             const adopted: ChatMessage = {
               ...existing,
@@ -975,7 +979,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             ADOPTED_MARKER in (activeEntry as object) &&
             !prev.some((m) => m.serverMessageId === activeKey && m.id !== agentMsgId)
           ) {
+            // The copy is UNMARKED (gate round): the marker means "this
+            // object IS the active adopted message" — a standalone
+            // re-materialized entry is not, and a later re-delivery of its
+            // key re-adoption path stamps the marker on the NEW active.
             const rematerialized: ChatMessage = { ...activeEntry!, id: rematerializedId!, isStreaming: false };
+            delete (rematerialized as Record<symbol, unknown>)[ADOPTED_MARKER];
             const restamped = prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
             // Insert the re-materialized entry directly BEFORE the active
             // message: the adopted content predates this key's turn.

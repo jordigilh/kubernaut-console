@@ -278,11 +278,10 @@ function mapNotFound(body: unknown): SessionTranscriptRead {
 const DEFAULT_TRANSCRIPT_TIMEOUT_MS = 10_000;
 
 /** #402: the spec-required envelope consts, hoisted for mapPage (mapNotFound
- * matches the ConsoleStateEnvelope by state alone — it has no consts). */
-/** #402: the envelope consts the adapter validates against — exported for
- * the test fixtures so no suite hand-builds them by literal string (gate
- * round: the ChatOwner suites each carried verbatim copies that could
- * drift from the pinned contract). */
+ * matches the ConsoleStateEnvelope by state alone — it has no consts), and
+ * exported for the test fixtures so no suite hand-builds them by literal
+ * string (gate round: the ChatOwner suites each carried verbatim copies
+ * that could drift from the pinned contract). */
 export const TRANSCRIPT_API_VERSION = "console.kubernaut.ai/v1";
 export const TRANSCRIPT_KIND = "SessionTranscriptList";
 /** #402: the forbidden fallback shared by the 403 handler and mapPage (gate finding: the duplication invited drift). */
@@ -518,7 +517,12 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           return unavailable(MALFORMED_PAGE_MESSAGE);
         }
         return mapPage(body as ApiSessionTranscriptPage);
-      } catch {
+      } catch (error) {
+        // The catch-all is logged (gate round: a future regression inside
+        // mapPage/mapEvent would otherwise surface only as a generic
+        // unavailable, discarding all diagnostics — the same discipline as
+        // the orchestrator's catch).
+        console.error("[session-transcript-read] page mapping failed:", error);
         return unavailable(transportStateMessage(outerAborted, timedOut));
       } finally {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
