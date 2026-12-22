@@ -3148,7 +3148,8 @@ describe("useChat", () => {
 describe("useChat #402 keyed merge (D4)", () => {
   beforeEach(() => {
     sessionStorage.clear();
-    vi.useFakeTimers();
+    // No fake timers: every cell in this block switches to real timers for
+    // its async stream work (the earlier useFakeTimers was dead setup).
   });
   afterEach(() => {
     vi.useRealTimers();

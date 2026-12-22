@@ -828,7 +828,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (existingIdx !== -1) {
             const existing = prev[existingIdx]!;
             const placeholder = prev.find((m) => m.id === agentMsgId);
-            const adopted: ChatMessage = { ...existing, ...placeholder, ...updates, id: agentMsgId, serverMessageId: key };
+            const adopted: ChatMessage = { ...existing, ...placeholder, ...updates, id: agentMsgId, serverMessageId: key, timestamp: existing.timestamp };
             // Stream-wins text precedence: an empty accumulated placeholder
             // text never erases the stored copy.
             if (adopted.text === "" && existing.text !== "") adopted.text = existing.text;
@@ -1861,6 +1861,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         return;
       }
       if (result.status === "partial" || result.status === "stale") {
+        // Never-emitted states (defensive): the events are withheld rather
+        // than merged — a partial merge could append a half-window, and the
+        // incomplete-history note is the honest rendering either way (the
+        // discard is deliberate, not an oversight).
         setResyncOutcome({ kind: "truncated" });
         return;
       }
@@ -1880,8 +1884,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // illegal inside a setMessages updater under StrictMode
       // double-invocation): every projected id, including the seam marker's,
       // is allocated ONCE outside the updater; the updater only indexes.
+      // The marker's display timestamp is likewise computed OUTSIDE (Date.now()
+      // inside an updater is impure under double-invocation).
       const projectedIds = ordered.map(() => nextId());
       projectedIds.push(nextId());
+      const markerTimestamp = Date.now();
       setMessages((prev) => {
         // Precedence stream > snapshot > tail: events whose key the snapshot
         // already holds were stream-received — the snapshot copy stays, only
@@ -1933,7 +1940,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // appended entry (tracked by client id — keys may be stripped above);
         // if the boundary were ever unfindable the marker appends at the end
         // rather than being silently dropped (gate finding).
-        const marker: ChatMessage = { id: projectedIds[unknown.length]!, role: "agent", text: RESYNC_MARKER_TEXT, timestamp: Date.now(), resyncMarker: true };
+        const marker: ChatMessage = { id: projectedIds[unknown.length]!, role: "agent", text: RESYNC_MARKER_TEXT, timestamp: markerTimestamp, resyncMarker: true };
         const firstIdx = out.findIndex((m) => m.id === projectedIds[0]!);
         return firstIdx === -1 ? out.concat(marker) : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
       });

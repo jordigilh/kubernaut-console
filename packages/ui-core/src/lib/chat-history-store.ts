@@ -1515,8 +1515,9 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     restoredRrIds,
     abandonmentCancelledRrIds,
     // #402 (D5): the stitching-mode provenance — "bridge" only when the save
-    // carried >=1 bridge id (the stamping invariant). Absent on every
-    // pre-#402 snapshot: pre-change mode.
+    // carried >=1 COMPLETE bridge pair (non-empty id + parseable time —
+    // the stamping invariant). Absent on every pre-#402 snapshot and every
+    // pair-less save: pre-change mode.
     stitchingProvenance: snapshot.stitchingProvenance,
   };
 }

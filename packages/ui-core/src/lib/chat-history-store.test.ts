@@ -3054,6 +3054,16 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write(base([msg({ serverTime: "" })]));
     expect(store.load()).toBeNull();
 
+    // Pair-atomicity boundary probes (gate finding — BOTH halves): a LONE
+    // TIME is as tampered as a lone id — the save-side all-or-neither write
+    // never persists either half alone, in stamped OR unstamped snapshots.
+    write(base([msg({ serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write(base([msg({ serverTime: "2026-12-21T10:00:00Z" })]));
+    expect(store.load()).toBeNull();
+    write(base([msg({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+
     // SAVE-side symmetry probe (gate finding): an in-memory message carrying
     // an empty or unparseable bridge value never persists the pair — the
     // save-side strict predicate drops it, so the stored snapshot stays

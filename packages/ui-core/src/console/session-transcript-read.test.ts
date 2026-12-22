@@ -64,8 +64,8 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const url = fetchImpl.mock.calls[0][0] as string;
     expect(url).toContain("tail=100");
     expect(url).toContain("after=2026-12-21T09%3A00%3A00Z");
-    // after precedes tail in the query string (canonical ordering).
-    expect(url.indexOf("after=")).toBeLessThan(url.indexOf("tail="));
+    // Both params present; the relative ORDER is the generated client's
+    // serialization detail and is deliberately not pinned (gate finding).
   });
 
   it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through; non-integers clamp too", async () => {
@@ -84,6 +84,17 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect((fetchImpl.mock.calls[4][0] as string)).toContain("tail=200");
     await adapter.read("sess-1", { tail: Number.NaN });
     expect((fetchImpl.mock.calls[5][0] as string)).toContain("tail=200");
+  });
+
+  it("an empty token omits the Authorization header; a non-empty token attaches it (the documented boundary, gate finding)", async () => {
+    const empty = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const emptyAdapter = createSessionTranscriptAdapter({ fetchImpl: empty as unknown as typeof fetch, getToken: () => "" });
+    await emptyAdapter.read("sess-1");
+    expect((empty.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
+    const present = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const presentAdapter = createSessionTranscriptAdapter({ fetchImpl: present as unknown as typeof fetch, getToken: () => "token-1" });
+    await presentAdapter.read("sess-1");
+    expect((present.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
   });
 
   it("composes the path segment for the exact session ID and attaches a Bearer token (AC-6)", async () => {

@@ -208,6 +208,19 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
 });
 
+it("IT-CONSOLE-402-022: partial/stale never-emitted pages render the incomplete note and merge NOTHING (the deliberate withhold)", async () => {
+  await seedSnapshot();
+  fetchMock.mockImplementation(async () => jsonResponse(apiPage({ state: "partial" })));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  // Nothing merged: the snapshot content alone renders.
+  expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  expect(screen.getByText("Investigation summary")).toBeInTheDocument();
+});
+
 it("IT-CONSOLE-402-017: resynced content persists through the next snapshot save — the round-trip with the allowlist extension (D6)", async () => {
   await seedSnapshot();
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);

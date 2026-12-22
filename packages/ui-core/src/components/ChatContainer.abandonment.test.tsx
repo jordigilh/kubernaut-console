@@ -295,7 +295,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("IT-CONSOLE-340-018 [M-6, ASVS V3.2.2]: after abandonment fires the cancellation-request record restores honestly with zero network activity — no handback attempted", async () => {
+  it("IT-CONSOLE-340-018 [M-6, ASVS V3.2.2]: after abandonment fires the cancellation-request record restores honestly — no replay activity, only the ONE bounded resync read the #402 amendment permits", async () => {
     // The snapshot records that this scope's rr_id was cancellation-
     // terminated when the previous page closed (kubernaut#2370 route).
     await seedSnapshot(SCOPE_A, [
@@ -321,18 +321,22 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
 
     // An unload of the restored read-only page must not re-send either.
-    // #402 amendment: the ONE bounded resync read (GET .../sessions/.../events)
-    // is the catch-up read the owner-ratified plan permits on restore — it is
-    // not a handback, resend or status subscription; the unload itself must
-    // still add nothing. The filter matches THIS session's transcript URL
-    // exactly (a read loop or a cross-session URL fails the bound).
-    const resyncCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes(`/api/v1/console/sessions/${CONVERSATION}/events`));
-    expect(resyncCalls.length).toBeLessThanOrEqual(1);
+    // #402 amendment: the bounded resync read (GET .../sessions/.../events —
+    // up to TWO calls under the AC-7 smaller-tail retry) is the catch-up
+    // read the owner-ratified plan permits on restore — it is not a
+    // handback, resend or status subscription; the unload itself must still
+    // add nothing. Every session call must address THIS session (startsWith,
+    // never a substring near-miss).
+    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
+    expect(sessionCalls.length).toBeLessThanOrEqual(2);
+    for (const [url] of sessionCalls as [string, RequestInit][]) {
+      expect(String(url).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
+    }
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
     expect(fetchMock.mock.calls.length).toBe(beforeUnload);
     for (const [url] of fetchMock.mock.calls as [string, RequestInit][]) {
-      expect(String(url)).toContain(`/api/v1/console/sessions/${CONVERSATION}/events`);
+      expect(String(url).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
     }
   });
 
@@ -348,21 +352,27 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     submit("investigate redis");
     await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
 
+    // Capture the pre-unload call set, then unload.
+    const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
     // #402 amendment: the resync read (GET .../sessions/.../events) may have
     // fired on restore; the unload must contribute exactly ONE call — the
     // cancellation request — and nothing else.
     // Exact bounds without tautology (gate finding): every session-read
     // call must address THIS conversation (a wrong-session read fails the
-    // per-call assertion), at most one read fires, and exactly one
-    // non-session call (the cancellation request) exists.
+    // per-call assertion), at most TWO reads fire (the owner-ratified AC-7
+    // retry: one initial + one smaller-tail retry after an ambiguous 503),
+    // and exactly one non-session call (the cancellation request) exists.
     const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/v1/console/sessions/"));
-    expect(sessionCalls.length).toBeLessThanOrEqual(1);
+    expect(sessionCalls.length).toBeLessThanOrEqual(2);
     for (const [url] of sessionCalls as [string, RequestInit][]) {
       expect(String(url).startsWith(`/api/v1/console/sessions/${CONVERSATION}/events`)).toBe(true);
     }
     const nonSessionCalls = fetchMock.mock.calls.filter(([url]) => !String(url).includes("/api/v1/console/sessions/"));
     expect(nonSessionCalls).toHaveLength(1);
+    // The unload itself adds nothing beyond the cancellation request
+    // (beforeUnload + exactly one).
+    expect(fetchMock.mock.calls.length).toBe(beforeUnload + 1);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
     expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);
     // The rest of the flushed snapshot is intact — the record appends to the
