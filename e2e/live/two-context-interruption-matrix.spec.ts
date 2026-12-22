@@ -387,11 +387,26 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
         cancels.per(rrB.name),
         "the close path reuses the pagehide gate — no second POST",
       ).toBe(1);
-      // B is gone from the registry; A's projection depends on whether
-      // its owner has observed its own abandonment-canceled terminal
-      // phase yet (liveCount counts non-terminal sessions only) — the
-      // cell owns B's removal, so the count must be BELOW 2 (OCR round 3:
-      // a weak not-2-live negative also passed for "3 live").
+      // B is gone from the registry — proven INDEPENDENTLY of the live
+      // count (CodeRabbit round 13): the nav projection counts
+      // non-terminal sessions, so B flipping terminal on its
+      // abandonment-canceled trajectory ALONE satisfies the count even if
+      // B is still registered (a no-op close passes vacuously). The
+      // registry-backed surfaces (the panel seat + the popover — ADR-014
+      // rules 1/3) are the removal evidence: neither may carry B's
+      // conversation anymore. Absence proof in a bounded window — the
+      // waived class, same as the POST-count read above.
+      const bIdentifiers = [rrB.name, statefulsetPvcFailureTarget(nsB())];
+      await expect
+        .poll(async () => {
+          const surfaces = await page.locator(".kn-chat-panel-seat, .kn-chat-popover").allTextContents();
+          const joined = surfaces.join("\n");
+          return bIdentifiers.some((id) => joined.includes(id));
+        }, { timeout: 30_000 })
+        .toBe(false);
+      // A's projection depends on whether its owner has observed its own
+      // abandonment-canceled terminal phase yet (liveCount counts
+      // non-terminal sessions only) — supplementary evidence only now.
       await expect
         .poll(async () => {
           const liveText = await page.locator(".kn-nav-live-count").textContent().catch(() => null);
@@ -1161,20 +1176,23 @@ test.describe("#339 pane cells (ADR-014)", () => {
   });
 
   test("P-4: capacity observation — the registry cap bounds admission; a typed max_sessions error is capacity, never concurrency failure", async ({ page }) => {
+    // HELD (owner disposition, CodeRabbit round 13 Major): the production
+    // host never passes maxSessions — ADR-014 §6 keeps the registry cap
+    // PRESENTATION-ONLY (the backend's per-user session cap is the
+    // authority), so no client-side refusal exists to observe in the
+    // production composition and the cell would throw on any lane that
+    // sets the bound. The capacity cell re-opens when the console
+    // consumes KA's typed max_sessions error (the §10.3 blocked-open
+    // mapping, tracked with the #397-held consumption work): asserting
+    // the BACKEND error is the only enforcement-honest observable
+    // (AC-2 / CC6.1 / ASVS V4 — server-side authority). The body below
+    // is preserved for that re-scope.
     test.skip(
-      maxSessions === 0,
-      "P-4 requires the lane to provision the KA interactive-session capacity bound (LIVE_E2E_339_MAX_SESSIONS) — the ADR-014 §6 cap-discovery precondition; skip-allowlisted where unset",
+      true,
+      "P-4 HELD (ADR-014 §6): the registry cap is presentation-only and never set by the production host; the capacity cell re-opens on KA's typed max_sessions error — skip-allowlisted",
     );
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * (maxSessions + 1) + 300_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-p4");
-    // OCR round 13 (MEDIUM): the harness cycles six fixtures; a lane
-    // provisioning a larger cap reuses targets and fails the dedup guard
-    // with a message blaming the lane. Fail HERE, naming the harness
-    // bound, before any pane opens.
-    test.skip(
-      maxSessions > 6,
-      "P-4 cycles the six #339 fixtures; LIVE_E2E_339_MAX_SESSIONS > 6 exceeds the harness's per-pane target budget (provision more #339 fixtures or a smaller cap) — skip-allowlisted",
-    );
     try {
       // Open sessions up to the cap; each carries a real investigation so
       // the sessions are interactive (the KA Lease manager counts

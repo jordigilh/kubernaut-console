@@ -480,6 +480,22 @@ waivers) at 8430 chars, over ocr's 8000 hard limit — the script cannot
 run until the index is shrunk, the limit raised, or the waivers
 rendering slimmed (kubernaut-ocr-review-rules config decision).
 
+**CodeRabbit round 14 (2026-12-22):** 2 findings on `6cba43b`, both
+verified against source. (1) MAJOR — P-4 measured the CLIENT registry
+cap, but the production host never passes `maxSessions` (ADR-014 §6
+keeps the registry cap presentation-only; the backend's per-user cap
+is the authority), so the cell would throw on any lane setting the
+bound. **Owner disposition: HOLD P-4** (skip-marked citing ADR-014 §6,
+mirroring the #397-held cells; body preserved). The capacity cell
+re-opens when the console consumes KA's typed `max_sessions` error
+(the §10.3 blocked-open mapping) — asserting the BACKEND error is the
+only enforcement-honest observable (AC-2 / CC6.1 / ASVS V4).
+(2) MINOR — M-4's close-path live-count check could pass vacuously
+(a terminal flip alone drops the nav count); B's registry removal is
+now proven independently at the registry-backed surfaces (seat +
+popover carry neither B's case id nor its target), with the live
+count demoted to supplementary evidence.
+
 The gate's escalation pattern — drifted-signature re-derivations of
 these waived classes — is recorded as a known stateless-reviewer
 artifact; the owner holds the --ack and the accept-as-floor decision.
