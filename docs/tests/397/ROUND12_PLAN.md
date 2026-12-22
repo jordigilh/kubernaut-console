@@ -194,14 +194,15 @@ rule is a GROUP-level post-pass:
 | R13-3 | `followup-transcript.ts` flag application (consumedBy loop) | P20, P15 | 51/51 green — same command; P20/P15 fail under the blanket rule |
 | R13-1 no-regression | group gate untouched | P1–P18 suite | full ui-core suite 3089 passed / 2 skipped; eslint 0 errors; tsc zero errors in touched files |
 
-### Residual surfaced to the owner (fresh-eyes round-13, item 2)
+### Residual — OWNER ACCEPTED (2026-12-22)
 
 The per-outcome predicate (>1 demand-eligible attempt notAfter-eligible for the
 outcome) ignores CROSS-CONSUMER forcing: in `q_a, A0, q_b, A2, q_c, q_e, A3`
 (all same text), q_a is forced to A0 in every consistent matching, which makes
 A2↔q_b forced too — A2 is determinate, yet the count (q_a, q_b both precede
 it) flags it. The round-13 spec's literal rule mandates this; the finding's
-"uniquely attributable" spirit is stronger (Hall-type forcing). Options:
-accept as a rare-shape residual (this section), or extend the predicate to
-subtract attempts forced to earlier uniquely-attributable consumers. **Owner
-decision pending.**
+"uniquely attributable" spirit is stronger (Hall-type forcing). **Owner
+decision (2026-12-22): ACCEPT as a rare-shape residual** — over-warning is the
+fail-closed direction; the durable fix is the upstream exchange-level link.
+The upstream ask is recorded on [kubernaut#2899](https://github.com/jordigilh/kubernaut/issues/2899)
+(extend the projection with a per-exchange correlation id).
