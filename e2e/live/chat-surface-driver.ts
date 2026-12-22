@@ -262,14 +262,26 @@ export async function openChatEntryPane(page: Page): Promise<void> {
  * helper returns only once the presented surface no longer contains it.
  */
 export async function openAdditionalChatEntryPane(page: Page, mustNotContain?: string): Promise<void> {
+  const presented = page.locator(".kn-chat-popover, .kn-chat-panel-seat").first();
+  if (mustNotContain !== undefined) {
+    // CodeRabbit round 12: the identifying text must be PRESENT before the
+    // click — a wrong argument (another pane's message) fails HERE,
+    // loudly, instead of making the absence check pass vacuously.
+    await expect
+      .poll(async () => {
+        const text = await presented.textContent({ timeout: 5_000 }).catch(() => null);
+        return text !== null && text.includes(mustNotContain.slice(0, 60));
+      }, { timeout: 30_000 })
+      .toBe(true);
+  }
   await newInvestigationButton(page).click();
   await composer(page).waitFor({ state: "visible" });
   if (mustNotContain !== undefined) {
-    const presented = page.locator(".kn-chat-popover, .kn-chat-panel-seat").first();
+    // A read error (null) keeps polling — never treated as success.
     await expect
       .poll(async () => {
-        const text = (await presented.textContent({ timeout: 5_000 }).catch(() => "")) ?? "";
-        return !text.includes(mustNotContain.slice(0, 60));
+        const text = await presented.textContent({ timeout: 5_000 }).catch(() => null);
+        return text !== null && !text.includes(mustNotContain.slice(0, 60));
       }, { timeout: 60_000 })
       .toBe(true);
   }

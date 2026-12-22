@@ -910,7 +910,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await openChatEntryPane(page);
       const rrP = await startStatefulsetInvestigation(page, nsP());
 
-      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsR())));
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsP())));
       const rrQ = await startStatefulsetInvestigation(page, nsQ());
       await expectNavLiveCount(page, 2);
 
@@ -968,7 +968,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await openChatEntryPane(page);
       const rrR = await startStatefulsetInvestigation(page, nsR());
 
-      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsS())));
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsR())));
       const rrQ = await startStatefulsetInvestigation(page, nsQ());
 
       await presentCaseAtSeatViaList(page, rrR.name);
@@ -1085,7 +1085,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       await openChatEntryPane(page);
       const rrS = await startStatefulsetInvestigation(page, nsS());
 
-      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsP())));
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsS())));
       const rrP = await startStatefulsetInvestigation(page, nsP());
 
       await presentCaseAtSeatViaList(page, rrS.name);
@@ -1232,11 +1232,12 @@ test.describe("#339 pane cells (ADR-014)", () => {
         await expect(blockedNotice, "an honestly-refused open renders an explicit refusal surface").toBeVisible();
         test.info().annotations.push({ type: "note", description: "P-4 blocked-open rendered an explicit refusal surface; no pane created" });
       } else {
-        // OCR round 3: no refusal surfaced means the open was ADMITTED —
-        // that is OVER-ADMISSION beyond the provisioned cap, and the live
-        // count assertion below treats it as a failure (the count reads
-        // maxSessions + 1).
-        test.info().annotations.push({ type: "note", description: "P-4 open beyond the cap was ADMITTED with no refusal surface — the live-count assertion below fails as over-admission" });
+        // CodeRabbit round 12: fail IMMEDIATELY on over-admission — deferring
+        // to the count assertion lets a later terminal transition drop the
+        // count back to maxSessions and pass the retrying assertion.
+        throw new Error(
+          "P-4: the open beyond the cap was ADMITTED with no refusal surface — the registry over-admitted past the provisioned bound (the live count observed maxSessions + 1)",
+        );
       }
       // The live count never exceeds the cap (no silent over-admission).
       await expectNavLiveCount(page, maxSessions);
