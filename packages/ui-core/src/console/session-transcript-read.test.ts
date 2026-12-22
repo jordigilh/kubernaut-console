@@ -301,12 +301,16 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const partialResult = await readWith(partial);
     expect(partialResult.status).toBe("partial");
     expect(partialResult.completeness).toBe("complete");
+    // The MESSAGE carries the incomplete-page state (gate round: status and
+    // completeness alone pass for any mapped shape).
+    expect(partialResult.message).toContain("incomplete page");
     const stale = pageFetch(apiPage({ state: "stale" }));
     const staleResult = await readWith(stale);
     expect(staleResult.status).toBe("stale");
     // BOTH never-emitted states carry their completeness (gate round: the
     // stale half of the assertion was missing).
     expect(staleResult.completeness).toBe("complete");
+    expect(staleResult.message).toContain("incomplete page");
   });
 
   it("a CONSISTENT truncated page (ready + truncated + events) is the honest ready-with-cut (gate round: only the inconsistent pairings were probed)", async () => {

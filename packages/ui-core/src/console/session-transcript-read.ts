@@ -141,8 +141,9 @@ function unavailable(message: string, mayRetryWithSmallerTail = false): SessionT
   return mayRetryWithSmallerTail ? { status: "unavailable", message, mayRetryWithSmallerTail: true } : { status: "unavailable", message };
 }
 
-/** #402: the transport-race failure state — abort, deadline, or unreachable,
- * each with its own honest message (never a nested ternary). */
+/** #402: the transport-race failure state — abort or unreachable, each with
+ * its own honest message (never a nested ternary; the timeout class is
+ * carried by the call site's belt-and-braces timedOut check, gate round). */
 function transportStateMessage(outerAborted: boolean): string {
   if (outerAborted) return ABORTED_MESSAGE;
   // NO timedOut arm (gate round: provably dead by the same invariant that
