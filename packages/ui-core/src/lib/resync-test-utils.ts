@@ -2,6 +2,11 @@
  * #402 shared resync-test helpers (gate finding: the jsonResponse helper and
  * the settle-flush pattern were duplicated across ChatOwner suites — one
  * definition, imported everywhere, so the flush discipline cannot drift).
+ * SIBLING NOTE (gate round): the scroll stubs below are consumed by the
+ * #402 suites only — the family's older suites keep their own inline
+ * Element.prototype.scrollIntoView assignments (pre-existing code, out of
+ * this PR's diff); consolidating them onto installScrollStubs is
+ * #424-class family debt.
  */
 import { act } from "@testing-library/react";
 import { CHAT_HISTORY_VERSION, deriveChatHistoryKeys, type ChatHistoryScope } from "./chat-history-store";

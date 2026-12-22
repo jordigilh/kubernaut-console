@@ -94,6 +94,11 @@ beforeEach(() => {
     }
     const match = /\/api\/v1\/console\/sessions\/([^/?]+)/.exec(u);
     if (!match?.[1]) return jsonResponse({ state: "not_found" }, 404);
+    // The echo is DELIBERATELY id-agnostic (gate round): this suite's cells
+    // seed varied conversation ids, so the stub cannot pin one scope. The
+    // wrong-session discrimination lives in each restored cell's
+    // expectedReadUrl(id) assertion — the URL is pinned there, so a read
+    // against the WRONG id fails the cell's assertion, not the stub.
     return jsonResponse(zeroDeltaPage(decodeURIComponent(match[1])));
   }));
 });
@@ -147,9 +152,9 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   // resend, no RR status stream. The suite's default fetch stub serves a
   // contract-clean ZERO-DELTA page (empty + complete + no events), so every
   // restored cell in this suite runs a deterministic one-read applied
-  // outcome; cells that need a merged transcript stub their own fetch
-  // (IT-167-001 above) or live in ChatOwner.resync.test.tsx with full
-  // pages.
+  // outcome; THIS cell overrides with its own stub to pin the one-read
+  // bound, and merged-transcript cells live in ChatOwner.resync.test.tsx
+  // with full pages.
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
   // Round 15 A1 (review 6374708954): the drawer lives under the v2 drawer

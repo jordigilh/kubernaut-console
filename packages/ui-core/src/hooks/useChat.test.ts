@@ -3194,11 +3194,34 @@ describe("useChat #402 keyed merge (D4)", () => {
     const agent = result.current.messages.at(-1)!;
     expect(agent.serverMessageId).toBe("mid-valid");
     expect(agent.serverTime).toBe("2026-12-21T10:00:02Z");
-    // Exactly ONE stamp survived three events: the two rejected shapes
-    // never stamped (the id is mid-valid, NOT 42-coerced, NOT empty).
-    expect(String(agent.serverMessageId)).not.toBe("42");
-    expect(agent.serverMessageId).not.toBe("");
-    expect(agent.serverMessageId).not.toContain("undefined");
+  });
+
+  it("UT-CONSOLE-402-027: a turn carrying ONLY rejected shapes stamps NOTHING (the discriminating twin of 026 — gate round: negative assertions after a toBe pin were tautological)", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:03Z" },
+        // Wrong-typed: never stamps.
+        metadata: { type: "status", message_id: 42 },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:04Z" },
+        // Empty: never stamps.
+        metadata: { type: "status", message_id: "" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const agent = result.current.messages.at(-1)!;
+    // No rejected shape stamped: the entry carries NO bridge identity —
+    // 026's positive pin plus this negative twin closes the guard's both
+    // halves (a rejected shape can neither stamp itself nor displace a
+    // valid one).
+    expect(agent.serverMessageId).toBeUndefined();
+    expect(agent.serverTime).toBeUndefined();
   });
 
   it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
