@@ -79,7 +79,7 @@ function submit(text: string) {
 
 // FedRAMP AC-12/SC-28; OWASP ASVS 4.0.3 V3.3/V5.1/V8.3: reload restores only
 // validated, scope-partitioned content and never replays network activity.
-it("IT-CONSOLE-167-001: scoped restore renders messages and draft with zero network activity", async () => {
+it("IT-CONSOLE-167-001: scoped restore renders messages and draft with no replay activity (the #402 amendment: restoration performs ONE bounded resync read; still no resend, no RR status stream, no MCP call)", async () => {
   const keys = await seedSnapshot(SCOPE_A, { draft: "unsent draft text", interruptedAtSave: true });
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigate the alert")).toBeInTheDocument());

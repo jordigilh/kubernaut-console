@@ -63,6 +63,8 @@ const apiEvent = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const apiPage = (overrides: Record<string, unknown> = {}) => ({
+  apiVersion: "console.kubernaut.ai/v1",
+  kind: "SessionTranscriptList",
   state: "success",
   session_id: CONVERSATION,
   completeness: "complete",
@@ -177,7 +179,14 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // sweep to land, then resolve the stale read.
   fireEvent.click(screen.getByRole("link", { name: /sign out/i }));
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
-  await act(async () => { resolveRead!(jsonResponse(apiPage())); await Promise.resolve(); });
+  await act(async () => {
+    resolveRead!(jsonResponse(apiPage()));
+    // Multi-tick flush (round-2 hygiene finding 8): a future macrotask in
+    // the fence chain must not let a broken fence pass this cell.
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  });
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
 });
@@ -231,4 +240,16 @@ it("IT-CONSOLE-402-019: pre-change recorded append renders the overlap-possible 
   await waitFor(() => expect(screen.getByText("Recorded tail turn")).toBeInTheDocument());
   expect(screen.getByText("Recorded progress added")).toBeInTheDocument();
   expect(screen.getByText(/may repeat what is already shown above/i)).toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-020: pre-change + truncated renders the INCOMPLETE-HISTORY note — the only combination where keys are stripped yet the mode is recorded (round-2 hygiene finding 7)", async () => {
+  await seedSnapshot();
+  fetchMock.mockImplementation(async () => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: [apiEvent({ message_id: "mid-x", text: "recorded tail past the window cut" })],
+  })));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("recorded tail past the window cut")).toBeInTheDocument());
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  expect(screen.getByText(/recorded window reached its size limit/i)).toBeInTheDocument();
 });

@@ -181,6 +181,12 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   }
   const sessionId = string(body.session_id);
   if (!Array.isArray(body.events) || !sessionId) return unavailable("The session transcript read returned a malformed page.");
+  // Spec-required envelope consts (SessionTranscriptPage): a version-drifted
+  // body fails the whole read closed rather than mapping to ready silently
+  // (test-hygiene round finding 1).
+  if (string(body.apiVersion) !== "console.kubernaut.ai/v1" || string(body.kind) !== "SessionTranscriptList") {
+    return unavailable("The session transcript read returned an unknown envelope.");
+  }
   const seenMessageIds = new Set<string>();
   let events: SessionTranscriptEvent[];
   try {

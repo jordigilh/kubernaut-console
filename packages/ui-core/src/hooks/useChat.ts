@@ -1826,9 +1826,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const firstIdx = out.findIndex((m) => m.id === appendedIds[0]);
         return firstIdx === -1 ? out : out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
       });
-      setResyncOutcome(exact
-        ? (result.completeness === "truncated" ? { kind: "truncated" } : { kind: "applied" })
-        : { kind: "recorded" });
+      setResyncOutcome(result.completeness === "truncated"
+        ? { kind: "truncated" }
+        : exact
+          ? { kind: "applied" }
+          : { kind: "recorded" });
     })();
     return () => {
       if (!settled) controller.abort();

@@ -324,12 +324,15 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // #402 amendment: the ONE bounded resync read (GET .../sessions/.../events)
     // is the catch-up read the owner-ratified plan permits on restore — it is
     // not a handback, resend or status subscription; the unload itself must
-    // still add nothing.
+    // still add nothing. The filter matches THIS session's transcript URL
+    // exactly (a read loop or a cross-session URL fails the bound).
+    const resyncCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes(`/api/v1/console/sessions/${CONVERSATION}/events`));
+    expect(resyncCalls.length).toBeLessThanOrEqual(1);
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
     expect(fetchMock.mock.calls.length).toBe(beforeUnload);
     for (const [url] of fetchMock.mock.calls as [string, RequestInit][]) {
-      expect(String(url)).toContain("/api/v1/console/sessions/");
+      expect(String(url)).toContain(`/api/v1/console/sessions/${CONVERSATION}/events`);
     }
   });
 

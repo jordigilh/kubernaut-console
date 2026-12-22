@@ -17,6 +17,8 @@ const apiEvent = {
 };
 
 const apiPage = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  apiVersion: "console.kubernaut.ai/v1",
+  kind: "SessionTranscriptList",
   state: "success",
   session_id: "sess-1",
   completeness: "complete",
@@ -133,35 +135,35 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
   });
 
   it("state-only envelopes keep their honest labels: 403 forbidden, 404 not_found ⇒ missing, 503 unavailable with the heuristic retry flag (AC-2, AC-7)", async () => {
-    const forbidden = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "forbidden", message: "SAR denial" }, 403));
+    const forbidden = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Forbidden", status: 403, state: "forbidden", message: "SAR denial" }, 403));
     const forbiddenResult = await readWith(forbidden);
     expect(forbiddenResult.status).toBe("forbidden");
     expect(forbiddenResult.message).toContain("session transcript read access");
 
-    const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "not_found" }, 404));
+    const missing = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Not Found", status: 404, state: "not_found", message: "No session resolves for this session ID in scope." }, 404));
     expect((await readWith(missing)).status).toBe("missing");
 
-    const budget = vi.fn(async (_url: string, _init?: RequestInit) => new Response("server overload", { status: 503 }));
+    const budget = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Service Unavailable", status: 503, state: "unavailable", message: "The session transcript read is unavailable." }, 503));
     const budgetResult = await readWith(budget);
     expect(budgetResult.status).toBe("unavailable");
     expect(budgetResult.mayRetryWithSmallerTail).toBe(true);
   });
 
   it("a non-envelope 404 is an undeployed endpoint, not a missing session (audit-adapter:208-216 pattern)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ detail: "no route" }, 404));
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Not Found", status: 404, detail: "no route" }, 404));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
     expect(result.mayRetryWithSmallerTail).toBeUndefined();
   });
 
   it("401 maps to forbidden (audit-adapter:296 precedent; round-3 N4)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ detail: "unauthenticated" }, 401));
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Unauthorized", status: 401, detail: "unauthenticated" }, 401));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("forbidden");
   });
 
   it("a 400 problem+json carries the honest rejection detail; a rejecting token provider stays a forbidden, never an unhandled rejection", async () => {
-    const bad = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ detail: "duplicated query parameter" }, 400));
+    const bad = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Bad Request", status: 400, detail: "duplicated query parameter" }, 400));
     const badResult = await readWith(bad);
     expect(badResult.status).toBe("unavailable");
     expect(badResult.message).toContain("duplicated query parameter");
@@ -202,6 +204,13 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     })));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+  });
+
+  it("a version-drifted envelope (wrong apiVersion/kind consts) fails the whole read closed, never a silent ready (round-2 hygiene finding 1)", async () => {
+    const drifted = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ apiVersion: "console.kubernaut.ai/v2" })));
+    expect((await readWith(drifted)).status).toBe("unavailable");
+    const wrongKind = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ kind: "SomethingElse" })));
+    expect((await readWith(wrongKind)).status).toBe("unavailable");
   });
 
   it("an unknown-but-valid message_id and kind are NOT failures — they are the new content the read exists to fetch (D5: append is the point)", async () => {
