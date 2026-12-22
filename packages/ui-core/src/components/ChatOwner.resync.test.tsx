@@ -151,6 +151,11 @@ it("IT-CONSOLE-402-014: unavailable/not_found/failed reads leave the transcript 
   // The ambiguous 503 degraded to exactly ONE bounded smaller-tail retry.
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect((fetchMock.mock.calls[1]![0] as string)).toContain("tail=100");
+  // The retry reuses the FIRE-TIME session id (lifecycle-3): both calls
+  // address the same conversation even if a rotation intervened.
+  const firstUrl = fetchMock.mock.calls[0]![0] as string;
+  const retryUrl = fetchMock.mock.calls[1]![0] as string;
+  expect(firstUrl.startsWith(retryUrl.substring(0, retryUrl.indexOf("?")))).toBe(true);
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   // AC-2: the honest note renders — never an empty-but-successful chat.
