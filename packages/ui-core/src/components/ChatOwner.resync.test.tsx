@@ -275,11 +275,14 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   const postFence = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!postFence) throw new Error("key derivation unavailable in test environment");
   const postFenceRaw = localStorage.getItem(postFence.snapshot);
-  // The sweep CLEARS this drawer (the same-principal sign-out sweep —
-  // pinned as the EXPECTED outcome, not a conditional): null here. The
-  // alternative (a snapshot surviving the sweep carrying the tail) is the
-  // broken-fence signature; both outcomes are named, the cleared one is
-  // the pinned expectation in this environment.
+  // The SWEEP-OUTCOME pin (honest scope, gate round): null here pins that
+  // the same-principal sign-out sweep CLEARED this drawer — a sanity pin,
+  // NOT the fence's discriminator (the persist effect is separately
+  // lifecycle-fenced, so this stays null even under a broken COMMIT fence;
+  // the earlier "second proof" claim was wrong). The fence's
+  // discriminating proof is the DOM assertion above — mutation-verified
+  // this round: with the commit fence disabled, the tail text renders and
+  // this cell fails there.
   expect(postFenceRaw).toBeNull();
 });
 
@@ -301,8 +304,12 @@ it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — th
   // observable after the transcript clears — the vacuous toHaveValue was
   // dropped; the composer's presence is the honest check).
   expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
-  // resetContext (the automatic terminal rotation) shares the same reset
-  // mechanism — fact-cited here; the explicit path above carries the probe.
+  // resetContext (the automatic terminal rotation) resets the note through
+  // the SAME single statement (useChat's rotateContext path:
+  // setResyncOutcome({ kind: "none" })) as the explicit clear probed above
+  // — one code line, two triggers. This cell probes the explicit-clear
+  // trigger; the automatic trigger's machinery is the #397
+  // terminal-followup surface (this PR's base branch) and is probed there.
 });
 
 it("IT-CONSOLE-402-023: the echo-verification fence — a mismatched session_id echo fails the whole read visibly (gate round)", async () => {

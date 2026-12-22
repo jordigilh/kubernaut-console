@@ -2965,12 +2965,14 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // duplicate-transcript path, unreachable by construction).
     const conversationB = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
     const unstamped = createChatHistoryStore({ keys: conversationB!, storage, now: clock });
-    unstamped.save({
+    // The save SUCCEEDED before the raw parse (gate round — same discipline
+    // as the stamped probe above).
+    expect(unstamped.save({
       conversationId: CONVERSATION_B,
       messages: [message({}), message({ resyncMarker: true })],
       draft: "",
       phase: undefined,
-    });
+    })).toBe(true);
     const persistedB = JSON.parse(storage.getItem(conversationB!.snapshot)!) as { stitchingProvenance?: string };
     expect(persistedB.stitchingProvenance).toBeUndefined();
   });
@@ -3109,6 +3111,16 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(store.load()).toBeNull();
     write(base([msg({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
+    // The EVERY-clause boundary (gate round): a MIXED keyed set — one
+    // COMPLETE pair beside one keyed-but-incomplete entry — fails the
+    // load-side `keyed.every(isCompleteBridgePair)` cross-check even though
+    // a complete pair exists (the some() stamp and the every() check are
+    // DIFFERENT predicates; the mixed set is where they diverge).
+    write(base([
+      msg({ serverMessageId: "mid-ok", serverTime: "2026-12-21T10:00:00Z" }),
+      msg({ serverMessageId: "mid-bad" }),
+    ], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
     // Both halves of the unstamped branch are covered by the probes in
     // this cell: the lone-TIME rejection immediately above and the earlier
     // lone-ID rejection — the cross-check rejects ANY keyed message in an
@@ -3191,12 +3203,11 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // The COUNT-CAP EVICTION boundary (gate round): a save whose only
     // keyed pair would be evicted by the message cap ends UNSTAMPED. The
     // BYTE-cap path (draft-shrink, then message-trim, then text-truncate)
-    // re-serializes through the SAME stamping predicate — the byte-cap
-    // variant is the same code path with a different trigger, so the
-    // count-cap probe carries the stamping behavior for both (noted, not
-    // separately probed — the byte-cap loop shares the serialize closure).
+    // re-serializes through the SAME stamping predicate — probed directly
+    // below (gate round: the earlier note-only disposition left the byte
+    // path unexercised).
     const evictStore = createChatHistoryStore({ keys, storage, now: clock });
-    evictStore.save({
+    expect(evictStore.save({
       conversationId: CONVERSATION_A,
       messages: [
         message({ serverMessageId: "mid-evicted", serverTime: "2026-12-21T10:00:00Z" }),
@@ -3204,12 +3215,31 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       ],
       draft: "",
       phase: undefined,
-    });
+    })).toBe(true);
     const evictRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
     expect(evictRaw.stitchingProvenance).toBeUndefined();
     // The RESTORED VIEW agrees (gate round: raw-bytes-only assertion).
     const evictRestored = evictStore.load();
     expect(evictRestored).not.toBeNull();
     expect(evictRestored!.stitchingProvenance).toBeUndefined();
+
+    // The BYTE-CAP STAMPING probe (gate round): an oversized DRAFT forces
+    // the byte-cap shrink loop (draft-first eviction preference) while the
+    // complete pair SURVIVES — the stamping predicate still runs and the
+    // snapshot lands STAMPED through the byte path.
+    const byteStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(byteStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-byte", serverTime: "2026-12-21T10:00:00Z" })],
+      draft: "x".repeat(CHAT_HISTORY_MAX_BYTES + 1024),
+      phase: undefined,
+    })).toBe(true);
+    const byteRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { draft?: string; stitchingProvenance?: string };
+    // The shrink loop actually ran (the draft came down) and the stamp held.
+    expect((byteRaw.draft ?? "").length).toBeLessThan(CHAT_HISTORY_MAX_BYTES + 1024);
+    expect(byteRaw.stitchingProvenance).toBe("bridge");
+    const byteRestored = byteStore.load();
+    expect(byteRestored).not.toBeNull();
+    expect(byteRestored!.stitchingProvenance).toBe("bridge");
   });
 });
