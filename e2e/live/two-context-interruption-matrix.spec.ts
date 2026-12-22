@@ -161,6 +161,9 @@ async function startStatefulsetInvestigation(page: import("@playwright/test").Pa
 
 test.describe("#339 interruption/status-observation/recovery matrix", () => {
   test("M-1: reload mid-investigation — the abandonment fires once, the RR settles terminal, the restore presents read-only history", async ({ page }) => {
+    // OCR round 16: worst case — investigation + terminal wait + the
+    // 120s history-containText window + teardown.
+    test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2 + 300_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m1");
     try {
       await openChatEntryPane(page);
@@ -322,6 +325,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-4: pane abandonment — one pagehide walks ALL live panes; pane close reuses the same idempotent gate", async ({ page }) => {
+    // OCR round 16: worst case — TWO sequential investigations plus the
+    // seat-present row walk and multiple 30-60s polls.
+    test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2 + 120_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m4");
     try {
       // Two live panes (both chat-entry; the presented one is the newest).
@@ -469,6 +475,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-5b: explicit Cancel releases the driver and cascades terminal; a later pagehide is a no-op", async ({ page }) => {
+    // OCR round 16: worst case — one investigation + one terminal wait.
+    test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m5b");
     try {
       await openChatEntryPane(page);
@@ -498,6 +506,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-5c: pane close (discard) fires the abandonment for a live RR — the path that is neither Stop nor Cancel", async ({ page }) => {
+    // OCR round 16: worst case — investigation + the 60s list-row walk +
+    // one terminal wait.
+    test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2 + 60_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m5c");
     try {
       await openChatEntryPane(page);
@@ -641,6 +652,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-7 backend: sign-out with an active owner invalidates the page's owners without abandoning the RR", async ({ page }) => {
+    // OCR round 16: worst case — investigation + sign-out/re-login polls
+    // + teardown.
+    test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
     // Lane gate (CodeRabbit round 7 / synthesis G): the sign-out fencing
     // this cell asserts exists only on the proxy lane (oauth2-proxy
     // session + /oauth2/userinfo); the Dex-token lane has no proxy
@@ -827,6 +841,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-10: wrong-user cancellation attempt is refused server-side without changing the session (AC-6)", async ({ browser, page }) => {
+    // OCR round 16: worst case — investigation + deny login + the 120s
+    // audit toPass poll.
+    test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
     // Gate this to the Keycloak-provisioned lanes exactly like the
     // audit-lifecycle deny precedent (#214): the disposable lane's realm
     // provisions reader-user; the preserved Dex harness does not.
@@ -905,7 +922,10 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
         const events = (lifecycle.body as { events?: unknown[] }).events ?? [];
         const refusalEvent = events.find((event) => {
           const serialized = JSON.stringify(event);
-          return new RegExp(denyUsername, "i").test(serialized) && /forbidden|denied|refus/i.test(serialized);
+          // OCR round 16: substring compare — the env-provided persona name
+          // is data, never a regex source (metacharacters would throw or
+          // match unintended events).
+          return serialized.toLowerCase().includes(denyUsername.toLowerCase()) && /forbidden|denied|refus/i.test(serialized);
         });
         expect(refusalEvent, "a single cancellation-refusal event attributed to the deny persona must exist").toBeDefined();
         if (refusalEvent) {

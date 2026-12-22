@@ -830,12 +830,22 @@ function isA2AInvokeEndpoint(url: string): boolean {
   }
 }
 
-export function countInvestigationInvokes(page: Page): { count: () => number } {
+export function countInvestigationInvokes(page: Page): { count: () => number; bodies: () => string[] } {
   let invokes = 0;
+  const postBodies: string[] = [];
   page.on("request", (req) => {
-    if (isA2AInvokeEndpoint(req.url())) invokes += 1;
+    if (isA2AInvokeEndpoint(req.url())) {
+      invokes += 1;
+      postBodies.push(req.postData() ?? "");
+    }
   });
-  return { count: () => invokes };
+  return {
+    count: () => invokes,
+    // OCR round 16: request bodies so a G5-style no-cross-bleed check can be
+    // scoped to a SPECIFIC pane's target — a global invoke delta cannot
+    // attribute a send to a pane.
+    bodies: () => [...postBodies],
+  };
 }
 
 /**

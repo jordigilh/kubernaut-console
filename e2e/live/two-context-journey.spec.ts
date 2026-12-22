@@ -108,6 +108,11 @@ const workspaceFlipEnabled = process.env.LIVE_E2E_310_WORKSPACE_FLIP === "1";
 
 test.describe("#339 two-context journey (J-1..J-7)", () => {
   test("J-1..J-2: one verified principal; the chat-entry pane's investigation creates RR-A", async ({ page }) => {
+    // OCR round 16: explicit worst-case budget — the config's generous default
+    // tracks the investigation env var, but sibling-cell discipline sets the
+    // budget where the cell itself knows it (one investigation + session
+    // waits + teardown).
+    test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS + 120_000);
     const nsA = fixtureNamespace("console-e2e-339-a");
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-journey-j2");
     try {
@@ -276,7 +281,7 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       // per-pane McpClient (P-1 verification at the deployed surface —
       // ADR-014 §7), so acting on A can never disturb B's session.
       await presentCaseAtSeatViaList(page, rrA.name);
-      const invokesBeforeAction = invokes.count();
+      const invokesBeforeAction = invokes.bodies().length;
       await clickExecuteWorkflow(page, CRASHLOOP_WORKFLOW);
       // Canonical policy auto-approves the high-confidence crashloop class
       // (the expected path — the mock selector pins it), but the wait
@@ -298,11 +303,18 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       );
       test.info().annotations.push({ type: "note", description: `J-5 RR-A progressed to ${rrAExecuting.phase} while RR-B investigates` });
       // RR-B untouched: same RR, still non-terminal, and the deliberate
-      // actions on A added ZERO /a2a/invoke sends for B (G5).
+      // actions on A sent NOTHING carrying pane B's target (G5, OCR round
+      // 16: scoped to B's target string in the request bodies — a global
+      // invoke delta cannot attribute a send to a pane, and pane A's own
+      // legitimate follow-up traffic must not false-fail the check).
       const rrBDuringA = getRemediationRequestForTarget(nsB);
       expect(rrBDuringA?.name).toBe(rrB.name);
       expect(isTerminalRRPhase(rrBDuringA?.phase ?? ""), "RR-B stays live while A is acted on").toBe(false);
-      expect(invokes.count() - invokesBeforeAction, "acting on pane A must not send through pane B's session").toBe(0);
+      const bTargetName = statefulsetPvcFailureTarget(nsB).name;
+      expect(
+        invokes.bodies().slice(invokesBeforeAction).some((body) => body.includes(bTargetName)),
+        "acting on pane A must never send a turn carrying pane B's target",
+      ).toBe(false);
 
       // J-6 — status observation of both: each RR reports its own phase
       // independently from the backend; a terminal event for A does not

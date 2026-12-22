@@ -1114,7 +1114,13 @@ it("IT-CONSOLE-POPOVER-074 [AC-12]: the wired host renders a registry placeholde
   // data-session-rr is absent until the handle reports the case id.
   expect(document.querySelector("[data-session-rr]")).toBeNull();
   act(() => bump(sessionIdOf(0), { rrId: "rr-probe-a" }));
+  // OCR round 16: the SURVIVOR also reports an rrId BEFORE the close — the
+  // removal assertion must discriminate (the closed pane's rr attribute gone
+  // while the survivor's stays), not pass trivially because the only pane
+  // that ever carried an rrId was the one removed.
+  act(() => bump(sessionIdOf(1), { rrId: "rr-probe-b" }));
   await waitFor(() => expect(document.querySelector('[data-session-rr="rr-probe-a"]')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('[data-session-rr="rr-probe-b"]')).not.toBeNull());
   // Close pane 0: its placeholder row disappears in the same commit; the
   // SURVIVOR's stays (removal + survivor identity, per the plan).
   const closedPaneId = sessionIdOf(0);
@@ -1122,6 +1128,7 @@ it("IT-CONSOLE-POPOVER-074 [AC-12]: the wired host renders a registry placeholde
   act(() => probeRef.api!.closeSession(closedPaneId));
   await waitFor(() => expect(document.querySelectorAll("[data-session-placeholder]").length).toBe(1));
   expect(document.querySelector('[data-session-rr="rr-probe-a"]')).toBeNull();
+  expect(document.querySelector('[data-session-rr="rr-probe-b"]')).not.toBeNull();
   expect(document.querySelector(`[data-session-placeholder="${closedPaneId}"]`)).toBeNull();
   expect(document.querySelector(`[data-session-placeholder="${survivorId}"]`)).not.toBeNull();
 });

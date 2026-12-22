@@ -521,6 +521,27 @@ pre-push reviews (finding-grounded fresh-eyes + conformance/
 second-order) closed at no actionable items; ui-core suite 2959
 passed with coverage above floors.
 
+**OCR round 16 (2026-12-22, owner-triggered confirming pass via the
+fallback raw-OCR path — the gate script's 8000-char context limit
+remains the structural blocker; a compact inline background carried
+the disposition list):** 10 findings over the cumulative
+`ad68484..ab41570` diff, NONE of which re-derived the
+CodeRabbit-cleared items (P-4 hold, registry probe, M-4 removal
+proof, P-2 recovery clicks). 7 fixed in-code: explicit
+`test.setTimeout` worst-case budgets on M-1/M-4/M-5b/M-5c/M-7/M-10
+and J-1..J-2 (latent on the live lane — the config default is
+≥20min — but sibling-cell consistency is the discipline); the
+POPOVER-074 survivor now reports its rrId before the close so the
+removal assertion discriminates; M-10's audit match uses a substring
+compare (the env persona name is data, never a regex source); J-5's
+G5 check is scoped to pane B's target in the request bodies (a
+global invoke delta cannot attribute a send to a pane); the
+skip-allowlist gained its trailing newline. 1 waived as a
+drifted-text re-derivation of the round-13 proxy-401
+lane-reclassification class; 1 spurious ("no issue" comment the
+reviewer self-flagged as a misfiled code_comment); 1 (the \u2014
+escape readability note) noted as deliberate encoding.
+
 The gate's escalation pattern — drifted-signature re-derivations of
 these waived classes — is recorded as a known stateless-reviewer
 artifact; the owner holds the --ack and the accept-as-floor decision.
