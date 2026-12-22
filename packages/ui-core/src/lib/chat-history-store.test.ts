@@ -3137,10 +3137,16 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     const accSpace = store.load();
     expect(accSpace).not.toBeNull();
     expect(accSpace!.stitchingProvenance).toBe("bridge");
+    // The PAIR survives restoration too (gate round: the stamp alone
+    // passes for any loadable shape).
+    expect(accSpace!.messages[0]!.serverMessageId).toBe("mid-acc");
+    expect(accSpace!.messages[0]!.serverTime).toBe("2026-12-21 10:00:00Z");
     write007(base007([msg007({ serverMessageId: "mid-acc2", serverTime: "2026-12-21T10:00:00z" })], { stitchingProvenance: "bridge" }));
     const accLowerZ = store.load();
     expect(accLowerZ).not.toBeNull();
     expect(accLowerZ!.stitchingProvenance).toBe("bridge");
+    expect(accLowerZ!.messages[0]!.serverMessageId).toBe("mid-acc2");
+    expect(accLowerZ!.messages[0]!.serverTime).toBe("2026-12-21T10:00:00z");
 
     // The unstamped-with-COMPLETE-pair rejection (gate round: the reverse
     // cross-check direction had no probe — a pair present without the
@@ -3206,6 +3212,19 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(savedRaw2.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw2.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw2.stitchingProvenance).toBeUndefined();
+    // The LONE-ID half (gate round: the comment claims "never persists
+    // EITHER half alone" but only the lone-TIME direction was probed
+    // save-side): an id without a time drops BOTH fields.
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-lone" })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw3 = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw3.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw3.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw3.stitchingProvenance).toBeUndefined();
     // WHITESPACE-ONLY id (gate round): the trim-gated predicate rejects it
     // like the empty string — neither half persists.
     expect(saveStore.save({
@@ -3214,10 +3233,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const savedRaw3 = readRawSnapshot<RawSnapshotView>(storage, keys!);
-    expect(savedRaw3.messages[0]!.serverMessageId).toBeUndefined();
-    expect(savedRaw3.messages[0]!.serverTime).toBeUndefined();
-    expect(savedRaw3.stitchingProvenance).toBeUndefined();
+    const savedRaw4 = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw4.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw4.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw4.stitchingProvenance).toBeUndefined();
     // The snapshot the strict save wrote still loads.
     expect(createChatHistoryStore({ keys, storage, now: clock }).load()).not.toBeNull();
   });
@@ -3396,6 +3415,11 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(truncatedText).toContain("[message truncated to fit browser storage limits]");
     expect(truncatedText.length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
     expect(truncatedText.length).toBeGreaterThan(0);
+    // The stamp is pinned too (gate round: this is the one byte-path stage
+    // whose #402 outcome went unasserted): the single truncated message
+    // carries NO pair, so the snapshot lands UNSTAMPED — the honest
+    // outcome, not an omission.
+    expect(truncateRaw.stitchingProvenance).toBeUndefined();
   });
 
   it("UT-CONSOLE-402-007e: recordAbandonmentCancelled round-trips the #402 fields byte-intact (gate round: the cancel amend-rewrite must not strip the stamp or the bridge pairs)", async () => {
