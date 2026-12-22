@@ -62,7 +62,7 @@ describe("investigations family composition (#354)", () => {
   });
 
   it("unifies the phase-chip vocabulary with the executions family", () => {
-    // Owner ruling 2026-12-22: .kn-inv-phase and .kn-exec-phase are ONE
+    // Owner ruling 2026-12-21: .kn-inv-phase and .kn-exec-phase are ONE
     // pill language (the mock's .pill) — same core declarations in the
     // fixture sheet's dual-wrapper rule and the executions sheet.
     const pillCore = (source: string, selector: string) => {
