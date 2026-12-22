@@ -277,6 +277,9 @@ export class McpClient {
   // timeout remains the backstop, per the #358 rationale's own text) so
   // closing this pane never kills another tab's follow-up session.
   private adopted = false;
+  // Grounded round-5: bumped by adoptSession — severs a pre-adoption
+  // initialize round at its next checkpoint (see ensureInitialized).
+  private initEpoch = 0;
   private readonly lifecycleAbort = new AbortController();
 
   constructor(private readonly options: McpClientOptions = {}) {}
@@ -606,6 +609,12 @@ export class McpClient {
     if (!this.isCurrent()) return staleResult();
     if (this.sessionInitialized) return null;
     if (this.initializingPromise) return this.initializingPromise;
+    // Grounded round-5: the adoption epoch severs a PRE-adoption initialize
+    // round — adoptSession bumps it, so the in-flight IIFE aborts before
+    // sending notifications/initialized (which would fire against the
+    // ADOPTED session id, since headers() reads mcpSessionId at send time)
+    // and before re-asserting sessionInitialized over the adoption.
+    const epoch = this.initEpoch;
     this.initializingPromise = (async () => {
       const initResult = await this.sendMcpRequest("initialize", {
         protocolVersion: "2025-03-26",
@@ -620,13 +629,17 @@ export class McpClient {
         this.initializingPromise = null;
         return initResult;
       }
+      if (this.initEpoch !== epoch) {
+        this.initializingPromise = null;
+        return staleResult();
+      }
       const notifyResult = await this.sendMcpNotification("notifications/initialized");
       if (notifyResult.error || notifyResult.stale) {
         this.initializingPromise = null;
         return notifyResult;
       }
       await new Promise((resolve) => setTimeout(resolve, 300));
-      if (!this.isCurrent()) {
+      if (this.initEpoch !== epoch || !this.isCurrent()) {
         this.initializingPromise = null;
         return staleResult();
       }
@@ -651,6 +664,11 @@ export class McpClient {
     if (this.disposed || !this.isCurrent()) return;
     this.mcpSessionId = sessionId;
     this.sessionInitialized = true;
+    // Grounded round-5: bump the adoption epoch — a PRE-adoption initialize
+    // round still in flight is severed at its next checkpoint (see
+    // ensureInitialized), so its notifications/initialized can never fire
+    // against the adopted session id.
+    this.initEpoch += 1;
     // OCR round-4: severing the promise makes NEW callers skip the
     // initialize round; a PRE-adoption round still in flight lands its
     // header through the observeResponse guard above, which keeps the

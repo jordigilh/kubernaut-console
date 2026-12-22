@@ -330,11 +330,13 @@ export function AuditEventLiveScreen({ route, adapter }: { route: ConsoleRoute; 
         // server offers a continuation — the stop decision never trusts
         // hasMore/nextCursor as the sole signal.
         if (page.lifecycle.events.length < AUDIT_PAGE_SIZE) {
-          // Store finding 7: a short page WITH an offered continuation means
-          // the scan stopped defensively — name the incompleteness instead
-          // of asserting a definitive missing the read cannot prove.
+          // Store finding 7 + grounded round-5: a short page WITH an
+          // offered continuation means the scan stopped defensively — the
+          // read cannot prove the event is absent, so it fails closed to
+          // UNAVAILABLE with the honest hedge (the same fail-closed as the
+          // paging bound below), never the definitive "missing" label.
           const defensiveStop = offersContinuation(page);
-          setRead({ status: "missing", message: defensiveStop
+          setRead({ status: defensiveStop ? "unavailable" : "missing", message: defensiveStop
             ? "Paging stopped on a short page; the event may exist beyond the loaded records."
             : "The event is not among the records for this correlation ID." });
           return;

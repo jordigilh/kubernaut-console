@@ -17,11 +17,16 @@ import { parseConsoleRoute } from "./routes";
 
 vi.mock("./audit-screen", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./audit-screen")>();
-  const AuditTrailScreenStub = ({ read }: { read?: { status?: string; lifecycle?: { events: readonly AuditEventRecord[] } } }) => (
+  // Grounded round-5: the stub SURFACES trailIncomplete (the prop whose
+  // incompleteness signal the bound walk and short-page stop must prove —
+  // the real screen is covered by its own cells, but the prop's value is
+  // asserted here so the container→screen contract cannot go unprobed).
+  const AuditTrailScreenStub = ({ read, trailIncomplete }: { read?: { status?: string; lifecycle?: { events: readonly AuditEventRecord[] } }; trailIncomplete?: boolean }) => (
     <div
       data-testid="trail-stub"
       data-status={read?.status ?? "none"}
       data-events={read?.lifecycle?.events.length ?? 0}
+      data-incomplete={String(trailIncomplete ?? false)}
     />
   );
   return { ...actual, AuditTrailScreen: AuditTrailScreenStub };
@@ -74,6 +79,9 @@ describe("UT-CONSOLE-397-033: trail paging bound — loop-appropriate honesty", 
     expect(screen.queryByText(/retry the continuation/)).not.toBeInTheDocument();
     // Loaded events are KEPT: the stub sees the full 20,000 accumulated events.
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "20000");
+    // Grounded round-5: the incompleteness signal reaches the screen — at
+    // the bound the trail IS incomplete (hasMore true on the last page).
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
     // The composed read keeps the page's own status — no Partial coercion
     // alongside a suppressed Load-more button.
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-status", "ready");

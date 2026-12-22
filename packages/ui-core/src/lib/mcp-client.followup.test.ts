@@ -156,8 +156,32 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     fetchMock.mockClear();
     fetchMock.mockResolvedValueOnce(new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } }));
     const expired = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q2" });
-    expect(expired.error).toBeDefined();
+    expect(expired.error).toMatchObject({ code: 404 });
     expect(fetchMock).toHaveBeenCalledTimes(1); // the one tools/call, no replay
+    // Grounded round-5: the reset is proven by its OBSERVABLE effect — a
+    // session that was NOT cleared would skip straight to tools/call; the
+    // next explicit call must run the full initialize →
+    // notifications/initialized → tools/call round on a fresh session.
+    fetchMock.mockClear();
+    const roundMethods: string[] = [];
+    fetchMock.mockImplementation(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      roundMethods.push(body.method);
+      if (body.method === "initialize") {
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }), {
+          status: 200, headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fresh" },
+        });
+      }
+      if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "{}" }] } }), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    });
+    const reinitialized = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q3" });
+    expect(reinitialized.result).toBeDefined();
+    expect(roundMethods).toEqual(["initialize", "notifications/initialized", "tools/call"]);
+    const freshHeaders = (fetchMock.mock.calls[0][1]?.headers as Record<string, string>)["Mcp-Session-Id"];
+    expect(freshHeaders).toBeUndefined(); // the fresh round has no session id yet
   });
 
   // r5008691593: the stalled body NEVER settles on its own — the stream

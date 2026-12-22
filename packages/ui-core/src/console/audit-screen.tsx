@@ -103,14 +103,18 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     {/* OCR round-4 (sibling sweep): the #397 follow-up payload columns render
      * in the typed-event detail too — the same fields the transcript
      * projection pairs on, surfaced individually per event. Rendered ONLY
-     * when present so ordinary events gain no "Unknown" noise rows. */}
-    {event.question !== undefined && <Field label="Follow-up question" value={event.question} />}
-    {event.answer !== undefined && <Field label="Follow-up answer" value={event.answer} />}
-    {event.contextAsOf !== undefined && <Field label="Context as of" value={event.contextAsOf} />}
-    {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={event.mcpSessionId} />}
-    {event.refusalReason !== undefined && <Field label="Refusal reason" value={event.refusalReason} />}
-    {event.boundPrincipal !== undefined && <Field label="Bound principal" value={event.boundPrincipal} />}
-    {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={event.requestedRrId} />}
+     * when present so ordinary events gain no "Unknown" noise rows.
+     * Grounded round-5: the adapter PRESERVES "" as a record anomaly —
+     * Field's `value || "Unknown"` would collapse it to "Unknown" and mask
+     * the anomaly, so the empty value is named explicitly instead (every
+     * column, one rule — no sibling drift). */}
+    {event.question !== undefined && <Field label="Follow-up question" value={event.question === "" ? "empty on the record" : event.question} />}
+    {event.answer !== undefined && <Field label="Follow-up answer" value={event.answer === "" ? "empty on the record" : event.answer} />}
+    {event.contextAsOf !== undefined && <Field label="Context as of" value={event.contextAsOf === "" ? "empty on the record" : event.contextAsOf} />}
+    {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={event.mcpSessionId === "" ? "empty on the record" : event.mcpSessionId} />}
+    {event.refusalReason !== undefined && <Field label="Refusal reason" value={event.refusalReason === "" ? "empty on the record" : event.refusalReason} />}
+    {event.boundPrincipal !== undefined && <Field label="Bound principal" value={event.boundPrincipal === "" ? "empty on the record" : event.boundPrincipal} />}
+    {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={event.requestedRrId === "" ? "empty on the record" : event.requestedRrId} />}
   </>;
 }
 
@@ -260,30 +264,34 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
  * caller stays JSX-only.
  */
 function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
-  if (exchange.answerNotRecorded) {
-    return (
-      <p role="note">{incomplete
-        ? "The trail is not fully loaded; the answer may exist beyond the loaded records."
-        : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
-    );
-  }
-  if (exchange.refused) {
-    // Grounded round-5: the adapter PRESERVES an empty-string refusal
-    // reason as a record anomaly — the `||` fallback collapsed it back to
-    // the generic prose and masked the anomaly. Mirror the answer arm's
-    // honesty: a present-but-empty reason gets its own named note.
-    if (exchange.refusalReason !== undefined && exchange.refusalReason !== "") {
-      return <p role="alert">Refused: {exchange.refusalReason}</p>;
+  // Grounded round-5: the kind is computed ONCE — this ladder switches on
+  // followupExchangeKind, the same helper that sets data-followup-exchange,
+  // so the attribute and the rendered prose cannot drift apart.
+  switch (followupExchangeKind(exchange)) {
+    case "unanswered":
+      return (
+        <p role="note">{incomplete
+          ? "The trail is not fully loaded; the answer may exist beyond the loaded records."
+          : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
+      );
+    case "refused": {
+      // Grounded round-5: the adapter PRESERVES an empty-string refusal
+      // reason as a record anomaly — the `||` fallback collapsed it back to
+      // the generic prose and masked the anomaly. Mirror the answer arm's
+      // honesty: a present-but-empty reason gets its own named note.
+      if (exchange.refusalReason !== undefined && exchange.refusalReason !== "") {
+        return <p role="alert">Refused: {exchange.refusalReason}</p>;
+      }
+      if (exchange.refusalReason === "") {
+        return <p role="alert">Refused: the refusal reason is empty on the record.</p>;
+      }
+      return <p role="alert">Refused: the question is outside the recorded as-of-terminal context.</p>;
     }
-    if (exchange.refusalReason === "") {
-      return <p role="alert">Refused: the refusal reason is empty on the record.</p>;
-    }
-    return <p role="alert">Refused: the question is outside the recorded as-of-terminal context.</p>;
+    case "empty":
+      return <p role="alert">The answer content is empty on the record.</p>;
+    case "answered":
+      return <Field label="Answer" value={exchange.answer} />;
   }
-  if (exchange.answerEmptyOnRecord) {
-    return <p role="alert">The answer content is empty on the record.</p>;
-  }
-  return <Field label="Answer" value={exchange.answer} />;
 }
 
 /** Typed event detail with sanitized attribution; returns to the same scoped list. */

@@ -63,7 +63,11 @@ type CapturedRequest = { method: string; body: Record<string, unknown>; headers:
 
 type StatusStreamOpts = Parameters<typeof subscribeRRStatus>[1];
 
-function followupTransport() {
+// Grounded round-5: the initialize-status override keeps every harness in
+// this file on the SHARED transport (the 403 cell previously built its own
+// fetchMock — a sibling-divergent harness the reviewer flagged; a fixture
+// drift here would silently bypass the recording rules above).
+function followupTransport(options?: { initializeStatus?: number }) {
   const requests: CapturedRequest[] = [];
   let override: () => Record<string, unknown> = () => ({ rr_id: "rr-test-001", answer: "as of terminal: the pod restarted" });
   const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
@@ -78,6 +82,9 @@ function followupTransport() {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     requests.push({ method, body, headers: (init?.headers ?? {}) as Record<string, string> });
     if (body.method === "initialize") {
+      if (options?.initializeStatus !== undefined && options.initializeStatus !== 200) {
+        return new Response("{}", { status: options.initializeStatus, headers: { "Content-Type": "application/json" } });
+      }
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }), {
         status: 200,
         headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu-1" },
@@ -517,16 +524,10 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   });
 
   it("IT-CONSOLE-397-041: an authentication rejection (replayed principal) renders forbidden honestly and never reaches A2A (AC-6)", async () => {
-    const transport = followupTransport();
-    const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      if (body.method === "initialize") {
-        // A different principal replaying the session id: 403.
-        return new Response("{}", { status: 403, headers: { "Content-Type": "application/json" } });
-      }
-      return transport.fetchMock(url, init);
-    });
-    vi.stubGlobal("fetch", fetchMock);
+    // Grounded round-5: the SHARED transport with the initialize-status
+    // override — no bespoke fetchMock harness (sibling parity).
+    const transport = followupTransport({ initializeStatus: 403 });
+    vi.stubGlobal("fetch", transport.fetchMock);
     mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });

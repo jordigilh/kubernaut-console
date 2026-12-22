@@ -382,7 +382,11 @@ describe("UT-CONSOLE-397-031: short-page stop rule (R4-2 consumer port) — a sh
       return fullPage(3, 10);
     });
     render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
-    await waitFor(() => expect(screen.getByText(/Missing or out of scope/)).toBeVisible());
+    // Grounded round-5: the defensive stop fails closed to unavailable with
+    // the honest hedge — the read cannot prove absence, so the definitive
+    // "missing" label must not render.
+    await waitFor(() => expect(screen.getByText(/may exist beyond the loaded records/)).toBeVisible());
+    expect(screen.queryByText(/Missing or out of scope/)).not.toBeInTheDocument();
     // The short page is terminal: the offered cur-3 continuation is never read.
     expect(adapter.read).toHaveBeenCalledTimes(2);
   });

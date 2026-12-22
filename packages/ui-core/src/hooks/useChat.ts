@@ -849,7 +849,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return true;
         }
         onOutcome?.({ kind: "answered" });
-        updateAgent({ isStreaming: false, text: parsed.answer ?? "" });
+        // Grounded round-5: parseFollowupQueryResult extracts the server's
+        // asOfTerminal marker — surface it under the answer instead of
+        // discarding it (the audit trail's "Context as of" is the
+        // record-side home; this is the chat-side honesty).
+        updateAgent({
+          isStreaming: false,
+          text: parsed.asOfTerminal ? `${parsed.answer ?? ""}\n\nAs of terminal: ${parsed.asOfTerminal}` : (parsed.answer ?? ""),
+        });
         return true;
       } finally {
         // Ownership check (post-implementation review, async-lifecycle

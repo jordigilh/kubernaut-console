@@ -30,8 +30,24 @@ const followupEvent = (id: string, overrides: Record<string, unknown> = {}): Rec
   ...overrides,
 });
 
+// Grounded round-5 (high): bulk-fill events are PLAIN audit events, never
+// followup-typed — 197 fabricated Q&A exchanges previously entered the
+// transcript projection and duplicated the asserted question/answer texts
+// (a Playwright strict-mode violation: getByText matched many).
+const fillerEvent = (id: string): Record<string, unknown> => ({
+  id,
+  version: "1.0",
+  time: "2026-02-01T09:00:00Z",
+  phase: "Approval",
+  category: "approval",
+  type: "apifronted.approval.decided",
+  action: "approval.decided",
+  outcome: "approved",
+  actor: { kind: "human", name: "operator-b" },
+});
+
 const fullPage = (overrides: Record<string, unknown> = {}): Record<string, unknown> => {
-  const events = Array.from({ length: 200 }, (_, i) => followupEvent(`evt-e2e-${i}`));
+  const events = Array.from({ length: 200 }, (_, i) => fillerEvent(`evt-e2e-${i}`));
   return {
     apiVersion: "console.kubernaut.ai/v1",
     kind: "AuditLifecycleList",
@@ -70,7 +86,7 @@ test("UT/IT-CONSOLE-397-034a: a mid-scan total shrink fails closed with the rest
     // drifted page's events are DISTINCT ids so the never-append assertion
     // is discriminating (identical ids would be absorbed by dedup anyway).
     if (call === 1) return fulfill(route, 200, fullPage());
-    const driftEvents = Array.from({ length: 200 }, (_, i) => followupEvent(`evt-e2e-drift-${i}`));
+    const driftEvents = Array.from({ length: 200 }, (_, i) => fillerEvent(`evt-e2e-drift-${i}`));
     return fulfill(route, 200, fullPage({
       paging: { total: 950, limit: 200, offset: 200, has_more: true, next_cursor: "cur-3" },
       events: driftEvents,
@@ -92,7 +108,7 @@ test("UT/IT-CONSOLE-397-034b: a short page with an offered continuation stops pa
     // Page 2 is SHORT (50 rows) yet offers has_more + cursor — the
     // count-then-select race the stop rule exists for.
     if (call === 1) return fulfill(route, 200, fullPage());
-    const shortEvents = Array.from({ length: 50 }, (_, i) => followupEvent(`evt-e2e-short-${i}`));
+    const shortEvents = Array.from({ length: 50 }, (_, i) => fillerEvent(`evt-e2e-short-${i}`));
     return fulfill(route, 200, fullPage({
       paging: { total: 1000, limit: 200, offset: 200, has_more: true, next_cursor: "cur-3" },
       events: shortEvents,
@@ -117,7 +133,7 @@ test("UT/IT-CONSOLE-397-034c: the follow-up Q&A transcript projects from typed e
     // note rides trailIncomplete (hasMore), not the short-page defensive
     // stop — the fixture keeps the stop-rule premise intact.
     events: [
-      ...Array.from({ length: 197 }, (_, i) => followupEvent(`evt-e2e-f-${i}`)),
+      ...Array.from({ length: 197 }, (_, i) => fillerEvent(`evt-e2e-f-${i}`)),
       followupEvent("evt-e2e-q", { id: "evt-e2e-q", type: "apifronted.followup.query_received", question: "what changed?", answer: undefined, context_as_of: undefined }),
       followupEvent("evt-e2e-a"),
       // An UNPAIRED question: its answer lives on the un-loaded continuation
