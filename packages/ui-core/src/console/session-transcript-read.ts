@@ -198,12 +198,12 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
 }
 
 function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
-  const state = nonEmptyString(body.state);
-  const status = state !== undefined ? STATE_MAP[state] : undefined;
-  if (status === undefined) return unavailable("The session transcript read returned an unknown state.");
-  // Envelope-consts validation comes before the events path (gate round):
-  // the spec-required apiVersion/kind consts pin the read's identity on
-  // every 200 body — a version-drifted envelope fails closed before any
+  // Envelope-consts validation comes FIRST (gate round: the unknown-state
+  // check previously ran before it, so a version-drifted envelope carrying
+  // an unknown state misreported as an unknown state — the page's
+  // IDENTITY is settled before its contents are consulted). The
+  // spec-required apiVersion/kind consts pin the read's identity on every
+  // 200 body — a version-drifted envelope fails closed before any
   // downstream shape is consulted. The state-only branch sits AFTER this
   // check by design: it answers "which honest state-only label" for a body
   // whose envelope IS current but whose state arrives on a 200 (never per
@@ -211,6 +211,9 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   if (nonEmptyString(body.apiVersion) !== TRANSCRIPT_API_VERSION || nonEmptyString(body.kind) !== TRANSCRIPT_KIND) {
     return unavailable("The session transcript read returned an unknown envelope.");
   }
+  const state = nonEmptyString(body.state);
+  const status = state !== undefined ? STATE_MAP[state] : undefined;
+  if (status === undefined) return unavailable("The session transcript read returned an unknown state.");
   // State-only statuses on a 200 body are a CONTRACT VIOLATION (they arrive
   // on 403/404/503, never inline): rejected closed with the honest
   // unavailable state — no defensive state mapping (gate finding, fixed
@@ -225,8 +228,31 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   if (completeness !== "complete" && completeness !== "truncated") {
     return unavailable("The session transcript read returned an invalid completeness.");
   }
+  // The #402 plan's malformed-page discrimination — the PAIRING checks run
+  // BEFORE per-event validation (gate round: a page that was BOTH
+  // pairing-invalid AND carried a malformed event misreported the cheaper
+  // per-event cause; the structural verdict owns the page first). The
+  // contract allows success-with-events and
+  // empty-with-zero-events-after-the-floor. Any other state/event-count
+  // pairing — including empty + truncated (nothing satisfying the floor was
+  // cut, so the pairing is inconsistent) — is a malformed page and fails
+  // the whole read closed. Pairing symmetry: partial/stale + truncated is
+  // as inconsistent — the never-emitted paged states have no truncation
+  // semantics; complete is their only coherent completeness.
   const sessionId = nonEmptyString(body.session_id);
-  if (!Array.isArray(body.events) || !sessionId) return unavailable(MALFORMED_PAGE_MESSAGE);
+  const eventsAreArray = Array.isArray(body.events);
+  if (status === "empty") {
+    // The frozen schema (SessionTranscriptPage, additionalProperties: false)
+    // carries NO message field — a conforming empty page can never supply
+    // one, so the pinned default text is the only honest rendering (gate
+    // round: reading body.message here was an out-of-contract field access).
+    if (eventsAreArray && body.events.length === 0 && completeness === "complete") return { status: "empty", sessionId: sessionId!, message: "No new events since the last viewed message." };
+    return unavailable(MALFORMED_PAGE_MESSAGE);
+  }
+  if ((status === "partial" || status === "stale") && completeness === "truncated") {
+    return unavailable(MALFORMED_PAGE_MESSAGE);
+  }
+  if (!eventsAreArray || !sessionId || body.events.length === 0) return unavailable(MALFORMED_PAGE_MESSAGE);
   const seenMessageIds = new Set<string>();
   let events: SessionTranscriptEvent[];
   try {
@@ -234,26 +260,6 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   } catch {
     return unavailable("The session transcript read returned a malformed event.");
   }
-  // The #402 plan's malformed-page discrimination: the contract allows
-  // success-with-events and empty-with-zero-events-after-the-floor. Any other
-  // state/event-count pairing — including empty + truncated (nothing
-  // satisfying the floor was cut, so the pairing is inconsistent) — is a
-  // malformed page and fails the whole read closed.
-  if (status === "empty") {
-    // The frozen schema (SessionTranscriptPage, additionalProperties: false)
-    // carries NO message field — a conforming empty page can never supply
-    // one, so the pinned default text is the only honest rendering (gate
-    // round: reading body.message here was an out-of-contract field access).
-    if (events.length === 0 && completeness === "complete") return { status: "empty", sessionId, message: "No new events since the last viewed message." };
-    return unavailable(MALFORMED_PAGE_MESSAGE);
-  }
-  // Pairing symmetry (gate round): partial/stale + truncated is as
-  // inconsistent as empty + truncated — the never-emitted paged states have
-  // no truncation semantics. complete is their only coherent completeness.
-  if ((status === "partial" || status === "stale") && completeness === "truncated") {
-    return unavailable(MALFORMED_PAGE_MESSAGE);
-  }
-  if (events.length === 0) return unavailable(MALFORMED_PAGE_MESSAGE);
   return { status, sessionId, completeness, events, message: status === "ready" ? undefined : INCOMPLETE_PAGE_MESSAGE };
 }
 
@@ -518,11 +524,14 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         if (body === undefined) {
           // The json promise REJECTED (a parse error or an abort-induced
           // rejection) — the honest state per cause, never an unknown-state
-          // misreport: an outer abort reports aborted; a deadline-induced
-          // abort is already covered by the timedOut check above; a genuine
-          // parse error reports non-JSON (gate round: the timeout path can
-          // settle here first when the deadline's abort beats its resolve).
+          // misreport: an outer abort reports aborted; a DEADLINE-INDUCED
+          // abort reports timeout (gate round: the race can settle here
+          // first when the abort's rejection microtask beats the deadline
+          // promise's resolution — timedOut is already true, so the check
+          // is cheap belt-and-braces, not dead); a genuine parse error
+          // reports non-JSON.
           if (outerAborted) return unavailable(ABORTED_MESSAGE);
+          if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
           return unavailable("The session transcript read returned a non-JSON response.");
         }
         if (outerAborted) {

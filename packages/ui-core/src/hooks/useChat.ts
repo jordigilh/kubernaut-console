@@ -927,9 +927,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // explicitly — a spread carrying an explicit undefined (a
               // future update shape) must never strip the identity or the
               // floor contribution from the adopted entry. The placeholder's
-              // stream-received stamp is the LAST fallback (gate round: the
-              // two deeper sources absent, dropping it regressed the floor).
-              serverTime: updates.serverTime ?? existing.serverTime ?? placeholder?.serverTime,
+              // stream-received stamp is the LAST fallback, but ONLY when it
+              // belongs to THIS key (gate round: when the placeholder
+              // previously carried a DIFFERENT key — a prior adoption or
+              // restamp — its serverTime is THAT key's stamp; inheriting it
+              // here would cross-contaminate the floor identities).
+              serverTime: updates.serverTime ?? existing.serverTime ?? (placeholder?.serverMessageId === key ? placeholder.serverTime : undefined),
               timestamp: existing.timestamp,
             };
             // The EXPLICIT adoption marker (gate round): pure, transient,
