@@ -38,6 +38,7 @@
     "playwright": "^1.66.1",
     "storybook": "^11.0.7",
     "turbo": "^2.11.17",
+    "typescript": "~6.0.2",
     "typescript-eslint": "^8.76.0",
     "wait-on": "^9.5.1"
   }
