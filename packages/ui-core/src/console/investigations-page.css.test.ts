@@ -73,7 +73,7 @@ describe("investigations family composition (#354)", () => {
       return match![1].replace(/\s+/g, " ").trim();
     };
     const core = (block: string) =>
-      ["font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"]
+      ["display", "font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"]
         .map((prop) => ((block.match(new RegExp(prop + ":\\s*([^;]+);")) ?? [])[1]?.trim() ?? "").toLowerCase())
         .join(" | ");
     expect(
