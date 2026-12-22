@@ -218,12 +218,12 @@ describe("console-screen shell reaches every screen root (#354)", () => {
     // no .kn-console-screen ancestor, so the shell's card treatment and
     // paired-theme text never reach it — on the dark canvas the message
     // rendered UA-default near-black text and was unreadable (the #175
-    // WCAG 1.4.3 class). The shared ForbiddenScreen (console-screens.tsx)
-    // owns the wrapper; every screen's permission gate routes through it
-    // and no bare return may remain — same-line OR multiline.
+    // WCAG 1.4.3 class). Structural guard (stronger than any return-shape
+    // regex — OCR r9827076b1041882c): the forbidden STATE is only
+    // constructible via the shared component, so these files may not
+    // construct it at all; every gate routes through <ForbiddenScreen>.
     const source = readFileSync(resolve(process.cwd(), "src/console", file), "utf8");
-    const bare = source.match(/return\s*\(\s*(?:\/\*[\s\S]*?\*\/\s*)*<ReadStatePanel|return\s+<ReadStatePanel/g) ?? [];
-    expect(bare, `${file}: a forbidden branch bypasses ForbiddenScreen`).toHaveLength(0);
+    expect(source.match(/status:\s*"forbidden"/g) ?? [], `${file}: a forbidden state constructed outside ForbiddenScreen`).toHaveLength(0);
     const routed = source.match(/<ForbiddenScreen /g) ?? [];
     expect(routed.length, `${file}: the ForbiddenScreen count drifted`).toBeGreaterThanOrEqual(roots);
   });

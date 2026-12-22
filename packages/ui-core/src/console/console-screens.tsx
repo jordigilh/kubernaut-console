@@ -49,7 +49,8 @@ export function ForbiddenScreen({ label, message }: { label: string; message: st
  * reference supplied in the URL (never another record) and names the pending
  * upstream contract from the readiness register.
  */
-export function NotLiveReadyScreen({ route }: { route: ConsoleRoute }) {  const headingId = useId();
+export function NotLiveReadyScreen({ route }: { route: ConsoleRoute }) {
+  const headingId = useId();
   const heading = screenHeadings[route.screenId] ?? route.screenId;
   const reason = screenReadinessReasons[route.screenId] ?? "A qualified live read for this screen is not yet available.";
   const references = requestedReferences(route);

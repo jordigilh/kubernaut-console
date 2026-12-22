@@ -36,9 +36,9 @@
   text-transform: uppercase;
   padding: 0.1rem 0.45rem;
   border-radius: 4px;
-  background: var(--kn-tint, #E4F7F7);
-  color: var(--kn-link, #06636D);
-  border: 1px solid var(--kn-primary, #087F8C);
+  background: var(--kn-tint, #e4f7f7);
+  color: var(--kn-link, #06636d);
+  border: 1px solid var(--kn-primary, #087f8c);
 }
 :is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-case { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: .75rem; margin: 1rem 0; }
 /* #354 PR 3: the case grid's paragraph reset keeps its span, but the
