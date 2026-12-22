@@ -177,7 +177,10 @@ it("IT-CONSOLE-402-012: exact mode sends the stored server-time floor (never a c
 
 it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idempotent, no marker, no note (AC-1)", async () => {
   await seedSnapshot();
-  fetchMock.mockImplementation(async () => jsonResponse(apiPage({ state: "empty", events: [], completeness: "complete" })));
+  // Route-scoped override (gate round: a bare every-URL mock defeated the
+  // suite's visible-stray-request contract); the stub echoes the requested
+  // id, which matches the suite's seeded CONVERSATION.
+  fetchMock.mockImplementation(transcriptRouteStub((id) => apiPage({ state: "empty", events: [], completeness: "complete", session_id: id })));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
