@@ -106,7 +106,9 @@ interface ApiSessionEvent {
 // SessionTranscriptPage). 200 pages carry success | empty; partial | stale are
 // documented never-emitted for this read and map to the incomplete-note
 // statuses rather than success; the envelope-only states arrive with their
-// HTTP status (401/403 forbidden, 404 not_found, 503 unavailable).
+// HTTP status (401/403 forbidden, 404 not_found, 503 unavailable). "missing"
+// is not a contract state for this read (unlike the audit-lifecycle family)
+// and is deliberately absent so an unknown value fails closed.
 const STATE_MAP: Record<string, SessionTranscriptReadStatus> = {
   success: "ready",
   empty: "empty",
@@ -115,7 +117,6 @@ const STATE_MAP: Record<string, SessionTranscriptReadStatus> = {
   unavailable: "unavailable",
   forbidden: "forbidden",
   not_found: "missing",
-  missing: "missing",
 };
 
 const string = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);

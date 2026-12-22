@@ -155,16 +155,22 @@ it("IT-CONSOLE-402-014: unavailable/not_found/failed reads leave the transcript 
   expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
 });
 
-it("IT-CONSOLE-402-015: a stamped snapshot without a usable floor fails visibly — no read, nothing merged (the round-2 N1 defensive cell)", async () => {
+it("IT-CONSOLE-402-015: a stamped snapshot with no bridge ids is rejected AT LOAD (the round-2 N1 case, closed one layer earlier by the store-review finding 4 cross-check) — nothing restores, no read fires, the composer renders", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",
     messages: [{ id: "m1", role: "user", text: "no server times here", timestamp: 1 }],
   });
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
-  await waitFor(() => expect(screen.getByText("no server times here")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
   await act(async () => { await Promise.resolve(); });
+  // The tampered snapshot fails the loadable-shape validation: the
+  // conversation restores empty, the resync never fires (no restored
+  // snapshot), and the orchestrator's stamped-no-floor defense stays as the
+  // unreachable-by-construction second layer per the plan.
+  expect(screen.queryByText("no server times here")).not.toBeInTheDocument();
   expect(fetchMock).not.toHaveBeenCalled();
-  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Recorded progress/i)).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
 });
 
 it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — no commit (D6 async-lifecycle fence)", async () => {

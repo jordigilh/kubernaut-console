@@ -260,9 +260,11 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   if (m.rca !== undefined && !isRca(m.rca)) return false;
   // #402: bridge fields validate strictly — a wrong-typed identity or server
   // time must reject the message (and therefore the snapshot), never flow
-  // into the exact-key stitching; the marker is true-only.
-  if (m.serverMessageId !== undefined && typeof m.serverMessageId !== "string") return false;
-  if (m.serverTime !== undefined && typeof m.serverTime !== "string") return false;
+  // into the exact-key stitching; the marker is true-only; empty strings are
+  // rejected to match the stream and adapter's non-empty requirement (a
+  // tampered empty key must not enter the dedupe set or stamp the snapshot).
+  if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.length === 0)) return false;
+  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || m.serverTime.length === 0)) return false;
   if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }
@@ -376,7 +378,12 @@ function isLoadableStoredSnapshotShape(parsed: unknown): parsed is StoredSnapsho
     typeof snapshot.interruptedAtSave === "boolean" &&
     // #402: the provenance stamp is mode-decision-critical (D5) — only the
     // one legal value passes; absent (every pre-#402 snapshot) stays valid.
-    (snapshot.stitchingProvenance === undefined || snapshot.stitchingProvenance === "bridge")
+    // The load-side stamping cross-check (store-review finding 4): a "bridge"
+    // stamp MUST carry >=1 bridge id, matching the save-side invariant —
+    // a tampered stamp without keys fails closed rather than running exact
+    // mode against no floor.
+    (snapshot.stitchingProvenance === undefined || snapshot.stitchingProvenance === "bridge") &&
+    (snapshot.stitchingProvenance !== "bridge" || snapshot.messages.some((message) => message.serverMessageId !== undefined))
   );
 }
 

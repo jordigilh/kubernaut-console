@@ -3197,7 +3197,7 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(agent.serverTime).toBe("2026-12-21T10:00:00Z");
   });
 
-  it("UT-CONSOLE-402-010: the fold — a stream re-delivery of an already-merged key updates the keyed entry and drops the content-free placeholder (no duplicate bubble)", async () => {
+  it("UT-CONSOLE-402-010: the adoption — a stream re-delivery of an already-merged key ADOPTS the keyed entry as the active message; unkeyed updates keep flowing and no orphan remains (lifecycle-review findings 1/2)", async () => {
     vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
@@ -3205,21 +3205,28 @@ describe("useChat #402 keyed merge (D4)", () => {
         status: { state: "working", timestamp: "2026-12-21T10:01:00Z" },
         metadata: { type: "output", message_id: "mid-tail-1" },
       });
+      // The artifact-text path carries NO key — it must still reach the
+      // adopted message (the orphaned-placeholder defect this pins).
+      options.onEvent({
+        kind: "artifact-update", taskId: "t1", contextId: "ctx",
+        artifact: { artifactId: "a1", parts: [{ kind: "text", text: " live artifact text" }], metadata: {} },
+        lastChunk: true,
+        append: true,
+      });
       options.onComplete();
     });
     const { result } = renderHook(() => useTestChat());
-    // Seed the resync-merged tail event BEFORE the stream re-delivers it.
+    // Seed the resync-merged tail event BEFORE the stream re-delivers it,
+    // with stored text the stream's live text must supersede.
     act(() => result.current.setMessages([
       { id: "tail-msg", role: "agent", text: "recorded tail copy", timestamp: 1, serverMessageId: "mid-tail-1", serverTime: "2026-12-21T10:00:00Z" },
     ]));
     await act(async () => { await result.current.sendMessage("hello"); });
     const keyed = result.current.messages.filter((m) => m.serverMessageId === "mid-tail-1");
+    // One entry per key; the adopted entry carries the live artifact text
+    // (stream copy wins) — the stored copy is replaced, not duplicated.
     expect(keyed).toHaveLength(1);
-    // The stream copy wins over the tail copy (D4 precedence): the keyed
-    // entry survives with the stream's serverTime, and the content-free
-    // placeholder is gone — one entry per key, no empty bubble.
-    expect(keyed[0].id).toBe("tail-msg");
-    expect(keyed[0].serverTime).toBe("2026-12-21T10:01:00Z");
+    expect(keyed[0]!.text).toContain("live artifact text");
     expect(result.current.messages.filter((m) => m.text === "").length).toBe(0);
   });
 });

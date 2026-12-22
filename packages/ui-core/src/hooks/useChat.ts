@@ -803,20 +803,28 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // #402 (D4): key-aware routing. When the bridge stamps a
         // serverMessageId and a DIFFERENT projection entry already carries
         // that key (a resync-merged tail event the stream is re-delivering),
-        // the live stream's copy wins: the updates fold into the keyed
-        // entry and the content-free placeholder drops — one entry per
-        // serverMessageId, no duplicate bubble. Under the bridge contract
-        // every Emit of the turn carries the key from the start, so the
-        // placeholder is always content-free on the first fold.
+        // the live stream's copy wins. The keyed entry is ADOPTED as the
+        // active message (id := agentMsgId) — NOT dropped-into and orphaned:
+        // every later UNKEYED update (the artifact-text path never carries
+        // the key) must keep routing to the active message, or the turn's
+        // live text is silently lost (lifecycle-review finding 1/2). The
+        // placeholder merges into the adopted entry with stream-wins text
+        // precedence; one entry per serverMessageId, no orphan, no duplicate.
         const key = updates.serverMessageId;
         if (key !== undefined) {
-          const existing = prev.find((m) => m.serverMessageId === key && m.id !== agentMsgId);
-          if (existing) {
+          const existingIdx = prev.findIndex((m) => m.serverMessageId === key && m.id !== agentMsgId);
+          if (existingIdx !== -1) {
+            const existing = prev[existingIdx]!;
             const placeholder = prev.find((m) => m.id === agentMsgId);
-            const dropPlaceholder = placeholder !== undefined && placeholder.text === "";
-            return prev
-              .filter((m) => !(dropPlaceholder && m.id === agentMsgId))
-              .map((m) => (m.serverMessageId === key ? { ...m, ...updates } : m));
+            const adopted: ChatMessage = { ...existing, ...placeholder, ...updates, id: agentMsgId, serverMessageId: key };
+            // Stream-wins text precedence: an empty accumulated placeholder
+            // text never erases the stored copy.
+            if (adopted.text === "" && existing.text !== "") adopted.text = existing.text;
+            const out = prev.slice();
+            out[existingIdx] = adopted;
+            const placeholderIdx = prev.findIndex((m) => m.id === agentMsgId);
+            if (placeholderIdx !== -1) out.splice(placeholderIdx, 1);
+            return out;
           }
         }
         return prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
@@ -1719,10 +1727,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     if (resyncSettledRef.current) return;
     const controller = new AbortController();
     let settled = false;
-    // Commit fences: the generation and lifecycle captured at fire time must
-    // still hold when the (possibly delayed) result commits — a sign-out or
-    // rotation mid-read fences the whole result away (the D8/D9 discipline).
+    // Commit fences: the generation, the fire-time session id and the
+    // lifecycle captured at fire time must still hold when the (possibly
+    // delayed) result commits — a sign-out, explicit rotation, or an
+    // automatic terminal rotation (which deliberately does NOT bump the
+    // generation; the session-id fence below is what closes it) mid-read
+    // fences the whole result away (the D8/D9 discipline).
     const conversationGeneration = conversationGenerationRef.current;
+    const sessionId = contextIdRef.current;
     const lifecycleCurrent = () => authCtx?.lifecycle?.isCurrent() ?? true;
     (async () => {
       // #402 (D5): mode by snapshot provenance — stamped ⇒ exact (a
@@ -1734,8 +1746,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       let after: string | undefined;
       if (exact) {
         let floor: string | undefined;
+        let floorMs = Number.NEGATIVE_INFINITY;
         for (const m of restored.messages) {
-          if (m.serverTime && (floor === undefined || m.serverTime > floor)) floor = m.serverTime;
+          // Parsed-time comparison (not lexicographic): RFC3339 strings with
+          // differing fractional-second precision mis-compare as strings and
+          // would silently skip events — the exact hole D5 exists to prevent.
+          if (!m.serverTime) continue;
+          const ms = Date.parse(m.serverTime);
+          if (Number.isFinite(ms) && ms > floorMs) { floorMs = ms; floor = m.serverTime; }
         }
         if (!floor) {
           settled = true;
@@ -1753,18 +1771,28 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       const adapter = createSessionTranscriptAdapter({
         baseUrl,
         ...(transport ? { fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => transport(String(input), init) } : {}),
+        // Bearer-mode hosts: the pinned spec requires bearerAuth and every
+        // sibling console read wires the auth provider's token (the A2A
+        // stream does too). oauth2-proxy mode resolves an empty token and
+        // omits the header — the adapter handles both.
+        ...(authCtx?.provider ? { getToken: () => authCtx.provider.getToken() } : {}),
       });
-      let result = await adapter.read(contextIdRef.current!, { after, tail: RESYNC_TAIL_DEFAULT, signal: controller.signal });
+      let result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_DEFAULT, signal: controller.signal });
       if (controller.signal.aborted) return;
       // AC-7: the ambiguous 503 degrades to exactly ONE bounded smaller-tail
-      // retry (heuristic), then to the honest note.
+      // retry (heuristic), then to the honest note. The retry reuses the
+      // fire-time session id: an automatic terminal rotation between the two
+      // reads must not redirect the retry at the successor conversation.
       if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
-        result = await adapter.read(contextIdRef.current!, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
+        result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
         if (controller.signal.aborted) return;
       }
       settled = true;
       resyncSettledRef.current = true;
-      if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration) return;
+      // The session-id fence closes the automatic-rotation gap (resetContext
+      // deliberately does not bump the generation): a rotated context means
+      // the fire-time conversation is retired — nothing commits.
+      if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
       if (result.status === "forbidden" || result.status === "missing" || result.status === "unavailable") {
         setResyncOutcome({ kind: "unavailable", message: result.message ?? RESYNC_UNAVAILABLE_TEXT });
         return;
@@ -1815,7 +1843,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const appendedIds: string[] = [];
         for (const ev of unknown) {
           const projected = projectTranscriptEvent(ev, nextId);
-          if (keysInvalid) delete projected.serverMessageId;
+          // keysInvalid strips BOTH the key AND the serverTime floor
+          // contribution: an unkeyed recorded event that kept its serverTime
+          // would advance the next mount's after floor past the truncated-
+          // away part, burying it permanently (store-review finding 1). With
+          // neither field, the next resync's floor stays at the last keyed
+          // event and a complete re-read reaches the cut part again.
+          if (keysInvalid) {
+            delete projected.serverMessageId;
+            delete projected.serverTime;
+          }
           appendedIds.push(projected.id);
           out = mergeServerKeyedMessage(out, projected);
         }

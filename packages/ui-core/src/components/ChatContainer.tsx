@@ -1755,9 +1755,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     followupPreparing: followupArmed && !followupClient,
     // #397 residual §12.4: a restored terminal conversation has no
     // live-observed rrId, so a follow-up session cannot be bound; the note
-    // says why (#167 is the tracked fix).
+    // says why (#167 is the tracked fix). #402 (plan §8): the note mentions
+    // the catch-up read — resynced content stays recorded, and its rrIds are
+    // still not live-observed (D10), so a resync never arms follow-up mode.
     followupRestoredNotice: restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined
-      ? "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167)."
+      ? "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167). Recorded progress loaded by the catch-up read does not count as live-observed."
       : undefined,
   };
 }
@@ -2110,7 +2112,8 @@ function ResyncNote({ title, text }: { title: string; text: string }) {
   );
 }
 
-export function ChatPresenter() {  const owner = useContext(ChatOwnerContext);
+export function ChatPresenter() {
+  const owner = useContext(ChatOwnerContext);
   if (!owner) throw new Error("ChatPresenter requires a chat owner provider");
   const {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,

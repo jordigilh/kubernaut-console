@@ -3007,5 +3007,18 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // The one legal stamp value loads.
     write(base([msg({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).not.toBeNull();
+
+    // The load-side stamping cross-check (store-review finding 4): a "bridge"
+    // stamp with zero bridge ids is the tampered invariant violation — it
+    // fails closed rather than running exact mode against no floor.
+    write(base([msg({})], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+
+    // Empty-string bridge fields are rejected (store-review finding 3): a
+    // tampered empty key must not enter the dedupe set or stamp the snapshot.
+    write(base([msg({ serverMessageId: "" })]));
+    expect(store.load()).toBeNull();
+    write(base([msg({ serverTime: "" })]));
+    expect(store.load()).toBeNull();
   });
 });
