@@ -221,13 +221,20 @@ it("IT-CONSOLE-170-006: terminal status rotates the local context; post-terminal
   const beforeTerminal = (crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length;
   act(() => { status!.onPhaseChange("Completed", { target: "fixture-target" }); status!.onTerminal?.("Completed"); });
   await waitFor(() => expect((crypto.randomUUID as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(beforeTerminal));
-  // OCR round-4 (medium): VALUE pins, not bare counts — the terminal
-  // rotation consumed the SECOND draw (ID_B), and the post-terminal wire
-  // carries the latched rr_id. The pre-#397 pin (buildStreamRequest
-  // calls[1][1] === ID_B) retired with the A2A follow-up path (#397,
-  // plan §12.6); these two assertions pin the same rotation from the
-  // follow-up lane's side.
-  expect((crypto.randomUUID as ReturnType<typeof vi.fn>).mock.results[1]?.value).toBe(ID_B);
+  // #420 (medium, sig 3fe753c7c82ef040): the former VALUE pin here
+  // (`mock.results[1].value === ID_B`) was VACUOUS — the mock is
+  // `.mockReturnValueOnce(ID_A).mockReturnValueOnce(ID_B)`, so asserting
+  // the second result equals ID_B pinned the mock, not the rotation. The
+  // draw ORDER is the honest pin: the baseline-relative count assertion
+  // above proves a NEW draw fired after terminal (the rotation), and no
+  // observable-consumption pin for ID_B exists — the rotated context has
+  // NO live consumer post-terminal. ADR-008's same-pane deferred-context
+  // prepend flow is superseded with the legacy chat window (plan §12.6,
+  // owner decision 2026-12-20; ADR-008's dated supersession note): the
+  // sticky note still accumulates (hygiene) but nothing sends it, and
+  // post-terminal sends route to kubernaut_followup_query, so ID_B never
+  // reaches any wire. The rotation IS still observable from the follow-up
+  // lane's side via the rr_id VALUE pin below.
   // The rotation fired (context rotated to ID_B) and the deferred context
   // was stashed — ADR-008's hygiene half. The superseded prepend flow has
   // no live consumer (#397, plan §12.6); the post-terminal sends route to

@@ -13,6 +13,14 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+// #420 (HIGH, sig 0e94e21e0c096de0): `React.ContextType` below previously
+// resolved through @types/react's UMD global (`export as namespace React`).
+// tsc never flagged it because a UMD-global namespace is LEGAL in type
+// position (TS2686 fires only on value usage) — the file compiles clean at
+// the 7518d5a baseline, so this was NOT a test-file-baseline miss. It is
+// still an undeclared dependency on the ambient global; the named import
+// makes the reference explicit and lint-observable.
+import type { ContextType } from "react";
 import { ChatPresenter, ChatOwnerContext, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { streamA2A } from "../lib/a2a-client";
 import type { A2AEvent } from "../lib/a2a-types";
@@ -158,7 +166,9 @@ const buildStubOwner = (overrides: Record<string, unknown>) => {
     // listing all 60+ fields. `as unknown as` documents that intent; the
     // render-level assertions below are the real shape guard (a typo'd or
     // renamed field fails the test, not the compiler).
-  } as unknown as React.ContextType<typeof ChatOwnerContext>;
+    // #420: `ContextType` is imported by name (see the import note above) —
+    // the cast no longer rides the React UMD global.
+  } as unknown as ContextType<typeof ChatOwnerContext>;
 };
 
 describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routing", () => {
