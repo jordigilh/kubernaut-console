@@ -33,7 +33,14 @@ export function PoliciesHubScreen({ route, access, navigate, readPolicyContext }
   void route; // The hub has no route parameters.
   const policyAccess = access.includes("policies");
   if (!policyAccess) {
-    return <ReadStatePanel label="Policies read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+    return (
+      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
+      // the screen wrapper (the #175 dark-canvas rationale — see
+      // administration-page.tsx).
+      <section className="kn-console-screen">
+        <ReadStatePanel label="Policies read" state={{ status: "forbidden", message: "The policies area is not available." }} />
+      </section>
+    );
   }
   const link = (path: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (plainClick(event)) {

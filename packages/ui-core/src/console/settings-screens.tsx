@@ -62,7 +62,14 @@ export interface SettingsConsoleScreenProps {
 export function SettingsConsoleScreen({ route, access, navigate, theme, onPreviewTheme }: SettingsConsoleScreenProps) {
   void route; // No route parameters.
   if (!access.includes("administration")) {
-    return <ReadStatePanel label="Console settings" state={{ status: "forbidden", message: "The administration area is not available." }} />;
+    return (
+      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
+      // the screen wrapper (the #175 dark-canvas rationale — see
+      // administration-page.tsx).
+      <section className="kn-console-screen">
+        <ReadStatePanel label="Console settings" state={{ status: "forbidden", message: "The administration area is not available." }} />
+      </section>
+    );
   }
   return <div className="kn-console-screen kn-console-settings" data-screen="settings.console">
     <header><h1>Console settings</h1><p>Browser-local preferences. Owned by this browser; separate from platform configuration and identity.</p></header>
@@ -96,7 +103,14 @@ export function SettingsAccessScreen({ route, access, navigate, readAccessContex
   const [retryNonce, setRetryNonce] = useState(0);
   const outcome = useReadOutcome(admin ? readAccessContext : undefined, retryNonce);
   if (!admin) {
-    return <ReadStatePanel label="Access context" state={{ status: "forbidden", message: "The administration area is not available." }} />;
+    return (
+      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
+      // the screen wrapper (the #175 dark-canvas rationale — see
+      // administration-page.tsx).
+      <section className="kn-console-screen">
+        <ReadStatePanel label="Access context" state={{ status: "forbidden", message: "The administration area is not available." }} />
+      </section>
+    );
   }
   const effective: AccessContextReadOutcome = readAccessContext === undefined
     ? { status: "unavailable", message: "No trusted identity read is wired in this host; the access context stays unknown." }

@@ -120,7 +120,14 @@ export function PolicyContextScreen({ route, access, navigate, readPolicyContext
   }, [readPolicyContext, retryNonce]);
 
   if (!access.includes("policies")) {
-    return <ReadStatePanel label="Policy-context read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+    return (
+      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
+      // the screen wrapper (the #175 dark-canvas rationale — see
+      // administration-page.tsx).
+      <section className="kn-console-screen">
+        <ReadStatePanel label="Policy-context read" state={{ status: "forbidden", message: "The policies area is not available." }} />
+      </section>
+    );
   }
 
   // An outcome is only usable for the read identity that produced it: during

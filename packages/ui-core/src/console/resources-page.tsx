@@ -259,7 +259,14 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   };
 
   if (!access.includes("resources")) {
-    return <ReadStatePanel label="Managed resources read" state={{ status: "forbidden", message: "The managed-resources area is not available." }} />;
+    return (
+      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
+      // the screen wrapper (the #175 dark-canvas rationale — see
+      // administration-page.tsx).
+      <section className="kn-console-screen">
+        <ReadStatePanel label="Managed resources read" state={{ status: "forbidden", message: "The managed-resources area is not available." }} />
+      </section>
+    );
   }
 
   return <div className="kn-console-screen kn-console-resources" data-read-state={combined?.status ?? current.status}>

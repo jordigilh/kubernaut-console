@@ -27,7 +27,15 @@ function plainClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
 export function AdministrationScreen({ route, access, navigate }: AdministrationPageProps) {
   void route; // The hub has no route parameters.
   if (!access.includes("administration")) {
-    return <ReadStatePanel label="Settings" state={{ status: "forbidden", message: "The settings area is not available." }} />;
+    return (
+      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
+      // the screen wrapper so the panel keeps the card treatment and
+      // paired-theme text — a bare ReadStatePanel rendered UA-default
+      // near-black text on the dark canvas (the #175 WCAG 1.4.3 class).
+      <section className="kn-console-screen">
+        <ReadStatePanel label="Settings" state={{ status: "forbidden", message: "The settings area is not available." }} />
+      </section>
+    );
   }
   const link = (path: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (plainClick(event)) {

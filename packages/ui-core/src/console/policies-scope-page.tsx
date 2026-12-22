@@ -217,7 +217,14 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   };
 
   if (!access.includes("policies")) {
-    return <ReadStatePanel label="Policy-scope read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+    return (
+      // #354 follow-up (owner ruling 2026-12-21): the forbidden branch joins
+      // the screen wrapper (the #175 dark-canvas rationale — see
+      // administration-page.tsx).
+      <section className="kn-console-screen">
+        <ReadStatePanel label="Policy-scope read" state={{ status: "forbidden", message: "The policies area is not available." }} />
+      </section>
+    );
   }
 
   const hubPath = formatConsoleRoute("governance.policies");
