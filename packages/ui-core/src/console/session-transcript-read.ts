@@ -488,7 +488,13 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           deadline,
         ]);
         if (raceResult === TRANSPORT_FAILURE) {
-          return unavailable(transportStateMessage(outerAborted));
+          // Belt-and-braces timeout classification (gate round): the
+          // microtask-ordering analysis says the deadline's synchronous
+          // resolve always wins a race it fires during, so a TRANSPORT_FAILURE
+          // here implies timedOut is false — but a MISCLASSIFIED timeout is a
+          // worse failure than a redundant guard, and the interleavings are
+          // subtle enough that the analysis is not worth betting on.
+          return unavailable(timedOut ? TIMED_OUT_MESSAGE : transportStateMessage(outerAborted));
         }
         if (raceResult === TIMEBOX) {
           // The deadline won this race — the ONLY timeout condition here

@@ -2943,21 +2943,24 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
   // The save-side probes at the end of 007 use the store's own save() for
   // the symmetric path (gate finding).
 
+  /** The canonical valid RFC3339 serverTime (gate round: the literal was
+   * repeated ~20 times across these cells — one constant, no drift). */
+  const VALID_TIME = "2026-12-21T10:00:00Z";
+
   it("UT-CONSOLE-402-005: serverMessageId, serverTime and resyncMarker survive save → load (the round-trip cell)", async () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     expect(store.save({
       conversationId: CONVERSATION_A,
       messages: [
-        message({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" }),
-        message({ resyncMarker: true, text: "Recorded content below this point." }),
-      ],
+        message({ serverMessageId: "mid-1", serverTime: VALID_TIME }),
+        message({ resyncMarker: true, text: "Recorded content below this point." }),      ],
       draft: "",
       phase: undefined,
     })).toBe(true);
     const restored = store.load();
     expect(restored).not.toBeNull();
     expect(restored!.messages[0]!.serverMessageId).toBe("mid-1");
-    expect(restored!.messages[0]!.serverTime).toBe("2026-12-21T10:00:00Z");
+    expect(restored!.messages[0]!.serverTime).toBe(VALID_TIME);
     expect(restored!.messages[1]!.resyncMarker).toBe(true);
   });
 
@@ -2967,7 +2970,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // failed save left getItem null and JSON.parse(null) parsing "null").
     expect(stamped.save({
       conversationId: CONVERSATION_A,
-      messages: [message({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00Z" })],
+      messages: [message({ serverMessageId: "mid-1", serverTime: VALID_TIME })],
       draft: "",
       phase: undefined,
     })).toBe(true);
@@ -2990,10 +2993,6 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     const persistedB = readRawSnapshot<{ stitchingProvenance?: string }>(storage, conversationB!);
     expect(persistedB.stitchingProvenance).toBeUndefined();
   });
-
-  /** The canonical valid RFC3339 serverTime (gate round: the literal was
-   * repeated ~20 times across these cells — one constant, no drift). */
-  const VALID_TIME = "2026-12-21T10:00:00Z";
 
   /** Bulk agent messages for the trim cells (gate round: three
    * near-identical inline builders — one helper). */
@@ -3163,8 +3162,9 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       msg007({ serverMessageId: "mid-bad" }),
     ], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
-    // The WHITESPACE-ONLY id (gate round): the load-side cross-check's
-    // trim-gated predicate rejects it exactly like the save side.
+    // The WHITESPACE-ONLY id (gate round): rejected by the message
+    // validator's TRIM gate (an unkeyable blank), not the cross-check's
+    // keyed-every clause — the comment previously misattributed it.
     write007(base007([msg007({ serverMessageId: "   ", serverTime: VALID_TIME })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
     // Both halves of the unstamped branch are covered by the probes in

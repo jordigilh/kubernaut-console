@@ -31,6 +31,19 @@ const SESSION_ID_SEGMENT = SESSION_EVENTS_PATH.indexOf("{sessionID}");
 if (SESSION_ID_SEGMENT < 0) throw new Error("pinned route lost its {sessionID} template");
 const SESSION_ROUTE_PREFIX = SESSION_EVENTS_PATH.slice(0, SESSION_ID_SEGMENT);
 
+/** The one-read assertion block shared by IT-340-018/019 (gate round: two
+ * ten-line copies invited drift): every session-scoped call must address
+ * THIS conversation's exact read URL, and the EXACT bound is 1 (the
+ * restore deterministically fires one read — the mock serves a malformed
+ * 200, no 503 retry; <=2 would accept zero reads, which no title claims). */
+function expectExactlyOneSessionRead(fetchSpy: ReturnType<typeof vi.fn>): void {
+  const sessionCalls = fetchSpy.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
+  expect(sessionCalls.length).toBe(1);
+  for (const [url] of sessionCalls as [string, RequestInit][]) {
+    expect(String(url).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
+  }
+}
+
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
   buildStreamRequest: vi.fn((text: string, contextId?: string) => ({
@@ -338,14 +351,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // invisible to the bound). Every session call must address THIS session
     // (startsWith, never a substring near-miss).
     await settleResync();
-    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
-    // EXACT bound (gate finding: <=2 accepts zero reads, which the title
-    // does not claim): the restore deterministically fires exactly ONE
-    // read here (the mock serves a malformed 200, no 503 retry).
-    expect(sessionCalls.length).toBe(1);
-    for (const [url] of sessionCalls as [string, RequestInit][]) {
-      expect(String(url).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
-    }
+    expectExactlyOneSessionRead(fetchMock);
     const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
     await settleResync();
@@ -380,15 +386,8 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // IDENTIFIED by its exact endpoint (gate finding: a counted-but-
     // unidentified call could be anything). All snapshots are taken AFTER
     // the settle (a pre-settle filter misses late calls). The prefix is
-    // the shared module-level constant (gate round: one derivation).
-    const sessionCalls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
-    // EXACT bound (gate finding: <=2 accepts zero reads, which the title
-    // does not claim): the restore deterministically fires exactly ONE
-    // read here (the mock serves a malformed 200, no 503 retry).
-    expect(sessionCalls.length).toBe(1);
-    for (const [url] of sessionCalls as [string, RequestInit][]) {
-      expect(String(url).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
-    }
+    // the shared module-level helper (gate round: one derivation).
+    expectExactlyOneSessionRead(fetchMock);
     const cancelPath = abandonmentCancelPath(RR_ID);
     const cancellationCalls = fetchMock.mock.calls.filter(([url]) => {
       const u = String(url);

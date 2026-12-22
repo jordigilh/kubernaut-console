@@ -4,6 +4,7 @@ import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
 import { RFC3339_SHAPE } from "../lib/rfc3339";
+import { nonEmptyString } from "../lib/non-empty-string";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import {
@@ -1406,8 +1407,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // message_id on BOTH metadata classes it emits here ("status" AND
       // "output" message content: UT-402-009/010 pin both). A metadata.type
       // gate was tried and REVERTED (it broke the output-class stamp).
-      if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.trim().length > 0) {
-        const stamp: Partial<ChatMessage> = { serverMessageId: event.metadata.message_id };
+      // The trim gate is the SHARED nonEmptyString predicate (gate round:
+      // an inline copy duplicated its definition).
+      const stampedMessageId = nonEmptyString(event.metadata?.message_id);
+      if (stampedMessageId !== undefined) {
+        const stamp: Partial<ChatMessage> = { serverMessageId: stampedMessageId };
         // The FULL pair predicate (gate round: shape alone let a
         // syntactically-valid but UNPARSEABLE date like 2026-02-30T25:00:00Z
         // stamp a serverTime the store's Date.parse finiteness check would

@@ -2291,10 +2291,10 @@ export function ChatPresenter() {
             // sibling needs marker handling; restored marker messages from
             // the snapshot flow through this same branch (the store
             // round-trips resyncMarker: true).
-            if (msg.resyncMarker === true && msg.role === "agent") {
-              // Role-guarded (gate round): the marker is agent-only by
-              // construction; a corrupted snapshot putting the flag on a
-              // user entry must not render a note in its place.
+            if (msg.resyncMarker === true) {
+              // Agent-only BY CONSTRUCTION here (gate round: the user branch
+              // returned above, so a marker can never be a user entry at this
+              // point — the earlier explicit role conjunct was dead).
               return (
                 <div key={msg.id} className="kn-resync-marker" role="note">
                   <p>{msg.text}</p>
@@ -2383,8 +2383,15 @@ export function ChatPresenter() {
        * state and stays TRUE after the user reconnects (a live send does
        * not retroactively make the unavailable tail available); the note
        * retires with the conversation (IT-402-024's reset probe). */}
-      {(resyncOutcome?.kind === "unavailable" || resyncOutcome?.kind === "failed") && (
+      {resyncOutcome?.kind === "unavailable" && (
         <ResyncNote title="Recorded progress unavailable" text={resyncOutcome.message} />
+      )}
+      {/* The `failed` outcome carries its OWN title (gate round: it is a
+       * distinct class — the snapshot's exact-mode stamp is inconsistent
+       * (no floor), a LOCAL invariant violation, not a server
+       * unavailability — sharing the unavailable title misclassified it). */}
+      {resyncOutcome?.kind === "failed" && (
+        <ResyncNote title="Recorded progress not merged" text={resyncOutcome.message} />
       )}
       {resyncOutcome?.kind === "truncated" && (
         <ResyncNote title="Recorded progress incomplete" text="Some earlier progress since this conversation was last viewed is not shown. Content may repeat what is already shown." />
