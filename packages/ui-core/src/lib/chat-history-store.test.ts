@@ -91,8 +91,11 @@ beforeEach(async () => {
 });
 
 /** Gate round: the raw-snapshot probe cast was repeated per cell — one
- * generic reader, the caller names the shape it expects. */
-function readRawSnapshot<T>(storage: Storage, keys: { snapshot: string }): T {
+ * generic reader, the caller names the shape it expects. The storage
+ * param is STRUCTURAL (the suites' MemoryStorage double does not
+ * implement the full Storage interface — the minimum getItem surface is
+ * all the reader needs). */
+function readRawSnapshot<T>(storage: { getItem(key: string): string | null }, keys: { snapshot: string }): T {
   return JSON.parse(storage.getItem(keys.snapshot)!) as T;
 }
 
@@ -3190,7 +3193,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // stamped snapshot whose keyed pair sits in the OLDEST (trimmed) region
     // re-derives to UNSTAMPED on restore — exact mode is never armed against
     // a floor the trim removed.
-    const bulkMessages = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
+    const bulkMessages: ChatMessage[] = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
       id: `bulk-${i}`, role: "agent" as const, text: `bulk ${i}`, timestamp: i,
     }));
     bulkMessages[0] = { ...bulkMessages[0]!, serverMessageId: "mid-trimmed", serverTime: "2026-12-21T10:00:00Z" };
@@ -3207,7 +3210,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // The TRIM-EDGE pair (gate round: the extremes were pinned, the
     // boundary itself was not): a pair at index 5 of MAX+5 — the OLDEST
     // slot that SURVIVES the trim — retains its provenance.
-    const edgeMessages = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
+    const edgeMessages: ChatMessage[] = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
       id: `edge-${i}`, role: "agent" as const, text: `edge ${i}`, timestamp: i,
     }));
     edgeMessages[5] = { ...edgeMessages[5]!, serverMessageId: "mid-edge", serverTime: "2026-12-21T10:00:00Z" };
@@ -3220,7 +3223,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // The RETAINED-pair case (gate round: the probe only covered full
     // eviction): a pair INSIDE the newest window survives the trim — the
     // provenance is retained and exact mode arms WITH its floor.
-    const retainedMessages = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
+    const retainedMessages: ChatMessage[] = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => ({
       id: `keep-${i}`, role: "agent" as const, text: `keep ${i}`, timestamp: i,
     }));
     retainedMessages[retainedMessages.length - 1] = { ...retainedMessages[retainedMessages.length - 1]!, serverMessageId: "mid-kept", serverTime: "2026-12-21T10:00:00Z" };

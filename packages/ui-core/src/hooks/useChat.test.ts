@@ -3226,6 +3226,43 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(agent.serverTime).toBeUndefined();
   });
 
+  it("UT-CONSOLE-402-030: the stamp gate's near-miss shapes — a whitespace-only id never stamps; a non-RFC3339 serverTime stamps the id but NOT the time (gate round: the new gates had no probes)", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Whitespace-only id: rejected by the trim gate — nothing stamps.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "   " },
+      });
+      options.onComplete();
+    });
+    const first = renderHook(() => useTestChat());
+    await act(async () => { await first.result.current.sendMessage("hello"); });
+    const firstAgent = first.result.current.messages.at(-1)!;
+    expect(firstAgent.serverMessageId).toBeUndefined();
+    expect(firstAgent.serverTime).toBeUndefined();
+    first.unmount();
+
+    // (2) A VALID id with a NON-shape timestamp: the id stamps (it routes
+    // the keyed merge), the serverTime does NOT (a half-pair the save-side
+    // all-or-nothing predicate drops anyway — better never stamped).
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "not-a-timestamp" },
+        metadata: { type: "status", message_id: "mid-shape" },
+      });
+      options.onComplete();
+    });
+    const second = renderHook(() => useTestChat());
+    await act(async () => { await second.result.current.sendMessage("hello"); });
+    const secondAgent = second.result.current.messages.at(-1)!;
+    expect(secondAgent.serverMessageId).toBe("mid-shape");
+    expect(secondAgent.serverTime).toBeUndefined();
+    second.unmount();
+  });
+
   it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
     vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
@@ -3323,14 +3360,57 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(byKey.get("mid-newkey")).toBeDefined();
     expect(byKey.get("mid-thirdkey")).toBeDefined();
     // The active (the LAST-restamped entry) carries the third key — pinned
-    // WITHOUT a tautological key-lookup (gate round): it is the agent entry
-    // DISTINCT from the two re-materialized ones, and it is the ONLY entry
-    // that never existed as a separate message.
+    // WITHOUT a tautological key-lookup (gate round): the id-distinctness
+    // pins below plus the marker pin identify it structurally.
     const active = agents.find((m) => m.serverMessageId === "mid-thirdkey")!;
-    expect(agents.filter((m) => m !== active)).toHaveLength(2);
+    expect(active.id).not.toBe(byKey.get("mid-adopted")!.id);
+    expect(active.id).not.toBe(byKey.get("mid-newkey")!.id);
     expect(active.serverTime).toBe("2026-12-21T10:00:02Z");
     // Distinct ids everywhere — no aliasing between active and copies.
     expect(new Set(agents.map((m) => m.id)).size).toBe(3);
+    // The marker pinned DIRECTLY (gate round): the active's timestamp is
+    // the RESTORED entry's timestamp — the adoption marker the fall-through
+    // and the adoption branch both branch on — never the placeholder's.
+    expect(active.timestamp).toBe(1);
+  });
+
+  it("UT-CONSOLE-402-029: adoption crossing a sole-carrier active — adopting key B while the active carries adopted key A re-materializes A too (gate HIGH: the adoption branch's own deletion hole)", async () => {
+    vi.useRealTimers();
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Re-delivery of restored key A: adopted into the active.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-a" },
+      });
+      // (2) Re-delivery of restored key B: the ADOPTION branch consumes the
+      // placeholder — A's sole-carrier content must re-materialize first.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        metadata: { type: "status", message_id: "mid-b" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    act(() => result.current.setMessages([
+      { id: "restored-a", role: "agent", text: "recorded copy A", timestamp: 1, serverMessageId: "mid-a", serverTime: "2026-12-21T09:59:00Z" },
+      { id: "restored-b", role: "agent", text: "recorded copy B", timestamp: 2, serverMessageId: "mid-b", serverTime: "2026-12-21T09:59:01Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    // All three: A re-materialized, the active adopted onto B, and no
+    // deletion of either recorded copy.
+    const agents = result.current.messages.filter((m) => m.role === "agent");
+    expect(agents).toHaveLength(2);
+    const aEntries = agents.filter((m) => m.serverMessageId === "mid-a");
+    const bEntries = agents.filter((m) => m.serverMessageId === "mid-b");
+    expect(aEntries).toHaveLength(1);
+    expect(bEntries).toHaveLength(1);
+    expect(aEntries[0]!.text).toBe("recorded copy A");
+    // The B entry is the ACTIVE (adopted): it carries B's stream copy.
+    expect(bEntries[0]!.serverTime).toBe("2026-12-21T10:00:01Z");
+    expect(aEntries[0]!.id).not.toBe(bEntries[0]!.id);
+    expect(new Set(agents.map((m) => m.id)).size).toBe(2);
   });
 
   it("UT-CONSOLE-402-025: the keyed-routing boundary branches — a NEW distinct key falls through to the active-message update; a keyed USER entry is never adopted (role guard)", async () => {

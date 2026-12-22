@@ -59,7 +59,7 @@ export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
     // requests). Only the exact events path gets a page; anything else
     // 404s visibly.
     const routeShape = new RegExp(
-      `^${SESSION_EVENTS_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\{sessionID\\}", "([^/?]+)")}((?:\\?.*)?$)`,
+      `^${SESSION_EVENTS_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\{sessionID\\}", "([^/?]+)")}(?:\\?.*)?$`,
     );
     const match = routeShape.exec(String(url));
     if (!match?.[1]) return jsonResponse({ state: "not_found" }, 404);
@@ -86,8 +86,8 @@ export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
  * cannot leak between test FILES — vitest isolates each file's module
  * registry (a fresh instance of this module per file), and every consuming
  * suite pairs install/restore in beforeEach/afterEach. */
-let savedScrollTo: unknown;
-let savedScrollIntoView: unknown;
+let savedScrollTo: (() => void) | undefined;
+let savedScrollIntoView: (() => void) | undefined;
 let scrollSaved = false;
 
 export function installScrollStubs(): void {
@@ -95,8 +95,12 @@ export function installScrollStubs(): void {
     // Save ONLY own properties (gate round: re-assigning an inherited
     // non-own method at restore would shadow the prototype chain) — an
     // undefined native means the property was absent and stays absent.
-    savedScrollTo = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollTo") ? Element.prototype.scrollTo : undefined;
-    savedScrollIntoView = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView") ? Element.prototype.scrollIntoView : undefined;
+    savedScrollTo = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollTo")
+      ? Element.prototype.scrollTo as () => void
+      : undefined;
+    savedScrollIntoView = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView")
+      ? Element.prototype.scrollIntoView as () => void
+      : undefined;
     scrollSaved = true;
   }
   Element.prototype.scrollTo = () => undefined;
@@ -105,9 +109,9 @@ export function installScrollStubs(): void {
 
 export function restoreScrollStubs(): void {
   if (scrollSaved) {
-    if (savedScrollTo !== undefined) Element.prototype.scrollTo = savedScrollTo as () => void;
+    if (savedScrollTo !== undefined) Element.prototype.scrollTo = savedScrollTo;
     else delete (Element.prototype as Record<string, unknown>).scrollTo;
-    if (savedScrollIntoView !== undefined) Element.prototype.scrollIntoView = savedScrollIntoView as () => void;
+    if (savedScrollIntoView !== undefined) Element.prototype.scrollIntoView = savedScrollIntoView;
     else delete (Element.prototype as Record<string, unknown>).scrollIntoView;
     scrollSaved = false;
   }

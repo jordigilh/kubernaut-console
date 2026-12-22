@@ -612,7 +612,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // #402 (D2/D7): the resync outcome state — declared with the other hook
   // state (clearHistory below resets it; the resync effect settles it).
   const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
-  const resyncSettledRef = useRef(false);
+  const resyncSettledRef = useRef<unknown>(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? []);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -871,6 +871,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (existingIdx !== -1) {
             const existing = prev[existingIdx]!;
             const placeholder = prev.find((m) => m.id === agentMsgId);
+            // gate HIGH (the adoption branch's own deletion hole): when the
+            // placeholder ITSELF carries a sole-carrier ADOPTED key — the
+            // marker is its timestamp differing from the placeholder's —
+            // consuming it here would delete that key's content exactly as
+            // the fall-through restamp once did. Re-materialize it first.
+            const placeholderKey = placeholder?.serverMessageId;
+            const rematerializedFromPlaceholder =
+              placeholder !== undefined && placeholderKey !== undefined && placeholderKey !== key &&
+              placeholder.timestamp !== agentMsg.timestamp &&
+              !prev.some((m) => m.serverMessageId === placeholderKey && m.id !== agentMsgId)
+                ? { ...placeholder, id: rematerializedId!, isStreaming: false }
+                : undefined;
             const adopted: ChatMessage = {
               ...existing,
               ...placeholder,
@@ -892,7 +904,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // adopted active message — no index arithmetic to get wrong
             // (synthesis splice-hazard finding).
             return prev.flatMap((m) => {
-              if (m.id === agentMsgId) return [];
+              // The placeholder's slot carries the re-materialized entry
+              // when there was one (gate HIGH) — otherwise it drops.
+              if (m.id === agentMsgId) return rematerializedFromPlaceholder ? [rematerializedFromPlaceholder] : [];
               // Exact-entry match (gate finding: the rebuild must not match
               // BROADLY by key — only the found entry is adopted).
               if (m.id === existing.id) return [adopted];
@@ -1294,6 +1308,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // RFC3339 shape does not stamp (a non-shape time would create a
       // half-pair the save-side all-or-nothing predicate drops anyway —
       // better to never stamp it; the id alone still routes the keyed merge).
+      // The id is stored RAW (gate round: the trim GATE tests keyability,
+      // it does not normalize identity — the stream stamp and the resynced
+      // event's key must match byte-for-byte or adoption and dedupe miss;
+      // the adapter keeps the server's bytes on both paths).
       if (typeof event.metadata?.message_id === "string" && event.metadata.message_id.trim().length > 0) {
         const stamp: Partial<ChatMessage> = { serverMessageId: event.metadata.message_id };
         if (typeof event.status?.timestamp === "string" && RFC3339_SHAPE.test(event.status.timestamp)) stamp.serverTime = event.status.timestamp;
@@ -1874,7 +1892,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // effective read; the aborted first run's wire call may still have
     // reached the transport (bounded, fenced at commit, no observable
     // effect beyond the extra call in dev mode only).
-    if (resyncSettledRef.current) return;
+    // KEYED ON THE RESTORED IDENTITY, not a boolean (gate round: a boolean
+    // would block a legitimate re-read if the same mount ever saw a NEW
+    // restored object — the identity form preserves once-per-SNAPSHOT
+    // semantics and cannot over-block; within one mount `restored` is a
+    // stable object, so this remains the once-per-mount read in practice).
+    if (resyncSettledRef.current === restored) return;
     const controller = new AbortController();
     let settled = false;
     // Commit fences: the generation, the fire-time session id and the
@@ -1918,7 +1941,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // rotated/signed-out page renders nothing, fence or no floor.
             if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
             settled = true;
-            resyncSettledRef.current = true;
+            resyncSettledRef.current = restored;
             setResyncOutcome({ kind: "failed", message: RESYNC_STAMPED_NO_FLOOR });
             return;
           }
@@ -1953,7 +1976,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (controller.signal.aborted) return;
         }
         settled = true;
-        resyncSettledRef.current = true;
+        resyncSettledRef.current = restored;
         // The session-id fence closes the automatic-rotation gap (resetContext
         // deliberately does not bump the generation): a rotated context means
         // the fire-time conversation is retired — nothing commits.
@@ -2104,7 +2127,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (controller.signal.aborted) return;
         if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
         settled = true;
-        resyncSettledRef.current = true;
+        resyncSettledRef.current = restored;
         setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
       }
     })();
