@@ -39,17 +39,17 @@ interface SeedInput {
   stitchingProvenance?: "bridge";
 }
 
-async function seedSnapshot(input: SeedInput = {}): Promise<{ snapshot: string }> {
-  // Delegates to the shared seeder core (gate finding: the suites'
-  // near-copy seeders invited drift).
-  const snapshot = await seedRawSnapshot(SCOPE, CONVERSATION, {
+// Delegates to the shared seeder core (gate finding: the suites'
+// near-copy seeders invited drift; the wrapper's return value is unused by
+// every caller — void, not a shape nobody reads).
+async function seedSnapshot(input: SeedInput = {}): Promise<void> {
+  await seedRawSnapshot(SCOPE, CONVERSATION, {
     messages: input.messages ?? [
       { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
       { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: "fixture/rr-1", phase: "decision" },
     ],
     ...(input.stitchingProvenance ? { stitchingProvenance: input.stitchingProvenance } : {}),
   });
-  return { snapshot };
 }
 
 const apiEvent = (overrides: Record<string, unknown> = {}) => ({
@@ -158,7 +158,7 @@ it("IT-CONSOLE-402-013: a zero-delta read (empty page) changes nothing — idemp
 
 it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical after its one bounded retry — nothing appended, composer usable (AC-2, finding 4)", async () => {
   await seedSnapshot();
-  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable" }, 503));
+  fetchMock.mockImplementation(async () => jsonResponse({ state: "unavailable", message: "The session transcript read is unavailable." }, 503));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   await settleResync();
@@ -175,7 +175,10 @@ it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   // AC-2: the honest note renders — never an empty-but-successful chat.
+  // The note's body carries the ENVELOPE'S message (the read returned it —
+  // gate round: the fixture pinned nothing).
   expect(screen.getByText("Recorded progress unavailable")).toBeInTheDocument();
+  expect(screen.getByText("The session transcript read is unavailable.")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument();
 });
 
@@ -250,13 +253,12 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   const postFence = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   const postFenceRaw = localStorage.getItem(postFence!.snapshot);
-  // Sign-out legitimately clears this drawer (the same-principal sweep) —
-  // null is the CORRECT outcome. The discriminating assertions are the DOM
-  // ones above; this persisted check closes the alternative failure mode
-  // (a snapshot that SURVIVED the sweep must lack the tail content).
-  if (postFenceRaw !== null) {
-    expect(postFenceRaw.includes("Recorded tail turn")).toBe(false);
-  }
+  // The sweep outcome is one of exactly two honest states, BOTH pinned:
+  // null (the sign-out sweep cleared the drawer — correct) or a surviving
+  // snapshot WITHOUT the tail content (a broken fence's commit would have
+  // persisted it). The DOM assertions above carry the primary
+  // discrimination; this closes the persisted alternative.
+  expect(postFenceRaw === null || !postFenceRaw.includes("Recorded tail turn")).toBe(true);
 });
 
 it("IT-CONSOLE-402-024: the honest notes never survive a New conversation — the reset is observable (gate finding: the reset had no test)", async () => {

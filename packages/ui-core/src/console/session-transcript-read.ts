@@ -451,11 +451,19 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           if (outerAborted) return unavailable(ABORTED_MESSAGE);
           return unavailable("The session transcript read returned a non-JSON response.");
         }
+        if (outerAborted) {
+          // An outer abort landed while the body was resolving (gate
+          // round: the json resolved before the rejection could surface)
+          // — the honest aborted state, never a half-processed page.
+          return unavailable(ABORTED_MESSAGE);
+        }
         if (body === null || typeof body !== "object") {
           // A 200 body of literal JSON null (or a non-object scalar) IS
           // valid JSON but not a SessionTranscriptPage — the malformed-page
           // state (gate round: it previously threw inside mapPage and
-          // misreported as unreachable).
+          // misreported as unreachable). This check is NOT dead against
+          // the frozen contract: mapPage would throw on body.state access,
+          // hitting the catch-all — this branch names the honest state.
           return unavailable(MALFORMED_PAGE_MESSAGE);
         }
         return mapPage(body as ApiSessionTranscriptPage);

@@ -10,9 +10,14 @@ import { CHAT_HISTORY_VERSION, deriveChatHistoryKeys, type ChatHistoryScope } fr
 export const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-/** Settle flush: drains microtasks AND a macrotask so any pending resync
- * work completes before call-count assertions run. A single-instant count
- * can pass while a second read is still in flight. */
+/** Settle flush: drains two microtask ticks AND one macrotask so any
+ * pending resync work completes before call-count assertions run. CONTRACT
+ * (gate round): the depth is FIXED — it covers the adapter's
+ * await-chain (token race → read race → json race, each one microtask)
+ * plus one setTimeout(0) for the deadline machinery; a resync path that
+ * adds another await layer needs this depth revisited, not a silent
+ * extra tick at call sites. A single-instant count passes while a second
+ * read is still in flight. */
 export async function settleResync(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
