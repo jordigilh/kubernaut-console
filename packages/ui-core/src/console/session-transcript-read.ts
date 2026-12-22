@@ -328,8 +328,8 @@ export const MISSING_FALLBACK_MESSAGE = "No session resolves for this session ID
 /** #402: the zero-delta empty result's pinned message — exported likewise. */
 export const EMPTY_RESULT_MESSAGE = "No new events since the last viewed message.";
 
-/** #402: the auth-required fallback used by the 401 handler and the token-race catch. */
-const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
+/** #402: the auth-required fallback used by the 401 handler and the token-race catch. Exported so no test hand-builds the user-facing string. */
+export const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session transcript read.";
 /** #402: the generic unavailable message used by the 503 handler's fallback
  * (the resync hook's unavailable-note default is its OWN constant in useChat
  * — this one never crosses the seam; gate round: the prose misattributed
@@ -543,8 +543,15 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // detached `.catch()` guards a DERIVED promise — the original still
         // rejects the race). A parse error therefore RESOLVES as undefined
         // (the honest non-JSON state below), never throws into the
-        // catch-all, never surfaces unhandled.
-        const guardedJson: Promise<unknown> = response.json().catch(() => undefined);
+        // catch-all, never surfaces unhandled. A GENUINE parse failure is
+        // LOGGED (gate round: the catch collapsed every rejection to
+        // undefined and discarded the cause — the abort/timeout classes
+        // are expected noise and stay silent; the diagnostics discipline
+        // the other catches carry).
+        const guardedJson: Promise<unknown> = response.json().catch((error: unknown) => {
+          if (!outerAborted && !timedOut) console.error("[session-transcript-read] body parse failed:", error);
+          return undefined;
+        });
         const body: unknown = await Promise.race([guardedJson, deadline]);
         // The deadline WINNING this race is the ONLY timeout condition here
         // (gate round: the `|| timedOut` disjunct was unreachable — the

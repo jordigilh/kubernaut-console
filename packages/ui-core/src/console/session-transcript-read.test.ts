@@ -1,6 +1,6 @@
 import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, type SessionTranscriptRead } from "./session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, FORBIDDEN_FALLBACK_MESSAGE, AUTH_REQUIRED_MESSAGE, type SessionTranscriptRead } from "./session-transcript-read";
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
@@ -411,7 +411,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(bareResult.status).toBe("forbidden");
     // Composed from the adapter's pinned constant (gate round: the
     // hand-built literal duplicated the user-facing string).
-    expect(bareResult.message).toContain("Authentication is required for the session transcript read.");
+    expect(bareResult.message).toContain(AUTH_REQUIRED_MESSAGE);
   });
 
   it("the 403 handler shares the same precedence (envelope message, detail, title, then the fallback)", async () => {
@@ -425,7 +425,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const bare403 = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({}, 403));
     const bare403Result = await readWith(bare403);
     expect(bare403Result.status).toBe("forbidden");
-    expect(bare403Result.message).toBe("The wired capability source does not include session transcript read access.");
+    expect(bare403Result.message).toBe(FORBIDDEN_FALLBACK_MESSAGE);
   });
 
   it("a 200 body carrying a state-only label is a contract violation rejected closed (the former defensive branch, fixed in-scope)", async () => {
