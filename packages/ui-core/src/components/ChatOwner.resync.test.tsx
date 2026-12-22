@@ -75,6 +75,9 @@ const apiPage = (overrides: Record<string, unknown> = {}) => ({
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+const firstReadUrl = () => fetchMock.mock.calls[0]![0] as string;
+const retryReadUrl = () => fetchMock.mock.calls[1]![0] as string;
+
 let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 
 beforeEach(() => {
@@ -151,11 +154,13 @@ it("IT-CONSOLE-402-014: unavailable/not_found/failed reads leave the transcript 
   // The ambiguous 503 degraded to exactly ONE bounded smaller-tail retry.
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect((fetchMock.mock.calls[1]![0] as string)).toContain("tail=100");
-  // The retry reuses the FIRE-TIME session id (lifecycle-3): both calls
-  // address the same conversation even if a rotation intervened.
-  const firstUrl = fetchMock.mock.calls[0]![0] as string;
-  const retryUrl = fetchMock.mock.calls[1]![0] as string;
-  expect(firstUrl.startsWith(retryUrl.substring(0, retryUrl.indexOf("?")))).toBe(true);
+  // Both reads address the SAME session (the fire-time id): literal path
+  // assertions, not derived from each other (the previous form compared the
+  // two calls' prefixes — tautological, both came from the same capture).
+  expect(firstReadUrl()).toContain(`/api/v1/console/sessions/${CONVERSATION}/events`);
+  expect(retryReadUrl()).toContain(`/api/v1/console/sessions/${CONVERSATION}/events`);
+  expect(retryReadUrl()).toContain("tail=100");
+  expect(retryReadUrl()).not.toContain("tail=200");
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   // AC-2: the honest note renders — never an empty-but-successful chat.

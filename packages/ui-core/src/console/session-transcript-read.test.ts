@@ -68,7 +68,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect(url.indexOf("after=")).toBeLessThan(url.indexOf("tail="));
   });
 
-  it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through unchanged", async () => {
+  it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through; non-integers clamp too", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
     const adapter = adapterWith(fetchImpl);
     await adapter.read("sess-1", { tail: 501 });
@@ -79,6 +79,11 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect((fetchImpl.mock.calls[2][0] as string)).toContain("tail=1");
     await adapter.read("sess-1", { tail: 500 });
     expect((fetchImpl.mock.calls[3][0] as string)).toContain("tail=500");
+    // Non-integer tails are not integers — the clamp falls to the default.
+    await adapter.read("sess-1", { tail: 1.5 });
+    expect((fetchImpl.mock.calls[4][0] as string)).toContain("tail=200");
+    await adapter.read("sess-1", { tail: Number.NaN });
+    expect((fetchImpl.mock.calls[5][0] as string)).toContain("tail=200");
   });
 
   it("composes the path segment for the exact session ID and attaches a Bearer token (AC-6)", async () => {
@@ -173,11 +178,17 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(badResult.status).toBe("unavailable");
     expect(badResult.message).toContain("duplicated query parameter");
 
-    const rejectingToken = vi.fn(async () => Promise.reject(new Error("no token")));
-    const adapter = createSessionTranscriptAdapter({ fetchImpl: rejectingToken as unknown as typeof fetch, getToken: () => { throw new Error("idp down"); } });
-    const result = await adapter.read("sess-1");
-    expect(result.status).toBe("forbidden");
-  });
+    // Three rejection paths, each probed directly (gate finding: the
+    // original cell installed a rejecting fetchImpl that never ran — the
+    // sync-throwing getToken short-circuited it).
+    const rejectingFetch = vi.fn(async () => Promise.reject(new Error("network gone")));
+    const syncThrowAdapter = createSessionTranscriptAdapter({ fetchImpl: rejectingFetch as unknown as typeof fetch, getToken: () => { throw new Error("idp down"); } });
+    expect((await syncThrowAdapter.read("sess-1")).status).toBe("forbidden");
+    const asyncRejectAdapter = createSessionTranscriptAdapter({ fetchImpl: rejectingFetch as unknown as typeof fetch, getToken: async () => { throw new Error("idp down"); } });
+    expect((await asyncRejectAdapter.read("sess-1")).status).toBe("forbidden");
+    // The transport rejection itself is the honest unreachable state.
+    const transportAdapter = createSessionTranscriptAdapter({ fetchImpl: rejectingFetch as unknown as typeof fetch });
+    expect((await transportAdapter.read("sess-1")).status).toBe("unavailable");  });
 
   it("a non-JSON success body is the honest non-JSON state, never records (AC-6 fail-closed)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response("<html>proxy error</html>", { status: 200, headers: { "content-type": "text/html" } }));

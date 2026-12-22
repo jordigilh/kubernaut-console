@@ -2921,6 +2921,13 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
   // allowlist strips unknown message fields — without this extension
   // serverMessageId/serverTime never reach rest and D3's floor strategy
   // silently breaks.
+  //
+  // The raw storage.getItem/setItem writes in this block are DELIBERATE:
+  // they simulate tampered snapshots (wrong-typed, empty, unpaired, wrongly
+  // stamped) that a real save path could never produce — the only way to
+  // probe the LOAD-side validation is to write bytes the saver would refuse.
+  // The save-side probes at the end of 007 use the store's own save() for
+  // the symmetric path (gate finding).
 
   it("UT-CONSOLE-402-005: serverMessageId, serverTime and resyncMarker survive save → load (the round-trip cell)", async () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
@@ -3029,5 +3036,32 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(store.load()).toBeNull();
     write(base([msg({ serverTime: "" })]));
     expect(store.load()).toBeNull();
+
+    // SAVE-side symmetry probe (gate finding): an in-memory message carrying
+    // an empty or unparseable bridge value never persists the pair — the
+    // save-side strict predicate drops it, so the stored snapshot stays
+    // loadable and unstamped.
+    const saveStore = createChatHistoryStore({ keys, storage, now: clock });
+    saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "", serverTime: "2026-12-21T10:00:00Z" })],
+      draft: "",
+      phase: undefined,
+    });
+    const savedRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    expect(savedRaw.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw.stitchingProvenance).toBeUndefined();
+    saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-1", serverTime: "banana" })],
+      draft: "",
+      phase: undefined,
+    });
+    const savedRaw2 = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    expect(savedRaw2.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw2.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw2.stitchingProvenance).toBeUndefined();
+    // The snapshot the strict save wrote still loads.
+    expect(createChatHistoryStore({ keys, storage, now: clock }).load()).not.toBeNull();
   });
 });

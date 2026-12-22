@@ -196,7 +196,7 @@ function mapPage(body: ApiSessionTranscriptPage): SessionTranscriptRead {
   // Spec-required envelope consts (SessionTranscriptPage): a version-drifted
   // body fails the whole read closed rather than mapping to ready silently
   // (test-hygiene round finding 1).
-  if (string(body.apiVersion) !== "console.kubernaut.ai/v1" || string(body.kind) !== "SessionTranscriptList") {
+  if (string(body.apiVersion) !== TRANSCRIPT_API_VERSION || string(body.kind) !== TRANSCRIPT_KIND) {
     return unavailable("The session transcript read returned an unknown envelope.");
   }
   const seenMessageIds = new Set<string>();
@@ -225,7 +225,7 @@ function mapNotFound(body: unknown): SessionTranscriptRead {
   // "not_found" AND the envelope consts — any other 404 body (or a
   // version-drifted envelope) means the endpoint is not this read.
   const page = body as ApiSessionTranscriptPage | undefined;
-  if (string(page?.state) === "not_found" && string(page?.apiVersion) === "console.kubernaut.ai/v1" && string(page?.kind) === "SessionTranscriptList") {
+  if (string(page?.state) === "not_found" && string(page?.apiVersion) === TRANSCRIPT_API_VERSION && string(page?.kind) === TRANSCRIPT_KIND) {
     return { status: "missing", message: string(page?.message) ?? "No session resolves for this session ID in scope." };
   }
   return unavailable("The session transcript read is not available in this deployment.");
@@ -234,9 +234,15 @@ function mapNotFound(body: unknown): SessionTranscriptRead {
 /** Default bound for one session transcript read (mirror of the other adapters). */
 const DEFAULT_TRANSCRIPT_TIMEOUT_MS = 10_000;
 
+/** #402: the spec-required envelope consts, hoisted (mapPage and mapNotFound share them). */
+const TRANSCRIPT_API_VERSION = "console.kubernaut.ai/v1";
+const TRANSCRIPT_KIND = "SessionTranscriptList";
+
 export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThis.fetch.bind(globalThis), baseUrl = "", timeoutMs }: SessionTranscriptAdapterOptions = {}): SessionTranscriptAdapter {
   const client = createConsoleApiClient({ fetchImpl, baseUrl });
-  const budget = Math.max(1, timeoutMs ?? DEFAULT_TRANSCRIPT_TIMEOUT_MS);
+  // NaN-safe budget: a NaN timeoutMs must degrade to the default, never
+  // coerce setTimeout into an immediate-fire deadline (gate finding).
+  const budget = Number.isFinite(timeoutMs) ? Math.max(1, timeoutMs as number) : DEFAULT_TRANSCRIPT_TIMEOUT_MS;
   return {
     async read(sessionId, options = {}) {
       // Generated, schema-typed query surface (SI-10): the contract composes
@@ -254,7 +260,12 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
       // forwarded to the transport.
       const controller = new AbortController();
       const signal = options?.signal;
-      const onOuterAbort = () => controller.abort();
+      // The honest abort state: an outer abort (caller rotation/sign-out)
+      // reports aborted; only the deadline reports timed out — the two
+      // states are distinct and conflating them misreports the caller's own
+      // cancellation as a server problem (gate finding).
+      let outerAborted = false;
+      const onOuterAbort = () => { outerAborted = true; controller.abort(); };
       if (signal) {
         if (signal.aborted) {
           return unavailable("The session transcript read was aborted before it started.");
@@ -309,8 +320,8 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           }).catch(() => undefined),
           deadline,
         ]);
-        if (read === TIMEBOX || timedOut) {
-          return unavailable("The session transcript read timed out.");
+        if (read === undefined || read === TIMEBOX || timedOut) {
+          return unavailable(outerAborted ? "The session transcript read was aborted." : "The session transcript read timed out.");
         }
         const { response, errorBody } = read;
         if (response.status === 404) return mapNotFound(errorBody);
@@ -343,10 +354,14 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           jsonPromise.catch(() => undefined);
           body = await Promise.race([jsonPromise, deadline]);
         } catch {
+          if (outerAborted) return unavailable("The session transcript read was aborted.");
           if (timedOut) return unavailable("The session transcript read timed out.");
           return unavailable("The session transcript read returned a non-JSON response.");
         }
         if (body === TIMEBOX || timedOut) {
+          // The deadline won this race (TIMEBOX symbol) or had already fired:
+          // timed out, not aborted — an outer abort without the deadline
+          // surfaces through the json rejection above.
           return unavailable("The session transcript read timed out.");
         }
         return mapPage(body as ApiSessionTranscriptPage);

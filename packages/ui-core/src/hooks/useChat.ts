@@ -726,6 +726,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const resetContext = useCallback(() => {
     contextIdRef.current = session.rotateContext();
     if (!contextIdRef.current) setError(FRESH_CONTEXT_ERROR);
+    // #402 sibling sweep (gate finding): rotateContext is the OTHER path
+    // that starts a fresh conversation identity — the resync notes belong to
+    // the retired conversation and must not survive the rotation. (The
+    // settled ref deliberately does NOT reset here: the resync is once per
+    // owner mount by design; a re-restored conversation gets a fresh mount.)
+    setResyncOutcome({ kind: "none" });
     // CodeRabbit #360 round 3 (terminal-status alignment): rotateContext is
     // the OTHER path that changes the conversation id. The retained
     // transcript survives, but the drawer must follow the identity — the
