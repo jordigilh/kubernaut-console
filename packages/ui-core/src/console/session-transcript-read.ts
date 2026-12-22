@@ -397,9 +397,12 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
             // A non-string truthy value (a host-provider defect) is
             // coerced to nothing — the header is omitted rather than
             // serializing an object into Authorization (gate round). A
-            // string carrying FORBIDDEN HEADER CHARACTERS (CR/LF — header
-            // injection) is treated identically: omitted, never smuggled.
-            token = typeof acquired === "string" && !/[\r\n]/.test(acquired) ? acquired : "";
+            // string that is not ENTIRELY printable non-space ASCII
+            // (gate round: CR/LF was only the worst of the class — fetch
+            // rejects other illegal header values, e.g. controls, DEL,
+            // non-ASCII; anything outside [\x21-\x7E] is omitted, never
+            // smuggled and never thrown).
+            token = typeof acquired === "string" && /^[\x21-\x7E]+$/.test(acquired) ? acquired : "";
           } catch {
             if (outerAborted) return unavailable(ABORTED_MESSAGE);
             if (timedOut) return unavailable(TIMED_OUT_MESSAGE);

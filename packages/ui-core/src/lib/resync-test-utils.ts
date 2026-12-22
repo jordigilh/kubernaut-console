@@ -52,11 +52,16 @@ export const expectedReadUrl = (session: string): string =>
  * discrimination lives in each cell's expectedReadUrl assertion. */
 export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
   async (url: string): Promise<Response> => {
-    // ANCHORED to the transcript events route (gate round: a bare prefix
-    // match let sibling routes under /sessions/<id>/ answer with a
-    // transcript page, masking stray requests). Only the exact events path
-    // gets a page; anything else 404s visibly.
-    const match = /^\/api\/v1\/console\/sessions\/([^/?]+)\/events/.exec(String(url));
+    // Composed from the adapter's pinned route constant and ANCHORED
+    // end-or-query (gate rounds: a bare prefix match let both sibling
+    // routes under /sessions/<id>/ AND near-miss paths like
+    // /events/extra answer with a transcript page, masking stray
+    // requests). Only the exact events path gets a page; anything else
+    // 404s visibly.
+    const routeShape = new RegExp(
+      `^${SESSION_EVENTS_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\{sessionID\\}", "([^/?]+)")}((?:\\?.*)?$)`,
+    );
+    const match = routeShape.exec(String(url));
     if (!match?.[1]) return jsonResponse({ state: "not_found" }, 404);
     return jsonResponse(pageFor(decodeURIComponent(match[1])));
   };

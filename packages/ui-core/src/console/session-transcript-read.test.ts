@@ -36,9 +36,15 @@ async function readWith(fetchImpl: ReturnType<typeof vi.fn<(url: string, init?: 
   return adapter.read("sess-1");
 }
 
+/** Gate round: the per-cell page-fetch mock was the same expression
+ * dozens of times — one definition. Only the SIMPLE single-argument page
+ * form is consolidated; cells needing a status code, a non-page body or
+ * a deferred response keep their explicit mocks (documented boundary). */
+const pageFetch = (page: unknown) => vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(page));
+
 describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", () => {
   it("maps a success page onto the sanitized event seam (AC-8: wire types from the generated contract only)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const fetchImpl = pageFetch(apiPage());
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("ready");
     expect(result.completeness).toBe("complete");
@@ -56,7 +62,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
   });
 
   it("sends both query params (SI-10: never an empty value omitted implicitly; composition is server-side)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const fetchImpl = pageFetch(apiPage());
     const adapter = adapterWith(fetchImpl);
     await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z", tail: 100 });
     const url = fetchImpl.mock.calls[0][0] as string;
@@ -69,7 +75,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
   });
 
   it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through; non-integers clamp too", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const fetchImpl = pageFetch(apiPage());
     const adapter = adapterWith(fetchImpl);
     await adapter.read("sess-1", { tail: 501 });
     expect((fetchImpl.mock.calls[0][0] as string)).toMatch(/[?&]tail=200(&|$)/);
@@ -90,11 +96,11 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
   });
 
   it("the malformed-page guard: events not an array, or a missing session_id, fails the whole read closed (gate round — previously unprobed)", async () => {
-    const noEvents = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ events: "not-an-array" })));
+    const noEvents = pageFetch(apiPage({ events: "not-an-array" }));
     const noEventsResult = await readWith(noEvents);
     expect(noEventsResult.status).toBe("unavailable");
     expect(noEventsResult.message).toContain("malformed page");
-    const noSession = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ session_id: undefined })));
+    const noSession = pageFetch(apiPage({ session_id: undefined }));
     const noSessionResult = await readWith(noSession);
     expect(noSessionResult.status).toBe("unavailable");
     expect(noSessionResult.message).toContain("malformed page");
@@ -116,7 +122,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
   });
 
   it("an EMPTY session id still issues the read (the spec requires a non-empty exact sessionID and the SERVER enforces it — the adapter's own echo check fails it closed; no client-side pre-validation the spec does not define)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ session_id: "" })));
+    const fetchImpl = pageFetch(apiPage({ session_id: "" }));
     const adapter = adapterWith(fetchImpl);
     const result = await adapter.read("");
     // The read FIRED with the empty segment; the ECHO CHECK fails it
@@ -132,36 +138,36 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
   });
 
   it("a state of __proto__ resolves to unavailable (the null-prototype map closes the prototype-chain lookup — gate HIGH)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "__proto__" })));
+    const fetchImpl = pageFetch(apiPage({ state: "__proto__" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
     expect(result.message).toContain("unknown state");
   });
 
   it("an empty token omits the Authorization header; a non-empty token attaches it (the documented boundary, gate finding)", async () => {
-    const empty = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const empty = pageFetch(apiPage());
     const emptyAdapter = createSessionTranscriptAdapter({ fetchImpl: empty as unknown as typeof fetch, getToken: () => "" });
     await emptyAdapter.read("sess-1");
     expect((empty.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
-    const present = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const present = pageFetch(apiPage());
     const presentAdapter = createSessionTranscriptAdapter({ fetchImpl: present as unknown as typeof fetch, getToken: () => "token-1" });
     await presentAdapter.read("sess-1");
     expect((present.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
     // The sanitization guards (gate round): a token carrying FORBIDDEN
     // HEADER CHARACTERS (CR/LF — injection) is OMITTED like the empty
     // token; a non-string truthy value likewise.
-    const injected = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const injected = pageFetch(apiPage());
     const injectedAdapter = createSessionTranscriptAdapter({ fetchImpl: injected as unknown as typeof fetch, getToken: () => "tok\r\nHost: evil" });
     await injectedAdapter.read("sess-1");
     expect((injected.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
-    const nonString = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const nonString = pageFetch(apiPage());
     const nonStringAdapter = createSessionTranscriptAdapter({ fetchImpl: nonString as unknown as typeof fetch, getToken: () => 42 as unknown as string });
     await nonStringAdapter.read("sess-1");
     expect((nonString.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 
   it("composes the path segment for the exact session ID and attaches a Bearer token (AC-6)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const fetchImpl = pageFetch(apiPage());
     const adapter = adapterWith(fetchImpl, () => "token-1");
     await adapter.read("sess-1");
     expect((fetchImpl.mock.calls[0][0] as string).startsWith(expectedReadUrl("sess-1") + "?")).toBe(true);
@@ -171,43 +177,43 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
 
 describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadState × completeness × status has an outcome (AC-2, round-1 finding 3/6)", () => {
   it("200 empty + zero events + complete renders zero-delta, never an empty transcript stand-in", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "empty", events: [] })));
+    const fetchImpl = pageFetch(apiPage({ state: "empty", events: [] }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("empty");
     expect(result.events).toBeUndefined();
   });
 
   it("success with zero events is a malformed page ⇒ whole-read unavailable (AC-2: never empty-but-successful)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ events: [] })));
+    const fetchImpl = pageFetch(apiPage({ events: [] }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
   });
 
   it("empty with one event is a malformed page ⇒ whole-read unavailable", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "empty" })));
+    const fetchImpl = pageFetch(apiPage({ state: "empty" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
   });
 
   it("empty + truncated is an inconsistent pairing ⇒ whole-read unavailable (round-3 nit: nothing satisfying the floor was cut)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "empty", events: [], completeness: "truncated" })));
+    const fetchImpl = pageFetch(apiPage({ state: "empty", events: [], completeness: "truncated" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
   });
 
   it("completeness absent or outside {complete, truncated} ⇒ whole-read unavailable (AC-3 depends on this validation)", async () => {
-    const absent = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ completeness: undefined })));
+    const absent = pageFetch(apiPage({ completeness: undefined }));
     expect((await readWith(absent)).status).toBe("unavailable");
-    const invalid = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ completeness: "partial" })));
+    const invalid = pageFetch(apiPage({ completeness: "partial" }));
     expect((await readWith(invalid)).status).toBe("unavailable");
   });
 
   it("partial and stale, if emitted despite the never-emitted note, map to the incomplete statuses, never silently to success (round-1 finding 6)", async () => {
-    const partial = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "partial" })));
+    const partial = pageFetch(apiPage({ state: "partial" }));
     const partialResult = await readWith(partial);
     expect(partialResult.status).toBe("partial");
     expect(partialResult.completeness).toBe("complete");
-    const stale = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "stale" })));
+    const stale = pageFetch(apiPage({ state: "stale" }));
     const staleResult = await readWith(stale);
     expect(staleResult.status).toBe("stale");
     // BOTH never-emitted states carry their completeness (gate round: the
@@ -216,7 +222,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
   });
 
   it("an unknown state ⇒ unavailable (audit-adapter:162 precedent)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "loading" })));
+    const fetchImpl = pageFetch(apiPage({ state: "loading" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
   });
@@ -289,7 +295,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
   });
 
   it("a 200 body carrying a state-only label is a contract violation rejected closed (the former defensive branch, fixed in-scope)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ state: "forbidden", events: [], completeness: undefined })));
+    const fetchImpl = pageFetch(apiPage({ state: "forbidden", events: [], completeness: undefined }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
     expect(result.message).toContain("state-only label");
@@ -319,7 +325,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
   });
 
   it("the after param: undefined omits it, an EMPTY STRING is sent (the server's honest 400), a value is URL-encoded (gate round)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const fetchImpl = pageFetch(apiPage());
     const adapter = adapterWith(fetchImpl);
     await adapter.read("sess-1", {});
     expect((fetchImpl.mock.calls[0][0] as string)).not.toContain("after=");
@@ -384,7 +390,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         expect(settledResult.status).toBe("unavailable");
         expect(settledResult.message).toContain("timed out");
       }
-      const passthrough = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+      const passthrough = pageFetch(apiPage());
       const adapter = createSessionTranscriptAdapter({ fetchImpl: passthrough as unknown as typeof fetch, timeoutMs: 25 });
       const result = await adapter.read("sess-1");
       expect(result.status).toBe("ready");
@@ -406,25 +412,25 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
 
 describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third case is the only per-event failure (AC-6)", () => {
   it("a duplicate message_id within one response fails the whole read visibly (only reachable by contract violation — which is why it fails rather than dedupes)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+    const fetchImpl = pageFetch(apiPage({
       events: [apiEvent, { ...apiEvent, time: "2026-12-21T10:01:00Z" }],
-    })));
+    }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
   });
 
   it("a missing required field fails the whole read, never a row drop", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+    const fetchImpl = pageFetch(apiPage({
       events: [{ ...apiEvent, invocation_id: undefined }],
-    })));
+    }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
   });
 
   it("an unparseable time fails the whole read (orderability is load-bearing for the seam marker)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+    const fetchImpl = pageFetch(apiPage({
       events: [{ ...apiEvent, time: "not-a-timestamp" }],
-    })));
+    }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
   });
@@ -433,32 +439,32 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     // Date.parse accepts all three; the RFC3339_SHAPE rejects them. The
     // two layers can no longer disagree.
     for (const nearMiss of ["2026-12-21", "2026", "2026-12-21T10:00:00"]) {
-      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      const fetchImpl = pageFetch(apiPage({
         events: [{ ...apiEvent, time: nearMiss }],
-      })));
+      }));
       expect((await readWith(fetchImpl)).status).toBe("unavailable");
     }
     // The family pattern's accepted permissive forms pass (probed
     // positively — the space separator and lowercase z).
     for (const accepted of ["2026-12-21 10:00:00Z", "2026-12-21T10:00:00z"]) {
-      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      const fetchImpl = pageFetch(apiPage({
         events: [{ ...apiEvent, time: accepted }],
-      })));
+      }));
       expect((await readWith(fetchImpl)).status).toBe("ready");
     }
   });
 
   it("a version-drifted envelope (wrong apiVersion/kind consts) fails the whole read closed, never a silent ready (round-2 hygiene finding 1)", async () => {
-    const drifted = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ apiVersion: "console.kubernaut.ai/v2" })));
+    const drifted = pageFetch(apiPage({ apiVersion: "console.kubernaut.ai/v2" }));
     expect((await readWith(drifted)).status).toBe("unavailable");
-    const wrongKind = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({ kind: "SomethingElse" })));
+    const wrongKind = pageFetch(apiPage({ kind: "SomethingElse" }));
     expect((await readWith(wrongKind)).status).toBe("unavailable");
   });
 
   it("EMPTY-string author and kind are accepted per the schema (type string, no minLength): empty kind renders opaquely, empty author maps to the agent role", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+    const fetchImpl = pageFetch(apiPage({
       events: [{ ...apiEvent, author: "", kind: "", text: "" }],
-    })));
+    }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("ready");
     expect(result.events?.[0]?.author).toBe("");
@@ -467,9 +473,9 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
   });
 
   it("an unknown-but-valid message_id and kind are NOT failures — they are the new content the read exists to fetch (D5: append is the point)", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+    const fetchImpl = pageFetch(apiPage({
       events: [{ ...apiEvent, message_id: "brand-new", kind: "future_kind", payload: undefined }],
-    })));
+    }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("ready");
     expect(result.events?.[0]?.messageId).toBe("brand-new");
@@ -494,7 +500,7 @@ describe("UT-CONSOLE-402-004: one-deadline budget — a stalled success body res
   });
 
   it("an already-aborted outer signal never starts the read", async () => {
-    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage()));
+    const fetchImpl = pageFetch(apiPage());
     const adapter = adapterWith(fetchImpl);
     const controller = new AbortController();
     controller.abort();

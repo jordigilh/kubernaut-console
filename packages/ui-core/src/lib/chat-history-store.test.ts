@@ -90,6 +90,12 @@ beforeEach(async () => {
   otherKeys = other;
 });
 
+/** Gate round: the raw-snapshot probe cast was repeated per cell — one
+ * generic reader, the caller names the shape it expects. */
+function readRawSnapshot<T>(storage: Storage, keys: { snapshot: string }): T {
+  return JSON.parse(storage.getItem(keys.snapshot)!) as T;
+}
+
 describe("deriveChatHistoryKeys (ADR-014 §2 conversation-keyed drawers)", () => {
   it("derives distinct drawers per conversation and per session, sharing the session's drawer segment", async () => {
     const rotated = await deriveChatHistoryKeys({ ...SCOPE, session: "sess-2" }, CONVERSATION_A);
@@ -2957,7 +2963,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const persisted = JSON.parse(storage.getItem(keys.snapshot)!) as { stitchingProvenance?: string };
+    const persisted = readRawSnapshot<{ stitchingProvenance?: string }>(storage, keys!);
     expect(persisted.stitchingProvenance).toBe("bridge");
 
     // A bridge-era save of pre-bridge content is UNSTAMPED — it stays
@@ -2973,7 +2979,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const persistedB = JSON.parse(storage.getItem(conversationB!.snapshot)!) as { stitchingProvenance?: string };
+    const persistedB = readRawSnapshot<{ stitchingProvenance?: string }>(storage, conversationB!);
     expect(persistedB.stitchingProvenance).toBeUndefined();
   });
 
@@ -3040,7 +3046,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const positiveRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    const positiveRaw = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
     expect(positiveRaw.messages[0]!.serverMessageId).toBe("mid-good");
     expect(positiveRaw.messages[0]!.serverTime).toBe("2026-12-21T10:00:00Z");
     expect(positiveRaw.stitchingProvenance).toBe("bridge");
@@ -3143,7 +3149,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const savedRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    const savedRaw = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
     expect(savedRaw.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw.stitchingProvenance).toBeUndefined();
@@ -3153,7 +3159,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const savedRaw2 = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    const savedRaw2 = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
     expect(savedRaw2.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw2.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw2.stitchingProvenance).toBeUndefined();
@@ -3165,7 +3171,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const savedRaw3 = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    const savedRaw3 = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
     expect(savedRaw3.messages[0]!.serverMessageId).toBeUndefined();
     expect(savedRaw3.messages[0]!.serverTime).toBeUndefined();
     expect(savedRaw3.stitchingProvenance).toBeUndefined();
@@ -3232,7 +3238,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "",
       phase: undefined,
     })).toBe(true);
-    const evictRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+    const evictRaw = readRawSnapshot<{ messages: Array<Record<string, unknown>>; stitchingProvenance?: string }>(storage, keys!);
     expect(evictRaw.stitchingProvenance).toBeUndefined();
     // The RESTORED VIEW agrees (gate round: raw-bytes-only assertion).
     const evictRestored = evictStore.load();
@@ -3250,10 +3256,12 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       draft: "x".repeat(CHAT_HISTORY_MAX_BYTES * 2),
       phase: undefined,
     })).toBe(true);
-    const byteRaw = JSON.parse(storage.getItem(keys.snapshot)!) as { draft?: string; stitchingProvenance?: string };
-    // The shrink loop ran MULTIPLE halvings (seeded at 2× the cap — gate
-    // round: the previous MAX+1024 seed crossed the boundary in one step)
-    // and converged UNDER the cap; the stamp held through the byte path.
+    const byteRaw = readRawSnapshot<{ draft?: string; stitchingProvenance?: string }>(storage, keys!);
+    // The shrink loop converged UNDER the cap (seeded at 2× the cap, so
+    // the halving loop cannot cross in a single step — gate round); the
+    // stamp held through the byte path. The loop's exit condition (the
+    // serialized total under the cap) is the observable; the iteration
+    // count is not directly asserted.
     expect((byteRaw.draft ?? "").length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
     expect((byteRaw.draft ?? "").length).toBeGreaterThan(0);
     expect(byteRaw.stitchingProvenance).toBe("bridge");

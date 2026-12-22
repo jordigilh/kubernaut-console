@@ -546,8 +546,9 @@ export type ResyncOutcome =
 
 // AC-7's ONE bounded retry tail: half TAIL_DEFAULT (the 503 heuristic —
 // the response-budget read may fit at a smaller window; one retry, never
-// a loop). Colocated with the resync text constants it serves.
-const RESYNC_TAIL_RETRY = 100;
+// a loop). DERIVED from the adapter's default so the invariant cannot
+// drift (gate round: the hardcoded 100 silently duplicated it).
+const RESYNC_TAIL_RETRY = RESYNC_TAIL_DEFAULT / 2;
 const RESYNC_OVERLAP_TEXT = "Recorded progress could not be merged while a message was being sent. Reload to resync.";
 const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";
 const RESYNC_UNAVAILABLE_TEXT = "The recorded progress for this conversation could not be loaded.";
@@ -1957,14 +1958,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           setResyncOutcome({ kind: "unavailable", message: RESYNC_OVERLAP_TEXT });
           return;
         }
-        if (result.status !== "ready" || !result.events) {
-          setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
-          return;
-        }
+        // No unreachable-status branch here (gate round: every other
+        // SessionTranscriptReadStatus member returned above, and the
+        // adapter's "ready" always carries a non-empty events array — a
+        // `status !== "ready" || !result.events` guard was dead code).
         // D5 ordering: parsed time ascending, messageId tie-break (the spec
         // does not guarantee in-page ordering; the seam marker needs a
         // well-defined boundary).
-        const ordered = [...result.events].sort(compareTranscriptEvents);
+        const ordered = [...(result.events ?? [])].sort(compareTranscriptEvents);
         // PURE-updater discipline (gate finding: nextId() mutates a ref —
         // illegal inside a setMessages updater under StrictMode
         // double-invocation): every projected id, including the seam marker's,
