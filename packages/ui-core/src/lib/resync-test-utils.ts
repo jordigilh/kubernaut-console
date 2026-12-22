@@ -93,8 +93,8 @@ export const transcriptRouteStub = (pageFor: (sessionId: string) => unknown) =>
  * cannot leak between test FILES — vitest isolates each file's module
  * registry (a fresh instance of this module per file), and every consuming
  * suite pairs install/restore in beforeEach/afterEach. */
-let savedScrollTo: (() => void) | undefined;
-let savedScrollIntoView: (() => void) | undefined;
+let savedScrollTo: typeof Element.prototype.scrollTo | undefined;
+let savedScrollIntoView: typeof Element.prototype.scrollIntoView | undefined;
 let scrollSaved = false;
 
 export function installScrollStubs(): void {
@@ -102,12 +102,10 @@ export function installScrollStubs(): void {
     // Save ONLY own properties (gate round: re-assigning an inherited
     // non-own method at restore would shadow the prototype chain) — an
     // undefined native means the property was absent and stays absent.
-    savedScrollTo = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollTo")
-      ? Element.prototype.scrollTo as () => void
-      : undefined;
-    savedScrollIntoView = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView")
-      ? Element.prototype.scrollIntoView as () => void
-      : undefined;
+    // The REAL method signatures are preserved (gate round: a `() => void`
+    // cast erased them).
+    savedScrollTo = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollTo") ? Element.prototype.scrollTo : undefined;
+    savedScrollIntoView = Object.prototype.hasOwnProperty.call(Element.prototype, "scrollIntoView") ? Element.prototype.scrollIntoView : undefined;
     scrollSaved = true;
   }
   Element.prototype.scrollTo = () => undefined;

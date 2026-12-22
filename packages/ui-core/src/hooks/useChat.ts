@@ -266,6 +266,29 @@ export interface ChatMessage {
  */
 const ADOPTED_MARKER = Symbol("kubernautResyncAdoptedActive");
 
+/**
+ * #402 (gate rounds): the keyed restamp of the active agent message,
+ * shared by the plain fall-through and the re-materialization branches
+ * (a bare spread in either bypassed the rule). A DIFFERENT key without
+ * its own serverTime must NOT inherit the active's PREVIOUS key's stamp
+ * (a cross-contaminated pair the save-side predicate would reject half
+ * of) — the time is stripped and re-stamped when this key's own
+ * timestamp arrives; a SAME-key restamp keeps the accumulated time
+ * (updates may refresh it).
+ */
+function restampActive(prev: ChatMessage[], agentMsgId: string, updates: Partial<ChatMessage>): ChatMessage[] {
+  return prev.map((m) => {
+    if (m.id !== agentMsgId) return m;
+    if (
+      updates.serverMessageId !== undefined && m.serverMessageId !== undefined &&
+      updates.serverMessageId !== m.serverMessageId && updates.serverTime === undefined
+    ) {
+      return { ...m, ...updates, serverTime: undefined };
+    }
+    return { ...m, ...updates };
+  });
+}
+
 export type ConnectionStatus = "idle" | "connected" | "reconnecting" | "lost" | "interrupted";
 
 function loadContextId(storage: ChatStorage): string | undefined {
@@ -1001,29 +1024,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // key re-adoption path stamps the marker on the NEW active.
             const rematerialized: ChatMessage = { ...activeEntry!, id: rematerializedId!, isStreaming: false };
             delete (rematerialized as Record<symbol, unknown>)[ADOPTED_MARKER];
-            const restamped = prev.map((m) => (m.id === agentMsgId ? { ...m, ...updates } : m));
+            // The restamp SHARES the plain path's floor-purity rule (gate
+            // HIGH: a bare spread here bypassed it — a new key without its
+            // own serverTime inherited the previous key's stamp).
+            const restamped = restampActive(prev, agentMsgId, updates);
             // Insert the re-materialized entry directly BEFORE the active
             // message: the adopted content predates this key's turn.
             const at = restamped.findIndex((m) => m.id === agentMsgId);
             return [...restamped.slice(0, at), rematerialized, ...restamped.slice(at)];
           }
         }
-        // The plain keyed restamp (gate round): a DIFFERENT key without its
-        // own serverTime must NOT inherit the active's PREVIOUS key's stamp
-        // (a cross-contaminated pair the save-side predicate would reject
-        // half of) — the time is stripped and re-stamped when this key's
-        // own timestamp arrives; a SAME-key restamp keeps the accumulated
-        // time (updates may refresh it).
-        return prev.map((m) => {
-          if (m.id !== agentMsgId) return m;
-          if (
-            updates.serverMessageId !== undefined && m.serverMessageId !== undefined &&
-            updates.serverMessageId !== m.serverMessageId && updates.serverTime === undefined
-          ) {
-            return { ...m, ...updates, serverTime: undefined };
-          }
-          return { ...m, ...updates };
-        });
+        return restampActive(prev, agentMsgId, updates);
       });
     };
 

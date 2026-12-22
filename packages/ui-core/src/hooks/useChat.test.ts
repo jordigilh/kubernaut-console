@@ -3168,19 +3168,19 @@ describe("useChat #402 keyed merge (D4)", () => {
   // + adoption) and IT-402-012 (known-key skip) / IT-013 (zero-delta
   // idempotency).
 
-  it("UT-CONSOLE-402-026: the stamping guard's rejected shapes — wrong-typed and empty message_id metadata change NOTHING (gate round: no boundary probes existed)", async () => {
+  it("UT-CONSOLE-402-026: a valid stamp AFTER rejected shapes still lands (the sequence robustness pin — the REJECTION discrimination lives in 027/030, gate round: 026's own assertions cannot fail on a broken guard since the valid stamp overwrites whatever the rejected shapes stamped)", async () => {
     vi.useRealTimers();
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
         status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
-        // Wrong-typed: never stamps.
+        // Wrong-typed: never stamps (027 proves the nothing).
         metadata: { type: "status", message_id: 42 },
       });
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
         status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
-        // Empty: never stamps.
+        // Empty: never stamps (027 proves the nothing).
         metadata: { type: "status", message_id: "" },
       });
       options.onEvent({
@@ -3261,6 +3261,25 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(secondAgent.serverMessageId).toBe("mid-shape");
     expect(secondAgent.serverTime).toBeUndefined();
     second.unmount();
+
+    // (3) The ISOLATING probe (gate round: "not-a-timestamp" is rejected
+    // by BOTH layers — shape AND parse; this value is SHAPE-VALID but
+    // UNPARSEABLE (out-of-range clock fields), isolating the parse half
+    // of the gate): the id still stamps, the time does not.
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-02-30T25:61:61Z" },
+        metadata: { type: "status", message_id: "mid-parse" },
+      });
+      options.onComplete();
+    });
+    const third = renderHook(() => useTestChat());
+    await act(async () => { await third.result.current.sendMessage("hello"); });
+    const thirdAgent = third.result.current.messages.at(-1)!;
+    expect(thirdAgent.serverMessageId).toBe("mid-parse");
+    expect(thirdAgent.serverTime).toBeUndefined();
+    third.unmount();
   });
 
   it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
