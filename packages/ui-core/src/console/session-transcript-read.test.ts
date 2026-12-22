@@ -4,7 +4,7 @@ import { createSessionTranscriptAdapter, type SessionTranscriptRead } from "./se
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
-// (oas/apifrontend-v1.yaml @ kubernaut c84b591c7) — a fixture that
+// (oas/apifrontend-v1.yaml @ the pinned kubernaut commit (see packages/ui-core/oas/pin.json)) — a fixture that
 // hand-rolls a shape the spec contradicts is a failing cell.
 
 const apiEvent = {
@@ -253,11 +253,10 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
         // clamped-to-1ms budget would have settled by now.
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
-        const state = await Promise.race([pending.then(() => "resolved" as const), Promise.resolve("pending" as const)]);
-        expect(state).toBe("pending");
         // The DEFAULT budget fires: advancing to 10s resolves the read as
-        // the honest timeout — pinning the actual clamp value, not just
-        // pendingness.
+        // the honest timeout — pinning the actual clamp value (the
+        // pre-advance pendingness is implicit: a 1ms budget would have
+        // settled BEFORE the 10s advance produced the timeout message).
         await vi.advanceTimersByTimeAsync(10_000);
         const settledResult = await pending;
         expect(settledResult.status).toBe("unavailable");
@@ -272,10 +271,14 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     }
   });
 
-  it("a non-JSON success body is the honest non-JSON state, never records (AC-6 fail-closed)", async () => {
+  it("a non-JSON success body is the honest non-JSON state — the MESSAGE pins the path, not just the status (AC-6 fail-closed)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response("<html>proxy error</html>", { status: 200, headers: { "content-type": "text/html" } }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
+    // The parse-error path, NOT the unknown-state or unreachable path.
+    expect(result.message).toContain("non-JSON response");
+    expect(result.message).not.toContain("unknown state");
+    expect(result.message).not.toContain("could not be reached");
   });
 });
 

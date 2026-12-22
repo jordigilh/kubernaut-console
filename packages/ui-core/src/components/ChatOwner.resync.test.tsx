@@ -363,5 +363,5 @@ it("IT-CONSOLE-402-020: pre-change + truncated renders the INCOMPLETE-HISTORY no
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("recorded tail past the window cut")).toBeInTheDocument());
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
-  expect(screen.getByText(/recorded window reached its size limit/i)).toBeInTheDocument();
+  expect(screen.getByText(/Content may repeat what is already shown/i)).toBeInTheDocument();
 });

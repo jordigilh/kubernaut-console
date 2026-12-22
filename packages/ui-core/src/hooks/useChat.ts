@@ -2014,7 +2014,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // surface as the honest unavailable note, never an unhandled
         // rejection — fenced identically to the success path (gate finding:
         // the fences must hold here too; a rotated/signed-out page renders
-        // nothing).
+        // nothing). An ABORTED read is a cancelled read: nothing renders.
+        if (controller.signal.aborted) return;
         if (!lifecycleCurrent() || conversationGenerationRef.current !== conversationGeneration || contextIdRef.current !== sessionId) return;
         settled = true;
         resyncSettledRef.current = true;

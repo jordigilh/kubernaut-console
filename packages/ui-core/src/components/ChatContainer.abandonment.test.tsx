@@ -21,7 +21,7 @@ import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { abandonmentCancelPath } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
-import { expectedReadUrl, settleResync } from "./resync-test-utils";
+import { expectedReadUrl, settleResync, installScrollStubs, restoreScrollStubs } from "./resync-test-utils";
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
@@ -117,12 +117,12 @@ beforeEach(() => {
   mockStreamA2A.mockReset();
   mockSubscribeStatus.mockReset().mockImplementation(() => new Promise(() => {}));
   mockCallMcpTool.mockReset();
-  Element.prototype.scrollTo = vi.fn();
-  Element.prototype.scrollIntoView = vi.fn();
+  installScrollStubs();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  restoreScrollStubs();
 });
 
 describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () => {

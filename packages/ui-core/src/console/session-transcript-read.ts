@@ -1,8 +1,8 @@
 // Live adapter for the kubernaut#2903 session-transcript catch-up read
 // (frozen contract; OpenAPI spec api/apifrontend/openapi/apifrontend-v1.yaml
 // at the pinned commit is the single source of truth — vendored at
-// packages/ui-core/oas/apifrontend-v1.yaml, pin.json records kubernaut
-// c84b591c7).
+// packages/ui-core/oas/apifrontend-v1.yaml, pin.json records the pinned
+// kubernaut commit (currently the #2908 prose-amendment pin)).
 //
 // GET /api/v1/console/sessions/{sessionID}/events?after&tail
 // — read-only (AU-9), same-origin through the console reverse proxy, Bearer
@@ -298,11 +298,10 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
   const budget = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TRANSCRIPT_TIMEOUT_MS;
   return {
     async read(sessionId, options = {}) {
-      // Generated, schema-typed query surface (SI-10): the contract composes
-      // COMPOSITION per the PINNED spec (3aeb1a76b): the inclusive after
-      // floor applies first, then tail selects the most recent N
-      // floor-passing events. The WIRE order of the two keys is the
-      // generated client's detail.
+      // Generated, schema-typed query surface (SI-10). COMPOSITION per the
+      // PINNED spec (3aeb1a76b): the inclusive after floor applies first,
+      // then tail selects the most recent N floor-passing events. The WIRE
+      // order of the two keys is the generated client's detail.
       const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= TAIL_MIN && options.tail <= TAIL_MAX ? options.tail : TAIL_DEFAULT;
       // Only an UNDEFINED after omits the param (gate finding: the falsy
       // check silently dropped an empty string — the server rejects an
@@ -430,14 +429,13 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         if (!response.ok) return unavailable(`The session transcript read is unavailable (HTTP ${response.status}).`);
         // The success-body read stays inside the deadline: a 200 whose
         // body stalls resolves as the honest timeout, never an open-ended
-        // wait. The jsonPromise catch guard prevents an unhandled rejection
-        // AFTER the deadline wins; a guarded rejection resolves the race as
-        // undefined — handled explicitly below (gate HIGH finding: without
-        // the undefined branch, a parse error fell through to mapPage and
-        // misreported as an unknown state).
-        const jsonPromise = response.json();
-        jsonPromise.catch(() => undefined);
-        const body: unknown = await Promise.race([jsonPromise, deadline]);
+        // wait. The GUARD WRAPS THE PROMISE THE RACE HOLDS (gate HIGH: a
+        // detached `.catch()` guards a DERIVED promise — the original still
+        // rejects the race). A parse error therefore RESOLVES as undefined
+        // (the honest non-JSON state below), never throws into the
+        // catch-all, never surfaces unhandled.
+        const guardedJson: Promise<unknown> = response.json().catch(() => undefined);
+        const body: unknown = await Promise.race([guardedJson, deadline]);
         if (body === TIMEBOX || timedOut) {
           // The deadline won this race (TIMEBOX symbol) or had already fired:
           // timed out, not aborted — an outer abort without the deadline
