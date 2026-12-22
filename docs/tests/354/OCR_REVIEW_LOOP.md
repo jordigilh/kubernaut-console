@@ -174,6 +174,23 @@ fixed, none receipted.
 | Stale prose describing the old hex-only mechanics | overview/foundation-shell/executions/standalone-entry comments | read | updated to name the shared engine |
 | Advisory receipts: system-color keywords (CanvasText/Highlight/…) and `filter: drop-shadow(#hex)` bypass; a future custom property named `*color`/`*border*` would false-positive loudly | coverage map rows | none used in any console sheet today | receipted for a future hardening round, not this PR |
 
+## CodeRabbit round — r5009702627 (case-sensitivity gap on r5009579995's fix)
+
+**Issue field (verbatim):** "The regex in `css-token-pin.ts` is
+case-sensitive. CSS color functions and keywords are case-insensitive, so
+`color: RGB(16, 127, 140)` and `color: TeAl` still pass the pin. Please add
+the `i` flag and probes for mixed-case property names, functions, and
+keywords."
+
+**Prompt field:** same (add the flag + probes). **Sibling sweep:** the
+engine is the single definition (the 8 sites all call it); one flag fixes
+all — no per-site work.
+
+| Requirement | Location | Probe/evidence | Observed result |
+| --- | --- | --- | --- |
+| Engine is case-insensitive (properties, functions, keywords) | `src/test/css-token-pin.ts` regex `i` flag | `css-token-pin.test.ts` "rejects mixed-case…" probe: RGB(, COLOR:, TeAl, TEXT-SHADOW #hex, Background-Image gradient, BORDER-INLINE-START all throw; TRANSPARENT/CURRENTCOLOR still pass | green |
+| No false positives case-insensitively on the family's real sheets | full suite re-run | vitest | 2945 passed |
+
 ## Gates (run after the loop's fixes; receipts)
 
 - ui-core vitest 2940 passed; standalone vitest 140 passed; lint 0 errors;

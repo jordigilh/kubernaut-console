@@ -70,6 +70,10 @@ const NAMED_COLORS = [
 
 const LITERAL_COLOR_IN_PAINTED_DECLARATION = new RegExp(
   `(?:${PAINTED_PROPERTIES})\\s*:\\s*[^;}{]*(?:#|${COLOR_FUNCTIONS}|\\b(?:${NAMED_COLORS})\\b)`,
+  // Case-insensitive: CSS properties, functions and keywords are all
+  // case-insensitive, so `COLOR: RGB(...)`/`color: TeAl` must fail exactly
+  // like their lowercase forms (CodeRabbit r5009702627).
+  "i",
 );
 
 /**

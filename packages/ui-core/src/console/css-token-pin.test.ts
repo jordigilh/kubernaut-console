@@ -30,6 +30,19 @@ describe("css token pin engine (#175 / #354)", () => {
     }
   });
 
+  it("rejects mixed-case properties, functions and keywords", () => {
+    // CSS is case-insensitive: the pin must not be bypassable by casing
+    // (CodeRabbit r5009702627).
+    expect(() => expectPaintedDeclarationsResolveThroughShellTokens(".x{ color: RGB(16, 127, 140); }", "probe")).toThrow();
+    expect(() => expectPaintedDeclarationsResolveThroughShellTokens(".x{ COLOR: rgb(16,127,140); }", "probe")).toThrow();
+    expect(() => expectPaintedDeclarationsResolveThroughShellTokens(".x{ color: TeAl; }", "probe")).toThrow();
+    expect(() => expectPaintedDeclarationsResolveThroughShellTokens(".x{ TEXT-SHADOW: 0 0 2px #000; }", "probe")).toThrow();
+    expect(() => expectPaintedDeclarationsResolveThroughShellTokens(".x{ Background-Image: LINEAR-GRADIENT(#000, #FFF); }", "probe")).toThrow();
+    expect(() => expectPaintedDeclarationsResolveThroughShellTokens(".x{ BORDER-INLINE-START: 3px solid #825000; }", "probe")).toThrow();
+    // The legitimate keyword resets still pass case-insensitively.
+    expect(() => expectPaintedDeclarationsResolveThroughShellTokens(".x{ BACKGROUND: TRANSPARENT; outline-color: CURRENTCOLOR; }", "probe")).not.toThrow();
+  });
+
   it("rejects named-color keywords", () => {
     for (const keyword of ["teal", "red", "white", "aliceblue", "rebeccapurple"]) {
       expect(() =>
