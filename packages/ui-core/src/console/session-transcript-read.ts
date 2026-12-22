@@ -14,14 +14,14 @@
 // and a 404 that is not the contract's state-only JSON is reported as
 // unavailable rather than "session not found".
 //
-// Query COMPOSITION per the PINNED spec (c84b591c7): the tail window
-// selects the most recent N events FIRST, then the inclusive after floor
-// applies INSIDE that window (a floor-qualifying event CAN be cut by the
-// tail bound — the truncated flag and the console's unkeyed-append rule
-// handle that). NOTE: kubernaut#2908's owner-ruled prose amendment flips
-// this to floor-then-tail and stabilizes message_id; the console repins
-// and updates this prose when the amended spec commits — the merge logic
-// is composition-agnostic either way.
+// Query COMPOSITION per the PINNED spec (3aeb1a76b, the kubernaut#2908
+// owner-ruled prose amendment): the inclusive after floor applies FIRST
+// (events with timestamp >= after), then tail selects the most recent N
+// floor-passing events — a floor-qualifying event can no longer be dropped
+// by the tail window. message_id is stable across reads (dropped-head
+// offset counting); pages that split a tie group are still marked
+// truncated. The console's merge logic is composition-agnostic; the WIRE
+// order of the two keys is the generated client's detail.
 //
 // The 503 outcome carries mayRetryWithSmallerTail: true — a HEURISTIC, not a
 // contract fact (the envelope cannot discriminate response-budget rejection
@@ -289,11 +289,9 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
   return {
     async read(sessionId, options = {}) {
       // Generated, schema-typed query surface (SI-10): the contract composes
-      // COMPOSITION per the PINNED spec (c84b591c7): tail-first — the tail
-      // window selects the most recent N, then the inclusive after floor
-      // applies inside that window. The kubernaut#2908 prose amendment
-      // flips this to floor-then-tail at repin; the console merge logic is
-      // composition-agnostic. The WIRE order of the two keys is the
+      // COMPOSITION per the PINNED spec (3aeb1a76b): the inclusive after
+      // floor applies first, then tail selects the most recent N
+      // floor-passing events. The WIRE order of the two keys is the
       // generated client's detail.
       const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= 1 && options.tail <= 500 ? options.tail : 200;
       // Only an UNDEFINED after omits the param (gate finding: the falsy

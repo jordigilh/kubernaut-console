@@ -63,8 +63,8 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect(url).toContain("tail=100");
     expect(url).toContain("after=2026-12-21T09%3A00%3A00Z");
     // Both params present; the wire ORDER is the client's serialization
-    // detail and the COMPOSITION is server-side per the pinned spec
-    // (tail-then-floor; the amendment flips it at repin) — neither is
+    // detail; the COMPOSITION is server-side per the pinned spec
+    // (floor-then-tail per the amended pin) — neither is
     // pinned here.
   });
 

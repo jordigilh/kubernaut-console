@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "c84b591c7a34dfd1121f3d22adeb7f7fbd5458fc",
-  "branch": "feat/2903-console-contract (pre-merge pin per the #2903 parallel-work agreement: the console builds the adapter against the branch commit while the upstream PR merges; repin to main is required when #2903 lands)",
-  "upstream": "kubernaut#2903 spec commit c84b591c7 (issuecomment-7918891252): +272 lines — GET /api/v1/console/sessions/{sessionID}/events with SessionTranscriptPage/SessionEvent/state schemas, tail 1-500/default 200, deterministic composite message_id, approval_ref shape for console#406; on top of the #2879 execution-history pin (44c62c813)",
-  "fetched": "2026-12-21",
-  "spec_sha256": "c0c1ba4c4d564f977ce37818e3bc99c2ddbad9ba4de8f2d92b32fa5edbee7f13",
+  "commit": "3aeb1a76b",
+  "branch": "feat/2903-console-contract (pre-merge pin per the #2903 parallel-work agreement; second pin: the kubernaut#2908 owner-ruled prose amendment — filter composition is now floor-then-tail, after/tail parameter prose updated, schema unchanged; repin to main when #2908 merges)",
+  "upstream": "kubernaut#2908 spec amendment 3aeb1a76b (prose only, on top of c84b591c7's schema): floor-then-tail composition, message_id stability (dropped-head offset counting), tightened truncated semantics, replay redaction hardening. Previous pin c84b591c7 (issuecomment-7918891252).",
+  "fetched": "2026-12-22",
+  "spec_sha256": "2c07e137f6c8c50c2a8ad3450d58179323353a984ba24aee40fabb4199174ece",
   "openapi-typescript": "7.13.0"
 }

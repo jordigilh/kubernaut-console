@@ -505,11 +505,12 @@ export interface paths {
          *     source is queried (an authorizer infrastructure failure is
          *     `unavailable`, never an allowed or ambiguous read).
          *
-         *     Filter composition (execution-verified against the ADK store):
-         *     `tail` selects the most recent N stored events FIRST; `after`
-         *     (RFC3339, inclusive: events with Timestamp >= after) applies INSIDE
-         *     that window. Events older than the tail window are unreachable by
-         *     design.
+         *     Filter composition (floor-then-tail, composed server-side over the
+         *     full store): `after` (RFC3339, inclusive: events with
+         *     Timestamp >= after) applies FIRST; `tail` then selects the most
+         *     recent N floor-passing events. A floor-qualifying event is never
+         *     silently dropped by the tail window: any cut of floor-passing
+         *     events is reported via `completeness: truncated`.
          *
          *     No backward paging is deliberate: remediation turns are bounded by
          *     the 60m default session timeout and RCA is bounded (5-10 minutes,
@@ -3105,9 +3106,9 @@ export interface operations {
     getConsoleSessionEvents: {
         parameters: {
             query?: {
-                /** @description Inclusive RFC3339 timestamp floor (events with Timestamp >= after). Composes AFTER the tail window: tail selects the most recent N events first, then the floor applies inside that window. Omitted means no floor. */
+                /** @description Inclusive RFC3339 timestamp floor (events with Timestamp >= after). Composes FIRST: the floor applies to the full store, then `tail` selects the most recent N floor-passing events. A floor-qualifying event is never silently dropped by the tail window. Omitted means no floor. */
                 after?: string;
-                /** @description Most-recent-N window applied before the `after` floor; defaults to 200 and cannot exceed 500. The bound is deliberate and justified by the bounded remediation session (60m default timeout, bounded 5-10m RCA): a resync delta exceeding it is unlikely outside user-initiated post-remediation discussion. Events outside the window are unreachable (no backward paging exists). */
+                /** @description Most-recent-N window applied AFTER the `after` floor; defaults to 200 and cannot exceed 500. The bound is deliberate and justified by the bounded remediation session (60m default timeout, bounded 5-10m RCA): a resync delta exceeding it is unlikely outside user-initiated post-remediation discussion. Events outside the window are unreachable (no backward paging exists); a cut of floor-passing events is reported via completeness: truncated. */
                 tail?: number;
             };
             header?: never;
