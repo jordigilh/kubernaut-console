@@ -169,12 +169,12 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // is malformed — it would silently vanish the transcript's exchanges.
   const typeText = typeof api.type === "string" ? api.type : undefined;
   // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
-  // "apifronted.followup." (trailing dot, empty subtype) is malformed,
+  // "apifrontend.followup." (trailing dot, empty subtype) is malformed,
   // not a family member; a payload-carrying row under it fails the page
   // closed. Sibling gate: followup-transcript.ts isFollowupEvent.
   const isFollowupTyped = typeText !== undefined
-    && typeText.startsWith("apifronted.followup.")
-    && typeText.length > "apifronted.followup.".length;
+    && typeText.startsWith("apifrontend.followup.")
+    && typeText.length > "apifrontend.followup.".length;
   // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a
   // column must not bypass the fail-closed gate; only null/undefined are
   // absent.

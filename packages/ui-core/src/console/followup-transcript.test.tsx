@@ -84,20 +84,20 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
   });
 
-  it("Grounded round-11 (O5): the bare \"apifronted.followup.\" (empty suffix) is NOT a family member — absent, never family", () => {
+  it("Grounded round-11 (O5): the bare \"apifrontend.followup.\" (empty suffix) is NOT a family member — absent, never family", () => {
     const read = projectFollowupTranscript([
-      followupEvent("evt-bare", "apifronted.followup." as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
+      followupEvent("evt-bare", "apifrontend.followup." as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
     ]);
     expect(read).toEqual({ status: "absent" });
   });
 
   it("Grounded round-11 (CR2): an UNKNOWN content-bearing subtype degrades naming the type — never a ready-but-empty transcript", () => {
     const read = projectFollowupTranscript([
-      followupEvent("evt-f", "apifronted.followup.future_subtype" as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
+      followupEvent("evt-f", "apifrontend.followup.future_subtype" as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
     ]);
     expect(read).toMatchObject({
       status: "degraded",
-      message: expect.stringContaining("does not recognize the recorded follow-up event type \"apifronted.followup.future_subtype\""),
+      message: expect.stringContaining("does not recognize the recorded follow-up event type \"apifrontend.followup.future_subtype\""),
       followupEventCount: 1,
     });
   });
@@ -205,7 +205,7 @@ describe("UT-CONSOLE-397-022: a read without the Q&A payload columns fails close
     if (read.status !== "degraded") return;
     expect(read.message).toContain("not carried by this audit read");
     expect(read.message).toContain("kubernaut#2899");
-    expect(read.message).toContain("apifronted.followup.*");
+    expect(read.message).toContain("apifrontend.followup.*");
   });
 
   it("renders the degraded note on the screen with the event count (never a fabricated transcript)", () => {
@@ -218,7 +218,7 @@ describe("UT-CONSOLE-397-022: a read without the Q&A payload columns fails close
 
   it("absent when the lifecycle carries no follow-up events at all", () => {
     expect(projectFollowupTranscript([
-      followupEvent("evt-q", "apifronted.mcp.session_started"),
+      followupEvent("evt-q", "apifrontend.mcp.session_started"),
     ])).toEqual({ status: "absent" });
     expect(projectFollowupTranscript([])).toEqual({ status: "absent" });
   });
@@ -291,7 +291,7 @@ describe("UT-CONSOLE-397-023b: record-anomaly honesty arms", () => {
 
   it("OCR 652fb53c: an unknown followup subtype stays family (degraded arm, never silently absent)", () => {
     const read = projectFollowupTranscript([
-      followupEvent("evt-x", "apifronted.followup.unknown_future_subtype"),
+      followupEvent("evt-x", "apifrontend.followup.unknown_future_subtype"),
     ]);
     // Family member without content columns and without content: degrades
     // with the version-skew note — not absent (dropped), not fabricated.

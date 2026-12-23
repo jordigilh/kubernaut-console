@@ -25,23 +25,23 @@
 
 import type { AuditEventRecord } from "./audit-screen";
 
-/** The five typed follow-up lifecycle/Q&A event types (data-storage OpenAPI family, `apifronted.*` prefix as specified). */
+/** The five typed follow-up lifecycle/Q&A event types (data-storage OpenAPI family, `apifrontend.*` prefix as specified). */
 export const FOLLOWUP_EVENT_TYPES = {
-  sessionStarted: "apifronted.followup.session_started",
-  queryReceived: "apifronted.followup.query_received",
-  answerDelivered: "apifronted.followup.answer_delivered",
-  outOfScopeRefused: "apifronted.followup.out_of_scope_refused",
-  sessionDisposed: "apifronted.followup.session_disposed",
+  sessionStarted: "apifrontend.followup.session_started",
+  queryReceived: "apifrontend.followup.query_received",
+  answerDelivered: "apifrontend.followup.answer_delivered",
+  outOfScopeRefused: "apifrontend.followup.out_of_scope_refused",
+  sessionDisposed: "apifrontend.followup.session_disposed",
 } as const;
 
 /**
  * Version-skew note (owner decision 4 on PR #2887): DataStorage must
  * upgrade together with AF; older correlation readers reject the new
- * apifronted.followup.* event types — and a pre-extension #2749 read does
+ * apifrontend.followup.* event types — and a pre-extension #2749 read does
  * not carry the Q&A payload columns. Both degrade to this honest note.
  */
 export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
-  "Follow-up Q&A content is not carried by this audit read yet: DataStorage must upgrade together with API Frontend (kubernaut#2899), and older correlation readers reject the apifronted.followup.* event types. The transcript projection fails closed.";
+  "Follow-up Q&A content is not carried by this audit read yet: DataStorage must upgrade together with API Frontend (kubernaut#2899), and older correlation readers reject the apifrontend.followup.* event types. The transcript projection fails closed.";
 
 /** One Q&A exchange, reconstructed from typed follow-up events. */
 export interface FollowupExchange {
@@ -103,17 +103,17 @@ export type FollowupTranscriptRead =
 
 /**
  * OCR round-2 652fb53c/16dac801: family membership is PREFIX-based, matching
- * the adapter's `apifronted.followup.` gate — the exact five known types
+ * the adapter's `apifrontend.followup.` gate — the exact five known types
  * drive pairing; unknown future subtypes stay family members (fail-closed
  * toward degraded, never silently absent).
  */
 const isFollowupEvent = (event: AuditEventRecord): boolean =>
   // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
-  // "apifronted.followup." (trailing dot, empty subtype) is a malformed
+  // "apifrontend.followup." (trailing dot, empty subtype) is a malformed
   // type, not a family member. All five known types have suffixes.
   event.type !== undefined
-  && event.type.startsWith("apifronted.followup.")
-  && event.type.length > "apifronted.followup.".length;
+  && event.type.startsWith("apifrontend.followup.")
+  && event.type.length > "apifrontend.followup.".length;
 
 /**
  * Chronological ordering key (post-implementation review, store finding 5):

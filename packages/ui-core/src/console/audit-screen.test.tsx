@@ -163,7 +163,7 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
           status: "ready",
           event: {
             ...approvalEvent,
-            type: "apifronted.followup.answer_delivered",
+            type: "apifrontend.followup.answer_delivered",
             category: "followup",
             question: "",
             answer: "",

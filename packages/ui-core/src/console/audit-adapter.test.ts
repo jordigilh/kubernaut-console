@@ -49,7 +49,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       events: [{
         ...apiEvent,
         id: "evt-fu-1",
-        type: "apifronted.followup.answer_delivered",
+        type: "apifrontend.followup.answer_delivered",
         question: "what changed?",
         answer: "the deployment scaled to 3",
         context_as_of: "2026-02-01T09:55:00Z",
@@ -90,13 +90,13 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
   });
 
   it("Grounded round-10: a NEAR-MISS followup type prefix carrying payload columns fails closed (incidental no longer — pinned)", async () => {
-    // "apifronted.followup" (no trailing dot) and "apifronted.followupX"
+    // "apifrontend.followup" (no trailing dot) and "apifrontend.followupX"
     // are NOT family members — payload-carrying rows under them are the
     // discriminator-dropped shape, not a followup row.
     // Grounded round-11 (O5): the empty-suffix boundary joins the pinned
-    // near-misses — "apifronted.followup." (trailing dot) is malformed,
+    // near-misses — "apifrontend.followup." (trailing dot) is malformed,
     // not a family member.
-    for (const nearMiss of ["apifronted.followup", "apifronted.followupX", "apifronted.followup."]) {
+    for (const nearMiss of ["apifrontend.followup", "apifrontend.followupX", "apifrontend.followup."]) {
       const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
         events: [{ ...apiEvent, id: `evt-nearmiss-${nearMiss}`, type: nearMiss, question: "what changed?" }],
       })));
@@ -113,7 +113,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       events: [{
         ...apiEvent,
         id: "evt-fu-null",
-        type: "apifronted.followup.answer_delivered",
+        type: "apifrontend.followup.answer_delivered",
         question: "what changed?",
         answer: "scaled to 3",
         context_as_of: null,
@@ -128,7 +128,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     // Round-2 finding 5: silently dropping a wrong-typed answer would
     // fabricate a false "answer not recorded" degradation downstream.
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
-      events: [{ ...apiEvent, id: "evt-fu-bad", type: "apifronted.followup.answer_delivered", answer: { nested: "object" } }],
+      events: [{ ...apiEvent, id: "evt-fu-bad", type: "apifrontend.followup.answer_delivered", answer: { nested: "object" } }],
     })));
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.status).toBe("unavailable");
@@ -153,7 +153,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     // legitimately carrying e.g. requested_rr_id must fail the page here
     // and be re-classified in the adapter when that type exists.
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
-      events: [{ ...apiEvent, id: "evt-future", type: "apifronted.config.reloaded", requested_rr_id: "rr-42" }],
+      events: [{ ...apiEvent, id: "evt-future", type: "apifrontend.config.reloaded", requested_rr_id: "rr-42" }],
     })));
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.status).toBe("unavailable");
