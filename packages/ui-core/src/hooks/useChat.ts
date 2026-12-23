@@ -268,6 +268,24 @@ export interface ChatMessage {
 const ADOPTED_MARKER = Symbol("kubernautResyncAdoptedActive");
 
 /**
+ * #402 (OCR round): the UNMARKED re-materialized copy — ONE definition for
+ * the adoption branch's placeholder copy and the fall-through's active copy
+ * (the spread/id/isStreaming/unmark pattern was duplicated inline). The
+ * copy is deliberately UNMARKED: the marker means "this object IS the
+ * active adopted message" — a standalone keyed entry is not, and a later
+ * re-delivery of its key re-adoption path stamps the marker on the NEW
+ * active.
+ */
+function unmarkedCopy(entry: ChatMessage, id: string): ChatMessage {
+  const copy: ChatMessage = { ...entry, id, isStreaming: false };
+  // Double-cast (build strict gate): ChatMessage does not overlap
+  // Record<symbol, unknown>; the unknown hop states the intent (a
+  // transient symbol-keyed property delete).
+  delete (copy as unknown as Record<symbol, unknown>)[ADOPTED_MARKER];
+  return copy;
+}
+
+/**
  * #402 (gate round): the sole-AGENT-carrier predicate shared by BOTH
  * re-materialization branches (the adoption branch's placeholder check and
  * the fall-through's active check — previously two inline copies). An entry
@@ -1000,11 +1018,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               isSoleAgentCarrier(prev, placeholderKey, agentMsgId);
             let rematerializedFromPlaceholder: ChatMessage | undefined;
             if (placeholderIsSoleAgentCarrier) {
-              rematerializedFromPlaceholder = { ...placeholder!, id: rematerializedId!, isStreaming: false };
-              // Double-cast (build strict gate): ChatMessage does not overlap
-              // Record<symbol, unknown>; the unknown hop states the intent
-              // (a transient symbol-keyed property delete).
-              delete (rematerializedFromPlaceholder as unknown as Record<symbol, unknown>)[ADOPTED_MARKER];
+              rematerializedFromPlaceholder = unmarkedCopy(placeholder!, rematerializedId!);
             }
             const adopted: ChatMessage = {
               ...existing,
@@ -1090,14 +1104,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // inline copies of the same predicate invited drift).
             isSoleAgentCarrier(prev, activeKey, agentMsgId)
           ) {
-            // The copy is UNMARKED (gate round): the marker means "this
-            // object IS the active adopted message" — a standalone
-            // re-materialized entry is not, and a later re-delivery of its
-            // key re-adoption path stamps the marker on the NEW active.
-            const rematerialized: ChatMessage = { ...activeEntry!, id: rematerializedId!, isStreaming: false };
-            // Double-cast (build strict gate): the unknown hop states the
-            // transient symbol-delete intent.
-            delete (rematerialized as unknown as Record<symbol, unknown>)[ADOPTED_MARKER];
+            // The UNMARKED copy via the shared helper (OCR round: the
+            // spread/id/unmark pattern was duplicated inline here and in
+            // the adoption branch).
+            const rematerialized = unmarkedCopy(activeEntry!, rematerializedId!);
             // The restamp SHARES the plain path's floor-purity rule (gate
             // HIGH: a bare spread here bypassed it — a new key without its
             // own serverTime inherited the previous key's stamp).

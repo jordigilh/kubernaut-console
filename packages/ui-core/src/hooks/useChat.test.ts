@@ -3259,10 +3259,13 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(secondAgent.serverTime).toBeUndefined();
     second.unmount();
 
-    // (3) The ISOLATING probe (gate round: "not-a-timestamp" is rejected
-    // by BOTH layers — shape AND parse; this value is SHAPE-VALID but
-    // UNPARSEABLE (out-of-range clock fields), isolating the parse half
-    // of the gate): the id still stamps, the time does not.
+    // (3) The COMBINED-rejection probe (OCR round: the earlier "isolating
+    // the parse half" framing retired — the calendar check now rejects
+    // Feb-30 structurally too, so no single value isolates one layer; a
+    // shape-valid value with VALID calendar fields always parses in V8).
+    // This value fails BOTH remaining layers (the overflowing clock fields
+    // fail the parse; the Feb-30 date fails the calendar): the id still
+    // stamps, the time does not.
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
