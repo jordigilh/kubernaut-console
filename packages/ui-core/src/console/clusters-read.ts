@@ -204,16 +204,21 @@ export async function readFleetClusters(
     }
 
     // The losing promise gets a noop catch (#424 race hygiene); the
-    // `.catch(() => null)` on the race maps ANY of its rejections — the
+    // `.catch(() => null)` on the race maps its rejections — the
     // deadline's (a body-read timeout) or an early json failure — to the
-    // null → invalid-response arm (pre-existing behavior, non-goals freeze;
-    // the named §5 residual).
+    // null → invalid-response arm below, where the timedOut ternary keeps
+    // a timeout honest (#432; mirrors the policy-context sibling).
     const jsonPromise = response.json();
     jsonPromise.catch(() => undefined);
     const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);
     const envelope = parseEnvelope(body);
     if (envelope === null) {
-      return outcome("unavailable", "Fleet registry read returned an invalid response.");
+      // A body read that crosses the deadline reports the honest timeout,
+      // not a generic invalid-response message (#432).
+      return outcome(
+        "unavailable",
+        timedOut ? "Fleet registry read timed out." : "Fleet registry read returned an invalid response.",
+      );
     }
     const invalid = outcome("unavailable", "Fleet registry read returned an invalid response.");
 

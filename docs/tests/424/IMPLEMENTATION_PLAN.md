@@ -190,6 +190,12 @@ real timers throughout.
 - **Named residual (owner decision §1 row 9, default):** `clusters-read.ts:203-206` maps a
   body-read deadline win to "invalid response" rather than "timed out" — pre-existing,
   outside the issue's sanctioned criteria; fix only on explicit owner authorization.
+  **[Retired by #432]** The owner authorized the fix as kubernaut-console#432
+  (owner "go" in the #432 working session, 2026-12-23; issue-comment ratification
+  receipt pending owner action on the issue; plan of record
+  `docs/tests/432/IMPLEMENTATION_PLAN.md`): the `timedOut` ternary at the
+  envelope-null arm now reports the honest timeout message; the UT-CONSOLE-424-002
+  body pin cell flipped per that issue's acceptance criteria.
 - **Waiver ratification (follow-up #431):** the signature-level waiver for the
   non-discriminating late-loser pin cells is receipted in kubernaut-console#431 — the
   durable record of the probe-justified test-epistemics decision, pending owner
