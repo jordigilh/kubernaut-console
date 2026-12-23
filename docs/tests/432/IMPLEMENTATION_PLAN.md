@@ -1,6 +1,6 @@
 # Implementation Plan — Issue #432: clusters-read body-read timeout reports "invalid response"
 
-Status: PROPOSED (awaiting owner ratification on the issue)
+Status: RATIFIED (owner "go" in the #432 working session, 2026-12-23) — IMPLEMENTED and gated on branch fix/432-clusters-timeout-message
 
 ## 1. Defect
 
@@ -117,10 +117,23 @@ ASVS V4/V5.1 fail-closed error handling.
 
 ## 6. Residuals and plan-of-record amendment
 
-None new. The #424 plan §5 named residual (message honesty on this arm)
+None new in clusters-read. The #424 plan §5 named residual (message honesty on this arm)
 is retired by this fix; its pin cell flips per the acceptance criteria.
 Because plans of record are committed documents with an owner
 disposition, the #424 plan (docs/tests/424/IMPLEMENTATION_PLAN.md §5)
 gets a cross-reference amendment in this PR — its residual entry gains a
 "retired by #432" pointer citing the ratification receipt on the issue —
 rather than being rewritten.
+
+### Named residual (owner disposition, 2026-12-23): sibling adapters
+
+The post-implementation sibling sweep found the SAME timeout→"invalid
+response" dishonesty in two more adapters: `resources-read.ts:310-319`
+(both the detail and list arms) and `policy-scope-read.ts:287-289`. Both
+carry the identical race shape and a live `timedOut` flag already used
+honestly elsewhere in their files. Owner disposition in the #432 working
+session: NOT folded into this PR (issue #432's acceptance criteria name
+clusters-read only) — documented as follow-up issue #434 and linked from
+this PR:
+
+https://github.com/jordigilh/kubernaut-console/issues/434
