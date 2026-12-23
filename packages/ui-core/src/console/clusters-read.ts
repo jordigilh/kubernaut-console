@@ -204,9 +204,10 @@ export async function readFleetClusters(
     }
 
     // The losing promise gets a noop catch (#424 race hygiene); the
-    // `.catch(() => null)` on the race keeps the deadline's rejection
-    // mapping (the named §5 residual: "invalid response" on a body-read
-    // timeout — pre-existing behavior the #424 non-goals freeze).
+    // `.catch(() => null)` on the race maps ANY of its rejections — the
+    // deadline's (a body-read timeout) or an early json failure — to the
+    // null → invalid-response arm (pre-existing behavior, non-goals freeze;
+    // the named §5 residual).
     const jsonPromise = response.json();
     jsonPromise.catch(() => undefined);
     const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);

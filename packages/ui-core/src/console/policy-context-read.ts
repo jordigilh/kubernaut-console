@@ -296,15 +296,17 @@ export async function readPolicyContext(
   try {
     let read: { response: Response; errorBody: unknown };
     try {
-      read = await Promise.race([
-        consoleApiGet(client, PATH, {
-          headers: { Accept: "application/json" },
-          credentials: "same-origin",
-          cache: "no-store",
-          signal: controller.signal,
-        }),
-        deadline,
-      ]);
+      // The losing promise gets a noop catch so a late rejection after the
+      // (rejecting) deadline wins can never surface as unhandled (#424
+      // sibling sweep — the canonical form is family-wide, not site-scoped).
+      const requestPromise = consoleApiGet(client, PATH, {
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      requestPromise.catch(() => undefined);
+      read = await Promise.race([requestPromise, deadline]);
     } catch {
       return outcome("unavailable", timedOut ? "Policy-context read timed out." : "Policy-context read failed.");
     }
@@ -333,7 +335,14 @@ export async function readPolicyContext(
       return outcome("unavailable", `Policy-context read returned HTTP ${response.status}.`);
     }
 
-    const body: unknown = await Promise.race([response.json(), deadline]).catch(() => null);
+    // The losing promise gets a noop catch (#424 sibling sweep); the
+    // `.catch(() => null)` on the race maps ANY of its rejections — the
+    // deadline's (a body-read timeout) or an early json failure — to null
+    // (pre-existing behavior, non-goals freeze; the timedOut arm below
+    // keeps the honest timeout message).
+    const jsonPromise = response.json();
+    jsonPromise.catch(() => undefined);
+    const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);
     if (!isRecord(body)) {
       // A body read that crosses the deadline reports the honest timeout,
       // not a generic invalid-response message.
@@ -431,7 +440,10 @@ export function createPolicyContextRead({ getToken, fetchImpl = globalThis.fetch
       if (getToken) {
         let acquired: string | null;
         try {
-          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+          // The losing promise gets a noop catch (#424 sibling sweep).
+          const tokenPromise = Promise.resolve(getToken());
+          tokenPromise.catch(() => undefined);
+          acquired = await Promise.race([tokenPromise, deadline]);
         } catch (error) {
           if (overdue()) {
             return outcome("unavailable", "Policy-context read timed out.");
