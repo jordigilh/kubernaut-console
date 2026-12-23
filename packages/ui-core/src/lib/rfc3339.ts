@@ -7,11 +7,13 @@
  * consolidation is #424-class family debt, out of this PR's diff).
  *
  * SIBLING NOTE (#429, delivered): the executions/execution-history readers
- * carried their own private isValidRfc3339 copies (month/day/leap/hour
- * checks); #429 folded both onto THIS predicate — the fold's one acceptance
- * flip is hour 24 on the executions family (its private copy had no
- * clock-field checks). The six shape-only RFC3339_PATTERN siblings
- * (clusters-read et al.) remain #424-class family debt.
+ * carried their own private isValidRfc3339 copies (month/day/leap checks;
+ * only the history copy additionally carried hour/minute/second checks —
+ * the executions copy had none); #429 folded both onto THIS predicate —
+ * the fold's one acceptance flip is hour 24 on the executions family (its
+ * private copy had no clock-field checks). The six shape-only
+ * RFC3339_PATTERN siblings (clusters-read et al.) remain #424-class
+ * family debt.
  *
  * SPEC-EDGE DISPOSITIONS (OCR round, named residuals):
  * - The space-separator and lowercase-z permissive forms are ACCEPTED
